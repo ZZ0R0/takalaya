@@ -84,14 +84,14 @@ mouse`, détour `mouse →attribut→ blue`. Sur la machine, un détour est **un
 rôle comme une autre** (`attribut`, `qualifie`), dont la cible n'est pas un événement.
 
 **Ce que ça change dans le code.** Rien à stocker. Une lecture :
-`Memory::detours(&self, notion: NodeId, detour_roles: &HashSet<RoleId>) -> Vec<(NodeId, RoleId, Score)>`
+`Memory::detours(&self, notion: NodeId, detour_roles: &HashSet<RoleId>) -> Vec<(NodeId, RoleId, Count)>`
 — les arêtes sortantes dont le rôle est dans l'ensemble passé ; et côté `Takalaya`,
 l'ensemble des rôles « de qualification » (`attribut`, `qualifie`, `possession`),
 construit à l'internement, plus l'enveloppe `detours(&str)` traduite.
 
 **Validation :**
-- **T3.6** `accumulate_role("mouse", "attribut", "blue", 1.0)` + l'événement `eat` →
-  `detours(mouse)` = `[("blue", "attribut", 1.0)]`, et `participants(eat#1)` **ne contient pas** `blue`.
+- **T3.6** `accumulate_role("mouse", "attribut", "blue", 1)` + l'événement `eat` →
+  `detours(mouse)` = `[("blue", "attribut", 1)]`, et `participants(eat#1)` **ne contient pas** `blue`.
 
 **Piège.** Un détour n'est pas un autre type d'objet (SPEC-ARCHITECTURE 2.4.4). Pas
 de structure spéciale — une arête, lue différemment.

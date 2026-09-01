@@ -11,7 +11,10 @@
 ## 1. L'invariant : on stocke toujours des arêtes groupées par source
 
 - Un **nœud** = une notion (une idée), désignée par un **entier** — jamais par son texte (D8).
-- Une **arête** = un lien dirigé d'un nœud **source** vers un nœud **cible**, portant un **poids**.
+- Une **arête** = un lien dirigé d'un nœud **source** vers un nœud **cible**, portant un
+  **poids** — qui est un **compte** entier (`u32`, D38) : le nombre de fois où le lien a
+  été vu — et, en mémoire, le **cache** de son PMI (`Edge.pmi: f32`, D38.5 : recalculé
+  par sommeil, jamais écrit dans le fichier canonique).
 
 `✅` **Le stockage est TOUJOURS le même : les arêtes groupées par leur source.**
 
@@ -19,11 +22,11 @@
 math = [ (science, …), (calcul, …), … ]     ← toutes les arêtes qui partent de math
 ```
 
-`math[(science, 2.0), …]` n'est **pas** une forme différente de `(math, science, 2.0)` :
+`math[(science, 2), …]` n'est **pas** une forme différente de `(math, science, 2)` :
 c'est **la même arête**, rangée sous sa source. Deux façons de la voir :
 
-- `(math, science, 2.0)` = **une arête écrite à plat** — la forme d'**entrée** (ingestion, discussion) ;
-- `math = [(science, 2.0), …]` = **la forme stockée** — sur le disque (adjacence, puis CSR).
+- `(math, science, 2)` = **une arête écrite à plat** — la forme d'**entrée** (ingestion, discussion) ;
+- `math = [(science, 2), …]` = **la forme stockée** — sur le disque (adjacence, puis CSR).
 
 ---
 
@@ -34,11 +37,11 @@ c'est **la même arête**, rangée sous sa source. Deux façons de la voir :
 Association nue, **pas de rôle**.
 
 ```
-à plat  :  (math, science, 2.0)
-stocké  :  math = [ (science, 2.0) ]
+à plat  :  (math, science, 2)
+stocké  :  math = [ (science, 2) ]
 ```
 
-Sens : « math et science vont ensemble, force 2.0 » — **sans dire comment**. C'est ce que
+Sens : « math et science vont ensemble, vus ensemble 2 fois » (le poids est un **compte**, D38) — **sans dire comment**. C'est ce que
 la brique **B2** accumule.
 
 ### 2.2 — Triplet typé `(source, rôle, cible, poids)` — étape 2 `🔸`
@@ -47,8 +50,8 @@ On ajoute un **rôle** = la place qu'une notion occupe (agent = qui fait, patien
 subit, identité = ce que c'est, lieu, attribut…).
 
 ```
-à plat  :  (math, identité, science, 2.0)     « math EST une science »
-stocké  :  math = [ (science, identité, 2.0) ]
+à plat  :  (math, identité, science, 2)     « math EST une science »
+stocké  :  math = [ (science, identité, 2) ]
 ```
 
 Écrit à plat, ça fait **quatre éléments** (source, rôle, cible, poids), mais c'est « un
@@ -91,9 +94,9 @@ opaque.
 
 | Ce que tu écris | Ce que c'est | Étape |
 |---|---|---|
-| `math[(science, 2.0), …]` | la **forme de stockage** (arêtes groupées par source) | toujours |
-| `(math, science, 2.0)` | une arête d'**association** à plat (duet + poids) | 1 |
-| `(math, identité, science, 2.0)` | une arête **typée** à plat (triplet + poids) | 2 |
+| `math[(science, 2), …]` | la **forme de stockage** (arêtes groupées par source) | toujours |
+| `(math, science, 2)` | une arête d'**association** à plat (duet + poids) | 1 |
+| `(math, identité, science, 2)` | une arête **typée** à plat (triplet + poids) | 2 |
 | `chat→agent→e`, `souris→patient→e` | un **nœud-événement** + ses rôles (≥ 3 participants) | 3–4 |
 | `lynx →weight→ kg` + `20.0` dans la colonne | une arête avec une **quantité** | 4 |
 | `(≈, agent) → 0,80` | un **motif** de chemin et sa confiance (pas une arête : une règle) | 5 |

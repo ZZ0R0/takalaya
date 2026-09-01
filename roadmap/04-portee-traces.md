@@ -110,7 +110,8 @@ arête (léger). **Proposition : agrégée** — `seen: HashMap<(u32,u8,u32), (u
 **Ce que ça change dans le code.** `accumulate_role_at(s, role, t, w, day: u32)` ; les
 versions sans date n'écrivent **rien** dans `seen` (le défaut = « date inconnue », non
 stocké). `seen(s, role, t) -> Option<(u32, u32)>`. Lecture pondérée : `weight_recent(s,
-role, t, now, half_life_days) -> Option<f32>` = poids × 2^(−(now − dernier)/demi-vie).
+role, t, now, half_life_days) -> Option<f32>` = compte × 2^(−(now − dernier)/demi-vie)
+— un **score calculé** (`f32`) ; le compte stocké reste entier.
 
 **Validation :**
 - **T4.9** deux arêtes contradictoires (`pluto is_a planet` jour 1000 poids 50 000 ;
@@ -167,7 +168,7 @@ nouveau** : un événement (B2.2) avec trois rôles réservés, internés dans `
 
 **Validation :**
 - **T4.11** `accumulate_quantity("lynx", "weight", "kg", 20.0)` → `quantity("lynx", "weight")`
-  = `(20.0, "kg")` ; `weight("lynx", "kg")` = `Some(1.0)` (le lien existe) ; `links("lynx")`
+  = `(20.0, "kg")` ; `weight("lynx", "kg")` = `Some(1)` (le lien existe, compte 1) ; `links("lynx")`
   contient `kg`.
 - **T4.12** deux valeurs → la moyenne pondérée (ou l'histogramme, selon la décision) ;
   une arête sans quantité n'a **rien** dans la colonne.

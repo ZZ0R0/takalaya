@@ -161,6 +161,7 @@ Aucun ne te donne le tout. Le travail de takalaya, c'est l'**assemblage**.
 | 3 | Persistance et sérialisation | ingestion | poser le graphe sur disque et le relire vite |
 | 4 | Parcours et restitution | restitution | diffusion, marche, recherche de voisins |
 | 5 | Modèles de triplets et réification | modèle | stocker `(source, rôle, cible)` et les assertions enchâssées |
+| 9 | Le PMI, des maths au Rust | modèle | la mesure de poids du projet : formule, monde A/B, cache, validation chiffrée |
 
 Les cours 1-3 sont ta phase actuelle. Le 4 et le 5 préparent la restitution, que
 tu as raison d'anticiper : ils imposent des contraintes sur l'ingestion (par

@@ -11,42 +11,39 @@ use thiserror::Error;
 
 type NodeId = u32;
 type Depth = u32;
-type Score = f32;
+type Count = u32;
+type PMI = f32;
 
 #[derive(Debug, Error, PartialEq)]
 pub enum MemoryError {
     #[error("lien réflexif")]
     Reflexive,
-    #[error("poids négatif")]
-    NegativeWeight,
+    #[error("noeud inexistant")]
+    NENode,
 }
 struct Edge {
-    node: NodeId,
-    depth: Depth,
-    score: Score,
+    pub node: NodeId,
+    pub depth: Depth,
+    pub count: Count,
+    pub pmi: PMI,
 }
 
 #[derive(Default)]
 struct Node {
     outbound: HashMap<NodeId, Edge>,
     inbound: HashSet<NodeId>,
+    count: Count,
 }
 
 #[derive(Default)]
 struct Memory {
     nodes: HashMap<NodeId, Node>,
+    update_count: Count,
 }
 
 impl Memory {
     pub fn new() -> Memory {
         Memory::default()
-    }
-
-    fn validate_score(weight: Score) -> Result<(), MemoryError> {
-        if weight < 0.0 {
-            return Err(MemoryError::NegativeWeight);
-        }
-        Ok(())
     }
 
     fn validate_source_target(source: NodeId, target: NodeId) -> Result<(), MemoryError> {
@@ -58,41 +55,56 @@ impl Memory {
 
     pub fn set(
         &mut self,
-        source: NodeId,
-        target: NodeId,
-        weight: Score,
+        s_node: NodeId,
+        t_node: NodeId,
+        count: Count,
     ) -> Result<(), MemoryError> {
-        Self::validate_source_target(source, target)?;
-        Self::validate_score(weight)?;
-        self.nodes.entry(source).or_default().outbound.insert(
-            target,
+        Self::validate_source_target(s_node, t_node)?;
+        self.nodes.entry(s_node).or_default().outbound.insert(
+            t_node,
             Edge {
-                node: target,
+                node: t_node,
                 depth: 1,
-                score: weight,
+                count,
+                pmi: 0.0,
             },
         );
-        self.nodes.entry(target).or_default().inbound.insert(source);
+        self.nodes.entry(t_node).or_default().inbound.insert(s_node);
+        self.nodes.entry(s_node).or_default().count += count;
+        self.nodes.entry(t_node).or_default().count += count;
         Ok(())
     }
 
     pub fn accumulate(
         &mut self,
-        source: NodeId,
-        target: NodeId,
-        weight: Score,
+        s_node: NodeId,
+        t_node: NodeId,
+        count: Count
     ) -> Result<(), MemoryError> {
-        Self::validate_source_target(source, target)?;
-        Self::validate_score(weight)?;
+        Self::validate_source_target(s_node, t_node)?;
         let actual_weight = self
             .nodes
-            .get(&source)
-            .and_then(|n| n.outbound.get(&target))
-            .map(|e| e.score)
-            .unwrap_or(0.0);
-        self.set(source, target, actual_weight + weight)
+            .get(&s_node)
+            .and_then(|n| n.outbound.get(&t_node))
+            .map(|e| e.count)
+            .unwrap_or(0);
+        self.set(s_node, t_node, actual_weight + count)
     }
 
+    pub fn update_pmi(&mut self, s_node_id: NodeId, t_node_id: NodeId) -> Result<(), MemoryError> {
+        let Some(s_node) = self.nodes.get(&s_node_id) else { return Err(MemoryError::NENode) };
+        let Some(edge) = s_node.outbound.get(&t_node_id) else {return Err(MemoryError::NENode)};
+        edge.pmi = 
+        Ok(())
+    }
+
+
+    pub fn global_pmi_update(&mut self) -> Result<(), MemoryError> {
+
+    }
+
+
+    
     pub fn weight(&self, source: NodeId, target: NodeId) -> Option<Score> {
         self.nodes
             .get(&source)?

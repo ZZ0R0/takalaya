@@ -36,7 +36,8 @@ Lecture, écriture, édition, proximité, persistance.
   en entier (cours 1), mais l'API de test parle en chaînes.
 - un **lien** va d'une notion source vers une notion cible, avec un **compte**
   (`u32`, D38) : le nombre de fois où il a été vu. Les scores **calculés** (proximité)
-  sont des `f32` ; rien de flottant n'est stocké.
+  sont des `f32` ; le seul flottant porté par une arête est le cache `Edge.pmi`
+  (D38.5), recalculé par sommeil et absent du fichier canonique.
 
 ## 1. Les deux sémantiques d'écriture
 
@@ -45,41 +46,41 @@ tester en premier.
 
 ### T1.1 — Accumuler (ingestion)
 - **Setup :** base vide.
-- **Action :** accumuler `(math, science, 2.0)`, puis accumuler `(math, science, 3.0)`.
-- **Attendu :** le poids du lien `math → science` vaut **5.0** (les apports
+- **Action :** accumuler `(math, science, 2)`, puis accumuler `(math, science, 3)`.
+- **Attendu :** le compte du lien `math → science` vaut **5** (les apports
   s'additionnent). C'est le comportement d'ingestion : lire N fois accumule.
 
 ### T1.2 — Remplacer (édition)
-- **Setup :** base avec `math → science = 5.0`.
-- **Action :** remplacer `(math, science, 0.0)`.
-- **Attendu :** le poids vaut **0.0** exactement. C'est l'édition : on corrige, on
+- **Setup :** base avec `math → science = 5`.
+- **Action :** remplacer `(math, science, 0)`.
+- **Attendu :** le compte vaut **0** exactement. C'est l'édition : on corrige, on
   n'ajoute pas. **C'est la thèse — on modifie, la valeur change.**
 
 ### T1.3 — Les deux ne se confondent pas
 - **Setup :** base vide.
-- **Action :** accumuler `(a, b, 1.0)`, remplacer `(a, b, 10.0)`, accumuler `(a, b, 1.0)`.
-- **Attendu :** poids final **11.0**. (1 → remplacé par 10 → +1.)
+- **Action :** accumuler `(a, b, 1)`, remplacer `(a, b, 10)`, accumuler `(a, b, 1)`.
+- **Attendu :** compte final **11**. (1 → remplacé par 10 → +1.)
 
 ## 2. Lecture
 
 ### T1.4 — Lire le poids d'un lien existant
-- **Setup :** `math → science = 5.0`.
-- **Action :** demander le poids de `(math, science)`.
-- **Attendu :** `5.0`.
+- **Setup :** `math → science = 5`.
+- **Action :** demander le compte de `(math, science)`.
+- **Attendu :** `Some(5)`.
 
 ### T1.5 — Lire un lien inexistant ne lève pas d'erreur
 - **Setup :** base vide.
 - **Action :** demander le poids de `(math, science)`.
-- **Attendu :** une **absence** explicite (`None`), **pas** une erreur, **pas** `0.0`
+- **Attendu :** une **absence** explicite (`None`), **pas** une erreur, **pas** `Some(0)`
   (0 est un poids valide distinct de « n'existe pas »). Trois cas dans le test : base
   vide ; les deux notions existent sans ce lien ; le lien existe **dans l'autre sens**
   seulement (lien dirigé, D11).
 
 ### T1.6 — Lister les liens d'une notion, triés
-- **Setup :** `math → {science: 2.0, calcul: 3.0, physique: 1.0}`.
+- **Setup :** `math → {science: 2, calcul: 3, physique: 1}`.
 - **Action :** lister les liens de `math`.
-- **Attendu :** exactement trois liens, **triés par poids décroissant** :
-  `[(calcul, 3.0), (science, 2.0), (physique, 1.0)]`. C'est la lecture humaine —
+- **Attendu :** exactement trois liens, **triés par compte décroissant** :
+  `[(calcul, 3), (science, 2), (physique, 1)]`. C'est la lecture humaine —
   l'ordre compte pour la lisibilité.
 
 ### T1.7 — Lister les liens d'une notion sans lien
@@ -98,9 +99,9 @@ tester en premier.
 ### T1.8 — Proximité calculable exactement
 - **Setup :**
   ```
-  math      → {science: 2.0, calcul: 3.0}
-  physique  → {science: 4.0, calcul: 1.0}
-  histoire  → {guerre: 5.0}
+  math      → {science: 2, calcul: 3}
+  physique  → {science: 4, calcul: 1}
+  histoire  → {guerre: 5}
   ```
 - **Action :** chercher les notions proches de `math`.
 - **Attendu :**
@@ -124,22 +125,22 @@ tester en premier.
 - **Action :** demander le nombre de notions et de liens.
 - **Attendu :** **4 notions** (`math`, `science`, `calcul`, `physique` — les cibles
   comptent comme notions, pas seulement les sources) et **3 liens**. Ré-accumuler
-  `(math, science, 1.0)` ne change ni l'un ni l'autre.
+  `(math, science, 1)` ne change ni l'un ni l'autre.
 
 ## 5. Persistance (aller-retour)
 
 ### T1.11 — Écrire puis relire donne une base identique
-- **Setup :** une base avec ~10 notions et ~30 liens de poids variés.
+- **Setup :** une base avec ~10 notions et ~30 liens de comptes variés.
 - **Action :** écrire dans un fichier, créer une **nouvelle** base en relisant ce
   fichier.
 - **Attendu :** la nouvelle base est **identique** — mêmes notions, mêmes liens,
-  mêmes poids au bit près. Vérifier en comparant les liens de chaque notion.
+  mêmes comptes au bit près. Vérifier en comparant les liens de chaque notion.
 
 ### T1.12 — Le fichier lisible reflète le contenu
-- **Setup :** `math → {science: 2.0, calcul: 3.0}`.
+- **Setup :** `math → {science: 2, calcul: 3}`.
 - **Action :** produire la forme **texte lisible**.
-- **Attendu :** le texte contient `math`, `science`, `calcul` et leurs poids,
-  ordonnés par poids décroissant. *(C'est la thèse : un humain ouvre le fichier et
+- **Attendu :** le texte contient `math`, `science`, `calcul` et leurs comptes,
+  ordonnés par compte décroissant. *(C'est la thèse : un humain ouvre le fichier et
   lit le savoir.)*
 
 ## 6. Cas limites (les pièges)
@@ -147,20 +148,20 @@ tester en premier.
 Ces tests attrapent les erreurs silencieuses. Chacun est un piège réel.
 
 ### T1.13 — Notion vide rejetée
-- **Action :** accumuler `("", "science", 1.0)`.
+- **Action :** accumuler `("", "science", 1)`.
 - **Attendu :** `Err(TakalayaError::Symbol(SymbolError::EmptyName))` — porté par
   `Symbols::intern` (D33). Jamais une notion vide créée ; aucun lien créé (D37).
 
 ### T1.14 — Lien réflexif
-- **Action :** accumuler `(math, math, 1.0)`.
+- **Action :** accumuler `(math, math, 1)`.
 - **Attendu :** **rejeté** — `Err(TakalayaError::Memory(MemoryError::Reflexive))` — porté par `Memory` (D33). Aucun **lien** créé ; le nom peut rester interné (D37). Une
   notion liée à elle-même n'apporte rien (mesuré dans Cortex : 39 683 liens réflexifs
   de bruit).
 
 ### T1.15 — Modifier un lien inexistant
 - **Setup :** base vide.
-- **Action :** remplacer `(math, science, 5.0)`.
-- **Attendu :** **le lien est créé** à 5.0, avec ses deux notions (D14). `replace`
+- **Action :** remplacer `(math, science, 5)`.
+- **Attendu :** **le lien est créé** à 5, avec ses deux notions (D14). `replace`
   est l'édition humaine : ce qu'on écrit existe.
 
 ### T1.16 — Zéro est un compte valide ; le négatif ne compile pas
@@ -171,7 +172,7 @@ Ces tests attrapent les erreurs silencieuses. Chacun est un piège réel.
   remplace le check).
 
 ### T1.17 — Unicode et casse
-- **Action :** accumuler `(mémoire, entrée, 1.0)` et `(café, thé, 1.0)`.
+- **Action :** accumuler `(mémoire, entrée, 1)` et `(café, thé, 1)`.
 - **Attendu :** les accents sont préservés, `mémoire` ≠ `memoire`, **`Math` ≠ `math`**
   — takalaya ne normalise rien (D16) ; c'est l'ingestion Cortex qui normalise avant.
 

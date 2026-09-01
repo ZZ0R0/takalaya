@@ -51,9 +51,10 @@ Deux conséquences à garder en tête pendant toute l'étape :
   sont privés : un `self.memory.nodes` dans `lib.rs` ne compile pas. Aucune écriture ne
   peut contourner la validation : c'est `set`, l'unique point d'écriture, qui l'appelle.
 - **Le poids stocké est un compte, `u32` (D38).** Le nombre de fois où le lien a été vu.
-  Un poids négatif ou NaN **ne compile pas** — pas de check, le type le garantit. Le
-  `f32` n'existe que dans les scores *calculés* (`closest`, harmonique D21). Le PMI est
-  une **lecture** (plus tard, avec ses marges), jamais un stockage.
+  Un poids négatif ou NaN **ne compile pas** — pas de check, le type le garantit. Les
+  scores restent du *calculé* (`closest`, harmonique D21) ; `Edge.pmi` est un **cache**
+  (D38.5) : 0.0 et ignoré à l'étape 1, rempli et rafraîchi par sommeil dès l'étape 10,
+  jamais écrit dans le fichier canonique.
 
 ## L'objet en mémoire, avec des valeurs
 
@@ -63,24 +64,27 @@ Après `accumulate("math","science",2)`, `("math","calcul",3)`,
 ```
 symbols       :  "math" ↔ 0    "science" ↔ 1    "calcul" ↔ 2    "physique" ↔ 3
 
-memory.nodes  :  0 → Node { outbound: { 1: Edge{node 1, depth 1, score 2},
-                                        2: Edge{node 2, depth 1, score 3} },
+memory.nodes  :  0 → Node { outbound: { 1: Edge{node 1, depth 1, count 2},
+                                        2: Edge{node 2, depth 1, count 3} },
                             inbound:  {} }
                  1 → Node { outbound: {},  inbound: {0, 3} }    ← qui pointe vers science
                  2 → Node { outbound: {},  inbound: {0} }
-                 3 → Node { outbound: { 1: Edge{node 1, depth 1, score 4} },  inbound: {} }
+                 3 → Node { outbound: { 1: Edge{node 1, depth 1, count 4} },  inbound: {} }
 ```
 
-- **Une `Edge` stockée a `depth = 1`** (D22) : « un nœud atteint en `depth` pas, avec un
-  `score` » — un lien direct est un chemin de longueur 1. La même struct portera les
-  chemins partiels de l'étape 5 (`depth > 1`). À l'étape 1 : écris-le, ne le lis pas.
+- **`count`, pas `score`** (D22 amendée le 01/09) : le champ stocké est le **compte**
+  (`u32`). Le mot « score » est réservé au calculé (`f32` — `closest`, chemins
+  partiels) : un score n'est la propriété d'aucune arête, il appartient à un chemin
+  pendant une recherche. L'étape 5 a sa propre struct `Partial` — `Edge` ne sert que
+  le stockage. `depth` reste un champ réservé (toujours 1) : écris-le, ne le lis pas.
 - **`inbound` ne porte pas de poids** : celui de `physique → science` se relit dans
   `nodes[3].outbound[1].score` — une seule vérité.
 - **Chaque lien est écrit deux fois** (D11) : `outbound` de la source, `inbound` de la
   cible. C'est ce qui rendra la proximité locale (pas 5).
 
 Sur le disque après `save` (D18) : quatre tableaux plats — `names`, `sources`,
-`targets`, `weights`. Ni `inbound` (reconstruit au `load`) ni `depth` (vaut 1).
+`targets`, `weights`. Ni `inbound` (reconstruit au `load`), ni `depth` (vaut 1), ni
+`pmi` (un cache, recalculé — le canonique reste des comptes purs, déterministe).
 
 ---
 
@@ -116,14 +120,21 @@ use thiserror::Error;
 
 pub type NodeId = u32;
 pub type Depth = u32;
-pub type Score = u32;          // un COMPTE (D38) — négatif et NaN impossibles par le type
+pub type Count = u32;          // le COMPTE stocké (D38) — négatif et NaN impossibles par le type
+                               // (« score » = le f32 CALCULÉ ; il n'existe pas dans le stockage)
 
 #[derive(Debug, Error, PartialEq)]
 pub enum MemoryError {
     #[error("lien réflexif")]   Reflexive,
 }
 
-pub struct Edge { pub node: NodeId, pub depth: Depth, pub score: Score } // pub : l'étape 5 lira depth/score
+pub struct Edge {
+    pub node: NodeId,
+    pub depth: Depth,   // réservé, toujours 1
+    pub count: Count,   // LE poids : le compte stocké (D38)
+    pub pmi: f32,       // cache du PMI (D38.5) — 0.0 à l'étape 1, rempli dès l'étape 10,
+                        // recalculé par sommeil, JAMAIS sérialisé dans le canonique
+}
 
 #[derive(Default)]
 struct Node { outbound: HashMap<NodeId, Edge>, inbound: HashSet<NodeId> } // privée : interne à Memory
@@ -157,9 +168,9 @@ valider** : c'est un `u32` — le négatif et NaN n'existent pas dans le type, D
 **`set` — l'unique point d'écriture, et il valide :**
 
 ```rust
-pub fn set(&mut self, source: NodeId, target: NodeId, count: Score) -> Result<(), MemoryError> {
+pub fn set(&mut self, source: NodeId, target: NodeId, count: Count) -> Result<(), MemoryError> {
     Self::validate(source, target)?;
-    self.nodes.entry(source).or_default().outbound.insert(target, Edge { node: target, depth: 1, score: count });
+    self.nodes.entry(source).or_default().outbound.insert(target, Edge { node: target, depth: 1, count, pmi: 0.0 });
     self.nodes.entry(target).or_default().inbound.insert(source);
     Ok(())
 }
@@ -198,12 +209,12 @@ mod tests {
   lire le compte actuel et finir par `self.set(source, target, current + count)` —
   c'est `set` qui valide.
   *Idiome pour lire sans garder d'emprunt :*
-  `self.nodes.get(&source).and_then(|n| n.outbound.get(&target)).map(|e| e.score).unwrap_or(0)`
+  `self.nodes.get(&source).and_then(|n| n.outbound.get(&target)).map(|e| e.count).unwrap_or(0)`
   — on copie le `u32`, on lâche la référence, on appelle `set`.
-- **`weight(source, target) -> Option<Score>`** :
-  `self.nodes.get(&source)?.outbound.get(&target).map(|e| e.score)` — le `?` sur
+- **`weight(source, target) -> Option<Count>`** :
+  `self.nodes.get(&source)?.outbound.get(&target).map(|e| e.count)` — le `?` sur
   l'`Option` rend `None` tout de suite.
-- **`links(source) -> Vec<(NodeId, Score)>`** : les `(e.node, e.score)` de `outbound`,
+- **`links(source) -> Vec<(NodeId, Count)>`** : les `(e.node, e.count)` de `outbound`,
   **tels quels, sans trier** — l'ordre lisible (poids puis *nom*, D19) exige les noms,
   que `Memory` n'a pas. Notion inconnue → `Vec::new()`.
 - **`link_count() -> usize`** : `self.nodes.values().map(|n| n.outbound.len()).sum()`.
@@ -231,8 +242,9 @@ mod tests {
 Deux notions sont proches si elles pointent vers les **mêmes voisins**. Chaque voisin
 commun `v` est un chemin `a → v ← u` de deux liens, combiné **en série** par
 l'harmonique ; les voisins communs s'**additionnent** (SPEC 5.6.9.2). Les comptes sont
-des `u32` ; **le score, lui, est un `f32`** — c'est ici, et seulement ici, que l'entier
-devient flottant (`score as f32`). Sur les valeurs du test T1.8 (`math`/`physique` :
+des `u32` ; **le score, lui, est un `f32`** — c'est ici que l'entier devient flottant
+(`count as f32`), et c'est ici que le mot « score » commence : il désigne toujours du
+calculé, jamais du stocké. Sur les valeurs du test T1.8 (`math`/`physique` :
 `science` 2·4, `calcul` 3·1) :
 
 ```
@@ -245,12 +257,12 @@ score       = 2,083
 final serait faux ; les deux vivent dans la façade) :
 
 1. `let Some(node_a) = self.nodes.get(&a) else { return Vec::new() };`
-2. `scores: HashMap<NodeId, Score>` vide.
+2. `scores: HashMap<NodeId, f32>` vide.
 3. Pour chaque `e_av` de `node_a.outbound.values()` :
-   - `e_av.score == 0` → sauter (un lien à 0 ne contribue rien, `1/0` n'a pas de sens) ;
+   - `e_av.count == 0` → sauter (un lien à 0 ne contribue rien, `1/0` n'a pas de sens) ;
    - pour chaque `u` de `nodes[e_av.node].inbound`, si `u != a` :
-     - `w_uv = nodes[&u].outbound[&e_av.node].score` ; si `== 0` → sauter ;
-     - `*scores.entry(u).or_insert(0.0_f32) += 1.0 / (1.0 / e_av.score as f32 + 1.0 / w_uv as f32);`
+     - `w_uv = nodes[&u].outbound[&e_av.node].count` ; si `== 0` → sauter ;
+     - `*scores.entry(u).or_insert(0.0_f32) += 1.0 / (1.0 / e_av.count as f32 + 1.0 / w_uv as f32);`
 4. Rendre les paires accumulées (`scores.into_iter().collect()`).
 
 **Pourquoi c'est rapide :** ~20 voisins × ~20 sources = ~400 opérations, quelle que
@@ -338,7 +350,7 @@ jusqu'à ce que tu remplaces chaque squelette (pas 7 à 9).
 par nom exige les noms — D19, poids décroissant puis nom croissant) :
 
 ```rust
-fn translate_counts(&self, pairs: Vec<(NodeId, u32)>) -> Vec<(&str, u32)> {
+fn translate_counts(&self, pairs: Vec<(NodeId, Count)>) -> Vec<(&str, u32)> {
     let mut v: Vec<(&str, u32)> = pairs.into_iter().map(|(id, c)| (self.symbols.name(id).unwrap(), c)).collect();
     v.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
     v
@@ -477,6 +489,12 @@ modifie, la valeur change) et `t1_12` (le fichier est lisible par un humain).
 | **5 — parcours** | `walk.rs` lit `Memory` en entiers — zéro traduction dans la boucle de recherche | `trace` traduite à la sortie |
 | **8 — calques** | un calque = **deux `Memory`** (`adds` + `sets`) ; la vue les plie ; gelé = `Arc` (le `&mut` disparaît par le type) | `open_layer` / `freeze` / vues |
 | **10 — PMI** | les cumulés (`totals: u64` par nœud, `z: u64`) maintenus par `set`, et la lecture `pmi(a, b) -> f32` (D38) — **rien de tout ça à l'étape 1 : on stocke des comptes, point** | `pmi` traduite |
+
+**Le vocabulaire, une fois pour toutes** : `count` (`u32`) = le poids stocké — le
+nombre de fois où le lien a été vu. `score` (`f32`) = toujours du **calculé** —
+l'harmonique de `closest`, le score d'un chemin partiel (étape 5). `Edge.pmi` (`f32`)
+= le **cache** du PMI (D38.5), recalculé par sommeil, à 0.0 tant que les marges
+n'existent pas (étape 10) — et **jamais** dans le fichier canonique.
 
 La règle générale : **une table en ids et son invariant → `Memory` ; un nom → `Symbols` ;
 la traduction et le disque → `Takalaya`, qui ne valide jamais rien elle-même.**

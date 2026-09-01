@@ -53,8 +53,8 @@ la portée que l'ancien stockage n'avait pas.
   de `poc/`.
 
 **Validation :**
-- **T10.1** depuis Python : `m = Takalaya(); m.accumulate("math","science",2.0); m.accumulate("math","science",3.0); assert m.weight("math","science") == 5.0`.
-- **T10.2** `m.accumulate("", "x", 1.0)` lève une exception Python nommée
+- **T10.1** depuis Python : `m = Takalaya(); m.accumulate("math","science",2); m.accumulate("math","science",3); assert m.weight("math","science") == 5`.
+- **T10.2** `m.accumulate("", "x", 1)` lève une exception Python nommée
   `TakalayaError` (ne pas la nommer `MemoryError` : ce nom existe déjà dans Python).
 - **T10.3** les 20 tests fonctionnels T1.x rejoués **en Python**, dans `poc/tests/test_takalaya.py`.
 
@@ -84,8 +84,9 @@ la frontière est pénible ; en Rust pur, simple.
 
 ### B10.3 — La lecture `pmi()` et ses cumulés (D38, tranché le 01/09)
 
-**Ce que c'est.** Le poids dérivé, calculé à la demande depuis les comptes — jamais
-stocké (il dépend de `Z` et des marges : stocké, il serait périmé à chaque écriture).
+**Ce que c'est.** Le poids dérivé, calculé depuis les comptes — cours complet
+(maths, monde A/B, validation chiffrée) : `../cours/09-pmi.md`. Jamais re-stocké
+comme vérité (il dépend de `Z` et des marges : stocké, il serait périmé à chaque écriture).
 
 **Ce que ça change dans le code** — c'est ici, et pas avant, que les cumulés entrent :
 - `Memory` gagne deux champs, maintenus par `set` (le seul point d'écriture) :
@@ -106,9 +107,12 @@ stocké (il dépend de `Z` et des marges : stocké, il serait périmé à chaque
   recomptage complet).
 - **T10.9** perf : 1 000 lectures `pmi` < 1 ms au total.
 
-`🔸` Si la lecture à la demande est mesurée trop lente pour le raisonneur : un cache
-recalculé **par passes** (à la consolidation, B8.2), jamais entretenu au fil de l'eau
-(D38.5).
+**Le cache PMI (D38.5) vit dans `Edge.pmi`** : `set` le remplit à l'écriture depuis
+les marges vivantes (trois logarithmes) ; la consolidation (B8.2) le **recalcule sur
+toutes les arêtes** chaque nuit ; `load` du canonique le reconstruit (une passe). Au
+run, lire le couple (compte, PMI) = **un seul accès** — même ligne de cache. Le
+fichier cache (B8.3, la `Memory` archivée) l'emporte naturellement ; le canonique
+jamais. `Takalaya::pmi(a, b) -> Option<f32>` lit simplement `Edge.pmi`.
 
 **Validation (l'exercice de l'étape) :**
 - **T10.4** les quatre démonstrations de `penser.py` produisent les **mêmes sorties**

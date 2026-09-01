@@ -7,7 +7,8 @@
 //!
 //! Le poids stocké est un **compte** (`u32`, D38) : le nombre de fois où le lien a été
 //! vu. Négatif et NaN sont impossibles **par le type** — il n'y a rien à tester, ça ne
-//! compile pas. Seuls les scores calculés (`closest`, harmonique D21) sont des `f32`.
+//! compile pas. Les scores calculés (`closest`, harmonique D21) sont des `f32`, et
+//! `Edge.pmi` (D38.5) est un cache f32 hors du fichier canonique — invisible d'ici.
 //!
 //! Lancer :
 //!   cargo test --test takalaya                → les tests fonctionnels (T1.1 – T1.17)

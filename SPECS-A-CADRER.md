@@ -6,6 +6,23 @@
 > Les specs déjà arrêtées sont dans `SPECS-GLOBALES.md`. Ce fichier ne contient
 > que l'ouvert.
 
+## 0. Glossaire — un mot, un objet
+
+> Ajouté le 01/09 après un malentendu de vocabulaire (poids/PMI/score). Toute
+> discussion et tout document emploient CES mots, et aucun autre, pour ces objets.
+
+| Mot | Type | C'est quoi | Où ça vit |
+|---|---|---|---|
+| **compte** (`count`) | `u32` | le nombre de fois où un lien a été vu — LE poids stocké (D38) | `Edge.count`, un par arête |
+| **marge** `m(a)` / **`Z_α`** | `u64` / `f64` | les cumuls du PMI — monde A : une marge par nœud, tous bouts confondus (cours 09 §6) | `Node.occurrences` / `Memory.z_alpha`, tenus par `set`, étape 10 |
+| **PMI** | `f32` | le poids dérivé `ln c + ln Z − ln m(a) − α·ln m(b)` | **cache** : `Edge.pmi`, recalculé par sommeil (D38.5) ; jamais dans le fichier canonique |
+| **score** | `f32` | l'harmonique le long d'un **chemin**, relatif à une recherche (D21) | résultat de `closest` / `Partial.score` — jamais stocké |
+| **calque** (`Layer`) | 2 × `Memory` | un delta `adds` + `sets` sur une base gelée (D40) | étape 8 |
+| **vue** (`View`) | liste | des calques gelés à plier + au plus un ouvert | étape 8 |
+| **gelé / ouvert** | position | gelé = `Arc`, plus jamais écrit ; ouvert = le seul `&mut` | D40 |
+
+---
+
 **Ordre de lecture :** les décisions sont classées de la plus structurante à la
 plus locale. Les trois premières décident de la **forme des objets** ; les
 suivantes de leur **contenu** et de leur **périmètre** ; la partie 6 fixe les
@@ -301,14 +318,14 @@ met à jour ensemble — jamais l'un sans l'autre. Le sens reste **dirigé** :
 
 ## D12 — Une notion vide est rejetée `✅`
 
-`accumulate("", "science", 1.0)` rend `Err(TakalayaError::Symbol(SymbolError::EmptyName))`
+`accumulate("", "science", 1)` rend `Err(TakalayaError::Symbol(SymbolError::EmptyName))`
 et ne crée aucun lien. *(Amendé le 31/08, D33/D37 : le refus est porté par
 **`Symbols::intern`** lui-même — la couche qui possède les noms — pas par une
 vérification de la façade.)*
 
 ## D13 — Un lien réflexif est rejeté `✅`
 
-`accumulate("math", "math", 1.0)` rend `Err(TakalayaError::Memory(MemoryError::Reflexive))`
+`accumulate("math", "math", 1)` rend `Err(TakalayaError::Memory(MemoryError::Reflexive))`
 et ne crée aucun **lien** (T1.14 ; le nom `math` peut rester interné — D37). Le refus
 est porté par **`Memory`**, en ids (deux chaînes égales donnent le même id). Mesuré dans le POC Cortex : 39 683 liens réflexifs de pur bruit. Ils
 n'apportent aucune information (« math va avec math ») et faussent la proximité (une
@@ -316,9 +333,9 @@ notion deviendrait sa propre voisine commune).
 
 ## D14 — Remplacer un lien inexistant le crée `✅`
 
-`replace("math", "science", 5.0)` sur une base vide crée les deux notions et le lien
-à 5.0 (T1.15). Raison : `replace` est **l'édition humaine** (la thèse). Un humain qui
-écrit « math → science 5.0 » dans sa base veut que ça existe, qu'il y ait eu un lien
+`replace("math", "science", 5)` sur une base vide crée les deux notions et le lien
+à 5 (T1.15). Raison : `replace` est **l'édition humaine** (la thèse). Un humain qui
+écrit « math → science 5 » dans sa base veut que ça existe, qu'il y ait eu un lien
 avant ou non. L'autre monde (échouer si absent) forcerait l'éditeur à distinguer
 « corriger » et « ajouter » — une friction sans bénéfice.
 
@@ -366,7 +383,7 @@ tableaux —
 names   : ["math", "science", "calcul", …]      ← names[id] = le nom de la notion id
 sources : [0, 0, 3, …]                           ← un lien par indice i
 targets : [1, 2, 1, …]
-weights : [2.0, 3.0, 4.0, …]
+weights : [2, 3, 4, …]           ← des comptes u32 (D38)
 ```
 
 - La table de symboles voyage **avec** les liens (piège B6 : un id sans son nom est
@@ -404,8 +421,9 @@ par la façade `Takalaya`, pas par `Memory` — `load` rend un `Takalaya`.)*
 | écrire / relire | `save(&Path) -> Result<(), TakalayaError>`, `load(&Path) -> Result<Takalaya, TakalayaError>` |
 
 Les erreurs (amendé le 31/08, D33) :
-`SymbolError { EmptyName }` (dans `symbols.rs`) · `MemoryError { Reflexive, NegativeWeight }`
-(dans `memory.rs`) · `TakalayaError { Symbol(#[from]…), Memory(#[from]…), Io(String), Corrupt(String) }`
+`SymbolError { EmptyName }` (dans `symbols.rs`) · `MemoryError { Reflexive }` (dans
+`memory.rs` — `NegativeWeight` a disparu avec D38, le type `u32` l'interdit) ·
+`TakalayaError { Symbol(#[from]…), Memory(#[from]…), Io(String), Corrupt(String) }`
 (dans `lib.rs`) — la fusion par `#[from]`.
 
 
@@ -430,16 +448,25 @@ combiné en série, `1/(1/w(a→v) + 1/w(b→v))`, et les voisins communs s'addi
 fois. Un lien à poids 0 ne contribue rien (on le saute, `1/0` n'a pas de sens). Un
 candidat de score 0 n'est pas rendu.
 
-## D22 — Les types de l'utilisateur sont conservés `✅`
+## D22 — Les types de l'utilisateur sont conservés `✅` (amendée le 01/09)
 
-`type NodeId = u32; type Depth = u32; type Score = f32;`
-`Edge { node, depth, score }`, `Node { outbound: HashMap<NodeId, Edge>, inbound: HashSet<NodeId> }`,
-`Memory { nodes: HashMap<NodeId, Node> }` — sans `symbols` : les noms vivent dans la façade `Takalaya` (D33).
+État courant (après D33, D38 et l'amendement ci-dessous) :
 
-Sens fixé de `Edge` : « un nœud atteint depuis un autre en `depth` pas, avec un
-`score` ». **Stocké** : `depth = 1`, `score` = **compte `u32`** (D38 ; le `f32` n'existe que dans les scores calculés). **En recherche** (étape 5) : la même
-struct, `depth > 1`, score harmonique. `inbound` sans poids : le poids se relit dans
-`outbound` de la source (une seule vérité).
+`type NodeId = u32; type Depth = u32; type Count = u32;`
+`Edge { node, depth, count, pmi: f32 }` (le `pmi` est le **cache** D38.5 — recalculé
+par sommeil, jamais dans le fichier canonique ; 0.0 tant que les marges n'existent
+pas), `Node { outbound: HashMap<NodeId, Edge>, inbound: HashSet<NodeId> }`,
+`Memory { nodes: HashMap<NodeId, Node> }` — sans `symbols` : les noms vivent dans la
+façade `Takalaya` (D33). *(La forme d'origine disait `Score = f32` et `Edge.score` —
+remplacés par l'amendement.)*
+
+*(Amendée le 01/09, avec D38 :)* le champ stocké s'appelle **`count`** (`Count = u32`,
+le compte) — le mot **« score »** est réservé au **calculé** (`f32` : l'harmonique de
+`closest`, les chemins partiels, le PMI), qui n'est la propriété d'aucune arête (il
+appartient à un chemin, relatif à une recherche) et n'est **jamais stocké**. L'étape 5
+a donc sa **propre** struct `Partial { node, depth, score: f32, motif }` — `Edge` ne
+sert que le stockage ; son champ `depth` reste réservé (toujours 1). `inbound` sans
+poids : le compte se relit dans `outbound` de la source (une seule vérité).
 
 ## D23 — Une quantité est une valeur sur l'arête vers le nœud-unité `✅`
 
@@ -508,7 +535,7 @@ Symbols (symbols.rs)— chaîne ↔ entier, gardienne de SON invariant : le nom 
 ## D37 — Un appel refusé ne crée jamais de LIEN ; il peut laisser des noms `✅` (31 août 2026)
 
 Conséquence directe de D33 : la façade traduit **avant** que `Memory` ne valide. Donc
-`accumulate("math", "math", 1.0)` → `Err(Reflexive)`, et la notion `math` reste
+`accumulate("math", "math", 1)` → `Err(Reflexive)`, et la notion `math` reste
 internée — **un nom sans lien**, réutilisé tel quel au prochain appel valide. C'est
 bénin : la création d'un nom est idempotente, ne pèse rien, et n'affirme rien (aucun
 lien). Le contrat testé (T1.13/T1.14/T1.16) : après un refus, `link_count()` n'a pas
@@ -537,10 +564,24 @@ non touchées ; il faut tout recalculer avant d'écrire. *Stocker le compte (`u3
 - la lecture PMI exigera les **marges** (un total sortant `u64` par nœud + un `Z: u64`
   global, deux additions par écriture) — ajoutées **avec** `pmi()`, à l'étape 10, pas
   avant (rien ne les lit d'ici là) ;
-- **pas de double stockage compte + PMI** : un PMI par arête serait périmé dès
-  l'écriture suivante (il dépend de `Z` et des marges globales). Si un jour la lecture
-  à la demande est mesurée trop lente : un **cache recalculé par passes** (à la
-  consolidation), jamais un cache entretenu au fil de l'eau ;
+- **le cache PMI vit DANS l'arête — amendé le 01/09 (3ᵉ passe, demande utilisateur)** :
+  `Edge.pmi: f32`, à côté du compte — même ligne de cache, **un seul accès** pour lire
+  le couple (compte, PMI), aucune colonne parallèle à maintenir. **Recalculé à chaque
+  sommeil/passe d'ingestion** (jamais entretenu au fil de l'eau) ; à l'écriture d'une
+  arête **nouvelle du jour**, rempli immédiatement depuis les marges vivantes (trois
+  logarithmes) dès que celles-ci existent (étape 10) — avant, le champ vaut 0.0 et
+  rien ne le lit. Pourquoi la fraîcheur tient : une journée d'ingestion déplace
+  `ln Z` de ~10⁻⁴ et `ln m(a)` de ~10⁻³ — la dérive entre deux sommeils est
+  imperceptible. **Sérialisation** : `Edge.pmi` n'entre **jamais** dans le fichier
+  canonique (`base.rkyv` = comptes purs, déterministe, diffable) ; il voyage
+  naturellement dans le fichier cache (B8.3, la `Memory` archivée, jetable) et se
+  recalcule au `load` du canonique ;
+- **la marge est NON directionnelle — « monde A », confirmé le 01/09** : une seule
+  marge par nœud, `m(x) = Σ c(x→·) + Σ c(·→x)` (les deux bouts, comme `comptage.py`).
+  Le « monde B » (deux marges par sens, `m_out`/`m_in`, hasard de référence par
+  position) est noté `🔸` **en réserve pour l'étape 2+**, quand les nœuds-événements
+  créeront des carrefours orientés — cours `09-pmi.md` §7 pour la formule et les
+  valeurs comparées ;
 - tranche le point ouvert **#20** de `../docs/SPEC-ARCHITECTURE.md` (5.10.2) : la
   transformation compte → PMI vit côté takalaya, en lecture.
 

@@ -62,7 +62,8 @@ Takalaya existe pour ne pas aplatir.
 
 `✅` Son vecteur **est** sa liste de liens pondérés vers d'autres notions — un
 **vecteur creux à dimensions nommées**. `math = [(0,8 science), (0,6 calcul)]`.
-Lisible, éditable, et comparable géométriquement.
+Lisible, éditable, et comparable géométriquement. *(Les `0,8` illustrent la **lecture
+pondérée** — le PMI, D38 ; ce qui est stocké est un **compte** entier.)*
 
 `✅` **Un mot polysémique reste un seul nœud.** Les sens sont séparés par les
 chemins, pas par duplication du nœud (2.5).

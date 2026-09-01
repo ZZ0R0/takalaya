@@ -27,7 +27,7 @@ des squelettes (des entiers) dans **`Memory`** (`memory.rs`). Si un fichier dép
             nodes[eat].inbound   = { (cat, agent), (mouse, patient) }
 ```
 
-Une arête `(source, rôle, cible, poids)` est **une entrée de plus dans la même
+Une arête `(source, rôle, cible, compte)` est **une entrée de plus dans la même
 table** : la clé s'élargit, rien d'autre ne bouge.
 
 ---
@@ -44,9 +44,9 @@ Côté **`Memory`** (entiers) :
 - `pub type RoleId = u8;`
 - la clé de `Node.outbound` passe de `NodeId` à `(NodeId, RoleId)` (cible, rôle) ;
   `Node.inbound` passe de `HashSet<NodeId>` à `HashSet<(NodeId, RoleId)>` (source, rôle).
-- `set(source, role, target, weight)` et `accumulate(...)` — un paramètre de plus,
-  même logique ; `weight(source, role, target) -> Option<Score>` ;
-  `links_by_role(source, role) -> Vec<(NodeId, Score)>` — la **tranche**.
+- `set(source, role, target, count)` et `accumulate(...)` — un paramètre de plus,
+  même logique ; `weight(source, role, target) -> Option<Count>` ;
+  `links_by_role(source, role) -> Vec<(NodeId, Count)>` — la **tranche**.
 - `closest` : les voisins communs se comptent **toutes clés confondues** (le rôle suit
   l'arête, la proximité reste sur l'association sommée — voir B2.3).
 
@@ -54,7 +54,7 @@ Côté **`Takalaya`** (chaînes) :
 - `roles: Symbols` — une **seconde instance** de `Symbols` pour les rôles, avec
   `"assoc"` interné dans `new()` (id 0) ; un `as u8` avec garde `< 256`
   (`TakalayaError::TooManyRoles`, variante à ajouter).
-- `accumulate_role(&mut self, source: &str, role: &str, target: &str, weight: f32) -> Result<(), TakalayaError>`
+- `accumulate_role(&mut self, source: &str, role: &str, target: &str, count: u32) -> Result<(), TakalayaError>`
   — interner (notions **et** rôle ; les refus montent des couches par `?`), déléguer. Idem `replace_role`,
   `weight_role`, `links_role` (traduits + triés, D19).
 - L'étape 1 reste : `accumulate(s, t, w)` = `accumulate_role(s, "assoc", t, w)`.
@@ -64,10 +64,10 @@ Côté **`Takalaya`** (chaînes) :
 
 **Validation — tests à écrire dans `tests/roles.rs` :**
 
-- **T2.1** `accumulate_role("army", "agent", "build", 1.0)` → `links_role("army", "agent")`
-  = `[("build", 1.0)]` ; `weight_role("army", "agent", "build")` = `Some(1.0)`.
+- **T2.1** `accumulate_role("army", "agent", "build", 1)` → `links_role("army", "agent")`
+  = `[("build", 1)]` ; `weight_role("army", "agent", "build")` = `Some(1)`.
 - **T2.2** deux rôles vers la même cible sont **deux** arêtes :
-  `accumulate_role("build", "agent", "cat", 1.0)` et `accumulate_role("build", "patient", "mouse", 1.0)`
+  `accumulate_role("build", "agent", "cat", 1)` et `accumulate_role("build", "patient", "mouse", 1)`
   → `link_count()` = 2 ; `links_role("build", "agent")` ne contient pas `mouse`.
 - **T2.3** un rôle inconnu à la lecture : `links_role("army", "zzz")` → vide, pas d'erreur,
   **et n'a pas créé le rôle** (compter les rôles avant/après).
@@ -87,9 +87,9 @@ tables cohérentes — bug garanti.
 
 ```
 e = "eat#1"   (un nom synthétique dans symbols, id 7 par exemple)
-e     →is_a→    eat        1.0     ← ce que l'événement est
-cat   →agent→   e          1.0
-mouse →patient→ e          1.0
+e     →is_a→    eat        1     ← ce que l'événement est
+cat   →agent→   e          1
+mouse →patient→ e          1
 ```
 
 **Pourquoi un nom synthétique.** D8 dit : un nœud est un entier, jamais couplé à son
@@ -111,7 +111,7 @@ Côté **`Takalaya`** — elle orchestre, parce qu'elle seule peut nommer :
   où chaque participant est `(rôle, notion)`. Rend l'id de l'événement.
 - Un compteur d'événements par verbe (pour le nom synthétique `eat#1`).
 - **La déduplication (D1bis), dès maintenant :** deux appels à `event` avec le même
-  squelette rendent **le même id**, et chaque arête de rôle prend +1.0 (accumulate,
+  squelette rendent **le même id**, et chaque arête de rôle prend +1 (accumulate,
   pas replace).
 
 **L'algorithme de `event`.**
@@ -120,8 +120,8 @@ Côté **`Takalaya`** — elle orchestre, parce qu'elle seule peut nommer :
    (vide, `#`) sont refusés par `Symbols` lui-même (T2.6), le `?` remonte.
 2. (`Takalaya`) construire le squelette : `(verbe_id, participants triés par (rôle_id, notion_id))`.
 3. `memory.find_skeleton(...)` : trouvé → `e`. Sinon (`Takalaya`) `e = symbols.intern("verbe#N")`,
-   puis `memory.add_event(squelette, e)` — qui pose `e →is_a→ verbe_id` à 1.0.
-4. (`Memory`) pour chaque `(rôle_id, notion_id)` : accumuler `+1.0` sur `(notion_id, rôle_id, e)`.
+   puis `memory.add_event(squelette, e)` — qui pose `e →is_a→ verbe_id` à 1.
+4. (`Memory`) pour chaque `(rôle_id, notion_id)` : accumuler `+1` sur `(notion_id, rôle_id, e)`.
 5. Rendre `e`.
 
 **Validation — `tests/events.rs` :**
@@ -130,7 +130,7 @@ Côté **`Takalaya`** — elle orchestre, parce qu'elle seule peut nommer :
   ; `incoming_of(e)` (ou `participants(e)`) rend les **trois** rôles ensemble.
 - **T2.8** passif = actif : `event("eat", &[("agent","cat"),("patient","mouse")])` appelé
   deux fois avec les participants **dans l'ordre inverse** → **même id**, et
-  `weight_role("cat", "agent", "eat#1")` = `Some(2.0)`.
+  `weight_role("cat", "agent", "eat#1")` = `Some(2)`.
 - **T2.9** deux squelettes différents → deux ids : `cat eat mouse` ≠ `mouse eat cat`.
 - **T2.10** `to_text` montre `eat#1` avec sa ligne `is_a eat` (lisibilité de l'événement).
 
@@ -150,17 +150,17 @@ contamine la structure » que l'étape veut fermer.
 
 **Ce que ça change dans le code.** Une décision de sens sur `weight(s, t)` et
 `links(s)` de l'étape 1 : `🔸` **ils sommentent tous les rôles**. Concrètement,
-`weight("cat", "eat#1")` = agent 1.0 + (autres rôles éventuels). Et `links("cat")`
+`weight("cat", "eat#1")` = agent 1 + (autres rôles éventuels). Et `links("cat")`
 regroupe par cible en sommant.
 
 > Les tests T1.x restent verts parce qu'à l'étape 1 il n'y a qu'un rôle (`assoc`) :
 > la somme sur un seul rôle est la valeur elle-même.
 
 **Validation :**
-- **T2.11** après `accumulate_role("army","agent","build",1.0)` et
-  `accumulate_role("army","patient","build",2.0)` : `weight("army","build")` = `Some(3.0)`,
-  `weight_role("army","agent","build")` = `Some(1.0)`.
-- **T2.12** `links("army")` = `[("build", 3.0)]` (une ligne, sommée), `links_role("army","agent")` = `[("build", 1.0)]`.
+- **T2.11** après `accumulate_role("army","agent","build",1)` et
+  `accumulate_role("army","patient","build",2)` : `weight("army","build")` = `Some(3)`,
+  `weight_role("army","agent","build")` = `Some(1)`.
+- **T2.12** `links("army")` = `[("build", 3)]` (une ligne, sommée), `links_role("army","agent")` = `[("build", 1)]`.
 
 **Piège.** Ne matérialise **pas** l'association dans une table à part : c'est une
 lecture. Si tu la stockes, tu dois la maintenir à chaque écriture.
@@ -174,10 +174,10 @@ participants de `eat#1` ». C'est `incoming` (D11) — **il existe déjà**. Cet
 l'expose.
 
 **Ce que ça change dans le code.**
-- `Memory` : `incoming(&self, target: NodeId) -> Vec<(NodeId, RoleId, Score)>` — lit
+- `Memory` : `incoming(&self, target: NodeId) -> Vec<(NodeId, RoleId, Count)>` — lit
   `inbound`, relit chaque poids dans `outbound` de la source. Non trié.
-- `Takalaya` : `incoming_of(&self, target: &str) -> Vec<(&str, &str, f32)>` (traduit,
-  tri D19) et `participants(&self, event: u32) -> Vec<(&str, &str, f32)>` — la même
+- `Takalaya` : `incoming_of(&self, target: &str) -> Vec<(&str, &str, u32)>` (traduit,
+  tri D19) et `participants(&self, event: u32) -> Vec<(&str, &str, u32)>` — la même
   chose par id (un événement se désigne par l'id que `event` a rendu).
 
 **Validation :**

@@ -31,11 +31,14 @@ besoin d'un accès que l'API ne donne pas, c'est l'API qu'on étend (`memory.rs`
 ## Ce qu'on construit — l'état de la recherche, avec des valeurs
 
 > **Chemin partiel** : un nœud atteint depuis le départ, avec la profondeur (nombre de
-> pas), le score (harmonique des poids traversés) et la suite des rôles traversés (le
-> **motif**). C'est ton `Edge { node, depth, score }` de l'étape 1, plus deux choses.
+> pas), le **score** (`f32` — l'harmonique des comptes traversés) et la suite des rôles
+> traversés (le **motif**). C'est une struct à part — elle ne réutilise **pas** `Edge`
+> (amendement D22 du 01/09) : `Edge.count` est un `u32` stocké, le score d'un chemin
+> est un `f32` calculé, et mélanger les deux dans un champ était le piège.
 
 ```rust
-pub struct Partial { pub edge: Edge, pub motif: Vec<RoleId> }   // Edge = { node, depth, score }
+pub type Score = f32;                                 // ici, et seulement ici : du calculé
+pub struct Partial { pub node: NodeId, pub depth: Depth, pub score: Score, pub motif: Vec<RoleId> }
 pub struct Frontier { pub partials: Vec<Partial>, pub parent: HashMap<NodeId, NodeId> }
 ```
 
@@ -65,11 +68,11 @@ pub fn step(m: &Memory, f: &Frontier, op: &Operation, c: &Cursors) -> Frontier
 ```
 
 **L'algorithme de `step`.**
-1. Pour chaque `p` de `f.partials` dont `p.edge.depth < c.max_depth` :
-   - `Follow(role)` : pour chaque lien sortant `(t, r, w)` de `p.edge.node` (tous rôles
-     si `None`), avec `w > 0` : nouveau partiel `{node t, depth+1, score sérielle,
+1. Pour chaque `p` de `f.partials` dont `p.depth < c.max_depth` :
+   - `Follow(role)` : pour chaque lien sortant `(t, r, c)` de `p.node` (tous rôles
+     si `None`), avec `c > 0` : nouveau partiel `{node t, depth+1, score sérielle,
      motif + [r]}` ;
-   - `Closest(k)` : pour chaque `(u, s)` de `closest(p.edge.node, k)` : nouveau partiel
+   - `Closest(k)` : pour chaque `(u, s)` de `closest(p.node, k)` : nouveau partiel
      `{node u, depth+1, score sérielle avec s, motif + [≈]}` (`≈` est un `RoleId`
      réservé, interné dans `new()` avec `assoc`) ;
    - `Diffuse` : comme `Follow(None)` mais le score est **divisé** par la somme des

@@ -74,7 +74,9 @@ les fonctions existantes. La même fonction sert à :
 2. **matérialiser** un agrégat (un projet) quand le pli devient trop profond ;
 3. **la passe nocturne** : rejouer les calques promus dans une **base neuve**
    (`consolidate_into_base(&Memory, …) -> Memory` — dédup par squelette, comptes
-   additionnés, timecode/provenance mis à jour), puis **basculer le pointeur**
+   additionnés, timecode/provenance mis à jour), **recalculer `Edge.pmi` sur toutes les arêtes**
+   (D38.5 : le cache vit dans l'arête ; il voyage dans le fichier cache de B8.3 —
+   jamais dans le canonique), puis **basculer le pointeur**
    (`Arc` échangé atomiquement) — la construction se fait hors verrou, les lecteurs
    de l'ancienne base ne s'arrêtent jamais.
 
