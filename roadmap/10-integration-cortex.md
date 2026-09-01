@@ -1,39 +1,128 @@
 # ÉTAPE 10 — L'intégration à Cortex
 
-**Objectif :** takalaya remplace le stockage actuel de Cortex ; l'ingestion écrit dedans,
-le raisonneur lit dedans.
+**Objectif :** takalaya remplace le stockage actuel de Cortex (`poc/data/…/graphe.npz`
++ `graphe.txt`, lus par `poc/cortex/graph.py`). L'ingestion écrit dedans, le raisonneur
+lit dedans. La frontière est fixée dans `../../docs/SPEC-ARCHITECTURE.md` **5.10**.
 
-**Exercice de l'étape :** rejouer les quatre démonstrations de
-`penser.py` sur takalaya — lire une notion, modifier et voir la sortie changer, afficher un
-chemin de raisonnement, comparer les formes d'intelligence — enrichies des rôles et de la
-portée.
+**Prérequis :** étape 8 verte (l'échelle : Wikipédia rechargé en secondes) ; étape 9
+utile mais non bloquante.
 
-## B10.1 — Le pont PyO3
-
-**Ce que c'est :** exposer l'API Rust à Python (cours `08-interconnexion-pyo3`,
-`libraries/00`+`04`). Une classe Python `Takalaya` qui appelle le Rust.
-
-**Dépend de :** tout ce qui précède, stable et vert en Rust.
-
-**Validation :** depuis Python, ingérer, lire, éditer, parcourir — les mêmes résultats
-qu'en Rust pur.
-
-**Piège (rappel de B8/PLAN-CONSTRUCTION) :** ne câble PyO3 **qu'à la fin** d'une étape,
-jamais pendant. Débugger à travers la frontière Python/Rust est pénible ; en Rust pur,
-simple.
-
-**Specs & cours :** cours `08-interconnexion-pyo3`, `libraries/00-pyo3`.
-
-## B10.2 — La bascule du stockage Cortex
-
-**Ce que c'est :** brancher l'ingestion (`ingerer.py`) et le raisonneur (`penser.py`) sur
-takalaya au lieu du stockage actuel.
-
-**Validation (l'exercice de l'étape 7) :** les quatre démonstrations passent, enrichies des
-rôles et de la portée que l'ancien stockage n'avait pas.
-
-**Specs & cours :** SPEC-ARCHITECTURE partie 3.5 (ce que le raisonneur attend) ;
-SPECS-GLOBALES §4.
+**Exercice de l'étape :** rejouer les quatre démonstrations de `poc/penser.py` sur
+takalaya — lire une notion, modifier un poids et voir la sortie changer, afficher un
+chemin de raisonnement, comparer les formes d'intelligence — enrichies des rôles et de
+la portée que l'ancien stockage n'avait pas.
 
 ---
 
+## Ce qui remplace quoi (5.10.4)
+
+| Aujourd'hui (Cortex, Python) | Demain (takalaya, Rust via PyO3) |
+|---|---|
+| `graphe.npz` (CSR numpy : `debuts`, `cibles`, `poids`) + `vocab` | un fichier `.rkyv` (D18) |
+| `graphe.txt` | `to_text()` |
+| `Graphe.lire(forme, limite)` | `links(source)` tronqué à `limite` |
+| `Graphe.modifier(forme, cible, poids)` | `replace(source, target, weight)` |
+| `Graphe.liens(id)` (tableaux bruts pour `marche.py`) | `links_role`, `diffuse`, `walk` (étape 5) |
+| rien | `closest(notion, k)` |
+
+---
+
+## B10.1 — Le pont PyO3
+
+**Ce que c'est.** Une classe Python `Takalaya` qui appelle le Rust (cours
+`08-interconnexion-pyo3`).
+
+**Ce que ça change dans le code.**
+
+- `Cargo.toml` : réactiver `pyo3 = { version = "0.22", features = ["extension-module"] }`
+  **derrière une feature** — sinon `cargo test` ne lie plus (l'éditeur de liens cherche
+  `libpython` pour les binaires de test) :
+  ```toml
+  [features]
+  python = ["pyo3"]
+  [dependencies]
+  pyo3 = { version = "0.22", features = ["extension-module"], optional = true }
+  [lib]
+  crate-type = ["cdylib", "rlib"]    # cdylib pour Python, rlib pour les tests Rust
+  ```
+- un fichier `src/python.rs`, `#[cfg(feature = "python")]`, avec `#[pyclass] struct PyTakalaya(Takalaya)`
+  — le pont enveloppe **la façade**, jamais `Memory` (D33) — et un `#[pymethods]` par
+  fonction de l'API D20. Les `TakalayaError` deviennent des
+  exceptions Python (cours `libraries/04-thiserror` §6 : `impl From<TakalayaError> for PyErr`).
+- `maturin develop --features python` construit et installe le module dans le `.venv`
+  de `poc/`.
+
+**Validation :**
+- **T10.1** depuis Python : `m = Takalaya(); m.accumulate("math","science",2.0); m.accumulate("math","science",3.0); assert m.weight("math","science") == 5.0`.
+- **T10.2** `m.accumulate("", "x", 1.0)` lève une exception Python nommée
+  `TakalayaError` (ne pas la nommer `MemoryError` : ce nom existe déjà dans Python).
+- **T10.3** les 20 tests fonctionnels T1.x rejoués **en Python**, dans `poc/tests/test_takalaya.py`.
+
+**Piège.** Ne câble PyO3 **qu'à la fin**, une fois tout vert en Rust. Débugger à travers
+la frontière est pénible ; en Rust pur, simple.
+
+---
+
+## B10.2 — La bascule du stockage Cortex
+
+**Ce que ça change dans le code (Python, `poc/`) :**
+
+1. `cortex/comptage.py::ecrire` écrit **aussi** un `.rkyv` via le pont (`save`), à côté
+   du `.npz` — les deux coexistent le temps de la bascule.
+2. `cortex/graph.py::Graphe` devient une façade sur `Takalaya` : `lire` → `links`,
+   `modifier` → `replace`, `lire_dossier` → `load`.
+3. L'ingestion ouvre un **calque par document** (`open_layer`, D40) et le raisonneur
+   lit des **vues** (base + calques choisis) — les quatre démonstrations gagnent le
+   rembobinage : « oublie ce document » = jeter son calque.
+4. `cortex/marche.py` devient la **couche de politique** de SPEC 3.5.11 : les six formes de
+   raisonnement, le choix de l'opération suivante, l'arrêt, la région cible — au-dessus des
+   primitives `step` / `trace` / `compare` / `plan` de `walk.rs` (étape 5). La table des
+   motifs est lue et écrite dans takalaya (`set_motif`, B5.3).
+5. `penser.py` : les quatre démonstrations tournent sur la façade, **sans changement**
+   de leur code.
+6. Quand les quatre passent : retirer l'écriture `.npz`.
+
+### B10.3 — La lecture `pmi()` et ses cumulés (D38, tranché le 01/09)
+
+**Ce que c'est.** Le poids dérivé, calculé à la demande depuis les comptes — jamais
+stocké (il dépend de `Z` et des marges : stocké, il serait périmé à chaque écriture).
+
+**Ce que ça change dans le code** — c'est ici, et pas avant, que les cumulés entrent :
+- `Memory` gagne deux champs, maintenus par `set` (le seul point d'écriture) :
+  `totals: HashMap<NodeId, u64>` (la marge sortante `m(a)`) et `z: u64` (le total
+  global). `set` ajuste par différence : `total += nouveau ; total −= ancien` (un
+  `replace` peut baisser). `accumulate` : `+= n` simplement.
+- `Memory::pmi(a, b) -> Option<f32>` — la formule de `comptage.py` (SPEC 5.6.9.1) :
+  `ln c(a,b) + ln Z' − ln m(a) − α·ln m(b)` avec `α = 0,75` (lissage sur la marge du
+  contexte — c'est lui qui rend le poids **dirigé**), tronquée à `> 0`. `Takalaya::pmi`
+  traduit.
+- `Snapshot` : rien — les cumulés se **reconstruisent** au `load` en rejouant les
+  liens (une somme, gratuite).
+
+**Validation :**
+- **T10.7** sur une mini-base construite à la main, `pmi` reproduit la valeur calculée
+  par `comptage.py::calculer_poids` sur les mêmes comptes (à 1e-4 près).
+- **T10.8** après un `replace` à la baisse, les cumulés sont justes (comparer à un
+  recomptage complet).
+- **T10.9** perf : 1 000 lectures `pmi` < 1 ms au total.
+
+`🔸` Si la lecture à la demande est mesurée trop lente pour le raisonneur : un cache
+recalculé **par passes** (à la consolidation, B8.2), jamais entretenu au fil de l'eau
+(D38.5).
+
+**Validation (l'exercice de l'étape) :**
+- **T10.4** les quatre démonstrations de `penser.py` produisent les **mêmes sorties**
+  qu'avec le `.npz` sur la base V0 (289 441 notions) — c'est le test de non-régression.
+- **T10.5** `modifier` → `replace` : la démonstration 2 (« on modifie, la sortie change »)
+  passe, et le changement est visible dans `to_text()`.
+- **T10.6** les rôles (étape 2) apparaissent dans la démonstration 3 (le chemin affiché
+  porte `agent`/`patient`), ce que l'ancien stockage ne pouvait pas montrer.
+
+---
+
+## Fin d'étape — et fin de la roadmap takalaya
+
+- [ ] T10.1–T10.9 verts ; `.npz` retiré ; commit + push des **deux** dépôts.
+- [ ] Ce qui reste `⬜` après ça est côté Cortex : la politique de consolidation (5.7.3),
+      les valeurs initiales et l'ajustement de la table des motifs (3.5.11.6), la
+      réalisation de surface pour la génération (3.6.2).

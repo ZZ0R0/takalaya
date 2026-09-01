@@ -1,0 +1,5 @@
+{
+  // Si takalaya/ est ouvert seul dans VS Code : le Cargo.toml est dans code/.
+  "rust-analyzer.linkedProjects": ["code/Cargo.toml"],
+  "rust-analyzer.check.command": "clippy"
+}

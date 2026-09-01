@@ -1,94 +1,168 @@
-# TAKALAYA — roadmap détaillée, brique par brique
+# TAKALAYA — roadmap, brique par brique
 
-> **Rôle de ce document.** La feuille de route dérouable. Tu la lis **dans l'ordre**,
-> et chaque brique te dit quoi construire, pourquoi, ce qu'elle stocke, ce qu'elle
-> expose, comment la valider, et le piège à éviter. **Tu écris le code** ; ce document
-> donne la sémantique, pas l'implémentation (les noms sont à toi, D9).
+> **Rôle de ce dossier.** La feuille de route **déroulable** : tu la lis dans l'ordre
+> (`00` → `10`), et chaque fichier te dit quoi construire, dans quel fichier, avec
+> quelle signature, quel algorithme, quels tests doivent passer, et le piège à éviter.
 >
-> - **Ce dossier `roadmap/`** = un fichier par partie à coder. Lis-les **dans l'ordre**,
->   `00` → `10`. Chaque `NN-*.md` est une étape ; ses briques sont détaillées dedans.
-> - `01-noyau.md` contient le détail complet des briques B1–B8 de l'étape 1, **précédé de
->   `B0` — poser la base propre** (la première chose à faire).
-> - `../MODELE.md` = **la forme des objets** (duet / triplet / nœud-événement) — à lire en
->   premier, c'est ce qui répond à « quelle forme d'arête, à quelle étape ».
-> - `../SPECS-GLOBALES.md` = ce qu'il faut stocker (objets §2, catalogue §3, opérations §4).
-> - `../SPECS-A-CADRER.md` = les décisions de forme (D1–D10).
-> - `../../SPEC-ARCHITECTURE.md` (Cortex) = le pourquoi, côté modèle.
-> - `../cours/` = les techniques (graphe, vecteurs creux, persistance, parcours, Rust, PyO3).
+> **La règle de travail :** *tu écris le code, l'assistant écrit les tests et la marche
+> à suivre.* Un pas est fini quand ses tests sont verts. On ne saute pas de pas.
+>
+> Réécrit le 29 août 2026 après la perte du disque : le code a été **unifié** en trois
+> fichiers (ci-dessous), les décisions basiques ont été fixées (`../SPECS-A-CADRER.md`
+> partie 6, D11–D20), et l'étape 1 est maintenant une vraie marche à suivre
+> (`01-noyau.md`).
 
-**Légende d'état :** `✅` décidé · `🔸` proposé, validé mais à confirmer en codant ·
-`⬜` ouvert, à trancher au moment venu.
-
-**Gabarit d'une brique :** *Ce que c'est · Pourquoi · Dépend de · Ce qu'elle stocke ·
-Ce qu'elle expose · Validation (chiffrée) · Piège · Specs & cours.*
-
-**Règle d'or (héritée de la roadmap) :** on ne passe à l'étape suivante que si
-l'exercice de validation de la précédente passe. Une brique n'est finie que si ses
-tests unitaires Rust sont verts.
+`✅` décidé · `🔸` proposé, validé mais à confirmer en codant · `⬜` ouvert
 
 ---
 
-## Le graphe de dépendances, toutes étapes
+## 1. Où est le code, et comment il se lance
 
 ```
-ÉTAPE 1  noyau lisible/éditable        B1..B8   (détail dans 01-noyau.md)
-   │
-ÉTAPE 2  rôles + nœud-événement        B2.1 rôle · B2.2 événement · B2.3 deux lectures · B2.4 index inversé
-   │
-ÉTAPE 3  réification + détours         B3.1 cible = événement · B3.2 récursion · B3.3 détours
-   │
-ÉTAPE 4  portée de vérité + traces     B4.1 colonnes creuses · B4.2 surface · B4.3 timecode · B4.4 provenance
-   │
-ÉTAPE 5  parcours (raisonneur)         B5.1 diffusion · B5.2 marche dirigée · B5.3 chemin ordonné
-   │
-ÉTAPE 6  calques de hauteur            B6.1 hauteur · B6.2 liens is-a/couvre + schémas · B6.3 navigation
-   │
-ÉTAPE 7  calques d'aspect              B7.1 étiquette d'aspect · B7.2 décomposition phonétique
-   │
-ÉTAPE 8  magasins + échelle            B8.1 portée de stockage · B8.2 consolidation · B8.3 mmap
-   │
-ÉTAPE 9  export (visualiseur)          B9.1 voisinage k-sauts · B9.2 chemin/trace
-   │
-ÉTAPE 10 intégration Cortex            B10.1 PyO3 · B10.2 bascule du stockage
+takalaya/
+├── code/
+│   ├── Cargo.toml            ← deux dépendances : rkyv (persistance), thiserror (erreurs)
+│   ├── src/
+│   │   ├── lib.rs            ← la struct `Takalaya` (fusion symbols + memory, MINCE :
+│   │   │                        traduit, délègue, présente — zéro validation). À ÉCRIRE
+│   │   ├── symbols.rs        ← B1 : chaîne ↔ entier ; refuse le nom vide (SymbolError).
+│   │   │                        FAIT, à retoucher au pas 1 de 01-noyau.md
+│   │   └── memory.rs         ← le graphe en ENTIERS, gardien de ses invariants
+│   │                            (MemoryError). À ÉCRIRE (01-noyau.md)
+│   └── tests/
+│       └── takalaya.rs       ← les 24 tests du contrat (T1.1–T1.21), sur la façade. ÉCRITS
+├── roadmap/                  ← ce dossier
+├── MODELE.md                 ← la forme des objets (duet / triplet / nœud-événement)
+├── SPECS-GLOBALES.md         ← ce qu'il faut stocker (objets §2, catalogue §3, opérations §4)
+├── SPECS-A-CADRER.md         ← les décisions D1–D40
+├── tests/SPECS-TESTS.md      ← la sémantique des tests, en prose
+└── cours/                    ← les techniques (graphe, vecteurs creux, persistance, Rust)
 ```
 
-Chaque étape ne dépend que de ce qui est au-dessus. À l'intérieur d'une étape, les
-briques non enchaînées peuvent se faire en parallèle (indiqué au cas par cas).
+**Révision du 30 août 2026** (après le cadrage Cortex de la réflexion, `SPEC-ARCHITECTURE.md`
+2.8, 3.5.11, 3.6, 5.6.9) : `closest` passe au score harmonique (D21) ; les types de
+l'utilisateur (`Edge`, `Node`, `Memory`) sont conservés (D22) ; quantités (D23) et
+surface (D25) remontent à l'étape 4 ; l'étape 5 devient les primitives de 3.5.11 avec la
+table des motifs stockée dans takalaya (D24) ; l'étape 6 est supprimée (D26).
 
-**La graine à ne jamais oublier (D8) :** un nœud est un **entier**, jamais couplé à son
-texte. C'est ce qui rend gratuits, plus tard : les rôles, la réification (un événement
-est un id comme un autre), le multilingue, et les hauteurs d'abstraction. Toute brique
-qui manipule un nœud manipule un `u32`, pas une chaîne.
+**Révision du 31 août 2026** (D33, D37) : l'architecture en couches est actée — la
+struct **`Takalaya`** (dans `lib.rs`) est la **fusion mince** de `Symbols` et `Memory` :
+elle traduit chaîne ↔ id, délègue, présente, et **ne valide rien elle-même**. Chaque
+couche garde sa porte et porte son enum (`SymbolError` : noms ; `MemoryError` : liens),
+fusionnées dans `TakalayaError` par `#[from]` ; les seules erreurs en propre de la
+façade sont celles du disque (`Io`, `Corrupt`). **Règle des couches pour toutes les
+étapes 2+** : une table en ids et son invariant vivent dans `Memory` (ou `walk.rs`) ;
+un nom dans `Symbols` ; l'enveloppe en chaînes dans `Takalaya`. Les tests du contrat
+visent toujours la façade.
+
+**Pourquoi trois fichiers et pas huit.** L'ancien `src/` était un banc d'essai
+(`generator`, `perfmeter`, `main` de mesure) plus deux briques couplées (`ingestor`
+avec un `role` en avance, `database` en CSR non trié) plus deux fichiers morts
+(`explorer`, `storage`). Tout ce qui n'était pas une brique de l'étape 1 a été
+retiré. Ce qui revient plus tard revient **à son étape** (voir le tableau §3).
+
+**Les commandes, depuis `takalaya/code/` :**
+
+| Commande | Ce qu'elle fait |
+|---|---|
+| `cargo test --lib` | les tests unitaires **dans** `src/` (symbols + memory ; 10 en fin d'étape 1) |
+| `cargo test --test takalaya` | les 20 tests fonctionnels de `tests/takalaya.rs` (T1.1–T1.17) |
+| `cargo test --test takalaya t1_06` | un seul test (préfixe du nom) |
+| `cargo test --release --test takalaya -- --ignored` | les 4 tests de performance (T1.18–T1.21) |
+| `cargo clippy` | l'analyse statique (rust-analyzer l'utilise aussi, voir `.vscode/settings.json`) |
+
+**rust-analyzer dans VS Code.** Le `Cargo.toml` n'est pas à la racine du dossier
+ouvert, donc rust-analyzer ne le trouvait pas. Deux fichiers `.vscode/settings.json`
+le lui indiquent : `Cortex/.vscode/` (si tu ouvres `Cortex/`) et `takalaya/.vscode/`
+(si tu ouvres `takalaya/`). Si l'analyse ne démarre pas : palette de commandes →
+*rust-analyzer: Restart server*.
 
 ---
 
-# Vue d'ensemble et ordre de travail
+## 2. La forme de chaque brique
+
+Chaque brique de la roadmap est décrite avec le même gabarit :
+
+- **Ce que c'est** — l'objet, avec un exemple à valeurs réelles ;
+- **Ce que ça change dans le code** — le fichier, le champ, la signature exacte ;
+- **L'algorithme** — en prose numérotée, jusqu'au niveau où tu n'as plus qu'à taper ;
+- **Validation** — les tests, par numéro, avec leurs valeurs ;
+- **Piège** — l'erreur silencieuse que ce pas attire.
+
+Les **noms** de l'API sont fixés (D20) parce que les tests les appellent. La
+**représentation interne** est à toi tant que les tests passent.
+
+---
+
+## 3. Le graphe des étapes
 
 ```
-1  noyau              → 21 tests (PLAN-CONSTRUCTION) ; on modifie, la sortie change
-2  rôles + événement  → une source, deux lectures ; un événement à N rôles
-3  réification        → une croyance n'est pas un fait ; récursion à 3 niveaux
-4  portée + traces    → les six inversions ; timecode ; provenance
-5  parcours           → reconstituer une phrase depuis ses arêtes
-6  hauteur            → un schéma généralise et reste auditable (≥80 %)
-7  aspect             → le son lie le vocabulaire, garde l'accord
-8  magasins + échelle → Wikipédia rechargé en secondes ; consolidation nocturne
-9  export             → un voisinage / une trace sérialisables
-10 Cortex             → les quatre démonstrations passent, enrichies
+ÉTAPE 1   noyau lisible/éditable        memory.rs : accumulate, replace, weight, links,
+          (01-noyau.md)                 closest, counts, to_text, save/load      ← ON EST ICI
+   │
+ÉTAPE 2   rôles + nœud-événement        la clé d'arête devient (cible, rôle) ; table Roles ;
+          (02-roles-evenement.md)       event() avec dédup par squelette ; deux lectures
+   │
+ÉTAPE 3   réification + détours         une cible peut être un événement ; rien ne fuit
+          (03-reification.md)           au premier plan ; récursion sans borne
+   │
+ÉTAPE 4   portée de vérité + traces     colonnes creuses : négation, temps, modalité,
+          (04-portee-traces.md)         quantification ; histogrammes ; timecode ; provenance ;
+                                        + quantités (20 kg) et surface (texte/code)
+   │
+ÉTAPE 5   parcours (raisonneur)         chemins partiels, step (Follow/Closest/Diffuse/Compare),
+          (05-parcours.md)              trace, table des motifs, plan en arbre — primitives, pas politique
+   │
+ÉTAPE 6   (supprimée le 30/08/2026)     les schémas sont lus, pas induits — SPEC 2.8
+          (06-hauteur-abstraction.md)
+   │
+ÉTAPE 7   calques d'aspect              colonne aspect ; calque phonétique
+          (07-aspect-phonetique.md)
+   │
+ÉTAPE 8   calques + échelle             Layer (adds+sets) / View / freeze (D40) ; consolidation
+          (08-magasins-echelle.md)      à tous les étages + bascule ; forme archivée mmap (D17)
+   │
+ÉTAPE 9   export                        voisinage k sauts ; trace ordonnée ; JSON
+          (09-export.md)
+   │
+ÉTAPE 10  intégration Cortex            PyO3 ; bascule de graphe.npz vers .rkyv
+          (10-integration-cortex.md)
 ```
 
-**Ce qui peut se faire en parallèle :** dans chaque étape, les briques non enchaînées
-(indiqué « indépendante de »). Entre étapes, non : l'exercice de validation d'une étape est
-la porte de la suivante.
+Chaque étape ne dépend que de ce qui est au-dessus. **On ne passe à la suivante que
+si les tests de la précédente sont verts.**
 
-**Ce qui reste `⬜` (à trancher au moment venu, ne bloque pas la base) :**
-- l'**induction** des schémas (étape 6) — problème Cortex, takalaya ne fait que stocker/lire.
-- la **granularité du timecode** et la **forme de la provenance** (étape 4, SPECS-GLOBALES §5 #8).
-- la **phonétique** : calque séparé ou fusionné à la surface (étape 7, §5 #9).
-- la **politique de consolidation** (étape 8) — Cortex.
-- l'**index inversé** matérialisé vs recalculé à l'échelle (étape 2 / étape 8).
+**Ce qui revient, et quand :**
 
-**Le fil rouge de toute la roadmap :** une seule machinerie — nœuds (entiers) + liens
-typés + colonnes creuses d'étiquettes (portée, hauteur, aspect, temps, source). Chaque
-étape après la 5 **ajoute une étiquette ou un type de lien**, jamais une refonte. C'est ce
-qui rend la suite constructible sans revenir en arrière.
+| Retiré du code le 29/08 | Revient à | Sous quelle forme |
+|---|---|---|
+| `ingestor.rs` (adjacence avec `role`) | étape 1 → 2 | c'est `outgoing` dans `memory.rs` ; le rôle s'ajoute à la clé à l'étape 2 |
+| `database.rs` (CSR) | **jamais** | abandonné (D17, 01/09) — l'échelle passe par la forme archivée rkyv |
+| `explorer.rs` (BFS, diffusion) | étape 5 | `step()` avec l'opération `Diffuse`, dans `walk.rs` |
+| `storage.rs` (mmap) | étape 8 | `open_cache()` — mmap + `rkyv::access` sur la Memory archivée (D17) |
+| `generator.rs` + `perfmeter.rs` (bench) | étape 1 | remplacés par les tests `#[ignore]` de `tests/takalaya.rs` (T1.18–T1.21) |
+| `pyo3`, `memmap2`, `bytemuck` (Cargo.toml) | étapes 10, 8, 8 | réactivés à leur étape |
+
+---
+
+## 4. Le fil rouge
+
+**La graine (D8) :** un nœud est un **entier** `u32`, jamais couplé à son texte. Les
+noms vivent dans `Symbols` et nulle part ailleurs. C'est ce qui rend gratuits, plus
+tard : les rôles (une colonne de plus sur la clé), les événements (un id de plus
+dans le même espace), le multilingue (plusieurs noms par id), les quantités et la
+surface (des colonnes de plus).
+
+**La machinerie unique :** nœuds (entiers) + liens typés + **colonnes creuses**
+d'étiquettes (aspect, temps, source, quantité, surface) + une **table des motifs**
+(étape 5) + les **calques** (étape 8 : un calque = deux `Memory` de deltas — la
+portée de stockage n'est plus une colonne, c'est un calque, D39/D40). Une colonne creuse = une
+`HashMap<id, valeur>` où **le défaut n'est jamais stocké**. Chaque étape après la 5
+**ajoute une colonne ou un type de lien**, jamais une refonte.
+
+**Ce qui reste `⬜`** (à trancher au moment venu, ne bloque pas) :
+- ~~le passage compte → PMI~~ — tranché (D38, 01/09) : takalaya stocke les comptes (`u32`), le PMI est une lecture (avec ses marges, étape 10) ;
+- la granularité du timecode et la forme de la provenance (SPECS-GLOBALES §5 #8) — étape 4 ;
+- la phonétique, calque séparé ou fusionné à la surface (§5 #9) — étape 7 ;
+- la moyenne vs l'histogramme pour une quantité vue plusieurs fois (D23) — étape 4 ;
+- CSR / mmap : seulement si la mesure le réclame (D17, D10) — étape 8.

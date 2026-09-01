@@ -1,4 +1,11 @@
 use std::collections::HashMap;
+use thiserror::Error;
+
+#[derive(Debug, Error, PartialEq)]
+pub enum SymbolError {
+    #[error("nom de notion vide")]
+    EmptyName,
+}
 
 pub struct Symbols {
     pub to_id: HashMap<String, u32>,   // "guitar" -> 4271

@@ -1,43 +1,42 @@
 # ÉTAPE 9 — L'export (pour le visualiseur)
 
-**Objectif :** sortir un sous-graphe lisible par un visualiseur (SPEC-ARCHITECTURE 8.2,
-reporté). Le visualiseur lui-même est un **outil séparé**, pas takalaya.
+**Objectif :** sortir un sous-graphe lisible par un visualiseur externe
+(SPEC-ARCHITECTURE 8.2). Le visualiseur est un **outil séparé**, pas takalaya.
 
-## B9.1 — Le voisinage à k sauts
+**Prérequis :** étape 5 (parcours borné).
 
-**Ce que c'est :** `voisinage(nœud, k, portée)` → le sous-graphe à k sauts (BFS borné),
-avec nœuds + arêtes + poids + rôles + portée + hauteur.
-
-**Pourquoi :** auditer/éditer le savoir en naviguant autour d'une notion. On ne dispose
-jamais des millions de nœuds — toujours un voisinage.
-
-**Dépend de :** B5 (parcours borné).
-
-**Validation :** `voisinage(guitar, 2)` → un sous-graphe fini, sérialisable, contenant les
-poids et rôles.
-
-**Piège :** borne **stricte** (k et un plafond de nœuds) — sinon un nœud très connecté fait
-exploser l'export.
-
-**Specs & cours :** SPEC-ARCHITECTURE 8.2 ; SPECS-GLOBALES §4.4.
-
-## B9.2 — L'export d'un chemin/trace
-
-**Ce que c'est :** `export_chemin(chemin)` → une trace de raisonnement avec l'**ordre de
-parcours marqué** (nœud n°1, 2, 3…).
-
-**Pourquoi :** visualiser un raisonnement = lire la trace (3.5.6.2). L'ordre est
-l'information clé, contrairement à un graphe statique.
-
-**Dépend de :** B5.3.
-
-**Validation :** exporter un chemin parcouru → le visualiseur peut afficher les nœuds dans
-l'ordre du raisonnement.
-
-**Piège :** format d'export = JSON (nœuds+arêtes+poids+rôles+portée+ordre), pas du markdown
-Obsidian (qui perd poids/rôles/ordre) — décision de cadrage. Le visualiseur est séparé.
-
-**Specs & cours :** SPEC-ARCHITECTURE 3.5.6.2, 8.2.
+**Format :** JSON, écrit à la main (pas de serde : `format!` suffit pour deux listes) —
+`{"nodes": [{"id", "name", "aspect", "scope"}], "edges": [{"source", "role", "target",
+"weight", "scope", "quantity"?}]}`.
 
 ---
 
+## B9.1 — Le voisinage à k sauts
+
+**Ce que ça change dans le code** (`src/export.rs`) : l'export parle en **noms** — il
+prend la façade : `neighborhood(t: &Takalaya, notion: &str, k, max_nodes) -> Subgraph`
+— BFS borné par `k` **et** par `max_nodes` (arrêt strict, sinon un nœud très connecté
+fait exploser l'export) ; `to_json(&Subgraph) -> String`.
+
+**Validation — `tests/export.rs` :**
+- **T9.1** `neighborhood("guitar", 2, 500)` sur le graphe de perf : ≤ 500 nœuds, chaque arête relie deux nœuds présents, le JSON est parsable (vérifier avec un mini-parseur de test ou compter les accolades).
+- **T9.2** `k = 0` → le seul nœud de départ, aucune arête.
+
+---
+
+## B9.2 — L'export d'une trace
+
+**Ce que ça change dans le code.** `trace_to_json(m, frontier, node) -> String` (la
+`trace_roles` de B5.2) avec l'**ordre** marqué (`"order": n` sur chaque nœud), le
+**motif** et le **score** du chemin — c'est le raisonnement, pas un sous-graphe.
+
+**Validation :**
+- **T9.3** le déroulé lynx (T5.6) → `lynx` order 1, `cat` 2, `hunt#7` 3, `"motif": ["≈","agent"]`, `"score"` présent.
+
+**Piège.** Pas de markdown Obsidian (il perd poids, rôles, ordre).
+
+---
+
+## Fin d'étape
+
+- [ ] tests verts ; commit + push.

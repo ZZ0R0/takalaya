@@ -4,9 +4,12 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-pyo3 = { version = "0.22", features = ["extension-module"] }
-bytemuck = "1"
+# Sérialisation de la mémoire sur disque (SPECS-GLOBALES §4.7, décision rkyv).
 rkyv = "0.8"
-memmap2 = "0.9"
-thiserror = "1"
-rand = "0.10.2"
+# Définition propre des erreurs (cours libraries/04-thiserror).
+thiserror = "2"
+
+# Reviendront plus tard, chacun à son étape (roadmap/00-index.md) :
+#   pyo3     → étape 10 (pont Python)
+#   memmap2  → étape 8  (mmap, quand la base ne tient plus en RAM)
+#   bytemuck → étape 8  (lecture zéro-copie des tableaux plats)

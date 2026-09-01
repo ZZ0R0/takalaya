@@ -97,11 +97,20 @@ c'est la clé des propositions enchâssées.
 
 ## 2.4 — La portée de stockage
 
-`✅` Trois magasins, **un seul espace géométrique**, distingués par une étiquette
-(5.2) : savoir (modèle) · archive (projet) · contexte (chat). L'étiquette est
-obligatoire, sinon les magasins se contaminent.
+`✅` Trois magasins, **un seul espace géométrique** : savoir (modèle) · archive
+(projet) · contexte (chat). *(Réécrit le 01/09/2026, D39/D40 :)* la distinction n'est
+plus une étiquette posée sur chaque nœud/lien — chaque portée est un **calque**
+(SPEC 5.11) : une paire de deltas (`adds` + `sets`) posée sur la base. Appartenir à
+la portée = être dans le calque ; jeter la portée = jeter le calque. La contamination
+est impossible par construction : le savoir (la base) n'est jamais écrit le jour.
 
 ## 2.5 — La hauteur d'abstraction
+
+> `⚠️` **Caduc depuis le 30 août 2026.** L'hypothèse des hauteurs d'abstraction a été
+> abandonnée côté Cortex (`SPEC-ARCHITECTURE.md` 2.8 : les schémas sont **lus** dans le
+> corpus, l'abstraction est un curseur `k` + une table de motifs). Cette section et §4.9
+> sont conservées pour l'historique ; la mise à jour côté takalaya est la prochaine
+> discussion (roadmap 04/05/06).
 
 `🔸` Issu du cadrage Cortex (SPEC 2.8). **Un seul graphe poreux**, pas des couches
 empilées.
@@ -402,12 +411,24 @@ Une structure de données se définit autant par ses opérations que par sa form
 ## 4.3 — Vectoriel
 - `proximite(a, b)` → deux notions proches si elles pointent vers les mêmes
   voisins. Calculé **sur le format de stockage**, sans conversion.
-- recherche des plus proches voisins
+  `✅` **Score harmonique** (SPEC 5.6.9.2, D21) : chaque voisin commun `v` compte
+  `1/(1/w(a→v) + 1/w(b→v))` (série), les voisins communs s'additionnent (parallèle).
+- recherche des plus proches voisins (`closest(a, k)`)
 
 ## 4.4 — Parcours (pour le raisonneur)
-- **diffusion** — activer des nœuds, propager, lire ce qui s'allume (sans cible)
-- **marche dirigée** — aller vers une région cible
-- **chemin** — suivre les liens en gardant l'ordre et les ramifications
+`✅` Reformulé le 30 août 2026 (SPEC 3.5.11, roadmap étape 5) : takalaya fournit des
+**primitives**, Cortex la politique.
+- **chemin partiel** — `{ node, depth, score, motif }` : un nœud atteint, en combien de
+  pas, avec quel score harmonique, par quelle suite de rôles ;
+- **`step`** — appliquer une **opération** (`Follow(rôle)`, `Closest(k)`, `Diffuse`,
+  `Compare(dimension)`) à une frontière de chemins partiels, avec des curseurs
+  (largeur, profondeur, seuil) ; met à jour les scores (série / parallèle) et applique
+  la table des motifs ;
+- **`trace`** — remonter les parents jusqu'au départ, avec les rôles ;
+- **`proximity(a, région)`** — pour le régime dirigé ;
+- **`plan(but, [requires, sequence])`** — le parcours en arbre de la forme « procédure » ;
+- **`compare(a, b, dimension)`** — `Greater / Less / Equal / Unknown`, par quantité ou par
+  chemin d'ordre.
 
 ## 4.5 — Réification et agrégation
 - **promouvoir un chemin en nœud** (réification) — pour les arguments structurés
@@ -415,8 +436,13 @@ Une structure de données se définit autant par ses opérations que par sa form
 - décider quels traits/annotations remontent du chemin au graphe
 
 ## 4.6 — Portée et calques
-- étiqueter un nœud/lien par magasin (savoir / projet / chat)
-- filtrer, superposer, rembobiner (archive)
+
+`✅` Réécrit le 01/09/2026 (D40) :
+- **ouvrir** un calque (document, chat) → le seul endroit inscriptible de son contexte
+- **geler** le calque courant (nouvelle version par-dessus) ; **jeter** l'ouvert (rembobiner)
+- **lire à travers une vue** : base + calques gelés choisis + son calque ouvert (le pli, SPEC 5.11.3)
+- **consolider** une liste de calques en un seul — tasser une chaîne, matérialiser un
+  agrégat, ou verser dans la base (la nuit)
 
 ## 4.7 — Sérialisation
 - forme **lisible** (texte, éditable à la main)
@@ -430,17 +456,34 @@ Une structure de données se définit autant par ses opérations que par sa form
 
 `🔸` Issu du cadrage Cortex (SPEC 5.7, passe nocturne).
 
-- **charger** le savoir, **fusionner** un lot de chemins du jour (dédup par structure +
-  somme des poids + mise à jour des colonnes de portée), **réécrire** ;
+- **charger** le savoir, **rejouer** les calques promus (dédup par structure + somme
+  des comptes + mise à jour des colonnes), dans une base **neuve**, puis **basculer le
+  pointeur** — les lecteurs ne sont jamais bloqués (D40.6) ;
 - **promouvoir la portée** : re-étiqueter les chemins retenus de `projet`/`chat` vers
   `modèle`, en les fusionnant aux chemins `modèle` de même structure ;
 - **dater** l'incrément (timecode, SPEC 5.8) et **tracer sa source** (provenance, 5.9).
 
 ## 4.9 — Navigation entre hauteurs et aspects
 
+> `⚠️` **Caduc depuis le 30 août 2026** pour la partie « hauteurs » (SPEC 2.8, D26). Reste
+> valable : le filtre par **aspect** (§2.6, roadmap étape 7).
+
 `🔸` Pour le raisonneur (SPEC 2.8.6) : **monter** vers un schéma, **descendre** vers ses
 instances, **suivre** un lien `is-a`. Plus le **sélecteur de calques** : ne lire que la
 hauteur et l'aspect utiles au sujet.
+
+## 4.10 — Quantités, surface, table des motifs
+
+`✅` Ajoutés le 30 août 2026 (D23, D24, D25 ; SPEC 3.5.11.6, 3.5.11.7, 3.6.1).
+
+- **quantité** — une valeur numérique sur une arête vers un nœud-unité :
+  `lynx →weight→ kg`, valeur 20,0. Lecture `quantity(source, rôle) → (valeur, unité)`.
+  Sert à `compare`.
+- **surface** — le texte ou le fragment de code d'un événement, opaque, avec sa
+  provenance. Sert à la génération.
+- **table des motifs** — `suite de rôles → confiance` (`(≈, agent) → 0,80`), stockée
+  avec le graphe, visible dans la forme texte, éditable ; lue par `step`, écrite par
+  `set_motif` sur demande explicite.
 
 ---
 

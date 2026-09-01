@@ -1,310 +1,482 @@
 # ÉTAPE 1 — Le noyau lisible et éditable
 
-**Objectif :** notions + liens d'association pondérés, lecture, écriture, édition,
-proximité, persistance, texte lisible. La thèse en miniature : *on modifie un poids, la
-sortie change.*
+**Objectif :** des notions et des liens pondérés, qu'on écrit, qu'on corrige, qu'on lit
+en clair, qu'on compare (proximité), qu'on écrit sur le disque et qu'on relit. La thèse
+en miniature : *on modifie un poids, la sortie change.*
 
-## B0 — Poser la base propre (avant B1/B2)
+**Le contrat, c'est les tests** : `code/tests/takalaya.rs`, 24 tests (T1.1–T1.21), tous
+écrits. Ils ne compilent pas tant que `Takalaya` n'existe pas — c'est normal, c'est le
+point de départ. Chaque pas ci-dessous se termine par **« Vert quand »** : la commande à
+lancer et ce qu'elle doit afficher.
 
-`⚠️` **Ton `src/` actuel est un banc d'essai, pas la base des briques.** `main.rs` +
-`generator.rs` + `perfmeter.rs` = un benchmark ; `ingestor.rs` / `database.rs` portent
-déjà un `role` (étape 2, en avance) et `ingest` fait `push` au lieu d'accumuler ;
-`explorer.rs` / `storage.rs` sont morts. **Avant B2, remets la base d'aplomb :**
-
-1. **`ingestor.rs` est déjà ta brique B2** (l'adjacence `Vec<Vec<…>>`). On l'**édite**, on
-   ne la remplace pas : **retirer le `role`** (étape 1 = duet, `../MODELE.md` §2.1) et
-   **changer `ingest` (qui fait `push`) en accumulation** (somme sur `(source, cible)`).
-   Forme interne au choix : `Vec<Vec<(u32, f32)>>` + scan, ou `Vec<HashMap<u32, f32>>`
-   (accumulation en O(1), zéro doublon stocké).
-2. **`database.rs` est déjà ta brique B4** (la CSR). Elle est **couplée** : `digest` lit la
-   structure de l'ingestor (ligne `for &(target, role, weight)`). Dès que tu retires le
-   `role` de l'ingestor, retire la colonne `roles` ici aussi (et, quand tu feras vraiment
-   B4, trie les voisins par poids — la CSR actuelle ne trie pas).
-3. **Parquer/supprimer le benchmark** (`generator`, `perfmeter`, le `main` de mesure) et
-   les morts (`explorer.rs`, `storage.rs`) — c'est eux qui couplent ton code au `role` et
-   au `push`.
-4. `main.rs` redevient un point d'entrée minimal, pas un benchmark.
-
-Tant que ce n'est pas fait, « faire B2 » n'a aucun bon endroit où atterrir — **c'est
-l'étape zéro.**
-
-**Rappel de forme (`../MODELE.md`) :** à l'étape 1, une arête est un **duet**
-`(cible, poids)`, **sans rôle**. Le rôle arrive à l'étape 2, l'événement aux étapes 3–4,
-en ajoutant une colonne / des nœuds, jamais en refondant.
+| Commande | Quoi |
+|---|---|
+| `cargo test --lib` | les tests unitaires dans `src/` (symbols, et les tiens dans memory) |
+| `cargo test --test takalaya` | les 20 tests fonctionnels du contrat |
+| `cargo test --test takalaya t1_08` | un seul test (préfixe du nom) |
+| `cargo test --release --test takalaya -- --ignored` | les 4 tests de performance |
 
 ---
 
-**Le détail des briques suit plus bas** (fusionné depuis l'ex-`PLAN-CONSTRUCTION`) — **B1** (symboles),
-**B2** (adjacence mutable), **B3** (édition), **B4** (CSR), **B5** (proximité),
-**B6** (persistance), **B7** (texte lisible), **B8** (assemblage + PyO3). Validation :
-les **21 tests** de `tests/SPECS-TESTS.md` (T1.1–T1.21).
-
-**Un seul amendement issu du cadrage récent — la brique B6 (persistance).** Le cours 3
-et le plan disaient « un fichier binaire, octets bruts ». La décision est maintenant
-**rkyv** (SPECS-GLOBALES §4.7, décidé en cadrage). Concrètement pour B6 :
-
-- **Ce qui change :** au lieu d'écrire toi-même les octets du CSR + de la table de
-  symboles, tu dérives `#[derive(Archive, Serialize, Deserialize)]` sur la structure
-  `Base` et tu appelles `rkyv::to_bytes` / `rkyv::from_bytes` (cours `libraries/01-rkyv`).
-- **Ce qui ne change pas :** T1.11 et T1.21 restent les tests (aller-retour identique au
-  bit près, 100 000 notions en quelques secondes).
-- **Pourquoi rkyv et pas les octets bruts :** la base n'est pas que du CSR plat — elle
-  aura bientôt des colonnes creuses (étape 4), des histogrammes, des étiquettes. rkyv
-  sérialise tout le composite d'un `derive` ; et surtout `from_bytes` rend des structures
-  **modifiables**, ce dont la consolidation (étape 8) a besoin. `access` (zéro-copie)
-  reste disponible pour la lecture pure. mmap est reporté (étape 8, D10).
-
-> **Ne bloque pas l'étape 1 là-dessus.** Si tu as déjà les octets bruts qui marchent,
-> garde-les pour valider les 21 tests, et bascule sur rkyv à froid — c'est un
-> remplacement de B6 seul, le reste ne bouge pas.
-
----
-
-
-
----
-
-# TAKALAYA — plan de construction (étape 1, le socle)
-
-> Construction **bottom-up** : on bâtit les briques de base, chacune **testée en
-> isolation** avant la suivante, puis on assemble. Aucune brique n'est « creuse » —
-> chacune est du code réel avec un exercice de validation chiffré.
->
-> **Deux niveaux de test :**
-> - **par brique** : tests unitaires Rust (`cargo test`), écrits par toi à partir
->   des exercices ci-dessous. Une brique n'est finie que si ses tests passent.
-> - **à l'assemblage** : les 21 tests Python de `tests/SPECS-TESTS.md`, sur l'API
->   complète.
->
-> Ce document couvre l'**étape 1** (notions + associations pondérées). Les briques
-> des étapes 2+ (rôles, portée, réification) sont esquissées en fin.
-
----
-
-## Le graphe de dépendances
+## L'architecture — trois couches, chacune garde sa porte
 
 ```
-B1  table de symboles
-     │
-B2  adjacence mutable (ingestion)
-     ├──────────────┐
-B3  édition      B4  compaction CSR (lecture)
-                     ├──────────┬───────────┐
-                  B5 proximité  B6 persistance  B7 texte lisible
-                                     │
-B8  assemblage : Base + wrapper Python + 21 tests
+        Cortex, les tests, l'humain
+                 │  des CHAÎNES : accumulate("math", "science", 2)
+                 ▼
+┌─ Takalaya (lib.rs) ─ la fusion, MINCE ─────────────────────────┐
+│  TRADUIT (symbols) → DÉLÈGUE (memory) → PRÉSENTE (tri, texte,  │
+│  disque). Aucun if de validation : les ? remontent les erreurs │
+└──────────────┬──────────────────────────┬──────────────────────┘
+               │ des ENTIERS              │ chaîne ↔ id
+               ▼                          ▼
+┌─ Memory (memory.rs) ─────────┐   ┌─ Symbols (symbols.rs) ──────┐
+│  le graphe.                  │   │  "math" ↔ 0.                │
+│  SON refus : réflexif        │   │  SON refus : nom vide       │
+│  (MemoryError)               │   │  (SymbolError)              │
+└──────────────────────────────┘   └─────────────────────────────┘
+
+TakalayaError = SymbolError ⊕ MemoryError (par #[from]) + Io/Corrupt (le disque,
+                seul travail en propre de la façade)
 ```
 
-Chaque brique ne dépend que de ce qui est au-dessus d'elle. Tu peux en développer
-plusieurs en parallèle une fois B2 posée (B3, B4 sont indépendantes ; B5, B6, B7
-le sont entre elles).
+Deux conséquences à garder en tête pendant toute l'étape :
 
----
+- **D37 — un appel refusé ne crée jamais de lien, mais peut laisser un nom.** La façade
+  traduit avant que `Memory` ne valide : `accumulate("math", "math", 1)` →
+  `Err(Reflexive)`, et la notion `math` reste internée — un nom sans lien, bénin,
+  réutilisé au prochain appel valide. Les tests vérifient `link_count() == 0`, pas
+  `notion_count() == 0`.
+- **La règle est dans le compilateur, pas dans une consigne.** Les champs de `Memory`
+  sont privés : un `self.memory.nodes` dans `lib.rs` ne compile pas. Aucune écriture ne
+  peut contourner la validation : c'est `set`, l'unique point d'écriture, qui l'appelle.
+- **Le poids stocké est un compte, `u32` (D38).** Le nombre de fois où le lien a été vu.
+  Un poids négatif ou NaN **ne compile pas** — pas de check, le type le garantit. Le
+  `f32` n'existe que dans les scores *calculés* (`closest`, harmonique D21). Le PMI est
+  une **lecture** (plus tard, avec ses marges), jamais un stockage.
 
-## B1 — La table de symboles
+## L'objet en mémoire, avec des valeurs
 
-**Ce que c'est :** la traduction `chaîne ↔ entier` (cours 1 §4). Le reste du
-système ne manipule que des entiers ; les noms vivent ici seuls.
+Après `accumulate("math","science",2)`, `("math","calcul",3)`,
+`("physique","science",4)` :
 
-**Dépend de :** rien. Première brique, testable immédiatement.
-
-**Exercices de validation :**
-- `intern("math")` rend un id ; `intern("math")` une seconde fois rend **le même**.
-- `intern("science")` rend un id **différent**.
-- les ids sont **contigus à partir de 0** : premier symbole → 0, deuxième → 1.
-- `nom(0)` rend `"math"` (aller-retour).
-- interner 10 000 chaînes distinctes → 10 000 ids distincts, `taille() == 10000`.
-- `nom(id_inexistant)` : décide (erreur ou None) et teste.
-
-**Piège :** ne jamais réutiliser un id après suppression en V1 (pas de
-suppression de symbole pour l'instant — ça simplifie).
-
----
-
-## B2 — L'adjacence mutable (forme d'ingestion)
-
-**Ce que c'est :** stocker les liens pendant qu'on construit, de façon extensible
-(cours 1 §3.1). Une liste de voisins pondérés par notion.
-
-**Dépend de :** B1 (les notions sont des ids).
-
-**Ce qu'elle expose (conceptuel) :** accumuler un lien, lire les voisins bruts
-d'une notion.
-
-**Exercices de validation :**
-- accumuler `(math, science, 2.0)` → les voisins de `math` contiennent
-  `(science, 2.0)`.
-- accumuler `(math, science, 3.0)` par-dessus → poids **5.0** (accumulation,
-  sémantique T1.1).
-- accumuler `(math, calcul, 1.0)` → `math` a maintenant **deux** voisins.
-- voisins d'une notion jamais vue → **vide**, pas d'erreur (T1.7).
-- 100 000 notions × 20 liens s'accumulent sans ralentissement anormal (prépare
-  T1.18).
-
-**Piège :** décide dès maintenant si l'association est stockée **dans un seul
-sens** (`math→science`) ou **les deux** (`math→science` ET `science→math`). Pour
-l'étape 1 (association symétrique), stocker **les deux sens** simplifie la
-proximité B5 — sinon B5 aura besoin d'un index inversé séparé. Ce choix se teste :
-après `(math, science, 2.0)`, `science` a-t-il `math` dans ses voisins ?
-
----
-
-## B3 — L'édition
-
-**Ce que c'est :** modifier et corriger, distinct de l'accumulation. **Porte la
-thèse.**
-
-**Dépend de :** B2.
-
-**Exercices de validation :**
-- `remplacer(math, science, 0.0)` sur un lien à 5.0 → poids **0.0 exact** (T1.2).
-- remplacer puis accumuler : `remplacer(a,b,10)` puis `accumuler(a,b,1)` → **11.0**
-  (T1.3).
-- **lien réflexif** `(math, math, 1.0)` → rejeté ou ignoré, jamais stocké (T1.14).
-- **notion vide** `("", science, 1.0)` → rejetée (T1.13).
-- **poids négatif** → décide (rejet ou accepté) et teste ton choix (T1.16).
-- modifier un lien **inexistant** → décide (crée ou échoue proprement) et teste
-  (T1.15).
-
-**Piège :** ces cas sont les erreurs silencieuses. Chaque décision non testée est
-un bug futur invisible.
-
----
-
-## B4 — La compaction CSR
-
-**Ce que c'est :** figer l'adjacence mutable en trois tableaux plats contigus
-(cours 1 §3.2), pour la lecture rapide. `debuts`, `voisins`, `poids`.
-
-**Dépend de :** B2.
-
-**Ce qu'elle expose :** lire les voisins d'une notion en **une tranche contiguë**,
-**triés par poids décroissant**.
-
-**Exercices de validation :**
-- construire `math → {science: 2.0, calcul: 3.0, physique: 1.0}` en adjacence,
-  compacter, lire les voisins de `math` → exactement
-  `[(calcul, 3.0), (science, 2.0), (physique, 1.0)]` (triés décroissant, T1.6).
-- la lecture après compaction rend **exactement** les mêmes liens que l'adjacence
-  avant (aucune perte, aucun doublon).
-- les voisins d'une notion forment une **plage contiguë** dans `voisins`
-  (`debuts[i]..debuts[i+1]`) — testable en vérifiant que `debuts` est croissant et
-  que sa dernière valeur == longueur de `voisins`.
-- notion sans lien → plage **vide** (`debuts[i] == debuts[i+1]`).
-
-**Piège :** le tri par poids se fait **à la compaction**, une fois. Ne pas trier à
-chaque lecture.
-
----
-
-## B5 — La proximité (voisinage commun)
-
-**Ce que c'est :** deux notions proches si elles pointent vers les mêmes voisins
-(cours 2 §5). Intersection pondérée.
-
-**Dépend de :** B4 (et du choix de stockage de B2 — voir son piège).
-
-**Exercice de validation — le cas calculable exact (T1.8) :**
 ```
-math      → {science: 2.0, calcul: 3.0}
-physique  → {science: 4.0, calcul: 1.0}
-histoire  → {guerre: 5.0}
+symbols       :  "math" ↔ 0    "science" ↔ 1    "calcul" ↔ 2    "physique" ↔ 3
+
+memory.nodes  :  0 → Node { outbound: { 1: Edge{node 1, depth 1, score 2},
+                                        2: Edge{node 2, depth 1, score 3} },
+                            inbound:  {} }
+                 1 → Node { outbound: {},  inbound: {0, 3} }    ← qui pointe vers science
+                 2 → Node { outbound: {},  inbound: {0} }
+                 3 → Node { outbound: { 1: Edge{node 1, depth 1, score 4} },  inbound: {} }
 ```
-`proches(math)` doit rendre :
-- `physique`, score = `2.0×4.0 + 3.0×1.0` = **11.0** ;
-- **pas** `histoire` (aucun voisin commun) ;
-- **pas** `math` lui-même.
 
-Puis `proches(math, k=1)` → **un seul** résultat, le meilleur (T1.9).
+- **Une `Edge` stockée a `depth = 1`** (D22) : « un nœud atteint en `depth` pas, avec un
+  `score` » — un lien direct est un chemin de longueur 1. La même struct portera les
+  chemins partiels de l'étape 5 (`depth > 1`). À l'étape 1 : écris-le, ne le lis pas.
+- **`inbound` ne porte pas de poids** : celui de `physique → science` se relit dans
+  `nodes[3].outbound[1].score` — une seule vérité.
+- **Chaque lien est écrit deux fois** (D11) : `outbound` de la source, `inbound` de la
+  cible. C'est ce qui rendra la proximité locale (pas 5).
 
-**Piège :** l'algorithme du cours 2 § 5.2 a besoin, pour chaque voisin de `math`,
-de **qui d'autre pointe vers ce voisin**. Si tu as stocké les deux sens (B2), c'est
-la table sortante du voisin. Sinon, il te faut l'index inversé. Vérifie que ton
-choix B2 rend B5 possible **sans scanner tout le graphe**.
-
----
-
-## B6 — La persistance (aller-retour)
-
-**Ce que c'est :** écrire le CSR en octets, le relire dans une base neuve
-(cours 3 §2). Niveau 0 : un fichier, tout ou rien.
-
-**Dépend de :** B4.
-
-**Exercices de validation :**
-- base de ~10 notions, ~30 liens → écrire, créer une base **neuve** en relisant →
-  **identique** au bit près (comparer les voisins de chaque notion, T1.11).
-- inclut la table de symboles : les **noms** survivent, pas seulement les ids.
-- à l'échelle : 100 000 notions → écriture et relecture en **quelques secondes**,
-  base identique (T1.21).
-
-**Piège :** un id n'a de sens qu'avec sa table de symboles. Sérialise **les deux
-ensemble**, sinon la base relue est un tas d'entiers sans noms.
+Sur le disque après `save` (D18) : quatre tableaux plats — `names`, `sources`,
+`targets`, `weights`. Ni `inbound` (reconstruit au `load`) ni `depth` (vaut 1).
 
 ---
 
-## B7 — La forme texte lisible
+## Pas 1 — `symbols.rs` : la couche garde sa porte
 
-**Ce que c'est :** l'export humain (cours 3 §3.3). **Porte la thèse.**
+1. En tête de fichier, son enum :
+   ```rust
+   use thiserror::Error;
 
-**Dépend de :** B4.
+   #[derive(Debug, Error, PartialEq)]
+   pub enum SymbolError {
+       #[error("nom de notion vide")]
+       EmptyName,
+   }
+   ```
+2. `intern` rend `Result<u32, SymbolError>` : si `name.is_empty()` → `Err(EmptyName)` ;
+   sinon la logique actuelle, enveloppée dans `Ok(...)`.
+3. Ajouter la lecture inverse, qui **ne crée rien** :
+   `pub fn id(&self, name: &str) -> Option<u32>` — *idiome :* `self.to_id.get(name).copied()`.
+4. `len` devient `pub` ; `to_id` redevient privé.
+5. Les 6 tests existants : chaque `intern(...)` gagne un `.unwrap()`. Ajouter le 7ᵉ :
+   `intern("")` → `Err(SymbolError::EmptyName)` et `len()` reste 0.
 
-**Exercice de validation :**
-- `math → {science: 2.0, calcul: 3.0}` produit un texte qui contient `math`,
-  `science`, `calcul` et leurs poids, **ordonnés par poids décroissant** (T1.12).
-- un humain doit pouvoir lire une notion et ses liens sans outil.
-
-**Piège :** c'est une **sortie**, pas un format de rechargement (le rechargement,
-c'est B6 en binaire). Ne mélange pas les deux rôles.
-
----
-
-## B8 — L'assemblage
-
-**Ce que c'est :** la structure `Base` qui réunit B1–B7 derrière une API, exposée
-à Python par PyO3, plus le wrapper Python et les 21 tests.
-
-**Dépend de :** tout.
-
-**Exercices de validation :**
-- les **21 tests** de `tests/SPECS-TESTS.md` passent. Ton lanceur affiche
-  `21/21 — étape 1 validée`.
-- l'API expose au minimum : accumuler, remplacer, poids, liens, proches, compter,
-  écrire, relire, texte. Les noms sont à toi ; la sémantique est dans les specs.
-- le cycle complet marche : ingérer → compacter → interroger → éditer → écrire →
-  relire → réinterroger.
-
-**Piège :** ne câble PyO3 qu'**à la fin**, une fois B1–B7 verts en Rust. Débugger à
-travers la frontière Python/Rust est pénible ; débugger en Rust pur est simple.
+**Vert quand :** `cargo test --lib` → 7 passés.
 
 ---
 
-## L'ordre de travail recommandé
+## Pas 2 — `memory.rs` : l'enum, les structs
 
-1. **B1** seule, `cargo test` vert.
-2. **B2** dessus, `cargo test` vert (dont l'accumulation).
-3. **B3 et B4 en parallèle** (indépendantes), chacune `cargo test` vert.
-4. **B5, B6, B7** dessus (indépendantes entre elles).
-5. **B8** : assemblage, PyO3, wrapper, les 21 tests Python.
+```rust
+use std::collections::{HashMap, HashSet};
+use thiserror::Error;
 
-À chaque brique, **tu écris les tests Rust à partir des exercices ci-dessus** — tu
-possèdes le code, tu possèdes les tests unitaires. Moi je fournis (si tu veux) le
-harnais Python final des 21 tests, ou juste leurs specs comme déjà fait.
+pub type NodeId = u32;
+pub type Depth = u32;
+pub type Score = u32;          // un COMPTE (D38) — négatif et NaN impossibles par le type
+
+#[derive(Debug, Error, PartialEq)]
+pub enum MemoryError {
+    #[error("lien réflexif")]   Reflexive,
+}
+
+pub struct Edge { pub node: NodeId, pub depth: Depth, pub score: Score } // pub : l'étape 5 lira depth/score
+
+#[derive(Default)]
+struct Node { outbound: HashMap<NodeId, Edge>, inbound: HashSet<NodeId> } // privée : interne à Memory
+
+#[derive(Default)]
+pub struct Memory { nodes: HashMap<NodeId, Node> }                        // pub, champ privé
+```
+
+C'est tes types, avec la visibilité qui applique la règle des couches, et
+`#[derive(Default)]` pour que `new()` soit `Memory::default()`.
+
+**Vert quand :** `cargo build` compile (warnings « never used » : normaux).
 
 ---
 
-## Ce qui vient après (aperçu des briques d'étapes 2+)
+## Pas 3 — `memory.rs` : `validate` et `set`, les deux verrous
 
-Pour concevoir l'étape 1 sans te fermer de portes :
+**`validate` — l'invariant du graphe, en un seul endroit :**
 
-| Étape | Nouvelles briques | S'appuie sur |
+```rust
+fn validate(source: NodeId, target: NodeId) -> Result<(), MemoryError> {
+    if source == target { return Err(MemoryError::Reflexive); }
+    Ok(())
+}
+```
+
+(Le réflexif se vérifie en ids : deux chaînes égales donnent le même id par
+construction de `Symbols`, donc `s == t` ⇔ même notion. Le poids, lui, n'a **rien à
+valider** : c'est un `u32` — le négatif et NaN n'existent pas dans le type, D38.)
+
+**`set` — l'unique point d'écriture, et il valide :**
+
+```rust
+pub fn set(&mut self, source: NodeId, target: NodeId, count: Score) -> Result<(), MemoryError> {
+    Self::validate(source, target)?;
+    self.nodes.entry(source).or_default().outbound.insert(target, Edge { node: target, depth: 1, score: count });
+    self.nodes.entry(target).or_default().inbound.insert(source);
+    Ok(())
+}
+```
+
+Deux emprunts **successifs**, jamais simultanés (garder un `get_mut` vivant pendant le
+second serait refusé par le compilateur). `entry(...).or_default()` crée la case
+manquante — toute cible a son `Node`, même sans lien sortant. Tout passera par `set` :
+accumulate, replace, load.
+
+**Vert quand :** `cargo build`, puis ce mini-test collé en bas de `memory.rs` :
+
+```rust
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn set_writes_both_directions_and_validates() {
+        let mut m = Memory::new();
+        assert_eq!(m.set(0, 0, 1), Err(MemoryError::Reflexive));
+        m.set(0, 1, 2).unwrap();
+        m.set(0, 1, 5).unwrap();               // écrase
+        assert_eq!(m.weight(0, 1), Some(5));   // ← passera au pas 4
+    }
+}
+```
+
+(Il ne compile qu'avec `weight` — écris le pas 4 dans la foulée.)
+
+---
+
+## Pas 4 — `memory.rs` : accumuler, lire, compter
+
+- **`accumulate(source, target, count) -> Result<(), MemoryError>`** :
+  lire le compte actuel et finir par `self.set(source, target, current + count)` —
+  c'est `set` qui valide.
+  *Idiome pour lire sans garder d'emprunt :*
+  `self.nodes.get(&source).and_then(|n| n.outbound.get(&target)).map(|e| e.score).unwrap_or(0)`
+  — on copie le `u32`, on lâche la référence, on appelle `set`.
+- **`weight(source, target) -> Option<Score>`** :
+  `self.nodes.get(&source)?.outbound.get(&target).map(|e| e.score)` — le `?` sur
+  l'`Option` rend `None` tout de suite.
+- **`links(source) -> Vec<(NodeId, Score)>`** : les `(e.node, e.score)` de `outbound`,
+  **tels quels, sans trier** — l'ordre lisible (poids puis *nom*, D19) exige les noms,
+  que `Memory` n'a pas. Notion inconnue → `Vec::new()`.
+- **`link_count() -> usize`** : `self.nodes.values().map(|n| n.outbound.len()).sum()`.
+
+**Vert quand :** le test du pas 3 passe, plus celui-ci :
+
+```rust
+    #[test]
+    fn accumulate_adds_up() {
+        let mut m = Memory::new();
+        m.accumulate(0, 1, 2).unwrap();
+        m.accumulate(0, 1, 3).unwrap();
+        assert_eq!(m.weight(0, 1), Some(5));
+        assert_eq!(m.weight(1, 0), None);        // dirigé (D11)
+        assert_eq!(m.link_count(), 1);
+    }
+```
+
+`cargo test --lib` → 9 passés.
+
+---
+
+## Pas 5 — `memory.rs` : `closest`, le score harmonique (D21)
+
+Deux notions sont proches si elles pointent vers les **mêmes voisins**. Chaque voisin
+commun `v` est un chemin `a → v ← u` de deux liens, combiné **en série** par
+l'harmonique ; les voisins communs s'**additionnent** (SPEC 5.6.9.2). Les comptes sont
+des `u32` ; **le score, lui, est un `f32`** — c'est ici, et seulement ici, que l'entier
+devient flottant (`score as f32`). Sur les valeurs du test T1.8 (`math`/`physique` :
+`science` 2·4, `calcul` 3·1) :
+
+```
+via science : 1/(1/2 + 1/4) = 1,333
+via calcul  : 1/(1/3 + 1/1) = 0,75
+score       = 2,083
+```
+
+**`closest(a) -> Vec<(NodeId, f32)>`** — non trié, sans `k` (tronquer avant le tri
+final serait faux ; les deux vivent dans la façade) :
+
+1. `let Some(node_a) = self.nodes.get(&a) else { return Vec::new() };`
+2. `scores: HashMap<NodeId, Score>` vide.
+3. Pour chaque `e_av` de `node_a.outbound.values()` :
+   - `e_av.score == 0` → sauter (un lien à 0 ne contribue rien, `1/0` n'a pas de sens) ;
+   - pour chaque `u` de `nodes[e_av.node].inbound`, si `u != a` :
+     - `w_uv = nodes[&u].outbound[&e_av.node].score` ; si `== 0` → sauter ;
+     - `*scores.entry(u).or_insert(0.0_f32) += 1.0 / (1.0 / e_av.score as f32 + 1.0 / w_uv as f32);`
+4. Rendre les paires accumulées (`scores.into_iter().collect()`).
+
+**Pourquoi c'est rapide :** ~20 voisins × ~20 sources = ~400 opérations, quelle que
+soit la taille de la base. Sans `inbound` (D11), il faudrait parcourir toutes les notions.
+
+**Vert quand :**
+
+```rust
+    #[test]
+    fn closest_is_harmonic() {
+        let mut m = Memory::new();                 // 0=math 1=science 2=calcul 3=physique
+        m.accumulate(0, 1, 2).unwrap();
+        m.accumulate(0, 2, 3).unwrap();
+        m.accumulate(3, 1, 4).unwrap();
+        m.accumulate(3, 2, 1).unwrap();
+        let close = m.closest(0);
+        assert_eq!(close.len(), 1);
+        assert_eq!(close[0].0, 3);
+        assert!((close[0].1 - (4.0 / 3.0 + 0.75)).abs() < 1e-5);
+    }
+```
+
+`cargo test --lib` → 10 passés. **`memory.rs` est fini.**
+
+---
+
+## Pas 6 — `lib.rs` : la fusion des erreurs et les écritures
+
+**`TakalayaError` — la fusion, c'est `#[from]`** (cours `libraries/04-thiserror` §5) :
+
+```rust
+use memory::{Memory, MemoryError};
+use symbols::{SymbolError, Symbols};
+use thiserror::Error;
+
+#[derive(Debug, Error, PartialEq)]
+pub enum TakalayaError {
+    #[error(transparent)]  Symbol(#[from] SymbolError),
+    #[error(transparent)]  Memory(#[from] MemoryError),
+    #[error("entrée/sortie : {0}")]      Io(String),
+    #[error("fichier illisible : {0}")]  Corrupt(String),
+}
+```
+
+`#[from]` génère les `From<…>` : dans la façade, un `?` convertit tout seul.
+`#[error(transparent)]` fait suivre le message d'en bas. `Io`/`Corrupt` portent une
+`String` et pas `std::io::Error` (qui n'a pas `PartialEq`, et les tests comparent avec
+`assert_eq!`).
+
+**La struct et les écritures — trois lignes par fonction, zéro `if` :**
+
+```rust
+pub struct Takalaya { symbols: Symbols, memory: Memory }
+
+pub fn accumulate(&mut self, source: &str, target: &str, count: u32) -> Result<(), TakalayaError> {
+    let s = self.symbols.intern(source)?;      // Err(EmptyName) remonte via #[from]
+    let t = self.symbols.intern(target)?;
+    self.memory.accumulate(s, t, count)?;      // Err(Reflexive) idem
+    Ok(())
+}
+```
+
+`new()` : les deux couches vides. `replace` : pareil avec `self.memory.set(s, t, count)?`
+— écrase, et **crée si absent** (D14) ; `replace(math, science, 0)` laisse le lien
+présent à 0 (T1.16).
+
+**Pour que le binaire de tests compile dès maintenant** — il référence toute l'API,
+pas seulement ce qui existe déjà — pose les fonctions restantes en squelettes :
+
+```rust
+pub fn weight(&self, _source: &str, _target: &str) -> Option<u32> { todo!() }
+// idem : links, closest, notion_count, link_count, to_text, save, load
+```
+
+`todo!()` compile et panique à l'exécution : les tests concernés échoueront proprement
+jusqu'à ce que tu remplaces chaque squelette (pas 7 à 9).
+
+**Vert quand :** `cargo test --test takalaya --no-run` compile.
+
+---
+
+## Pas 7 — `lib.rs` : les lectures traduites et triées
+
+**Les deux traductions triées, une fois pour toutes** (le tri vit ici : le départage
+par nom exige les noms — D19, poids décroissant puis nom croissant) :
+
+```rust
+fn translate_counts(&self, pairs: Vec<(NodeId, u32)>) -> Vec<(&str, u32)> {
+    let mut v: Vec<(&str, u32)> = pairs.into_iter().map(|(id, c)| (self.symbols.name(id).unwrap(), c)).collect();
+    v.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+    v
+}
+
+fn translate_scores(&self, pairs: Vec<(NodeId, f32)>) -> Vec<(&str, f32)> {
+    let mut v: Vec<(&str, f32)> = pairs.into_iter().map(|(id, s)| (self.symbols.name(id).unwrap(), s)).collect();
+    v.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+    v
+}
+```
+— deux fois la même forme parce que deux sortes de « poids » : les **comptes** (`u32`,
+`cmp`) et les **scores calculés** (`f32`, qui n'a pas d'`Ord` à cause de NaN →
+`total_cmp`). Le `unwrap` sur `name` est légitime : un id sorti de `Memory` vient
+toujours de `intern`. (Le `&str` rendu emprunte à `self.symbols` ; l'élision de durée
+de vie s'occupe du reste.)
+
+**Les fonctions :**
+
+- `weight(source, target) -> Option<u32>` :
+  `self.memory.weight(self.symbols.id(source)?, self.symbols.id(target)?)` — `id`, pas
+  `intern` : une lecture ne crée rien.
+- `links(source) -> Vec<(&str, u32)>` : `id` sinon `Vec::new()` ; `translate_counts(...)`.
+- `closest(notion, k) -> Vec<(&str, f32)>` : `id` sinon vide ; `translate_scores(...)` ;
+  **puis** `v.truncate(k)`.
+- `notion_count()` = `self.symbols.len()` ; `link_count()` = délégué.
+
+**Vert quand :** `cargo test --test takalaya` → **17 passés** ; il ne reste que
+`t1_12` (texte, pas 8) et `t1_11`/`t1_11b` (persistance, pas 9), qui paniquent sur
+leurs `todo!()`.
+
+---
+
+## Pas 8 — `lib.rs` : `to_text` (la thèse, côté humain)
+
+Une ligne par notion, **toutes**, triées par nom ; dessous, ses liens indentés de deux
+espaces, `cible poids`, dans l'ordre de `links()` :
+
+```
+math
+  calcul 3
+  science 2
+```
+
+1. Les noms : `(0..self.symbols.len() as u32).map(|i| self.symbols.name(i).unwrap())`,
+   puis `sort()`.
+2. Pour chaque nom : la ligne, puis `out.push_str(&format!("  {t} {w}\n"))` pour chaque
+   lien — des comptes entiers : `calcul 3` se lit « vu 3 fois ».
+
+C'est une **sortie**, pas un format de rechargement (ça, c'est le pas 9).
+
+**Vert quand :** `cargo test --test takalaya` → 18 passés (restent `t1_11`/`t1_11b`).
+
+---
+
+## Pas 9 — `lib.rs` : `save` / `load` (rkyv, D18)
+
+**La struct du disque**, privée, quatre tableaux plats :
+
+```rust
+use rkyv::{Archive, Deserialize, Serialize};
+
+#[derive(Archive, Serialize, Deserialize)]
+struct Snapshot { names: Vec<String>, sources: Vec<u32>, targets: Vec<u32>, weights: Vec<u32> }
+```
+
+**`save`** :
+1. `names` dans l'ordre des ids (`names[id]` = le nom de `id` — **sans** trier).
+2. Pour chaque id source : ses liens **triés par cible croissante**
+   (`edges.sort_by_key(|(t, _)| *t)`) — déterminisme : deux `save` = le même fichier.
+3. `rkyv::to_bytes::<rkyv::rancor::Error>(&snap)` — `map_err` → `Corrupt`.
+4. `std::fs::write(path, &bytes)` — `map_err` → `Io`.
+
+**`load`** :
+1. `std::fs::read(path)` — `map_err` → `Io` (fichier absent inclus).
+2. **Aligner** — rkyv exige des octets alignés sur 16, un `Vec<u8>` lu du disque ne
+   l'est pas forcément :
+   ```rust
+   let mut aligned = rkyv::util::AlignedVec::<16>::new();
+   aligned.extend_from_slice(&raw);
+   ```
+3. `rkyv::from_bytes::<Snapshot, rkyv::rancor::Error>(&aligned)` — `map_err` →
+   `Corrupt` (rkyv **valide** : un fichier quelconque donne une erreur, pas un plantage).
+4. `Takalaya::new()` ; `t.symbols.intern(n)?` pour chaque nom **dans l'ordre** (les ids
+   retombent sur 0, 1, 2…) ; puis `t.memory.set(...)?` pour chaque lien — `inbound` se
+   reconstruit gratuitement, et les `?` suffisent : un fichier trafiqué (nom vide, lien
+   réflexif) est refusé par **les couches elles-mêmes**.
+
+**Piège :** passer par `intern` et `set`, jamais par des écritures directes (de toute
+façon, les champs sont privés). `t1_11` vérifie `closest` après rechargement — c'est
+`inbound` qu'il teste.
+
+**Vert quand :** `cargo test --test takalaya` → **20 passés**.
+
+---
+
+## Pas 10 — La performance
+
+`cargo test --release --test takalaya -- --ignored --nocapture` — le `--release`
+compte : en debug, Rust est 10 à 50× plus lent et les seuils ne veulent rien dire.
+
+Mesures de l'implémentation de référence, sur cette machine, avec exactement cette
+architecture (100 000 notions × 20 liens = 2 M liens) :
+
+| Test | Référence | Seuil |
 |---|---|---|
-| **2 — rôles** | le lien porte un rôle (u8) ; **index inversé** notion→événements ; le nœud-événement | B4 étendu (une colonne `roles` en plus des `poids`) |
-| **3 — portée** | colonnes creuses (négation, temps, modalité) ; le défaut non stocké | une nouvelle famille de structures, en parallèle du CSR |
-| **4 — réification** | un id de cible peut désigner un événement, pas qu'une notion | B1 étendu (l'espace d'ids inclut les événements) |
-| **5 — parcours** | diffusion, marche dirigée | B4 (lecture rapide des voisins) |
-| **6 — échelle** | mmap ; calques de portée | B6 étendu |
+| T1.18 ingestion | 1,4 s | < 30 s |
+| T1.19 `links` | 1,4 µs / lecture | < 1 000 µs |
+| T1.20 `closest` | 0,06 ms | < 100 ms |
+| T1.21 `save` / `load` | 0,14 s / 0,63 s | < 30 s |
 
-**La graine à planter dès l'étape 1** (rappel D8) : un nœud est un **entier**,
-jamais couplé à son texte. C'est ce qui permet à l'étape 4 de faire pointer un lien
-vers un événement aussi naturellement que vers une notion — même espace d'ids.
+Si T1.20 dépasse 10 ms : `closest` parcourt tout le graphe au lieu de lire `inbound`.
+
+**Vert quand :** 4 passés. **L'étape 1 est finie.**
+
+---
+
+## Fin d'étape
+
+- [ ] `cargo test --lib` 10/10 · `cargo test --test takalaya` 20/20 · perf 4/4
+- [ ] `cargo clippy` : zéro avertissement, ou chacun compris
+- [ ] **`git add -A && git commit && git push` — dans les deux dépôts.**
+
+Les deux tests qui portent la thèse, à ne plus jamais laisser rouges : `t1_02` (on
+modifie, la valeur change) et `t1_12` (le fichier est lisible par un humain).
+
+---
+
+## Ce que la découpe prépare
+
+| Étape | Dans `Memory` (entiers, + `MemoryError`) | Dans `Takalaya` (chaînes) |
+|---|---|---|
+| **2 — rôles** | la clé de `outbound` s'élargit en `(NodeId, RoleId)` ; l'index des squelettes | `accumulate_role(&str…)`, la table des rôles, `event()` ; `TooManyRoles` (erreur de traduction) |
+| **3 — réification** | `Cycle` (invariant du graphe) | enveloppes |
+| **4 — colonnes** | quantité, surface, portée — en ids | enveloppes chaînes |
+| **5 — parcours** | `walk.rs` lit `Memory` en entiers — zéro traduction dans la boucle de recherche | `trace` traduite à la sortie |
+| **8 — calques** | un calque = **deux `Memory`** (`adds` + `sets`) ; la vue les plie ; gelé = `Arc` (le `&mut` disparaît par le type) | `open_layer` / `freeze` / vues |
+| **10 — PMI** | les cumulés (`totals: u64` par nœud, `z: u64`) maintenus par `set`, et la lecture `pmi(a, b) -> f32` (D38) — **rien de tout ça à l'étape 1 : on stocke des comptes, point** | `pmi` traduite |
+
+La règle générale : **une table en ids et son invariant → `Memory` ; un nom → `Symbols` ;
+la traduction et le disque → `Takalaya`, qui ne valide jamais rien elle-même.**

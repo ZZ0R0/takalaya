@@ -1,90 +1,104 @@
-# ÉTAPE 3 — La réification (arguments structurés)
+# ÉTAPE 3 — La réification (arguments structurés) et les détours
 
-**Objectif :** une arête peut pointer vers **une assertion**, pas seulement une notion.
-Les propositions enchâssées cessent de s'échapper comme des faits. C'est presque gratuit
-si B2.2 est bien fait (l'événement est déjà un nœud).
+**Objectif :** une arête peut pointer vers **une assertion** (un événement), pas
+seulement vers une notion. Les propositions enchâssées cessent de s'échapper comme des
+faits. Presque gratuit après B2.2 : un événement est déjà un id.
 
-**Couvre :** famille D entière (croyance, rapport, complétive, relative, récursion).
+**Prérequis :** étape 2 verte.
 
-**Exercice de l'étape :** *« Scientists believe that the earth is
-warming »* → `scientists →believe→ [earth → warm]`, et `earth → warm` **n'est PAS** un
-fait autonome. Puis *« I think that she knows that he lied »* → trois niveaux emboîtés.
+**Couvre :** famille D entière (croyance, rapport, complétive, relative, récursion) ;
+B2 (adjectif épithète), D4 (relative) pour les détours.
 
-## B3.1 — Une cible peut être un événement
-
-**Ce que c'est :** autoriser une arête à pointer vers un **id d'événement** au lieu d'un
-id de notion. Comme les deux vivent dans le même espace d'ids (D8), c'est déjà
-mécaniquement possible — cette brique le rend **explicite et lisible**.
-
-**Pourquoi :** `believe` a pour patient non pas une chose mais un fait entier
-(`earth → warm`). L'arête `scientists →agent→ believe` et `believe →patient→ e(earth
-warm)`.
-
-**Dépend de :** B2.2.
-
-**Ce qu'elle stocke :** rien de neuf — un `u32` cible qui se trouve être un événement. Ce
-qu'il faut : savoir **distinguer** à la lecture si une cible est une notion ou un
-événement (un drapeau par nœud, ou une plage d'ids réservée aux événements).
-
-**Ce qu'elle expose :** lire une arête et savoir si sa cible est une notion ou une
-assertion ; suivre la cible-assertion pour lire son contenu.
-
-**Validation :**
-- ingérer la phrase `believe` → `earth → warm` est **sous** `believe`, atteignable
-  seulement en suivant `believe →patient→`.
-- une requête « la terre se réchauffe-t-elle ? » ne trouve `earth → warm` **que** comme
-  argument d'une croyance, pas comme fait de premier niveau.
-
-**Piège :** c'est **le** test qui sépare un graphe de savoir sérieux d'un tas de faits.
-Si `earth → warm` fuit comme fait autonome, le graphe affirme une croyance comme une
-vérité. Teste explicitement l'absence.
-
-**Specs & cours :** SPECS-A-CADRER D1 point 2 (réification native) ; SPECS-GLOBALES
-catalogue D1–D2 ; cours `05-triplets-et-reification`.
-
-## B3.2 — La récursion sans limite
-
-**Ce que c'est :** un événement-argument peut lui-même contenir un événement-argument,
-sans profondeur fixée. `think → [she → know → [he → lie]]` (D5).
-
-**Pourquoi :** le langage est récursif ; une limite de profondeur codée en dur casse à la
-première phrase plus profonde. La structure (id pointant vers id) est déjà récursive —
-il faut juste ne poser **aucune** borne.
-
-**Dépend de :** B3.1.
-
-**Validation :** *« I think that she knows that he lied »* → trois niveaux ; lire le
-niveau 1 (`think`) permet de descendre au niveau 2 (`know`) puis au niveau 3 (`lie`).
-Aucun niveau ne fuit vers le premier plan.
-
-**Piège :** attention aux cycles (une assertion qui se contient). Décide : interdits, ou
-détectés au parcours. Teste le cas.
-
-**Specs & cours :** SPECS-GLOBALES catalogue D5 ; SPEC-ARCHITECTURE 2.4.
-
-## B3.3 — Les détours (ramifications)
-
-**Ce que c'est :** un chemin n'est pas linéaire ; des nœuds **qualifient** un nœud du
-chemin sans prolonger l'action. *« The cat eats the blue mouse »* → ligne principale
-`cat → eat → mouse`, détour `mouse →attribut→ blue` (SPEC-ARCHITECTURE 2.4.4, catalogue
-B2/D4).
-
-**Pourquoi :** aplatir `blue` sur la ligne principale ferait croire que `blue` participe
-à l'action. Le détour précise sans contaminer.
-
-**Dépend de :** B2.1.
-
-**Ce qu'elle stocke :** une arête de qualification comme une autre (rôle `attribut`,
-`qualifie`), mais lue comme **branche**, pas comme suite.
-
-**Validation :** ingérer la phrase de la souris bleue → `blue` est atteignable depuis
-`mouse` mais **pas** sur la ligne `cat → eat → mouse`. La reconstitution (étape 5)
-distingue ligne et détour.
-
-**Piège :** un détour reste un chemin, pas un autre type d'objet (2.4.4). Ne crée pas de
-structure spéciale — c'est une arête, lue différemment.
-
-**Specs & cours :** SPECS-GLOBALES catalogue B2, D4 ; SPEC-ARCHITECTURE 2.4.4.
+**Exercice de l'étape :** *« Scientists believe that the earth is warming »* →
+`scientists →believe→ [earth → warm]`, et `earth → warm` **n'est pas** un fait de
+premier plan. Puis *« I think that she knows that he lied »* → trois niveaux.
 
 ---
 
+## B3.1 — Une cible peut être un événement
+
+**Ce que c'est.** Sur la machine, rien de neuf : `event("believe", &[("agent",
+"scientists"), ("patient", ???)])` — le patient est **l'id** de `warm#1`, pas un nom.
+
+**Ce que ça change dans le code.**
+
+- Une variante de `event` (façade) qui accepte des **ids d'événements** comme
+  participants : `pub fn event_ids(&mut self, verb: &str, participants: &[(&str, u32)]) -> Result<u32, TakalayaError>`
+  — le verbe et les rôles restent des chaînes (c'est la façade qui nomme), seuls les
+  participants sont des ids. `event(&str…)` (étape 2) interne ses notions puis passe
+  par le même chemin.
+- Savoir si un id est un événement : `pub fn is_event(&self, id: u32) -> bool`. Deux
+  mondes : un `HashSet<u32>` des événements (une colonne creuse, comme à l'étape 4),
+  ou tester `outgoing[id]` pour une arête `is_a`. **Le `HashSet`** : lecture O(1), et
+  c'est la première colonne creuse — la machinerie de l'étape 4 commence ici.
+- `pub fn is_top_level(&self, event: u32) -> bool` : vrai si **aucune** arête de rôle
+  n'a cet événement pour cible **depuis un autre événement**. Se lit dans `incoming[event]` :
+  pour chaque `(source, rôle)`, si `is_event(source)` → pas de premier plan.
+
+**Validation — `tests/reification.rs` :**
+
+- **T3.1** la phrase `believe` : `w = event("warm", [("agent","earth")])`,
+  `b = event_ids(believe, [(agent, scientists), (patient, w)])` →
+  `is_top_level(w)` = **faux**, `is_top_level(b)` = **vrai**.
+- **T3.2** `participants(b)` contient `(scientists, agent)` et `(warm#1, patient)` ; en
+  suivant `warm#1` on lit `(earth, agent)`.
+- **T3.3** « la terre se réchauffe-t-elle ? » = « existe-t-il un événement `warm` de
+  premier plan avec `earth` agent ? » → **non**. Écrire une aide de test
+  `top_level_events(verb) -> Vec<u32>` (filtre `is_top_level` sur les événements dont
+  `is_a` = verbe) et vérifier qu'elle est vide.
+
+**Piège.** C'est **le** test qui sépare un graphe de savoir sérieux d'un tas de
+faits. Si `earth → warm` fuit au premier plan, le graphe affirme une croyance comme
+une vérité. **Teste explicitement l'absence** (T3.3), pas seulement la présence.
+
+---
+
+## B3.2 — La récursion sans limite
+
+**Ce que c'est.** Un événement-argument contient un événement-argument, sans
+profondeur fixée : `think → [she → know → [he → lie]]`.
+
+**Ce que ça change dans le code.** Rien de structurel — l'id pointe vers l'id. Une
+lecture en plus : `pub fn depth(&self, event: u32) -> usize` (0 = premier plan) —
+remonter `incoming` d'événement en événement jusqu'au premier plan.
+
+**Validation :**
+- **T3.4** trois niveaux : `depth(lie#1)` = 2, `depth(know#1)` = 1, `depth(think#1)` = 0 ;
+  seul `think#1` est `is_top_level`.
+- **T3.5** cycles : construire `a` dont le patient est `b` dont le patient est `a`.
+  **Décision à prendre et tester :** `🔸` **`Memory` refuse** (`MemoryError::Cycle`,
+  variante à ajouter) quand l'arête de rôle demandée fermerait un cycle d'événements
+  (le participant-événement atteint déjà l'événement visé en remontant `incoming`).
+  C'est un invariant du graphe, donc il vit dans `Memory` (D33) — la façade ne fait
+  que remonter l'erreur. `depth` ne boucle donc jamais.
+
+**Piège.** `depth` sur un graphe cyclique boucle à l'infini. D'où T3.5 **avant**
+d'écrire `depth`.
+
+---
+
+## B3.3 — Les détours (ramifications)
+
+**Ce que c'est.** *« The cat eats the blue mouse »* : ligne principale `cat → eat →
+mouse`, détour `mouse →attribut→ blue`. Sur la machine, un détour est **une arête de
+rôle comme une autre** (`attribut`, `qualifie`), dont la cible n'est pas un événement.
+
+**Ce que ça change dans le code.** Rien à stocker. Une lecture :
+`Memory::detours(&self, notion: NodeId, detour_roles: &HashSet<RoleId>) -> Vec<(NodeId, RoleId, Score)>`
+— les arêtes sortantes dont le rôle est dans l'ensemble passé ; et côté `Takalaya`,
+l'ensemble des rôles « de qualification » (`attribut`, `qualifie`, `possession`),
+construit à l'internement, plus l'enveloppe `detours(&str)` traduite.
+
+**Validation :**
+- **T3.6** `accumulate_role("mouse", "attribut", "blue", 1.0)` + l'événement `eat` →
+  `detours(mouse)` = `[("blue", "attribut", 1.0)]`, et `participants(eat#1)` **ne contient pas** `blue`.
+
+**Piège.** Un détour n'est pas un autre type d'objet (SPEC-ARCHITECTURE 2.4.4). Pas
+de structure spéciale — une arête, lue différemment.
+
+---
+
+## Fin d'étape
+
+- [ ] tous les tests verts (1, 2, 3) ; commit + push.
+- [ ] `SPECS-A-CADRER.md` : **D35** (cycles refusés à la construction), **D36** (le `HashSet` d'événements = première colonne creuse).

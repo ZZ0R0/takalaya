@@ -13,6 +13,17 @@
 **Convention :** `T<étape>.<numéro>`. Un test = un comportement isolé. Les valeurs
 sont concrètes et calculables, jamais « environ ».
 
+> **Mise à jour du 29 août 2026.** Les tests de l'étape 1 **existent en code** :
+> `code/tests/takalaya.rs` (24 tests Rust, un par comportement ci-dessous, plus trois
+> « bis »). Ce document reste la **sémantique** ; le code est le **contrat**. Les
+> décisions « décide et teste » des cas limites (T1.14 à T1.17) sont maintenant
+> **tranchées** — `SPECS-A-CADRER.md` partie 6, D11 à D20 — et le test code la décision.
+> Les noms de l'API sont fixés (D20) : `accumulate`, `replace`, `weight`, `links`,
+> `closest`, `notion_count`, `link_count`, `to_text`, `save`, `load`.
+>
+> Correspondance : `T1.6` → `t1_06_links_sorted_by_weight_desc`, etc. — le numéro est
+> le préfixe du nom du test, `cargo test --test takalaya t1_06` lance celui-là. Ils visent la façade `Takalaya` (D33), jamais `Memory` directement.
+
 ---
 
 # Étape 1 — Le noyau lisible et éditable
@@ -23,8 +34,9 @@ Lecture, écriture, édition, proximité, persistance.
 **Vocabulaire fixé pour les tests :**
 - une **notion** est désignée par une chaîne (`"math"`). En interne tu l'internes
   en entier (cours 1), mais l'API de test parle en chaînes.
-- un **lien** va d'une notion source vers une notion cible, avec un **poids**
-  flottant positif.
+- un **lien** va d'une notion source vers une notion cible, avec un **compte**
+  (`u32`, D38) : le nombre de fois où il a été vu. Les scores **calculés** (proximité)
+  sont des `f32` ; rien de flottant n'est stocké.
 
 ## 1. Les deux sémantiques d'écriture
 
@@ -58,8 +70,10 @@ tester en premier.
 ### T1.5 — Lire un lien inexistant ne lève pas d'erreur
 - **Setup :** base vide.
 - **Action :** demander le poids de `(math, science)`.
-- **Attendu :** une **absence** explicite (None / Option vide), **pas** une erreur,
-  **pas** `0.0` (0 est un poids valide distinct de « n'existe pas »).
+- **Attendu :** une **absence** explicite (`None`), **pas** une erreur, **pas** `0.0`
+  (0 est un poids valide distinct de « n'existe pas »). Trois cas dans le test : base
+  vide ; les deux notions existent sans ce lien ; le lien existe **dans l'autre sens**
+  seulement (lien dirigé, D11).
 
 ### T1.6 — Lister les liens d'une notion, triés
 - **Setup :** `math → {science: 2.0, calcul: 3.0, physique: 1.0}`.
@@ -75,9 +89,11 @@ tester en premier.
 
 ## 3. Proximité (voisinage commun)
 
-> **Sémantique :** deux notions sont proches si elles pointent vers les **mêmes
-> voisins**. Le score est la somme, sur les voisins communs, du **produit** des
-> deux poids. (C'est l'intersection pondérée du cours 2.)
+> **Sémantique (révisée le 30 août 2026, D21) :** deux notions sont proches si elles
+> pointent vers les **mêmes voisins**. Chaque voisin commun `v` est un chemin
+> `a → v ← b` de deux liens, combiné **en série** par l'harmonique
+> `1/(1/w(a→v) + 1/w(b→v))` ; les voisins communs s'**additionnent** (parallèle).
+> SPEC-ARCHITECTURE 5.6.9.2. Un lien à poids 0 ne contribue rien.
 
 ### T1.8 — Proximité calculable exactement
 - **Setup :**
@@ -88,27 +104,27 @@ tester en premier.
   ```
 - **Action :** chercher les notions proches de `math`.
 - **Attendu :**
-  - `physique` présent, score = `2.0×4.0 + 3.0×1.0` = **11.0** (voisins communs
-    science et calcul) ;
+  - `physique` présent, score = `1/(1/2+1/4) + 1/(1/3+1/1)` = 1,333 + 0,75 = **2,083**
+    (voisins communs science et calcul) ;
   - `histoire` **absent** (aucun voisin commun) ;
   - `math` **absent** de ses propres résultats (une notion n'est pas proche
     d'elle-même dans ce sens).
 
 ### T1.9 — Limiter le nombre de résultats
-- **Setup :** une notion avec 100 voisins partagés répartis sur 50 autres notions.
+- **Setup :** `a` → 100 voisins (poids 1) ; 50 notions `o_i` partagent chacune deux
+  voisins avec `a`, poids `i+1` → score(`o_i`) = `2(i+1)/(i+2)`.
 - **Action :** demander les `k = 10` plus proches.
-- **Attendu :** exactement **10** résultats, **les 10 de plus haut score**, triés
-  décroissant.
+- **Attendu :** exactement **10** résultats, `o49` (1,961) … `o40` (1,905), triés
+  décroissant ; `k = 0` → vide.
 
 ## 4. Comptage
 
 ### T1.10 — Compter les notions et les liens
 - **Setup :** `math → science`, `math → calcul`, `physique → science`.
 - **Action :** demander le nombre de notions et de liens.
-- **Attendu :** **3 notions** (`math`, `science`, `calcul`, `physique` = 4 en fait
-  — vérifie ta réponse : science, calcul, math, physique = **4 notions**), et
-  **3 liens**. *(Ce test vérifie aussi que les cibles sont bien comptées comme
-  notions, pas seulement les sources.)*
+- **Attendu :** **4 notions** (`math`, `science`, `calcul`, `physique` — les cibles
+  comptent comme notions, pas seulement les sources) et **3 liens**. Ré-accumuler
+  `(math, science, 1.0)` ne change ni l'un ni l'autre.
 
 ## 5. Persistance (aller-retour)
 
@@ -132,35 +148,41 @@ Ces tests attrapent les erreurs silencieuses. Chacun est un piège réel.
 
 ### T1.13 — Notion vide rejetée
 - **Action :** accumuler `("", "science", 1.0)`.
-- **Attendu :** rejet propre (erreur explicite ou ignoré), **jamais** une notion
-  vide créée.
+- **Attendu :** `Err(TakalayaError::Symbol(SymbolError::EmptyName))` — porté par
+  `Symbols::intern` (D33). Jamais une notion vide créée ; aucun lien créé (D37).
 
 ### T1.14 — Lien réflexif
 - **Action :** accumuler `(math, math, 1.0)`.
-- **Attendu :** **rejeté ou ignoré** — une notion liée à elle-même n'apporte rien
-  (on l'a mesuré dans Cortex : 39 683 liens réflexifs de bruit). Décide la règle,
-  teste-la.
+- **Attendu :** **rejeté** — `Err(TakalayaError::Memory(MemoryError::Reflexive))` — porté par `Memory` (D33). Aucun **lien** créé ; le nom peut rester interné (D37). Une
+  notion liée à elle-même n'apporte rien (mesuré dans Cortex : 39 683 liens réflexifs
+  de bruit).
 
 ### T1.15 — Modifier un lien inexistant
 - **Setup :** base vide.
 - **Action :** remplacer `(math, science, 5.0)`.
-- **Attendu :** décide la sémantique et teste-la — **soit** ça crée le lien,
-  **soit** ça échoue proprement (retourne faux). Pas de comportement indéfini.
+- **Attendu :** **le lien est créé** à 5.0, avec ses deux notions (D14). `replace`
+  est l'édition humaine : ce qu'on écrit existe.
 
-### T1.16 — Poids négatif
-- **Action :** accumuler `(math, science, -1.0)`.
-- **Attendu :** décide (rejet, ou accepté comme lien inhibiteur) et **teste ton
-  choix**. Le test documente la décision.
+### T1.16 — Zéro est un compte valide ; le négatif ne compile pas
+- **Action :** accumuler `(math, calcul, 0)` ; remplacer un lien existant par `0`.
+- **Attendu :** le lien existe à 0 (`Some(0)`, distinct de `None`) et reste visible
+  dans `links`/le texte — l'humain « coupe » sans supprimer. Le poids négatif et NaN
+  n'ont **pas de test : le compte est un `u32`**, ils ne compilent pas (D38 — le type
+  remplace le check).
 
 ### T1.17 — Unicode et casse
 - **Action :** accumuler `(mémoire, entrée, 1.0)` et `(café, thé, 1.0)`.
-- **Attendu :** les accents sont préservés, `mémoire` ≠ `memoire`, `Math` ≠ `math`
-  (ou fusionnés — décide, mais teste).
+- **Attendu :** les accents sont préservés, `mémoire` ≠ `memoire`, **`Math` ≠ `math`**
+  — takalaya ne normalise rien (D16) ; c'est l'ingestion Cortex qui normalise avant.
 
 ## 7. Performance (l'exercice de validation de l'étape)
 
 Reprend l'exercice de la roadmap. Seuils indicatifs, à ajuster selon ta machine,
 mais l'**ordre de grandeur** doit tenir.
+
+Ces quatre tests sont marqués `#[ignore]` : `cargo test --release --test takalaya -- --ignored`.
+Mesures de référence sur cette machine (100 000 notions × 20 liens) : ingestion 1,1 s ;
+`links` 1,4 µs ; `closest` 0,8 ms ; `save` 0,11 s, `load` 0,42 s.
 
 ### T1.18 — Charger 100 000 notions
 - **Action :** ingérer 100 000 notions, chacune avec ~20 liens (≈ 2 M liens).
@@ -186,28 +208,32 @@ mais l'**ordre de grandeur** doit tenir.
 
 ## Critère de validation de l'étape 1
 
-**Les 21 tests passent.** Ton lanceur affiche `21/21 — étape 1 validée` ou liste
-précisément les échecs. Tant qu'un seul échoue, l'étape n'est pas franchie.
+**Les 24 tests passent** — `cargo test --test takalaya` : 20 passés ; puis
+`cargo test --release --test takalaya -- --ignored` : 4 passés. Tant qu'un seul échoue,
+l'étape n'est pas franchie.
 
 Deux tests portent la thèse et ne doivent **jamais** être rouges : **T1.2**
 (on modifie, la valeur change) et **T1.12** (le fichier est lisible par un humain).
 
 ---
 
-# Étapes 2 à 7 — à spécifier le moment venu
+# Étapes 2 à 10 — spécifiées dans la roadmap
 
-Les specs de test des étapes suivantes seront écrites quand tu attaqueras chacune,
-parce qu'elles dépendent de ce que l'étape 1 aura révélé. Aperçu de ce qu'elles
-couvriront (pour que tu conçoives l'étape 1 sans te fermer de portes) :
+Les tests des étapes suivantes (`T2.x` … `T10.x`) sont écrits **dans chaque fichier de
+`roadmap/`**, brique par brique, avec leurs valeurs. Ils seront codés dans
+`code/tests/` (un fichier par étape) au moment d'attaquer
+l'étape. Aperçu :
 
 | Étape | Ce que les tests vérifieront |
 |---|---|
-| **2 — rôles** | un lien porte un rôle ; somme sur les rôles = association (T1.x rejoués) ; tranche par rôle = chemin |
-| **3 — portée** | le test des six inversions (No dog can fly, etc.) ; colonnes creuses, défaut non stocké |
-| **4 — réification** | une croyance n'est pas un fait ; récursion à trois niveaux |
-| **5 — parcours** | diffusion, marche dirigée, reconstitution d'une phrase depuis ses arêtes |
-| **6 — échelle** | Wikipédia rechargé en secondes ; calques de portée distincts |
-| **7 — Cortex** | les quatre démonstrations de `penser.py`, enrichies des rôles |
+| **2 — rôles + événement** | un lien porte un rôle ; somme des rôles = association ; dédup par squelette (passif = actif) |
+| **3 — réification + détours** | une croyance n'est pas un fait de premier plan ; récursion ; cycles refusés |
+| **4 — portée + traces** | les six inversions ; colonnes creuses, défaut non stocké ; quantités ; surface |
+| **5 — parcours** | chemins partiels, score harmonique série/parallèle ; table des motifs ; compare ; plan |
+| **7 — aspect** | filtre par calque d'aspect ; voisins phonétiques |
+| **8 — calques + échelle** | le pli adds/sets (SPEC 5.11.3) ; gel par le type ; consolidation ≡ vue ; bascule sans blocage ; cache archivé mmap |
+| **9 — export** | voisinage borné ; trace ordonnée avec motif et score |
+| **10 — Cortex** | les quatre démonstrations de `penser.py`, plus le rembobinage par calque |
 
 **Contrainte de conception venue des étapes futures, à respecter dès l'étape 1 :**
 un nœud est désigné par un **entier** interne, jamais couplé à son texte (permet

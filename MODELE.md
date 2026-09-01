@@ -71,6 +71,20 @@ cuisine →lieu→    e
 Un nœud-événement **n'est pas une exception** : c'est un nœud de plus, rangé exactement
 comme les autres.
 
+### 2.4 — Ce qu'une arête peut porter en plus — étape 4 `✅`
+
+Sans changer sa forme, une arête peut recevoir, dans une **colonne creuse** à côté du
+graphe (le défaut n'est jamais stocké) :
+
+- une **quantité** (D23) : `lynx →weight→ kg`, et à côté `(lynx, weight, kg) → 20.0`.
+  La cible reste un nœud (l'unité) ; la valeur est un nombre dans la colonne ;
+- une **portée** (négation, temps, modalité — sur l'événement ; quantification — sur
+  l'arête, D2) ;
+- une **date** et une **provenance** (étape 4).
+
+Et un nœud-événement peut porter sa **surface** (D25) : le texte ou le code d'origine,
+opaque.
+
 ---
 
 ## 3. Récapitulatif
@@ -81,6 +95,8 @@ comme les autres.
 | `(math, science, 2.0)` | une arête d'**association** à plat (duet + poids) | 1 |
 | `(math, identité, science, 2.0)` | une arête **typée** à plat (triplet + poids) | 2 |
 | `chat→agent→e`, `souris→patient→e` | un **nœud-événement** + ses rôles (≥ 3 participants) | 3–4 |
+| `lynx →weight→ kg` + `20.0` dans la colonne | une arête avec une **quantité** | 4 |
+| `(≈, agent) → 0,80` | un **motif** de chemin et sa confiance (pas une arête : une règle) | 5 |
 
 ---
 
@@ -95,3 +111,38 @@ comme les autres.
 
 C'est pourquoi on code l'étape 1 en **duet sans se fermer aucune porte** : le rôle et les
 événements viennent par-dessus, sans toucher à ce qui existe.
+
+---
+
+## 5. Les règles basiques qui vont avec (étape 1)
+
+La forme ci-dessus ne dit pas ce qui se passe quand la source est vide, quand
+source = cible, quand le poids est négatif, ni dans quel ordre on lit. Ces règles
+sont fixées dans `SPECS-A-CADRER.md` partie 6 (**D11 à D20**) et vérifiées par
+`code/tests/memory.rs`. En une ligne chacune :
+
+- **D11** le lien est dirigé ; une table sortante **et** une table entrante, mises à jour ensemble ;
+- **D12** notion vide → rejetée ; **D13** lien réflexif → rejeté ;
+- **D14** remplacer un lien absent le crée ; **D15** poids négatif → rejeté, zéro accepté ;
+- **D16** aucune normalisation de texte (`Math` ≠ `math`) ;
+- **D17** pas de CSR à l'étape 1 ; **D18** persistance = instantané plat rkyv ;
+- **D19** tri par poids décroissant puis nom ; **D20** les noms de l'API.
+
+
+---
+
+## 6. Le calque (étape 8) — la seule forme au-dessus de l'arête
+
+Tout ce qui précède décrit **une** mémoire. L'étape 8 en empile plusieurs : un
+**calque** = deux mémoires de deltas posées sur une base gelée —
+
+```
+base            :  guitare → corde 12 400        (gelée, personne n'y écrit le jour)
+calque (ouvert) :  adds { guitare → corde +3 }   (s'additionne)
+                   sets { guitare → luthier = 0 } (masque le dessous)
+vue             :  corde 12 403 · luthier 0
+```
+
+Aucune forme nouvelle : `adds` et `sets` sont des mémoires ordinaires (§1) ; seul le
+**pli** de lecture (sommer les adds, s'arrêter au premier sets) est neuf. Décisions :
+D38 (le poids est un compte `u32`), D39/D40 (le système complet), SPEC 5.11.

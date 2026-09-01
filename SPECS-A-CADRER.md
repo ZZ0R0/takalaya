@@ -8,7 +8,8 @@
 
 **Ordre de lecture :** les décisions sont classées de la plus structurante à la
 plus locale. Les trois premières décident de la **forme des objets** ; les
-suivantes de leur **contenu** et de leur **périmètre**.
+suivantes de leur **contenu** et de leur **périmètre** ; la partie 6 fixe les
+**règles basiques du noyau** (D11–D20) que le code de l'étape 1 applique.
 
 ---
 
@@ -267,3 +268,357 @@ D10 (persistance) ──▶ D9
 **Ordre de résolution conseillé :** D1+D3 ensemble (la forme du nœud), puis D2
 (la forme du lien), puis D4 (ce qu'on stocke), puis D9 (le langage), puis le
 reste au fil de l'eau.
+
+---
+
+# 6. Les règles basiques du noyau (étape 1) — `✅ DÉCIDÉES`
+
+> Cadrage du 29 août 2026, à la reprise après la perte du disque. Ce sont les
+> décisions **petites mais bloquantes** que le code de `memory.rs` doit appliquer
+> dès la première ligne. Chacune est vérifiée par un test de `code/tests/takalaya.rs`.
+>
+> Rappel : à l'étape 1, un **lien** est un duet `(source, cible, poids)` sans rôle
+> (`MODELE.md` §2.1). Une **notion** est une chaîne côté API, un entier `u32` en interne.
+
+## D11 — Le lien est dirigé, et l'index inversé est tenu à jour à l'écriture `✅`
+
+**Les deux mondes.** Soit on stocke `math → science 2.0` **une fois**, dans la liste
+de `math` (monde « un sens ») ; soit on le stocke **deux fois**, dans la liste sortante
+de `math` et dans une liste entrante de `science` (monde « deux sens »).
+
+- Monde « un sens » : la mémoire prend moitié moins de place, mais « qui pointe vers
+  `science` ? » oblige à parcourir **toutes** les notions. La proximité (T1.8) devient
+  un parcours complet du graphe à chaque appel.
+- Monde « deux sens » : chaque écriture touche deux tables, mais « qui pointe vers
+  `science` ? » se lit en un accès. La proximité reste locale.
+
+**Décision : deux sens.** Concrètement, sur la machine : deux tableaux de même
+longueur, `outgoing[id]` (les cibles d'une notion) et `incoming[id]` (les sources
+qui pointent vers elle), tous deux `HashMap<u32, f32>`. Un seul point d'écriture les
+met à jour ensemble — jamais l'un sans l'autre. Le sens reste **dirigé** :
+`weight("math","science")` et `weight("science","math")` sont deux liens distincts
+(T1.5). C'est ce qui prépare les rôles de l'étape 2 (`cat →agent→ eat` a un sens).
+
+## D12 — Une notion vide est rejetée `✅`
+
+`accumulate("", "science", 1.0)` rend `Err(TakalayaError::Symbol(SymbolError::EmptyName))`
+et ne crée aucun lien. *(Amendé le 31/08, D33/D37 : le refus est porté par
+**`Symbols::intern`** lui-même — la couche qui possède les noms — pas par une
+vérification de la façade.)*
+
+## D13 — Un lien réflexif est rejeté `✅`
+
+`accumulate("math", "math", 1.0)` rend `Err(TakalayaError::Memory(MemoryError::Reflexive))`
+et ne crée aucun **lien** (T1.14 ; le nom `math` peut rester interné — D37). Le refus
+est porté par **`Memory`**, en ids (deux chaînes égales donnent le même id). Mesuré dans le POC Cortex : 39 683 liens réflexifs de pur bruit. Ils
+n'apportent aucune information (« math va avec math ») et faussent la proximité (une
+notion deviendrait sa propre voisine commune).
+
+## D14 — Remplacer un lien inexistant le crée `✅`
+
+`replace("math", "science", 5.0)` sur une base vide crée les deux notions et le lien
+à 5.0 (T1.15). Raison : `replace` est **l'édition humaine** (la thèse). Un humain qui
+écrit « math → science 5.0 » dans sa base veut que ça existe, qu'il y ait eu un lien
+avant ou non. L'autre monde (échouer si absent) forcerait l'éditeur à distinguer
+« corriger » et « ajouter » — une friction sans bénéfice.
+
+## D15 — Le poids stocké est un compte `u32` ; zéro valide ; négatif impossible `✅` (réécrit le 01/09)
+
+Voir **D38** pour la décision complète (compte brut stocké, PMI en lecture). Ce qui
+reste de l'ancien D15 :
+
+- **zéro est un compte valide et distinct de « n'existe pas »** : `replace(math,
+  science, 0)` laisse le lien présent à 0 — l'humain « coupe » un lien sans le
+  supprimer, et le voit encore dans le texte (T1.16) ;
+- **le négatif et NaN n'existent plus par le type** (`u32`). L'historique de la
+  discussion (checks `!(w >= 0.0)`, incrément négatif non couvert par `set` qui ne
+  voit que la somme) est réglé par construction : il n'y a plus rien à vérifier, donc
+  plus rien à oublier.
+## D16 — takalaya ne normalise aucun texte `✅`
+
+`"Math"` et `"math"` sont **deux notions**. `"mémoire"` ≠ `"memoire"`. Pas de
+minuscule, pas de suppression d'accents, pas de `trim` (T1.17). La normalisation
+(casse, lemmatisation, filtrage des mots outils) est faite **avant**, par
+l'ingestion Cortex (`SPEC-ARCHITECTURE.md` 5.10). takalaya stocke exactement ce
+qu'on lui donne — sinon deux couches normalisent différemment et on ne sait plus
+laquelle a raison.
+
+## D17 — Le CSR est abandonné ; l'échelle passe par la forme archivée `✅` (réécrit le 01/09)
+
+**Décision utilisateur** : pas de CSR, ni maintenant ni plus tard — deux
+représentations à maintenir cohérentes et une forme figée peu pratique d'accès.
+
+**Ce qui le remplace à l'échelle** (étape 8, B8.3) : la **forme archivée de rkyv**.
+Sérialiser la `Memory`, c'est déjà reconstruire ses tables de hachage en une forme
+contiguë ; `rkyv::access` + mmap la lisent **en place**, sans reconstruction — vérifié
+par sonde le 01/09 (`archived_probe`, scratchpad) sur nos types exacts
+(`HashMap<u32, Node{HashMap, HashSet}>`). Deux fichiers : le canonique plat (D18,
+déterministe) et un cache archivé jetable, reconstruit à chaque consolidation.
+
+La mesure de l'étape 1 qui avait motivé le report reste vraie : `links` à 1,4 µs,
+`closest` à 0,06 ms — 700× sous les seuils, sans aucune compaction.
+## D18 — Persistance : un instantané plat sérialisé par rkyv `✅`
+
+Ce qu'il y a **sur le disque** : un fichier `.rkyv` qui contient exactement quatre
+tableaux —
+
+```
+names   : ["math", "science", "calcul", …]      ← names[id] = le nom de la notion id
+sources : [0, 0, 3, …]                           ← un lien par indice i
+targets : [1, 2, 1, …]
+weights : [2.0, 3.0, 4.0, …]
+```
+
+- La table de symboles voyage **avec** les liens (piège B6 : un id sans son nom est
+  un entier muet).
+- L'index inversé (`incoming`, D11) **n'est pas écrit** : il se reconstruit au
+  chargement en rejouant les liens. Une seule vérité sur le disque, pas deux à garder
+  cohérentes.
+- Les liens sont écrits **triés** (par source, puis cible) : deux `save` de la même
+  base donnent le **même fichier octet pour octet** — comparable, versionnable.
+- La forme **texte lisible** (`to_text`, T1.12) est une **sortie** pour l'humain, pas
+  un format de rechargement. Le rechargement, c'est le `.rkyv`.
+
+## D19 — Ordre de tri : poids décroissant, puis nom croissant `✅`
+
+`links()` et `closest()` rendent leurs résultats triés par poids décroissant ; à
+poids égal, par **nom** croissant (T1.6 bis). Sans ce second critère, deux appels
+peuvent rendre deux ordres différents (un `HashMap` n'a pas d'ordre) et le texte
+lisible change d'une exécution à l'autre.
+
+## D20 — Les noms de l'API `✅`
+
+Code en **anglais** (comme `symbols.rs`), commentaires en français. Les noms sont
+fixés parce que les tests les appellent. *(Amendé le 31/08, D33 : cette API est portée
+par la façade `Takalaya`, pas par `Memory` — `load` rend un `Takalaya`.)*
+
+| Opération (SPECS-GLOBALES §4.1) | Fonction |
+|---|---|
+| accumuler (ingestion) | `accumulate(source, target, count: u32) -> Result<(), TakalayaError>` |
+| remplacer (édition) | `replace(source, target, count: u32) -> Result<(), TakalayaError>` |
+| lire un compte | `weight(source, target) -> Option<u32>` |
+| lister les liens | `links(source) -> Vec<(&str, u32)>` |
+| proximité | `closest(notion, k) -> Vec<(&str, f32)>` |
+| compter | `notion_count() -> usize`, `link_count() -> usize` |
+| texte lisible | `to_text() -> String` |
+| écrire / relire | `save(&Path) -> Result<(), TakalayaError>`, `load(&Path) -> Result<Takalaya, TakalayaError>` |
+
+Les erreurs (amendé le 31/08, D33) :
+`SymbolError { EmptyName }` (dans `symbols.rs`) · `MemoryError { Reflexive, NegativeWeight }`
+(dans `memory.rs`) · `TakalayaError { Symbol(#[from]…), Memory(#[from]…), Io(String), Corrupt(String) }`
+(dans `lib.rs`) — la fusion par `#[from]`.
+
+
+---
+
+# 7. Décisions du 30 août 2026 — après le cadrage Cortex de la réflexion
+
+> Issues de `../docs/SPEC-ARCHITECTURE.md` 2.8 (abstraction lue, pas construite), 3.5.11
+> (le raisonneur), 3.6 (génération), 5.6.9 (poids et score de chemin). Cinq décisions
+> prises ensemble, une conséquence.
+
+## D21 — La proximité est un score harmonique, dès l'étape 1 `✅`
+
+**Les deux mondes.** *Produit* : `closest` scorait chaque voisin commun par
+`w(a→v) × w(b→v)` — `math`/`physique` = 2×4 + 3×1 = 11,0 ; l'unité change à chaque
+saut de profondeur. *Harmonique* : chaque voisin commun est un chemin `a → v ← b`
+combiné en série, `1/(1/w(a→v) + 1/w(b→v))`, et les voisins communs s'additionnent
+(parallèle) — `math`/`physique` = 1,33 + 0,75 = **2,08** ; l'unité reste celle du poids
+à toute profondeur, et c'est la même formule que les chemins partiels de l'étape 5.
+
+**Décision : harmonique, tout de suite** — T1.8/T1.9 réécrits, `closest` codée une
+fois. Un lien à poids 0 ne contribue rien (on le saute, `1/0` n'a pas de sens). Un
+candidat de score 0 n'est pas rendu.
+
+## D22 — Les types de l'utilisateur sont conservés `✅`
+
+`type NodeId = u32; type Depth = u32; type Score = f32;`
+`Edge { node, depth, score }`, `Node { outbound: HashMap<NodeId, Edge>, inbound: HashSet<NodeId> }`,
+`Memory { nodes: HashMap<NodeId, Node> }` — sans `symbols` : les noms vivent dans la façade `Takalaya` (D33).
+
+Sens fixé de `Edge` : « un nœud atteint depuis un autre en `depth` pas, avec un
+`score` ». **Stocké** : `depth = 1`, `score` = **compte `u32`** (D38 ; le `f32` n'existe que dans les scores calculés). **En recherche** (étape 5) : la même
+struct, `depth > 1`, score harmonique. `inbound` sans poids : le poids se relit dans
+`outbound` de la source (une seule vérité).
+
+## D23 — Une quantité est une valeur sur l'arête vers le nœud-unité `✅`
+
+**Les deux mondes.** *Nœud par valeur* : `lynx →weight→ "20 kg"` crée un nœud `20 kg`,
+puis `21 kg`, `20.5 kg`… — des millions de nœuds sans voisins, incomparables entre eux
+sans parser leur nom. *Arête vers l'unité* : `lynx →weight→ kg` avec, dans une colonne
+creuse `(lynx, weight, kg) → 20.0`, la valeur. Un seul nœud `kg`, la valeur est un
+nombre, `to_text` montre `--weight--> kg 20`.
+
+**Décision : l'arête.** `🔸` Une valeur vue plusieurs fois → moyenne pondérée par le
+poids du lien (à confirmer contre un histogramme, roadmap B4.5).
+
+## D24 — La table des motifs est stockée dans takalaya `✅`
+
+**Les deux mondes.** *Cortex* : la table `(≈, agent) → 0,80` vit dans un fichier Python à
+côté de la politique — simple, mais le savoir « quels enchaînements sont fiables »
+n'est pas dans la base qu'un humain ouvre. *takalaya* : la table est une colonne de
+plus dans le `.rkyv`, apparaît dans `to_text`, s'édite comme un poids ; `step` la lit
+(facteur multiplicatif), ne la modifie jamais ; `set_motif` est la seule écriture, sur
+demande explicite de Cortex.
+
+**Décision : takalaya.** Défaut 1,0, jamais stocké.
+
+## D25 — La surface d'un événement est une colonne creuse de chaînes `✅`
+
+`surface_text: HashMap<u32, String>` — le texte ou le fragment de code qui accompagnait
+l'événement. Opaque pour takalaya (ni parsée, ni découpée). `🔸` Une seule surface par
+événement (la première) — la provenance garde les autres documents.
+
+## D26 — L'étape 6 (hauteurs d'abstraction) est supprimée `✅`
+
+Fichier-tombe `roadmap/06-hauteur-abstraction.md` conservé pour la numérotation.
+`is_a` est un rôle ordinaire (copule A4) ; aucune colonne `hauteur`, aucun lien `couvre`,
+aucune induction. Une généralisation validée par un humain se matérialise avec
+`event()` + `accumulate_role`, comme n'importe quel fait.
+
+
+## D33 — L'architecture en couches : `Takalaya` est une fusion MINCE `✅` (31 août 2026, amendée le même jour)
+
+```
+Takalaya (lib.rs)   — l'API publique en CHAÎNES. Elle TRADUIT (Symbols), DÉLÈGUE
+                      (Memory) et PRÉSENTE (tri D19, to_text, save/load D18). Elle ne
+                      valide RIEN elle-même : ses seules erreurs en propre sont celles
+                      de son seul travail en propre, le disque (Io, Corrupt).
+Memory  (memory.rs) — le graphe en ENTIERS, gardien de SES invariants : lien réflexif
+                      et poids négatif refusés par `validate`, appelée par `set` — la
+                      seule fonction qui écrit. Porte MemoryError.
+Symbols (symbols.rs)— chaîne ↔ entier, gardienne de SON invariant : le nom vide,
+                      refusé par `intern`. Porte SymbolError.
+```
+
+- **`TakalayaError` est la fusion** : `Symbol(#[from] SymbolError)`,
+  `Memory(#[from] MemoryError)`, plus `Io`/`Corrupt`. Dans la façade, un `?` suffit —
+  aucune conversion à écrire, aucun `if`.
+- **Pourquoi les invariants vivent en bas** : une couche « infaillible qui fait
+  confiance » n'est protégée que par une convention ; le jour où un autre appelant
+  arrive (`walk.rs`, la consolidation, le pont PyO3), rien ne l'empêche d'écrire un
+  lien réflexif. Ici, **aucune écriture ne peut contourner `validate`** — c'est `set`
+  qui l'appelle.
+- Les tests visent la façade et comparent les erreurs **enveloppées** :
+  `Err(TakalayaError::Memory(MemoryError::Reflexive))`.
+- Règle pour les étapes 2+ : une table en ids et son invariant → `Memory` ; un nom →
+  `Symbols` ; la traduction (ex. le cast `u8` des rôles, `TooManyRoles`) et le disque →
+  `Takalaya`.
+
+## D37 — Un appel refusé ne crée jamais de LIEN ; il peut laisser des noms `✅` (31 août 2026)
+
+Conséquence directe de D33 : la façade traduit **avant** que `Memory` ne valide. Donc
+`accumulate("math", "math", 1.0)` → `Err(Reflexive)`, et la notion `math` reste
+internée — **un nom sans lien**, réutilisé tel quel au prochain appel valide. C'est
+bénin : la création d'un nom est idempotente, ne pèse rien, et n'affirme rien (aucun
+lien). Le contrat testé (T1.13/T1.14/T1.16) : après un refus, `link_count()` n'a pas
+bougé et `weight` rend `None` — on ne teste plus `notion_count() == 0` après
+traduction. Seul un nom **invalide** (vide) n'entre jamais : `Symbols` le refuse à la
+porte.
+
+
+## D38 — Le poids stocké est le compte brut (`u32`) ; le PMI est une lecture `✅` (1ᵉʳ septembre 2026)
+
+**Les deux mondes.** *Stocker le PMI (`f32`)* : Cortex compte, calcule le PMI, envoie
+des poids finaux — mais le PMI dépend de `Z` (total global) et des marges `m(·)`, donc
+**chaque nouveau document invalide tous les poids stockés**, y compris ceux des arêtes
+non touchées ; il faut tout recalculer avant d'écrire. *Stocker le compte (`u32`)* :
+`accumulate` = +n, exact, incrémental ; le PMI se calcule à la lecture.
+
+**Décision : le compte.** Conséquences :
+
+- **le négatif et NaN disparaissent par le type** — plus de `validate_score`, plus de
+  `MemoryError::NegativeWeight`, aucun check à l'exécution (la réponse définitive à
+  « trop de checks ralentissent ») ;
+- `u32` plafonne à ~4,3 milliards par lien — hors d'atteinte, même Wikipédia entier ;
+- le `f32` n'existe que dans les **scores calculés** : l'harmonique de `closest` (D21,
+  `score as f32` au moment du calcul — mesuré : 0,06 ms, 13× plus rapide que la
+  version flottante) et, plus tard, la lecture `pmi(a, b) -> f32` ;
+- la lecture PMI exigera les **marges** (un total sortant `u64` par nœud + un `Z: u64`
+  global, deux additions par écriture) — ajoutées **avec** `pmi()`, à l'étape 10, pas
+  avant (rien ne les lit d'ici là) ;
+- **pas de double stockage compte + PMI** : un PMI par arête serait périmé dès
+  l'écriture suivante (il dépend de `Z` et des marges globales). Si un jour la lecture
+  à la demande est mesurée trop lente : un **cache recalculé par passes** (à la
+  consolidation), jamais un cache entretenu au fil de l'eau ;
+- tranche le point ouvert **#20** de `../docs/SPEC-ARCHITECTURE.md` (5.10.2) : la
+  transformation compte → PMI vit côté takalaya, en lecture.
+
+## D39 — La mémoire courte est un calque au-dessus de la longue `✅` (1ᵉʳ septembre 2026)
+
+**Le besoin (cas d'usage d'abord)** : écrire le document/chat courant **pendant** que
+le raisonneur lit ; plusieurs contextes isolés (un calque par document) ; oublier un
+document instantanément (rembobinage, SPEC 4.4) ; la nuit, verser dans le long terme.
+
+**Le mécanisme** : un calque = une **petite `Memory` de deltas** (la même struct — la
+machinerie unique) posée sur une base **immuable pendant le jour**. Lecture = vue
+fusionnée (somme des comptes) ; écriture = le delta seul ; oubli = `drop` du calque ;
+consolidation = rejouer les deltas dans une **nouvelle** base puis **bascule atomique**
+du pointeur (`Arc`), lecteurs jamais bloqués. C'est le motif journal/memtable du cours
+3 §5 et le calque-par-chat de SPEC 4.6, réunis.
+
+**Ce que ça remplace** : la colonne `scope` (`u8` par nœud/arête) prévue en B8.1.
+L'étiquette de portée (5.2) devient **l'identité du calque**, pas une colonne. Le prix
+accepté : une lecture de vue paie N accès (base + N calques, N petit) ; en échange, la
+concurrence tombe **par construction** — la grosse structure partagée n'est jamais
+écrite le jour, chaque calque a un seul écrivain naturel, et le verrou éventuel ne
+couvre qu'un petit delta.
+
+**Ce que ça impose dès maintenant** (déjà tenu) : lectures `&self`, écritures
+`&mut self`, pas de mutabilité intérieure, pas d'état global.
+
+*(Précisé et étendu le 01/09 par **D40** : la forme exacte du calque — deux tables —,
+le gel par consommation de type, les chaînes de versions, les vues d'agrégation.)*
+
+
+## D40 — Le système multi-calques : positions, gel, vues `✅` (1ᵉʳ septembre 2026)
+
+> Réalise `../docs/SPEC-ARCHITECTURE.md` **5.11**. Étape 8 (B8.1/B8.2).
+
+**1. L'inscriptibilité est une position structurelle, tenue par les types.**
+Au plus **un calque ouvert par contexte** (le sommet de sa pile) ; tout le reste est
+gelé, définitivement. En Rust :
+
+```rust
+pub struct Layer { pub adds: Memory, pub sets: Memory }   // deux Memory ordinaires
+
+pub struct View {
+    frozen: Vec<Arc<Layer>>,    // gelés — Arc : le &mut est INOBTENABLE par le type
+    open:   Option<Layer>,      // le seul endroit où &mut existe — possédé
+}
+
+pub fn freeze(layer: Layer) -> Arc<Layer>   // CONSOMME : après l'appel, plus d'écriture possible
+```
+
+Pas de drapeau `read_only` vérifié à l'exécution : geler déplace la valeur dans un
+`Arc`, et le compilateur fait le reste.
+
+**2. Un calque = `adds` + `sets`.** Un delta additif seul ne peut pas **baisser** une
+valeur du dessous (les comptes sont `u32`, D38 — pas de −12 400 possible). `adds` se
+somme, `sets` masque. `replace` à travers une vue écrit dans `sets` ; `accumulate`
+dans `adds`.
+
+**3. La lecture est un pli, du haut vers le bas** : sommer les `adds` en descendant ;
+au premier `sets` rencontré, s'arrêter — sa valeur + les `adds` accumulés au-dessus ;
+sinon base + tous les `adds`. (Exemple chiffré : SPEC 5.11.3.)
+
+**4. Chaînes de versions** : version = calque gelé sur la précédente ; nouvelle
+version = `freeze` + ouvrir ; rembobiner = `drop` de l'ouvert ; auditer = vue arrêtée
+à vN ; tasser = consolidation de la chaîne.
+
+**5. Les agrégats (projet, vue centrale) sont des `View`** — des listes ordonnées de
+gelés, rien de stocké. Synergie : chaque raisonneur/fil tient sa vue ; le gelé est
+partagé par `Arc`, zéro copie, zéro verrou. Matérialiser un agrégat = consolider la
+liste en un calque gelé unique quand le pli devient trop profond.
+
+**6. Une seule mécanique de consolidation, à tous les étages** : ouvert → gelé →
+fusionné par étage → base (la nuit, construite à côté puis bascule atomique du
+pointeur — lecteurs jamais bloqués). Le motif LSM du cours 3 §5.
+
+**7. Le point d'écriture partagée restant : `Symbols`.** Les ids doivent être communs
+à tous les calques → la table est partagée, en ajout seul, sous `RwLock` (pris à
+l'apparition d'un mot nouveau seulement). À poser à l'étape 8, pas avant.
+
+**8. Ouvert** `🔸` : conflit de `sets` entre calques frères d'une vue — l'ordre de la
+liste décide (le dernier gagne), la consolidation le signale ; profondeur au POC —
+deux niveaux (base + document + chat).

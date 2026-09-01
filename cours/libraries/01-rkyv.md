@@ -5,6 +5,12 @@
 > désérialiser** — d'où « zéro-copie ». Lis d'abord le cours bytemuck (03) : si tes
 > données sont de simples tableaux, bytemuck suffit et rkyv est superflu. rkyv
 > devient utile quand tu sérialises **des structures avec des champs variés**.
+>
+> **Mise à jour (cadrage, D18) :** contrairement à ce que dit la §2 ci-dessous, rkyv est
+> utilisé **dès l'étape 1** — pas bytemuck. Raison : la persistance doit rendre des
+> structures **modifiables** (consolidation, étape 8) et la base aura vite des colonnes
+> creuses hétérogènes. Les appels exacts sont dans `roadmap/01-noyau.md`, pas 11 —
+> dont le piège d'**alignement** (`AlignedVec<16>`) que ce cours ne mentionne pas.
 
 ---
 
