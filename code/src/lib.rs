@@ -15,6 +15,16 @@
 pub mod memory;
 pub mod symbols;
 
+
+
+pub type NodeId = u32;
+pub type Depth = u32;
+pub type Count = u32;
+pub type PMI = f32;
+
+pub const ALPHA: f64 = 0.75;
+
+
 // La struct `Takalaya { symbols, memory }`, l'enum `TakalayaError` (la fusion) et la
 // persistance s'écrivent ici — roadmap/01-noyau.md, pas 6 à 9.
 

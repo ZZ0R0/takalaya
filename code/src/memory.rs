@@ -9,13 +9,7 @@
 
 use std::collections::{HashMap, HashSet};
 use thiserror::Error;
-
-type NodeId = u32;
-type Depth = u32;
-type Count = u32;
-type PMI = f32;
-
-const ALPHA: f64 = 0.75;
+use crate::{NodeId,Depth,Count,PMI,ALPHA};
 
 #[derive(Debug, Error, PartialEq)]
 pub enum MemoryError {
