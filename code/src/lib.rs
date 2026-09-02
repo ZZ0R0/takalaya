@@ -15,7 +15,11 @@
 pub mod memory;
 pub mod symbols;
 
+use std::fmt::format;
 
+use memory::{Memory, MemoryError};
+use symbols::{SymbolError, Symbols};
+use thiserror::Error;
 
 pub type NodeId = u32;
 pub type Depth = u32;
@@ -24,31 +28,108 @@ pub type PMI = f32;
 
 pub const ALPHA: f64 = 0.75;
 
-
 // La struct `Takalaya { symbols, memory }`, l'enum `TakalayaError` (la fusion) et la
 // persistance s'écrivent ici — roadmap/01-noyau.md, pas 6 à 9.
 
+#[derive(Debug, Error, PartialEq)]
 pub enum TakalayaError {
-    Symbol(symbols::SymbolError),   // #[from] — fusion
-    Memory(memory::MemoryError),   // #[from] — fusion
-    Io(String),            // le disque : le seul travail en propre de la façade
+    #[error(transparent)]
+    Symbol(#[from] SymbolError),
+    #[error(transparent)]
+    Memory(#[from] MemoryError),
+    #[error("entrée/sortie : {0}")]
+    Io(String),
+    #[error("fichier illisible : {0}")]
     Corrupt(String),
 }
 
-pub struct Takalaya{
-
+pub struct Takalaya {
+    symbols: Symbols,
+    memory: Memory,
 }
 
-// impl Takalaya {
-//     pub fn new() -> Self;
-//     pub fn accumulate(&mut self, source: &str, target: &str, weight: f32) -> Result<(), TakalayaError>;
-//     pub fn replace(&mut self, source: &str, target: &str, weight: f32) -> Result<(), TakalayaError>;
-//     pub fn weight(&self, source: &str, target: &str) -> Option<f32>;
-//     pub fn links(&self, source: &str) -> Vec<(&str, f32)>;
-//     pub fn closest(&self, notion: &str, k: usize) -> Vec<(&str, f32)>;
-//     pub fn notion_count(&self) -> usize;
-//     pub fn link_count(&self) -> usize;
-//     pub fn to_text(&self) -> String;
-//     pub fn save(&self, path: &std::path::Path) -> Result<(), TakalayaError>;
-//     pub fn load(path: &std::path::Path) -> Result<Takalaya, TakalayaError>;
-// }
+impl Takalaya {
+    pub fn new() -> Self {
+        Takalaya {
+            symbols: Symbols::new(),
+            memory: Memory::new(),
+        }
+    }
+
+    pub fn accumulate(&mut self, source_symbol: &str, target_symbol: &str, count: Count) -> Result<(), TakalayaError> {
+        let source_node_id = self.symbols.intern(source_symbol)?;
+        let target_node_id = self.symbols.intern(target_symbol)?;
+        self.memory.accumulate(source_node_id, target_node_id, count)?;
+        Ok(())
+    }
+
+    pub fn replace(&mut self, source_symbol: &str, target_symbol: &str, count: Count) -> Result<(), TakalayaError> {
+        let source_node_id = self.symbols.intern(source_symbol)?;
+        let target_node_id = self.symbols.intern(target_symbol)?;
+        self.memory.set(source_node_id, target_node_id, count)?;
+        Ok(())
+    }
+
+    /// Le COMPTE du lien. Une lecture ne crée rien : `id()`, jamais `intern()` —
+    /// sinon weight("inconnu", …) fabriquerait des notions fantômes (T1.5, T1.10).
+    /// Et l'absence est une valeur (None), pas une panique : pas de unwrap.
+    pub fn weight(&self, source_symbol: &str, target_symbol: &str) -> Option<Count> {
+        self.memory
+            .weight(self.symbols.id(source_symbol)?, self.symbols.id(target_symbol)?)
+    }
+
+    /// Le PMI en cache du lien — la lecture dédiée, séparée de weight (deux objets).
+    pub fn pmi(&self, source_symbol: &str, target_symbol: &str) -> Option<PMI> {
+        self.memory
+            .pmi(self.symbols.id(source_symbol)?, self.symbols.id(target_symbol)?)
+    }
+
+    // --- Squelettes des pas 7 à 9 : le binaire de tests compile, chaque todo!()
+    // --- panique proprement jusqu'à ce que tu le remplaces.
+    pub fn links(&self, _source_symbol: &str) -> Vec<(&str, Count)> {
+        todo!() // pas 7 : translate_counts(memory.links(id))
+    }
+    pub fn closest(&self, _notion: &str, _k: usize) -> Vec<(&str, f32)> {
+        todo!() // pas 7 : translate_scores(memory.closests(id)) puis truncate(k)
+    }
+    pub fn notion_count(&self) -> usize {
+        todo!() // pas 7 : symbols.len()
+    }
+    pub fn link_count(&self) -> usize {
+        todo!() // pas 7 : memory.global_links_count()
+    }
+    /// La forme lisible (pas 8, T1.12) : TOUTES les notions (via symbols, pas via
+    /// memory — les notions sans lien comptent aussi), triées par nom ; dessous,
+    /// les liens triés par compte décroissant puis nom, un par ligne.
+    pub fn to_text(&self) -> String {
+        let mut names: Vec<&str> = (0..self.symbols.len() as u32)
+            .map(|id| self.symbols.name(id).unwrap())
+            .collect();
+        names.sort();
+        let mut result = String::new();
+        for name in names {
+            result.push_str(name);
+            result.push('\n');
+            let id = self.symbols.id(name).unwrap();
+            let mut links: Vec<(&str, Count)> = self
+                .memory
+                .links(id)
+                .into_iter()
+                .map(|(t, c)| (self.symbols.name(t).unwrap(), c))
+                .collect();
+            links.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+            for (t, c) in links {
+                result.push_str(&format!("  {t} {c}\n"));
+            }
+        }
+        result
+    }
+    
+    pub fn save(&self, _path: &std::path::Path) -> Result<(), TakalayaError> {
+        todo!() // pas 9
+    }
+    pub fn load(_path: &std::path::Path) -> Result<Takalaya, TakalayaError> {
+        todo!() // pas 9
+    }
+}
+

@@ -11,8 +11,8 @@ pub enum SymbolError {
 
 #[derive(Default)]
 pub struct Symbols {
-    to_id: HashMap<String, NodeId>,   // "guitar" -> 4271
-    to_name: Vec<String>,          // to_name[4271] = "guitar"
+    to_id: HashMap<String, NodeId>, // "guitar" -> 4271
+    to_name: Vec<String>,           // to_name[4271] = "guitar"
 }
 
 impl Symbols {
@@ -25,9 +25,9 @@ impl Symbols {
             return Err(SymbolError::EmptyName);
         }
         if let Some(&id) = self.to_id.get(name) {
-            return Ok(id);                    
+            return Ok(id);
         }
-        let id = self.to_name.len() as u32;
+        let id = self.to_name.len() as NodeId;
         self.to_id.insert(name.to_string(), id);
         self.to_name.push(name.to_string());
         Ok(id)
@@ -36,7 +36,6 @@ impl Symbols {
     pub fn id(&self, name: &str) -> Option<NodeId> {
         self.to_id.get(name).copied()
     }
-
 
     pub fn name(&self, id: u32) -> Option<&str> {
         self.to_name.get(id as usize).map(|s| s.as_str())
@@ -49,7 +48,6 @@ impl Symbols {
     pub fn is_empty(&self) -> bool {
         self.to_name.is_empty()
     }
-
 }
 
 #[cfg(test)]
@@ -94,9 +92,9 @@ mod tests {
         let mut s = Symbols::new();
         let id = s.intern("guitar").unwrap();
         assert_eq!(s.name(id), Some("guitar")); // aller-retour
-        assert_eq!(s.name(999), None);          // id inexistant -> None, pas de panique
+        assert_eq!(s.name(999), None); // id inexistant -> None, pas de panique
     }
-    
+
     #[test]
     fn count_ignores_duplicates() {
         let mut s = Symbols::new();

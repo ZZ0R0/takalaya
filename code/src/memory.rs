@@ -7,9 +7,9 @@
 //!
 //! À écrire en suivant `../roadmap/01-noyau.md` (pas 2 à 5).
 
+use crate::{ALPHA, Count, Depth, NodeId, PMI};
 use std::collections::{HashMap, HashSet};
 use thiserror::Error;
-use crate::{NodeId,Depth,Count,PMI,ALPHA};
 
 #[derive(Debug, Error, PartialEq)]
 pub enum MemoryError {
@@ -18,7 +18,7 @@ pub enum MemoryError {
     #[error("noeud inexistant")]
     NENode,
 }
-struct Edge {
+pub struct Edge {
     pub node: NodeId,
     pub depth: Depth,
     pub count: Count,
@@ -26,7 +26,7 @@ struct Edge {
 }
 
 #[derive(Default)]
-struct Node {
+pub struct Node {
     outbound: HashMap<NodeId, Edge>,
     inbound: HashSet<NodeId>,
     outbound_count: Count,
@@ -34,7 +34,7 @@ struct Node {
 }
 
 #[derive(Default)]
-struct Memory {
+pub struct Memory {
     nodes: HashMap<NodeId, Node>,
     total_count: Count,
     update_count: Count,
@@ -45,7 +45,10 @@ impl Memory {
         Memory::default()
     }
 
-    fn validate_source_target(source_node_id: NodeId, target_node_id: NodeId) -> Result<(), MemoryError> {
+    fn validate_source_target(
+        source_node_id: NodeId,
+        target_node_id: NodeId,
+    ) -> Result<(), MemoryError> {
         if source_node_id == target_node_id {
             return Err(MemoryError::Reflexive);
         }
@@ -67,16 +70,24 @@ impl Memory {
             .and_then(|n| n.outbound.get(&target_node_id))
             .map(|e| e.count)
             .unwrap_or(0);
-        self.nodes.entry(source_node_id).or_default().outbound.insert(
-            target_node_id,
-            Edge {
-                node: target_node_id,
-                depth: 1,
-                count,
-                pmi: 0.0,
-            },
-        );
-        self.nodes.entry(target_node_id).or_default().inbound.insert(source_node_id);
+        self.nodes
+            .entry(source_node_id)
+            .or_default()
+            .outbound
+            .insert(
+                target_node_id,
+                Edge {
+                    node: target_node_id,
+                    depth: 1,
+                    count,
+                    pmi: 0.0,
+                },
+            );
+        self.nodes
+            .entry(target_node_id)
+            .or_default()
+            .inbound
+            .insert(source_node_id);
         // += nouveau puis −= ancien : le compteur contient déjà `ancien`, pas de passage sous zéro
         let s = self.nodes.entry(source_node_id).or_default();
         s.outbound_count += count;
@@ -91,7 +102,7 @@ impl Memory {
         &mut self,
         source_node_id: NodeId,
         target_node_id: NodeId,
-        count: Count
+        count: Count,
     ) -> Result<(), MemoryError> {
         Self::validate_source_target(source_node_id, target_node_id)?;
         let actual_weight = self
@@ -114,10 +125,18 @@ impl Memory {
         v.max(0.0) as PMI
     }
 
-    pub fn update_pmi(&mut self, source_node_id: NodeId, target_node_id: NodeId) -> Result<(), MemoryError> {
+    pub fn update_pmi(
+        &mut self,
+        source_node_id: NodeId,
+        target_node_id: NodeId,
+    ) -> Result<(), MemoryError> {
         // 1) Les LECTURES d'abord — on copie des nombres, on ne garde aucun emprunt.
         let s_node = self.nodes.get(&source_node_id).ok_or(MemoryError::NENode)?;
-        let count = s_node.outbound.get(&target_node_id).ok_or(MemoryError::NENode)?.count;
+        let count = s_node
+            .outbound
+            .get(&target_node_id)
+            .ok_or(MemoryError::NENode)?
+            .count;
         let m_source = s_node.outbound_count as u64 + s_node.inbound_count as u64;
         let t_node = self.nodes.get(&target_node_id).ok_or(MemoryError::NENode)?;
         let m_target = t_node.outbound_count as u64 + t_node.inbound_count as u64;
@@ -143,7 +162,6 @@ impl Memory {
         Ok(())
     }
 
-
     /// Le « sommeil » (cours 09 §6) : recompte les marges exactes depuis les arêtes,
     /// remet les compteurs des nœuds à la vérité (efface toute dérive), puis remplit
     /// chaque Edge.pmi. Deux passes, O(arêtes) — jamais Z_α recalculé par arête.
@@ -163,7 +181,11 @@ impl Memory {
         let margin = |id: &NodeId| -> u64 {
             out_sums.get(id).copied().unwrap_or(0) + in_sums.get(id).copied().unwrap_or(0)
         };
-        let z_alpha: f64 = self.nodes.keys().map(|id| (margin(id) as f64).powf(ALPHA)).sum();
+        let z_alpha: f64 = self
+            .nodes
+            .keys()
+            .map(|id| (margin(id) as f64).powf(ALPHA))
+            .sum();
 
         // Passe 2 — réécrire les compteurs exacts et remplir chaque Edge.pmi.
         // (out_sums/in_sums/z_alpha sont des locales : aucun conflit d'emprunt.)
@@ -178,14 +200,23 @@ impl Memory {
         }
     }
 
-
-    
+    /// Le COMPTE stocké du lien (D20/D38) — ce que le contrat appelle « weight ».
     pub fn weight(&self, source_node_id: NodeId, target_node_id: NodeId) -> Option<Count> {
         self.nodes
             .get(&source_node_id)?
             .outbound
             .get(&target_node_id)
             .map(|e| e.count)
+    }
+
+    /// Le PMI en cache du lien (D38.5) — 0.0 tant que update_pmi/global_pmi_update
+    /// n'ont pas tourné. Lecture dédiée : le compte et le PMI sont deux objets.
+    pub fn pmi(&self, source_node_id: NodeId, target_node_id: NodeId) -> Option<PMI> {
+        self.nodes
+            .get(&source_node_id)?
+            .outbound
+            .get(&target_node_id)
+            .map(|e| e.pmi)
     }
 
     pub fn links(&self, source_node_id: NodeId) -> Vec<(NodeId, Count)> {
@@ -200,7 +231,9 @@ impl Memory {
     }
 
     pub fn closests(&self, source_node_id: NodeId) -> Vec<(NodeId, f32)> {
-        let Some(s_node) = self.nodes.get(&source_node_id) else { return Vec::new() };
+        let Some(s_node) = self.nodes.get(&source_node_id) else {
+            return Vec::new();
+        };
         let mut scores: HashMap<NodeId, f32> = HashMap::new();
         for edge_sv in s_node.outbound.values() {
             if edge_sv.count == 0 {
