@@ -149,3 +149,94 @@ vue             :  corde 12 403 · luthier 0
 Aucune forme nouvelle : `adds` et `sets` sont des mémoires ordinaires (§1) ; seul le
 **pli** de lecture (sommer les adds, s'arrêter au premier sets) est neuf. Décisions :
 D38 (le poids est un compte `u32`), D39/D40 (le système complet), SPEC 5.11.
+
+---
+
+## 7. L'exemple de référence, de bout en bout `🔸` (4 septembre 2026)
+
+> Décidé avec l'utilisateur : **avant de coder l'étape 2, on théorise la forme finale**
+> sur une phrase qui contient tout, et chaque étape se relit contre elle. Validé « ok »
+> le 04/09 ; à confirmer en codant.
+
+**La phrase.** *« Chrystelle voit que le chat bleu court lentement après la souris verte
+depuis plus d'une heure. »*
+
+**Ce qu'il y a sur le disque après ingestion** (`to_text`, les `#N` sont des nœuds
+synthétiques — un id comme les autres) :
+
+```
+chrystelle
+  agent      voir#1 1
+voir#1                          ← événement de premier plan
+  is_a       voir 1
+  patient    courir#1 1         ← réification (étape 3) : ce qui est vu est un événement
+chat bleu#1                     ← GROUPE NOMINAL = nœud synthétique (B1), dédupliqué par squelette
+  tête       chat 1
+  attribut   bleu 1
+  agent      courir#1 1
+souris verte#1
+  tête       souris 1
+  attribut   vert 1
+  après      courir#1 1         ← la préposition nomme le rôle (A6)
+courir#1                        ← PAS de premier plan : patient de voir#1
+  is_a       courir 1
+  durée      heure 1            ← quantité (B4.5) : la valeur est dans une colonne
+lentement
+  manière    courir#1 1         ← adverbe (B3)
+```
+
+**Les colonnes creuses** (étape 4 — le défaut n'est jamais stocké) :
+
+```
+aspect      [courir#1] = en cours                       ← « depuis » (C6)
+tense       (rien : présent = défaut)
+quantity    [(courir#1, durée, heure)] = (1.0, « > »)    ← « plus d'une heure » : valeur ET comparateur
+surface     [(voir#1, fr)] = « Chrystelle voit que… »    ← le texte, opaque, PAR LANGUE (SPEC 2.6.6)
+provenance  [(chrystelle, agent, voir#1)] = [doc 42]
+seen        [...] = (jour 9745, jour 9745)
+```
+
+**Ce que ça donne à la lecture.** « Un chat court-il après une souris ? » = existe-t-il un
+événement `courir` de premier plan avec un chat agent → **non** : `courir#1` est enchâssé
+sous `voir#1`. Le système a stocké *que Chrystelle voit une poursuite*, pas *qu'il y a une
+poursuite* (T3.3). La seconde lecture (B2.3, somme sur les rôles) donne l'association :
+`chat bleu#1 ~ courir#1`, `chat bleu#1 ~ chat`, `chat bleu#1 ~ bleu` — ce sur quoi
+`closests` et le PMI travaillent.
+
+**La même phrase en quatre langues** (fr, en, de, ja) donne **le même nœud** `courir#1` de
+compte 4 : le squelette est fait d'ids, pas de mots (SPEC 2.6.6). Seules diffèrent les
+étiquettes, les traits de surface et la surface, par langue.
+
+### 7.1 — Les trois corrections que l'exemple impose aux roadmaps 02–04
+
+1. **Le squelette est UN mécanisme, pas deux.** Un groupe nominal (`souris verte#1` =
+   squelette `(souris, [(attribut, vert)])`) se construit et se déduplique **exactement**
+   comme un événement (`courir#1` = `(courir, [(agent, …), (après, …)])`). B2.2 s'écrit
+   donc générique dès l'étape 2 — `compound(tête, participants)` dans `Memory`, appelé par
+   `event()` et par `group()`. Les nœuds de schéma (SPEC 2.8.5) sont des `compound` dont
+   les participants sont des classes : le même mécanisme une troisième fois.
+   **⚠️ Corrige B3.3** : le détour (`attribut vert`) pend au **groupe**, pas à la classe
+   `souris` — sinon la phrase apprend « les souris sont vertes » et perd *quelle* souris.
+2. **Une quantité porte un comparateur.** B4.5 : `(valeur, comparateur)` avec comparateur
+   ∈ {=, >, <, ≈, ≥, ≤} en `u8`. « Plus d'une heure », « environ 20 kg » — la valeur seule
+   dirait « exactement ».
+3. **La surface et les traits de surface sont par langue.** B4.2 et B4.6 : clé
+   `(cible, langue)`.
+
+### 7.2 — Ce que l'exemple confirme du noyau
+
+Un nœud est un id → événements, groupes, schémas, étiquettes (2.6.6) sont gratuits ; la
+clé `(cible, rôle)` élargit la même table ; les colonnes creuses sont des `HashMap` d'ids ;
+`inbound` donne « tous les événements où `souris verte#1` joue un rôle ». **Argument pour
+D18 bis en A** : en sérialisant `Takalaya` entière, chaque colonne nouvelle est persistée
+par les derives — la `Snapshot` plate aurait dû être étendue à la main à chaque étape.
+Deux réserves : le rôle dans la clé change toutes les signatures de `Memory` à l'étape 2
+(refonte de surface, prévue) ; `Edge.depth` ne sert à rien (toujours 1) — à retirer ou à
+réserver explicitement.
+
+### 7.3 — Ce que la phrase ne dit pas au stockage (et qui est du raisonnement)
+
+« voir que » est **factif** (si Chrystelle voit la poursuite, elle a lieu) ; « croire que »
+ne l'est pas. Le stockage traite les deux pareil (enchâssé = pas de premier plan). C'est
+un **motif** de l'étape 5 (`voir →factif→` remonte l'événement enchâssé au premier plan
+avec une confiance), pas une colonne. Noté pour ne pas l'oublier.

@@ -6,6 +6,9 @@ faits. Presque gratuit après B2.2 : un événement est déjà un id.
 
 **Prérequis :** étape 2 verte.
 
+> **⚠️ À réviser avant de coder (04/09/2026, `MODELE.md` §7.1) :** B3.3 — le détour
+> (`attribut`) pend au **groupe nominal** (`souris verte#1`), pas à la classe `souris`.
+
 **Couvre :** famille D entière (croyance, rapport, complétive, relative, récursion) ;
 B2 (adjectif épithète), D4 (relative) pour les détours.
 

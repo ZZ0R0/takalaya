@@ -8,6 +8,10 @@ provenance (5.9). **Ajouté le 30 août 2026** : les **quantités** (`20 kg`, B4
 
 **Prérequis :** étape 3 verte.
 
+> **⚠️ À réviser avant de coder (04/09/2026, `MODELE.md` §7.1, SPEC 2.6.6) :** B4.5 —
+> quantité = `(valeur, comparateur)` ; B4.2/B4.6 — traits de surface et surface indexés
+> par `(cible, langue)`.
+
 **Exercice de l'étape — les six inversions :** *No dog can fly*, *Robert can swim*,
 *All cats hunt* ≠ *Some cats hunt*, *Rome was the capital*, *dogs are faster than
 cats*, *the highest mountain*.

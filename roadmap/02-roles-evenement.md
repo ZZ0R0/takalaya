@@ -6,6 +6,10 @@ un nœud** (D1, sémantique néo-davidsonienne). C'est la forme qui débloque le
 
 **Prérequis :** étape 1 verte (24/24).
 
+> **⚠️ À réviser avant de coder (04/09/2026, `MODELE.md` §7.1) :** B2.2 s'écrit **générique** —
+> `compound(tête, participants)` dans `Memory`, dédupliqué par squelette, appelé par `event()`
+> **et** par `group()` (groupe nominal `chat bleu#1`). Les schémas (SPEC 2.8.5) sont le même mécanisme.
+
 **Exercice de l'étape :** ingérer *« The United States Army built the dam in the
 valley »* → un événement `build` avec `united states army →agent→`, `dam →patient→`,
 `valley →lieu→` ; et la somme des rôles entre `army` et `build` redonne l'association
