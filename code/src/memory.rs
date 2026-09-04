@@ -8,7 +8,9 @@
 //! À écrire en suivant `../roadmap/01-noyau.md` (pas 2 à 5).
 
 use crate::{ALPHA, Count, Depth, NodeId, PMI};
-use std::collections::{HashMap, HashSet};
+// D41 : FxHashMap — hachage rapide pour nos clés entières (SipHash 87 ns → Fx 23 ns par get).
+// Pas de résistance aux clés hostiles, sans objet : les clés sont nos ids.
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use rkyv::{Archive, Deserialize, Serialize};
 use thiserror::Error;
 
@@ -172,8 +174,8 @@ impl Memory {
     pub fn global_pmi_update(&mut self) {
         // Passe 1 — les sommes exactes par sens, recomptées depuis les arêtes
         // (indépendantes des compteurs cachés, qu'elles vont réparer).
-        let mut out_sums: HashMap<NodeId, u64> = HashMap::new();
-        let mut in_sums: HashMap<NodeId, u64> = HashMap::new();
+        let mut out_sums: HashMap<NodeId, u64> = HashMap::default();
+        let mut in_sums: HashMap<NodeId, u64> = HashMap::default();
         for (source_node_id, node) in &self.nodes {
             for edge in node.outbound.values() {
                 *out_sums.entry(*source_node_id).or_insert(0) += edge.count as u64;
@@ -237,7 +239,7 @@ impl Memory {
         let Some(s_node) = self.nodes.get(&source_node_id) else {
             return Vec::new();
         };
-        let mut scores: HashMap<NodeId, f32> = HashMap::new();
+        let mut scores: HashMap<NodeId, f32> = HashMap::default();
         for edge_sv in s_node.outbound.values() {
             if edge_sv.count == 0 {
                 continue; // un lien à 0 ne contribue rien (1/0 n'a pas de sens)

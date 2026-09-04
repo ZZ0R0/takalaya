@@ -153,3 +153,55 @@ c'était avant D17/D18. Le CSR est abandonné, bytemuck avec lui ; rkyv couvre t
 - `SPECS-A-CADRER.md` **D18** (canonique), **D17** (forme archivée), **D38.5** (le
   pmi n'entre jamais dans le canonique) ; `roadmap/01-noyau.md` pas 9 ;
   `roadmap/08-magasins-echelle.md` B8.3.
+
+---
+
+## 8. Mesures du 04/09/2026 — ce que la forme archivée vaut vraiment
+
+Banc : `rkyv-bench/perf_rkyv.rs` (copie jetable du crate), base de T1.18 (100 000
+notions, 2 M liens, 20 par notion), 200 000 lectures `weight` sur des liens existants,
+en `--release`, un seul thread. Les nombres bougent de ±30 % d'un run à l'autre
+(machine partagée) ; les **rapports** sont stables.
+
+**Le fichier de `save` (Takalaya entière, avec pmi/depth/inbound/compteurs) :**
+
+| | Takalaya entière (le code actuel) | Snapshot plate (roadmap) |
+|---|---|---|
+| taille | **68,9 Mo** (×4,3 la charge nue cible+compte = 16 Mo) | 24,8 Mo (×1,55) |
+| écriture | 0,31 s | 0,14 s construction + 0,03 s écriture |
+| **même base → mêmes octets, d'un processus à l'autre** | **NON** (ordre interne des HashMap) | OUI |
+| rechargement modifiable | **0,45 s** (`from_bytes`) | 1,87 s (`from_bytes` 0,03 s + rejeu `replace` 1,85 s) |
+| lisible en place (`access`) | **OUI, avec index** : `nodes.get(id)` direct | oui, mais sans index (recherche dans 2 M lignes) |
+
+**Les trois chemins de lecture, même fichier :**
+
+| chemin | ouverture | RSS avant lecture | lecture par id | par nom |
+|---|---|---|---|---|
+| base vivante (std HashMap) | — | 122 Mo | 328 ns | 766 ns |
+| A. `from_bytes` (le `load` actuel) | 457 ms | +100 Mo | 328 ns | 805 ns |
+| B. `fs::read` + `access` validé | 23 ms (bytecheck) / **50 ns** non validé | +66 Mo (le fichier) | **147 ns** | 484 ns |
+| C. `mmap` + `access_unchecked` | **26 µs** | **+0 Mo** (+64 Mo une fois tout touché) | 184 ns froid / 146 ns chaud | — |
+
+À 1 M de notions / 20 M de liens (689 Mo) les rapports tiennent : A = 2,1 s, C = 21 µs,
+lecture 295 ns vivante contre 128 ns archivée, validation bytecheck complète 133 ms.
+
+**D'où vient l'avantage de l'archive en lecture ?** Surtout de la **fonction de
+hachage**, pas de la disposition : std `HashMap` utilise SipHash (87 ns par `get` sur
+2 M d'entiers), rkyv archive avec un hachage rapide ; `FxHashMap` (crate `rustc-hash`)
+sur la base vivante donne **23 ns** par `get`. Le même crate avec `FxHashMap` à la place
+de `HashMap` dans `memory.rs` (deux lignes, les derives rkyv passent, contrat 20/20) :
+lecture par id **95 ns** (3,5× plus vite, plus vite que l'archive), `closests` 39 µs
+(contre 65–98), ingestion 1,13 s (contre 1,4–2,2). 🔸 proposé (D41), à trancher.
+
+**Ce qu'il faut en retenir :**
+- La forme archivée du fichier actuel **est** déjà le cache de l'étape 8 : mmap +
+  `access_unchecked` l'ouvre en 26 µs sans RAM, avec `nodes.get(id)` en place. Pas
+  besoin d'un second format.
+- Ce qui coûte, c'est `from_bytes` (reconstruire) — obligatoire tant qu'on veut
+  **modifier**. Les calques (D39/D40) sont exactement la réponse : base archivée
+  immuable + deltas vivants.
+- `access` validé coûte ~0,3 ms/Mo (bytecheck parcourt tout) ; `access_unchecked` est
+  gratuit mais suppose un fichier de confiance — le cache jetable, écrit par nous.
+- La Snapshot ne garde que deux mérites : le déterminisme octet à octet et 2,8× moins
+  d'octets. Elle devient un **format d'export/diff** si on en a besoin, pas le fichier
+  de travail.

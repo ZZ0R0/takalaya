@@ -663,3 +663,37 @@ l'apparition d'un mot nouveau seulement). À poser à l'étape 8, pas avant.
 **8. Ouvert** `🔸` : conflit de `sets` entre calques frères d'une vue — l'ordre de la
 liste décide (le dernier gagne), la consolidation le signale ; profondeur au POC —
 deux niveaux (base + document + chat).
+
+---
+
+## D18 bis — Le fichier de `save` actuel : Takalaya entière archivée `🔸` (4 septembre 2026, à trancher)
+
+Le pas 9 a été codé en sérialisant `Takalaya` entière (derives rkyv jusqu'à `Edge`), sans
+la `Snapshot` plate de D18. Mesuré (`cours/libraries/01-rkyv.md` §8, banc
+`cours/libraries/rkyv-bench/`) : rechargement modifiable **4× plus rapide** que le rejeu
+de la Snapshot (0,45 s contre 1,87 s) ; fichier **directement ouvrable en place** par
+mmap + `access_unchecked` en 26 µs, sans RAM, avec index (`nodes.get(id)`) — c'est déjà
+la forme archivée de D17/B8.3, pas besoin d'un second format. Coût : 2,8× plus d'octets
+(69 Mo contre 25 Mo pour 2 M de liens) et **perte du déterminisme octet à octet** entre
+processus (ordre interne des HashMap — vérifié : deux exécutions, deux fichiers
+différents ; la Snapshot triée, elle, est identique). Le pmi (cache), `depth`, `inbound`
+et les compteurs partent dans le fichier — D38.5 (« le pmi n'entre jamais dans le
+canonique ») ne tient plus au sens strict.
+
+**⚠️ À trancher par l'utilisateur** — deux mondes :
+- **(A)** garder le fichier entier comme fichier de travail ET d'échelle ; la Snapshot
+  devient un format d'**export/diff** optionnel (étape 9) ; D18 et D38.5 sont amendés
+  en ce sens. Avis de l'assistant : A.
+- **(B)** revenir à la Snapshot canonique (déterministe, comptes purs) + ce fichier
+  comme cache jetable — deux fichiers, comme D17/D18 le prévoyaient.
+
+## D41 — `FxHashMap` pour les clés entières de `Memory` `✅` (4 septembre 2026 — appliqué, contrat 24/24)
+
+Mesuré (cours rkyv §8) : std `HashMap` hache en SipHash-1-3 — 87 ns par `get` sur 2 M
+d'entiers ; `FxHashMap` (crate `rustc-hash`) — 23 ns. Appliqué à `memory.rs` dans la
+copie : lecture par id 328 → **95 ns**, `closests` 65–98 → **39 µs**, ingestion
+1,4–2,2 → **1,13 s** ; les derives rkyv passent, contrat 20/20. Deux lignes changent :
+`use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};` et `HashMap::default()`
+à la place de `HashMap::new()` (trois occurrences). Fx n'est pas résistant aux clés
+hostiles — sans objet, les clés sont nos ids. `Symbols` reste en std (clés `String`,
+gain marginal, 766 → 650 ns par nom).
