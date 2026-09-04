@@ -1,5 +1,12 @@
 # ÉTAPE 7 — Les calques d'aspect
 
+> **Amendement du 4 septembre 2026 (D48, SPEC 2.6.6).** Le calque phonétique est le
+> premier des **calques lexicaux** : un par langue (`fr`, `en`, `ja`, `rust`…), chacun un
+> `Layer` (D40) qui porte les nœuds-étiquettes de cette langue et leurs arêtes (`dénote`,
+> `de`, `traduit`) ; `Symbols.by_string` est indexé par `(LangId, chaîne)`. La colonne
+> `aspect` de B7.1 (sens / son / quantité) reste ; « son » devient le calque `phon`.
+
+
 **Objectif :** porter, en parallèle du sens, d'autres décompositions de la même entrée
 — le **son** d'abord (SPEC-ARCHITECTURE 2.7, 2.8.3). Même machinerie, une colonne de
 plus. (La **quantité**, autrefois prévue ici, est passée à l'étape 4, B4.5.)

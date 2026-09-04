@@ -1,202 +1,246 @@
-# ÉTAPE 2 — Les liens typés (rôles) et le nœud-événement
+# ÉTAPE 2 — Le profil par rôle, le composé, les occurrences
 
-**Objectif :** un lien porte un **rôle** (agent, patient, lieu…), et un **événement est
-un nœud** (D1, sémantique néo-davidsonienne). C'est la forme qui débloque le catalogue
-(familles A, B, E, F1 de `SPECS-GLOBALES.md` §3).
+> **Réécrite le 4 septembre 2026** contre `REALISATION-FINALE.md` (D42–D48). L'ancienne
+> version (clé `(cible, rôle)`, `chat →agent→ e`, noms synthétiques `eat#1`, table des
+> squelettes) est remplacée. **⚠️ La direction est inversée** : le composé contient ses
+> parties (D43).
 
-**Prérequis :** étape 1 verte (24/24).
+**Objectif :** un lien de profil porte un **rôle** ; un **composé** (événement, groupe
+nominal) est un nœud hash-consé qui contient ses parties ; chaque partie sait dans quels
+composés elle apparaît. C'est la forme qui débloque le catalogue (familles A, B, E) et
+tout le reste (3, 4, schémas) sans nouvelle structure.
 
-> **⚠️ À réviser avant de coder (04/09/2026, `MODELE.md` §7.1) :** B2.2 s'écrit **générique** —
-> `compound(tête, participants)` dans `Memory`, dédupliqué par squelette, appelé par `event()`
-> **et** par `group()` (groupe nominal `chat bleu#1`). Les schémas (SPEC 2.8.5) sont le même mécanisme.
+**Prérequis :** étape 1 verte (24/24). **Les 24 tests de l'étape 1 restent verts sans être
+modifiés** à chaque brique.
 
-**Exercice de l'étape :** ingérer *« The United States Army built the dam in the
-valley »* → un événement `build` avec `united states army →agent→`, `dam →patient→`,
-`valley →lieu→` ; et la somme des rôles entre `army` et `build` redonne l'association
-non typée. **Une source, deux lectures.**
+**Exercice de l'étape :** *« The United States Army built the dam in the valley »* →
+`build{agent: army{attribut: united_states}, patient: dam, lieu: valley}` ; `weight_role
+("army", "agent", "build")` = 1 (projection sur la tête) ; `matching(build, [(patient,
+dam)])` trouve l'événement ; la somme des rôles entre `army` et `build` redonne
+l'association non typée. **Une source, deux lectures.**
 
-**Où ça s'écrit (règle des couches, D33) :** la table des rôles (des chaînes) et les
-enveloppes publiques dans **`Takalaya`** (`lib.rs`) ; la clé d'arête élargie et l'index
-des squelettes (des entiers) dans **`Memory`** (`memory.rs`). Si un fichier dépasse
-~600 lignes, découper — mais pas avant.
-
----
-
-## Rappel : ce qui change dans l'arête (`MODELE.md` §2.2)
-
-```
-étape 1  :  nodes[math].outbound = { science → Edge{score 2.0} }              clé = cible
-étape 2  :  nodes[cat].outbound  = { (eat, agent) → Edge{score 1.0} }          clé = (cible, rôle)
-            nodes[mouse].outbound= { (eat, patient) → Edge{score 1.0} }
-            nodes[eat].inbound   = { (cat, agent), (mouse, patient) }
-```
-
-Une arête `(source, rôle, cible, compte)` est **une entrée de plus dans la même
-table** : la clé s'élargit, rien d'autre ne bouge.
+**Où ça s'écrit (D33) :** les entiers dans `Memory` (`memory.rs` — profil par rôle,
+squelette, empreinte, occurrences, table des rôles) ; les chaînes et l'allocation d'ids
+dans `Symbols`/`IdSpace` (`symbols.rs`) ; l'orchestration (`compound`, `event`, `group`)
+dans `Takalaya` (`lib.rs`). Découper `memory.rs` en `memory/{profile,compound}.rs` s'il
+dépasse ~600 lignes — pas avant.
 
 ---
 
-## B2.1 — Le rôle sur le lien
+## Rappel : la forme cible (MODELE §2.2)
 
-**Ce que c'est.** Un rôle est un petit entier (`u8`, ~25 rôles PropBank), interné dans
-une table `Roles` exactement comme les notions le sont dans `Symbols`. Le rôle **0 est
-réservé** : `assoc`, l'association nue de l'étape 1.
+```
+étape 1 :  nodes[math].outbound = { science → Edge{count 2, pmi} }                      un rôle implicite
+étape 2 :  nodes[math].outbound = { assoc: { science → Edge{2} }, identité: { science → Edge{1} } }
+           nodes[e1] = { head: Some(build), parts: [(agent, g1), (lieu, valley), (patient, dam)], count: 1,
+                         outbound: {}, occurrences: {} }
+           nodes[dam].occurrences = { patient: {e1} }        nodes[build].occurrences = { kind: {e1} }
+           nodes[army].outbound  = { agent: { build → Edge{1} } }                     ← projection (D44)
+           nodes[g1].outbound    = { agent: { build → Edge{1} } }
+```
+
+---
+
+## B2.1 — Le profil par rôle et la table des rôles
+
+**Ce que c'est.** Un rôle est un `u16` (`RoleId`), index dans `Memory.roles: Vec<NodeId>` :
+chaque rôle est **une notion** (elle a ses étiquettes par langue). Réservés, posés dans
+`Memory::new()` dans cet ordre : `0 kind`, `1 assoc`, `2 is_a`, `3 dénote`, `4 de`,
+`5 traduit`, `6 ≈`, `7 instance`, `8 exception`, `9 polarité`, `10 modalité`, `11 temps`,
+`12 aspect`, `13 quant`, `14 nombre`, `15 cmp`, `16 contexte`, `17 tête`. Mais `Memory`
+ne connaît pas les chaînes : c'est la façade qui, dans `Takalaya::new()`, interne ces 18
+noms comme notions et appelle `memory.register_role(notion_id)` dans l'ordre — **T2.1
+vérifie l'ordre**.
 
 **Ce que ça change dans le code.**
 
-Côté **`Memory`** (entiers) :
-- `pub type RoleId = u8;`
-- la clé de `Node.outbound` passe de `NodeId` à `(NodeId, RoleId)` (cible, rôle) ;
-  `Node.inbound` passe de `HashSet<NodeId>` à `HashSet<(NodeId, RoleId)>` (source, rôle).
-- `set(source, role, target, count)` et `accumulate(...)` — un paramètre de plus,
-  même logique ; `weight(source, role, target) -> Option<Count>` ;
-  `links_by_role(source, role) -> Vec<(NodeId, Count)>` — la **tranche**.
-- `closest` : les voisins communs se comptent **toutes clés confondues** (le rôle suit
-  l'arête, la proximité reste sur l'association sommée — voir B2.3).
+`Memory` :
+- `pub type RoleId = u16;` ; `Edge { count: Count, pmi: PMI }` — **`node` et `depth`
+  retirés** (la cible est la clé) ;
+- `Node.outbound: FxHashMap<RoleId, FxHashMap<NodeId, Edge>>` ;
+  `Node.inbound: FxHashMap<RoleId, Occurrences>` avec
+  `enum Occurrences { Open(FxHashSet<NodeId>), Frozen(Box<[NodeId]>) }` — à l'étape 2 on
+  n'écrit que `Open` ; `Frozen` arrive avec le gel (étape 8) ; écrire dès maintenant
+  `fn contains(&self, id) -> bool` et `fn iter(&self)` sur l'enum pour ne pas y revenir ;
+- `set(s, r, t, count)`, `accumulate(s, r, t, count)`, `weight(s, r, t)`,
+  `links(s, r) -> Vec<(NodeId, Count)>` (la tranche), `links_all(s) -> Vec<(RoleId, NodeId,
+  Count)>` ; `register_role(notion) -> RoleId` (garde `< 65 536`, `MemoryError::TooManyRoles`) ;
+- `closests(s)` : les voisins communs se comptent **par rôle** — `chat →agent→ courir` et
+  `renard →agent→ courir` sont un voisin commun ; `agent` contre `patient` non (D50, §4.1).
+  L'harmonique est inchangée ; la boucle externe itère `outbound` rôle par rôle et
+  `inbound[r]` du voisin ;
+- `update_pmi` / `global_pmi_update` : les marges somment **tous les rôles** du profil
+  (m(x) = Σ_r sortant + entrant) ; le PMI est par arête `(s, r, t)`.
 
-Côté **`Takalaya`** (chaînes) :
-- `roles: Symbols` — une **seconde instance** de `Symbols` pour les rôles, avec
-  `"assoc"` interné dans `new()` (id 0) ; un `as u8` avec garde `< 256`
-  (`TakalayaError::TooManyRoles`, variante à ajouter).
-- `accumulate_role(&mut self, source: &str, role: &str, target: &str, count: u32) -> Result<(), TakalayaError>`
-  — interner (notions **et** rôle ; les refus montent des couches par `?`), déléguer. Idem `replace_role`,
-  `weight_role`, `links_role` (traduits + triés, D19).
-- L'étape 1 reste : `accumulate(s, t, w)` = `accumulate_role(s, "assoc", t, w)`.
-  **Les 24 tests de l'étape 1 doivent rester verts sans être modifiés.**
-- `Snapshot` (dans `lib.rs`) gagne `roles: Vec<u8>` parallèle à
-  `sources/targets/weights`, et `role_names: Vec<String>`.
+`Takalaya` :
+- `accumulate_role(&mut self, source: &str, role: &str, target: &str, count) -> Result<(), TakalayaError>`
+  — interner la source et la cible comme notions (étape 1), **résoudre le rôle** :
+  `role_id(role)` = la notion du rôle si elle existe et est enregistrée, sinon l'interner et
+  l'enregistrer ; idem `replace_role`, `weight_role`, `links_role` (traduits, tri D19) ;
+- l'étape 1 reste : `accumulate(s, t, w)` = `accumulate_role(s, "assoc", t, w)` ; `weight(s, t)`
+  et `links(s)` **somment tous les rôles** (B2.3).
 
-**Validation — tests à écrire dans `tests/roles.rs` :**
+**Validation — `tests/roles.rs` :**
+- **T2.1** `Takalaya::new()` : `role_id("kind") == 0`, `role_id("assoc") == 1`, … `role_id("tête") == 17`.
+- **T2.2** `accumulate_role("army", "agent", "build", 1)` → `links_role("army", "agent")` =
+  `[("build", 1)]` ; `weight_role("army", "agent", "build")` = `Some(1)` ; `weight_role("army",
+  "patient", "build")` = `None`.
+- **T2.3** deux rôles vers la même cible sont deux arêtes : `global_links_count()` = 2 ;
+  `links_role("build", "agent")` ne contient pas `mouse` ; `weight("army", "build")` = la somme.
+- **T2.4** un rôle inconnu à la lecture (`links_role("army", "zzz")`) → vide, et **n'a pas
+  créé** de notion ni de rôle (compter avant/après).
+- **T2.5** `closests` par rôle : `chat →agent→ courir`, `renard →agent→ courir`, `souris
+  →patient→ courir` → `closests("chat")` contient `renard`, **pas** `souris`.
+- **T2.6** persistance : `save`/`load` conservent rôles, table des rôles, profils.
+- **T2.7** l'étape 1 rejouée : `cargo test --test takalaya` 20/20 + perfs.
 
-- **T2.1** `accumulate_role("army", "agent", "build", 1)` → `links_role("army", "agent")`
-  = `[("build", 1)]` ; `weight_role("army", "agent", "build")` = `Some(1)`.
-- **T2.2** deux rôles vers la même cible sont **deux** arêtes :
-  `accumulate_role("build", "agent", "cat", 1)` et `accumulate_role("build", "patient", "mouse", 1)`
-  → `link_count()` = 2 ; `links_role("build", "agent")` ne contient pas `mouse`.
-- **T2.3** un rôle inconnu à la lecture : `links_role("army", "zzz")` → vide, pas d'erreur,
-  **et n'a pas créé le rôle** (compter les rôles avant/après).
-- **T2.4** l'étape 1 rejouée : `cargo test --test takalaya` toujours 20/20.
-- **T2.5** persistance : `save` puis `load` conservent les rôles (`links_role` identiques).
-
-**Piège.** Pas de seconde structure pour les rôles : c'est **la clé** de la même
-table. Une `HashMap` séparée `(source, cible) → rôle` obligerait à maintenir deux
-tables cohérentes — bug garanti.
+**Piège.** Ne stocke pas le rôle dans une seconde table `(source, cible) → rôle` : deux
+tables à tenir cohérentes, bug garanti. Le rôle est la **première clé** du profil.
 
 ---
 
-## B2.2 — Le nœud-événement (néo-davidsonien)
+## B2.2 — Le composé : squelette, empreinte, hash-consing (D42)
 
-**Ce que c'est.** Chaque verbe rencontré devient un **nœud** — un id de plus dans
-`symbols` — et les rôles pointent vers lui. *« The cat eats the mouse »* :
-
-```
-e = "eat#1"   (un nom synthétique dans symbols, id 7 par exemple)
-e     →is_a→    eat        1     ← ce que l'événement est
-cat   →agent→   e          1
-mouse →patient→ e          1
-```
-
-**Pourquoi un nom synthétique.** D8 dit : un nœud est un entier, jamais couplé à son
-texte. Mais `to_text` doit pouvoir l'afficher. `"eat#1"` (verbe + `#` + compteur) est
-lisible et impossible à confondre avec une notion normale (une notion ne contient pas
-`#` : à faire refuser par `Symbols::intern` — variante `SymbolError::ForbiddenChar` à
-ajouter, avec une porte `pub(crate) fn intern_synthetic` pour les noms `verbe#N` que la
-façade fabrique elle-même — **T2.6**).
+**Ce que c'est.** Un composé est un nœud avec `head: Some(tête)` et `parts` triées ;
+son identité est l'empreinte de `(head, parts)`. `courir{agent: g1, après: g2}` et
+`chat{attribut: bleu}` sont le même objet ; « il pleut » = `pleuvoir{}`.
 
 **Ce que ça change dans le code.**
 
-Côté **`Memory`** : la table des squelettes, en entiers —
-`skeletons: HashMap<Skeleton, NodeId>` où `Skeleton = (NodeId, Vec<(RoleId, NodeId)>)`
-**trié** ; `find_skeleton(&self, &Skeleton) -> Option<NodeId>` et
-`add_event(&mut self, Skeleton, event: NodeId)` (qui pose aussi l'arête `is_a`).
+`Memory` :
+- `Node` gagne `head: Option<NodeId>`, `parts: Box<[(RoleId, NodeId)]>`, `count: Count`,
+  `occurrences: FxHashMap<RoleId, Occurrences>` ;
+- `pub struct Skeleton { head: NodeId, parts: Vec<(RoleId, NodeId)> }` avec
+  `Skeleton::canonical(head, parts)` (trie par `(rôle, id)`, garde les doublons — « chat et
+  chien » = deux `(agent, ·)`) et `fingerprint(&self) -> u128` — sérialiser `head` puis chaque
+  `(rôle, id)` en octets little-endian, hacher en 128 bits (`xxhash-rust` `xxh3_128`, ou deux
+  `FxHasher` à graines distinctes concaténés — le second suffit à l'étape 2) ;
+- `skeletons: FxHashMap<u128, SmallVec<[NodeId; 1]>>` (ou `Vec<NodeId>` si tu ne veux pas
+  de crate : un `Vec` de longueur 1 presque toujours) ;
+- `find(&self, sk: &Skeleton) -> Option<NodeId>` : empreinte, puis pour chaque candidat
+  **comparer** `nodes[id].head == Some(sk.head) && nodes[id].parts[..] == sk.parts[..]` ;
+- `insert_compound(&mut self, id: NodeId, sk: Skeleton, count: Count) -> Result<(), MemoryError>`
+  : chaque partie doit exister (`MemoryError::NENode`) ; poser `head`, `parts`, `count` ;
+  `nodes[p].occurrences[r].insert(id)` pour chaque partie ; `nodes[head].occurrences[kind]
+  .insert(id)` ; `skeletons[fp].push(id)` ; puis la **projection** (B2.3) ;
+- `bump(&mut self, id, count)` : `count += count` et la projection ;
+- `skeleton_of(&self, id) -> Option<Skeleton>` ; `is_compound(id) = head.is_some()`.
 
-Côté **`Takalaya`** — elle orchestre, parce qu'elle seule peut nommer :
-- `pub fn event(&mut self, verb: &str, participants: &[(&str, &str)]) -> Result<u32, TakalayaError>`
-  où chaque participant est `(rôle, notion)`. Rend l'id de l'événement.
-- Un compteur d'événements par verbe (pour le nom synthétique `eat#1`).
-- **La déduplication (D1bis), dès maintenant :** deux appels à `event` avec le même
-  squelette rendent **le même id**, et chaque arête de rôle prend +1 (accumulate,
-  pas replace).
+`Takalaya` (elle seule alloue) :
+- `pub fn compound(&mut self, head: &str, parts: &[(&str, &str)], count: Count) -> Result<(NodeId, bool), TakalayaError>`
+  — chaque partie est `(rôle, notion)` ; interner tête, rôles, notions ; `Skeleton::canonical` ;
+  `memory.find` → `bump` ; sinon `id = ids.next()` puis `insert_compound`. Rend `(id, créé)`.
+- `pub fn compound_ids(&mut self, head: &str, parts: &[(&str, NodeId)], count) -> …` — les
+  parties sont des ids (un composé n'a pas de nom) ; `compound` passe par lui.
+- `event(verbe, participants)` et `group(nom, modificateurs)` sont deux **alias** de
+  `compound` — même code, deux noms lisibles.
+- `IdSpace { next: AtomicU32 }` dans `symbols.rs` ; `Symbols::intern` l'utilise ; la façade
+  aussi. **⚠️ C'est la refonte de `Symbols`** : `to_name: Vec<String>` devient
+  `text: FxHashMap<NodeId, String>` (creux : un composé n'a pas de texte) — `name(id)` rend
+  `None` pour un composé ; à l'étape 7 la clé devient `(LangId, chaîne)` (D48).
+- `to_text` : un composé s'affiche par son squelette, récursivement, avec ses parties
+  triées : `courir{agent: chat{attribut: bleu}, après: souris{attribut: vert}}`, et sa
+  ligne de profil dessous comme pour toute notion.
 
-**L'algorithme de `event`.**
+**L'algorithme de `compound`** — 1) interner (les noms invalides remontent par `?`) ;
+2) `Skeleton::canonical` ; 3) `find` → trouvé : `bump(id, count)`, rendre `(id, false)` ;
+4) sinon `id = ids.next()` ; `insert_compound(id, sk, count)?` ; rendre `(id, true)`.
 
-1. (`Takalaya`) interner le verbe, chaque rôle, chaque notion — les noms invalides
-   (vide, `#`) sont refusés par `Symbols` lui-même (T2.6), le `?` remonte.
-2. (`Takalaya`) construire le squelette : `(verbe_id, participants triés par (rôle_id, notion_id))`.
-3. `memory.find_skeleton(...)` : trouvé → `e`. Sinon (`Takalaya`) `e = symbols.intern("verbe#N")`,
-   puis `memory.add_event(squelette, e)` — qui pose `e →is_a→ verbe_id` à 1.
-4. (`Memory`) pour chaque `(rôle_id, notion_id)` : accumuler `+1` sur `(notion_id, rôle_id, e)`.
-5. Rendre `e`.
+**Validation — `tests/compounds.rs` :**
+- **T2.8** `compound("eat", [("agent","cat"), ("patient","mouse")], 1)` deux fois, la seconde
+  avec les participants **dans l'ordre inverse** → même id, `créé` = `true` puis `false`,
+  `count(id)` = 2 (lecture `compound_count(id) -> Option<Count>`).
+- **T2.9** `cat eat mouse` ≠ `mouse eat cat` (deux ids) ; `chat{attribut: bleu}` ≠ notion
+  `chat` ; `pleuvoir{}` ≠ notion `pleuvoir` (`is_compound` vrai / faux).
+- **T2.10** `skeleton_of(find(sk)) == sk` ; une partie inexistante → `Err(Memory(NENode))`
+  et **rien n'a été créé** (`notion_count`, `skeletons.len()` inchangés).
+- **T2.11** `to_text` montre `eat{agent: cat, patient: mouse}` ; un composé n'a pas de nom
+  (`name(id)` = `None`) et `notion_count` ne le compte pas.
+- **T2.12** `save`/`load` : squelettes, empreintes, occurrences, comptes conservés ;
+  `find` fonctionne après `load` (l'index est reconstruit **ou** sérialisé — au choix, mais
+  T2.12 le prouve).
 
-**Validation — `tests/events.rs` :**
-
-- **T2.7** *« He gave her a book »* → `event("give", &[("agent","he"), ("patient","book"), ("beneficiary","her")])`
-  ; `incoming_of(e)` (ou `participants(e)`) rend les **trois** rôles ensemble.
-- **T2.8** passif = actif : `event("eat", &[("agent","cat"),("patient","mouse")])` appelé
-  deux fois avec les participants **dans l'ordre inverse** → **même id**, et
-  `weight_role("cat", "agent", "eat#1")` = `Some(2)`.
-- **T2.9** deux squelettes différents → deux ids : `cat eat mouse` ≠ `mouse eat cat`.
-- **T2.10** `to_text` montre `eat#1` avec sa ligne `is_a eat` (lisibilité de l'événement).
-
-**Piège.** Le squelette doit être **trié** avant la recherche dans `skeletons`. Sans
-tri, `[(agent, cat), (patient, mouse)]` et `[(patient, mouse), (agent, cat)]` sont deux
-clés différentes, et T2.8 échoue — c'est exactement la fuite « l'ordre des mots
-contamine la structure » que l'étape veut fermer.
+**Piège.** Trier **avant** d'empreindre, et comparer **après** avoir trouvé l'empreinte :
+sans le tri, T2.8 échoue ; sans la comparaison, une collision fusionne deux événements en
+silence — invisible en test, catastrophique en production.
 
 ---
 
-## B2.3 — Les deux lectures d'origine unique
+## B2.3 — La projection sur les têtes et les deux lectures (D44)
 
-**Ce que c'est.** Depuis les mêmes arêtes typées, deux vues :
+**Ce que c'est.** Chaque occurrence d'un composé nourrit le **profil** de ses parties :
+`x →r→ head` pour chaque `x` de la chaîne des têtes de la partie. Et depuis le même
+profil, deux vues : la **somme sur les rôles** (l'association, ce qu'une notion *est*) et
+la **tranche par rôle** (ce qui *se passe*).
 
-- **somme sur les rôles** → l'**association** non typée (ce qu'une notion *est*) ;
-- **tranche par rôle** → le lien de **chemin** typé (ce qui *se passe*).
+**Ce que ça change dans le code.** Dans `insert_compound` et `bump` :
 
-**Ce que ça change dans le code.** Une décision de sens sur `weight(s, t)` et
-`links(s)` de l'étape 1 : `🔸` **ils sommentent tous les rôles**. Concrètement,
-`weight("cat", "eat#1")` = agent 1 + (autres rôles éventuels). Et `links("cat")`
-regroupe par cible en sommant.
+```
+pour chaque (r, p) de parts :
+    x = p
+    boucle :
+        set/accumulate profil : x →r→ head  (+count)      ← outbound[r] de x, inbound[r] de head, marges
+        si nodes[x].head est None : sortir
+        x = nodes[x].head                                  ← le groupe → son nom ; l'événement → son verbe
+```
 
-> Les tests T1.x restent verts parce qu'à l'étape 1 il n'y a qu'un rôle (`assoc`) :
-> la somme sur un seul rôle est la valeur elle-même.
+Décision de sens (ex-D34, **✅**) : `weight(s, t)` et `links(s)` de l'étape 1 **somment
+tous les rôles** ; à l'étape 1 il n'y a que `assoc`, donc rien ne change pour T1.x.
+L'association entre co-participants (`chat →assoc→ souris`) n'est **pas** écrite par
+`compound` : c'est l'extracteur qui la pose s'il la veut (`accumulate`).
 
 **Validation :**
-- **T2.11** après `accumulate_role("army","agent","build",1)` et
-  `accumulate_role("army","patient","build",2)` : `weight("army","build")` = `Some(3)`,
-  `weight_role("army","agent","build")` = `Some(1)`.
-- **T2.12** `links("army")` = `[("build", 3)]` (une ligne, sommée), `links_role("army","agent")` = `[("build", 1)]`.
+- **T2.13** `g = group("army", [("attribut","united_states")])` puis `event("build",
+  [(agent, g), (patient, dam)])` → `weight_role("army", "agent", "build")` = `Some(1)` **et**
+  `weight_role_id(g, agent, "build")` = `Some(1)` ; `weight_role("united_states", "agent",
+  "build")` = `None` (le modificateur n'est pas une tête).
+- **T2.14** `weight("army", "build")` = agent 1 + patient 2 après un second événement ;
+  `links("army")` = `[("build", 3)]` ; `links_role("army", "agent")` = `[("build", 1)]`.
+- **T2.15** les marges : après T2.13, `m(build)` entrant = 2 (`g` et `army`) — lu via
+  `global_pmi_update` puis `pmi` non nul sur les deux arêtes.
 
-**Piège.** Ne matérialise **pas** l'association dans une table à part : c'est une
-lecture. Si tu la stockes, tu dois la maintenir à chaque écriture.
+**Piège.** Ne matérialise pas l'association dans une table à part ; et n'oublie pas la
+chaîne des têtes — sans elle, le profil de `army` reste vide (T2.13 échoue).
 
 ---
 
-## B2.4 — L'index inversé, par rôle
+## B2.4 — Les occurrences et la subsomption (D47)
 
-**Ce que c'est.** « Tous les événements où `mouse` joue un rôle » ; « tous les
-participants de `eat#1` ». C'est `incoming` (D11) — **il existe déjà**. Cette brique
-l'expose.
+**Ce que c'est.** « Tous les événements où `dam` est patient » = `occurrences[patient]`
+de `dam` — **écrit par `insert_compound`, rien à construire**. « Un chat court-il après
+une souris ? » = `matching`.
 
 **Ce que ça change dans le code.**
-- `Memory` : `incoming(&self, target: NodeId) -> Vec<(NodeId, RoleId, Count)>` — lit
-  `inbound`, relit chaque poids dans `outbound` de la source. Non trié.
-- `Takalaya` : `incoming_of(&self, target: &str) -> Vec<(&str, &str, u32)>` (traduit,
-  tri D19) et `participants(&self, event: u32) -> Vec<(&str, &str, u32)>` — la même
-  chose par id (un événement se désigne par l'id que `event` a rendu).
+- `Memory::occurrences(&self, id, role) -> Vec<NodeId>` ; `Memory::participants(&self,
+  compound) -> &[(RoleId, NodeId)]` (= `parts`) ;
+- `Memory::matching(&self, head: Option<NodeId>, parts: &[(RoleId, NodeId)], forbidden: &[(RoleId, NodeId)]) -> Vec<NodeId>`
+  — l'algorithme de `REALISATION-FINALE.md` §2.2 : pour chaque contrainte, l'ensemble
+  `occurrences[r]` de `p` ∪ ceux des composés de `occurrences[kind]` de `p` (un niveau à
+  l'étape 2, deux à l'étape 3) ; trier par taille ; intersecter par `contains` sur le plus
+  petit ; filtrer par `head` et par absence des `forbidden` dans `parts` ;
+- `Takalaya::matching(&self, head: Option<&str>, parts: &[(&str, &str)], forbidden: &[(&str, &str)]) -> Vec<NodeId>`
+  traduit ; `Takalaya::occurrences_of(&self, notion: &str, role: &str) -> Vec<NodeId>` ;
+  `participants(&self, compound: NodeId) -> Vec<(&str, String)>` (le nom de la partie, ou
+  son squelette rendu si c'est un composé).
 
 **Validation :**
-- **T2.13** après la phrase du barrage, `incoming_of("build#1")` rend
-  `army/agent`, `dam/patient`, `valley/lieu`.
-- **T2.14** à l'échelle : 100 000 événements à 3 rôles, `incoming_of` < 1 ms (`#[ignore]`, release).
+- **T2.16** après la phrase du barrage, `occurrences_of("dam", "patient")` = `[e]` ;
+  `participants(e)` rend les trois rôles.
+- **T2.17** `matching(Some("build"), [("patient","dam")], [])` = `[e]` ; avec
+  `[("patient","dam"), ("lieu","valley")]` = `[e]` ; avec `("lieu","river")` = `[]`.
+- **T2.18** `matching(None, [("agent","army")], [])` trouve l'événement dont l'agent est le
+  **groupe** `army{united_states}` (via `occurrences[kind]` de `army`).
+- **T2.19** à l'échelle (`#[ignore]`, release) : 100 000 événements à 3 rôles,
+  `matching` à 2 contraintes < 1 ms ; `occurrences_of` < 1 ms.
 
-**Piège.** Rien à construire : si tu te surprends à écrire une seconde passe qui
-« construit l'index », c'est que `set` n'écrit pas `incoming` correctement — retourne
-au pas 3 de l'étape 1 (`set`).
+**Piège.** Si tu te surprends à écrire une passe qui « construit l'index des
+occurrences », c'est que `insert_compound` ne les écrit pas — retourne à B2.2.
 
 ---
 
 ## Fin d'étape
 
-- [ ] `cargo test` complet vert : `takalaya` 20/20 + `roles` + `events`, perf en release.
-- [ ] `SPECS-A-CADRER.md` : noter la décision B2.3 (somme sur les rôles) en **D34** — `✅` ou corrigée.
+- [ ] `cargo test` complet vert : `takalaya` 20/20 + perfs, `roles`, `compounds` ; T2.19 en release.
+- [ ] `SPECS-A-CADRER.md` : D42–D44, D47, D48 marqués « codés » ; la table des rôles
+      réservés confirmée dans son ordre.
 - [ ] commit + push.

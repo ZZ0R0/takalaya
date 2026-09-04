@@ -44,49 +44,63 @@ stocké  :  math = [ (science, 2) ]
 Sens : « math et science vont ensemble, vus ensemble 2 fois » (le poids est un **compte**, D38) — **sans dire comment**. C'est ce que
 la brique **B2** accumule.
 
-### 2.2 — Triplet typé `(source, rôle, cible, poids)` — étape 2 `🔸`
+### 2.2 — Le composé `(tête, parties)` — étapes 2 à 4 `✅` (révisé le 4 septembre 2026, D42–D45)
 
-On ajoute un **rôle** = la place qu'une notion occupe (agent = qui fait, patient = qui
-subit, identité = ce que c'est, lieu, attribut…).
+> **Révision du 4 septembre 2026.** Les anciens §2.2 (triplet typé), §2.3 (nœud-événement
+> avec `chat →agent→ e`) et §2.4 (colonnes) sont remplacés : la réalisation complète est
+> dans `REALISATION-FINALE.md`, les décisions dans `SPECS-A-CADRER.md` D42–D50.
 
-```
-à plat  :  (math, identité, science, 2)     « math EST une science »
-stocké  :  math = [ (science, identité, 2) ]
-```
-
-Écrit à plat, ça fait **quatre éléments** (source, rôle, cible, poids), mais c'est « un
-triplet sujet-relation-objet » + un poids. Ça marche pour une relation **binaire** (2 notions).
-
-### 2.3 — Nœud-événement (réification) — étapes 3–4 `🔸`
-
-Quand la relation a **plus de 2 participants**, elle ne tient pas dans un seul triplet.
-Le **verbe devient un nœud**, et chaque participant s'y accroche par un rôle (D1,
-sémantique néo-davidsonienne).
+**Un nœud porte trois tables**, qui répondent à trois questions :
 
 ```
-« le chat mange la souris dans la cuisine »
-e = nœud-événement "manger"            (un nœud comme un autre)
-chat    →agent→   e
-souris  →patient→ e
-cuisine →lieu→    e
+nodes[e1] = { head: courir,                                          ← QUE CONTIENT-IL ? (structure, immuable)
+              parts: [(agent, g1), (après, g2), (manière, lentement)],
+              count: 1,
+              outbound: { patient: {voir: 1} },                      ← QU'EST-IL ? (profil : agrégats à comptes)
+              occurrences: { patient: {e2} } }                       ← OÙ APPARAÎT-IL ? (les composés qui le contiennent)
 ```
 
-Un nœud-événement **n'est pas une exception** : c'est un nœud de plus, rangé exactement
-comme les autres.
+- **La structure** : `head` (le verbe, le nom-tête, l'unité, la classe) et `parts` triées
+  par `(rôle, id)`. Son **empreinte** (128 bits) est l'identité du composé : deux
+  squelettes égaux = un seul id (hash-consing, D42). Un composé ne change jamais.
+- **Le profil** : `x →rôle→ tête` avec un compte — ce que l'étape 1 stocke déjà (rôle
+  `assoc`). Le PMI, `closests`, les marges vivent ici. Chaque occurrence d'un composé
+  incrémente le profil de chaque partie **et de sa chaîne de têtes** (D44) :
+  `chat{bleu} →agent→ courir` nourrit aussi `chat →agent→ courir`.
+- **Les occurrences** : par rôle, les composés dont ce nœud est une partie. C'est l'index
+  de la subsomption (D47) : « un chat court-il après une souris ? » = intersection de
+  `occurrences[agent]` de `chat` (et de ses groupes) avec `occurrences[après]` de `souris`.
 
-### 2.4 — Ce qu'une arête peut porter en plus — étape 4 `✅`
+**Le triplet typé de l'étape 2** est le profil avec un rôle : `(math, identité, science, 2)`
+= `math.outbound[identité][science] = 2`. **Le groupe nominal, l'événement, la quantité,
+le schéma** sont le même objet : un composé.
 
-Sans changer sa forme, une arête peut recevoir, dans une **colonne creuse** à côté du
-graphe (le défaut n'est jamais stocké) :
+```
+g1 = chat   { attribut: bleu }                  ← groupe nominal (B1)
+q1 = heure  { nombre: 1, cmp: > }               ← « plus d'une heure » : les nombres sont des nœuds
+e1 = courir { agent: g1, après: g2, manière: lentement, aspect: en_cours, durée: q1 }
+e2 = voir   { agent: chrystelle, patient: e1 }  ← réification : e1 est une partie
+S  = manger { agent: carnivore, patient: rongeur }   ← schéma (nuit) = phrase générique lue : même nœud
+```
 
-- une **quantité** (D23) : `lynx →weight→ kg`, et à côté `(lynx, weight, kg) → 20.0`.
-  La cible reste un nœud (l'unité) ; la valeur est un nombre dans la colonne ;
-- une **portée** (négation, temps, modalité — sur l'événement ; quantification — sur
-  l'arête, D2) ;
-- une **date** et une **provenance** (étape 4).
+### 2.3 — Ce qui est une partie, ce qui est une colonne `✅` (D45)
 
-Et un nœud-événement peut porter sa **surface** (D25) : le texte ou le code d'origine,
-opaque.
+**Une partie** : tout ce qui fait l'identité — les participants et leurs rôles, la
+polarité (`polarité: non`), la modalité, le temps, l'aspect, la quantification (sur le
+groupe-argument : `chat{quant: tous}`), les nombres (`nombre: 20.5`), l'ancrage d'un
+individu (`contexte: doc42`, D46). Le défaut est **l'absence** de la partie.
+
+**Une colonne creuse** (à côté, le défaut jamais stocké) : ce qui n'est pas l'identité —
+`provenance` et `seen` par composé, `surface` et `traits` par (composé, langue), `numeric`
+sur les notions-nombres, `confidence` (flottants dérivés, calques de nuit).
+
+### 2.4 — Les symboles `✅` (D48)
+
+Une **étiquette** est un nœud sans squelette avec un texte `(langue, chaîne)`, dédupliqué
+par la chaîne dans `Symbols` ; elle **dénote** une ou plusieurs notions par une arête de
+profil à compte. Les formes fléchies, les traductions, les synonymes sont des arêtes
+(`de`, `traduit`, deux `dénote`). Un composé n'a jamais de chaîne ; `to_text` le rend en
+relisant son squelette. Un rôle est une notion (`Memory.roles: RoleId → NodeId`).
 
 ---
 
@@ -94,28 +108,31 @@ opaque.
 
 | Ce que tu écris | Ce que c'est | Étape |
 |---|---|---|
-| `math[(science, 2), …]` | la **forme de stockage** (arêtes groupées par source) | toujours |
-| `(math, science, 2)` | une arête d'**association** à plat (duet + poids) | 1 |
-| `(math, identité, science, 2)` | une arête **typée** à plat (triplet + poids) | 2 |
-| `chat→agent→e`, `souris→patient→e` | un **nœud-événement** + ses rôles (≥ 3 participants) | 3–4 |
-| `lynx →weight→ kg` + `20.0` dans la colonne | une arête avec une **quantité** | 4 |
-| `(≈, agent) → 0,80` | un **motif** de chemin et sa confiance (pas une arête : une règle) | 5 |
+| `math.outbound[assoc][science] = 2` | une arête de **profil** non typée (étape 1) | 1 |
+| `math.outbound[identité][science] = 2` | une arête de **profil** typée (le rôle est la clé) | 2 |
+| `e1 = courir{agent: g1, après: g2}` | un **composé** : structure hash-consée, occurrences chez ses parties | 2 |
+| `g1 = chat{attribut: bleu}` | un composé aussi (groupe nominal) — même mécanisme | 2 |
+| `voir{patient: e1}` | une partie qui est un composé (réification) | 3 |
+| `manger{…, polarité: non}` | la portée : une partie vers une notion réservée | 4 |
+| `heure{nombre: 1, cmp: >}` + `numeric[1] = 1.0` | une quantité : des nœuds, une colonne pour la valeur | 4 |
+| `(fr,"chat") →dénote→ chat 12 400` | une étiquette : nœud à texte, dédupliqué par la chaîne | 2 (une langue) / 7 |
+| `manger{carnivore, rongeur}` + `confidence` | un schéma (calque de nuit) — un composé comme les autres | 8 |
+| `motif{tête: v, forme: M}` + `confidence` | un motif de chemin et sa confiance apprise | 5 / 8 |
 
 ---
 
 ## 4. La règle qui rend tout ça constructible
 
-`✅` **Chaque étape AJOUTE, ne refond jamais :**
+`✅` **Chaque étape AJOUTE, ne refond jamais** — ce que la révision du 04/09 précise :
 
-- étape 1 : l'arête stocke `(cible, poids)` ;
-- étape 2 : + une colonne `rôle` → `(cible, rôle, poids)` ;
-- réification : **rien de plus dans l'arête** — juste des **nœuds** en plus (les
-  événements), rangés comme les autres.
-
-C'est pourquoi on code l'étape 1 en **duet sans se fermer aucune porte** : le rôle et les
-événements viennent par-dessus, sans toucher à ce qui existe.
-
----
+- étape 1 : le profil, un seul rôle (`assoc`), `Edge { count, pmi }` ;
+- étape 2 : le profil s'indexe par rôle ; `head`, `parts`, `count`, `occurrences`,
+  `skeletons`, `roles` apparaissent ; `compound()` générique ; **⚠️ la seule vraie refonte**
+  est `Symbols` (chaîne → étiquette, `IdSpace` à part) ;
+- étape 3 : rien — une partie peut être un composé ;
+- étape 4 : des notions réservées de plus, et des colonnes creuses ;
+- étape 8 : les calques de nuit — des composés et des arêtes comme les autres, dans des
+  calques jetables.
 
 ## 5. Les règles basiques qui vont avec (étape 1)
 
@@ -152,7 +169,7 @@ D38 (le poids est un compte `u32`), D39/D40 (le système complet), SPEC 5.11.
 
 ---
 
-## 7. L'exemple de référence, de bout en bout `🔸` (4 septembre 2026)
+## 7. L'exemple de référence, de bout en bout `✅` (4 septembre 2026)
 
 > Décidé avec l'utilisateur : **avant de coder l'étape 2, on théorise la forme finale**
 > sur une phrase qui contient tout, et chaque étape se relit contre elle. Validé « ok »
@@ -224,6 +241,10 @@ compte 4 : le squelette est fait d'ids, pas de mots (SPEC 2.6.6). Seules diffèr
    `(cible, langue)`.
 
 ### 7.2 — Ce que l'exemple confirme du noyau
+
+> Révisé le soir même : les structures exactes (`head`/`parts`/`outbound`/`occurrences`)
+> sont dans `REALISATION-FINALE.md` §1.2 ; le `to_text` ci-dessus se lit avec la direction
+> D43 (le composé contient ses parties).
 
 Un nœud est un id → événements, groupes, schémas, étiquettes (2.6.6) sont gratuits ; la
 clé `(cible, rôle)` élargit la même table ; les colonnes creuses sont des `HashMap` d'ids ;

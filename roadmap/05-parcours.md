@@ -1,5 +1,23 @@
 # ÉTAPE 5 — Le parcours : les primitives du raisonneur
 
+> **Amendement du 4 septembre 2026 (D47, D50 ; `REALISATION-FINALE.md` §5).** Ce qui
+> s'ajoute à cette étape, sans changer ses primitives :
+> - la **lecture exacte** d'une question est `matching(head, parts, forbidden)` (D47),
+>   avec `(polarité, non)` interdite par défaut ; la forme « lecture » de 3.5.11.7
+>   commence par là ;
+> - le **calque de question** : `step` ouvre un `Layer` (D40) où les hypothèses
+>   (`renard →≈→ chat`, compte 1) sont des arêtes ordinaires ; la confiance voyage dans
+>   `Partial.score` — jamais un flottant dans `Memory` ; le calque est jeté à la fin ;
+> - les **chemins de comblement** (latéral par `outbound[≈]` du calque `similaires`,
+>   montée par `parents` + `find` dans `schémas`, coupure par `exception` et par le
+>   négatif direct) sont des opérations `Closest`/`Follow` sur les calques de nuit — pas
+>   de nouvelle primitive ; l'agrégation reste série harmonique / parallèle somme (D21) ;
+> - la **table des motifs** (B5.3) n'est plus seulement posée à la main : sa confiance
+>   par (motif, tête) est **apprise** chaque nuit par prédiction masquée (D50, §4.4) —
+>   l'étape 5 écrit la table et son lecteur, l'étape 8 le travail de nuit qui la remplit ;
+> - `⬜` un index ordonné sur `numeric` pour `Compare` par intervalle.
+
+
 **Objectif :** les **primitives** de `SPEC-ARCHITECTURE.md` 3.5.11 — chemins partiels,
 opérations, un pas de recherche, la trace, le plan en arbre, la comparaison. takalaya
 fournit les primitives et **stocke la table des motifs** (D24) ; la **politique** — quelle

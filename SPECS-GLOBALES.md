@@ -55,6 +55,11 @@ Takalaya existe pour ne pas aplatir.
 
 `✅` = décidé dans les specs · `🔸` = proposé · `⬜` = à concevoir
 
+> **Révision du 4 septembre 2026 (D42–D50).** La forme finale des objets — composé
+> `(tête, parties)` hash-consé, profil, occurrences, parties de portée, étiquettes,
+> calques de nuit — est fixée dans `REALISATION-FINALE.md` et `MODELE.md` §2. Ce qui
+> suit reste vrai comme intention ; en cas d'écart, la réalisation prime.
+
 ## 2.1 — La notion (nœud)
 
 `✅` Une **idée** : un mot, ou un groupe de mots. `mémoire` en est une,

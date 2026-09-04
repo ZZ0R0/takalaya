@@ -1,212 +1,147 @@
-# ÉTAPE 4 — La portée de vérité, la surface, le temps, la source
+# ÉTAPE 4 — La portée (des parties), les nombres, la surface, le temps, la source
+
+> **Réécrite le 4 septembre 2026** contre `REALISATION-FINALE.md` (D45, D46). **⚠️ Les
+> colonnes `negated`/`tense`/`modality`/`aspect`/`quantifier` de l'ancienne B4.1 sont
+> remplacées par des parties** : avec le hash-consing, « mange » et « ne mange pas »
+> doivent avoir deux empreintes.
 
 **Objectif :** le graphe cesse d'apprendre **le contraire** de ce qu'il lit. Négation,
-modalité, temps, quantification (D2) ; les traits de surface (D4) ; le timecode (5.8) ; la
-provenance (5.9). **Ajouté le 30 août 2026** : les **quantités** (`20 kg`, B4.5) et la
-**surface** d'un événement (texte ou code, B4.6) — nécessaires à la comparaison
-(SPEC 3.5.11.7) et à la génération (SPEC 3.6.1).
+modalité, temps, aspect, quantification (D2) ; les nombres et les comparateurs ; les
+traits de surface (D4) ; la surface ; le timecode ; la provenance.
 
 **Prérequis :** étape 3 verte.
 
-> **⚠️ À réviser avant de coder (04/09/2026, `MODELE.md` §7.1, SPEC 2.6.6) :** B4.5 —
-> quantité = `(valeur, comparateur)` ; B4.2/B4.6 — traits de surface et surface indexés
-> par `(cible, langue)`.
-
 **Exercice de l'étape — les six inversions :** *No dog can fly*, *Robert can swim*,
-*All cats hunt* ≠ *Some cats hunt*, *Rome was the capital*, *dogs are faster than
-cats*, *the highest mountain*.
+*All cats hunt* ≠ *Some cats hunt*, *Rome was the capital*, *dogs are faster than cats*,
+*the highest mountain* — chacune un composé **distinct**.
 
-**Où ça s'écrit (règle des couches, D33) :** toutes les colonnes de cette étape sont
-**en ids → dans `Memory`**, avec des écritures/lectures en ids ; `Takalaya` fournit les
-enveloppes en chaînes (c'est elle qu'appellent les exemples de tests ci-dessous) et
-étend `Snapshot`/`to_text`.
+**Où ça s'écrit (D33) :** les notions réservées et l'orchestration dans `Takalaya` ; les
+colonnes creuses (ids → valeurs) dans `Memory`.
 
 ---
 
-## La machinerie de l'étape : la colonne creuse
+## B4.1 — La portée : des parties vers des notions réservées (D45)
 
-**Ce que c'est.** Une `HashMap<u32, V>` (ou `HashSet<u32>` quand V est un booléen) à
-côté du graphe, où **le défaut n'est jamais stocké**. Sur 1 000 000 d'événements dont
-150 000 sont niés :
+**Ce que c'est.** Six notions réservées de plus, internées dans `Takalaya::new()` :
+`non`, `possible`, `obligatoire`, `souhaitable`, `passé`, `futur`, `en_cours`, `tous`,
+`certains`, `aucun`, `la_plupart`. Elles servent de **parties** :
 
 ```
-negated : HashSet<u32>  { 3, 17, 204, … }        ← 150 000 entrées, 850 000 absentes = 0 octet
-tense   : HashMap<u32, u8> { 3 → PAST, 88 → FUTURE }
+fly   { agent: dog{quant: aucun}, modalité: possible, polarité: non }     ← No dog can fly
+swim  { agent: robert, modalité: possible }                               ← Robert can swim
+hunt  { agent: cat{quant: tous}, patient: mice }                          ← All cats hunt
+hunt  { agent: cat{quant: certains}, patient: mice }                      ← Some cats hunt  (autre empreinte)
+être  { agent: rome, identité: capital, temps: passé }                    ← Rome was the capital
 ```
 
-Un événement neutre (présent, affirmatif, non modal) n'apparaît dans **aucune**
-colonne. Lire la colonne = l'index « quels événements sont niés ? », gratuit.
+Le défaut (affirmatif, présent, factuel, non quantifié) est **l'absence** de la partie.
 
-C'est la même forme que `events: HashSet<u32>` de l'étape 3 (B3.1). Tout ce qui
-suit est « une colonne de plus ».
-
----
-
-## B4.1 — Les colonnes de portée
-
-**Ce que ça change dans le code.**
-
-```rust
-// sur les événements (D2) — dans Memory :
-negated:  HashSet<u32>,
-tense:    HashMap<u32, u8>,      // 0 présent (défaut, jamais stocké), 1 passé, 2 futur
-modality: HashMap<u32, u8>,      // 0 fait (défaut), 1 possible (can/may), 2 obligatoire (must), 3 souhaitable (should)
-aspect:   HashMap<u32, u8>,      // 0 général (défaut), 1 en cours
-// sur les arêtes de rôle (D2 : la quantification porte sur un argument) :
-quantifier: HashMap<(u32, u8, u32), u8>,   // (source, rôle, cible) → 0 aucun (défaut), 1 all, 2 some, 3 no, 4 most
-```
-
-Fonctions : `set_negated(e, bool)`, `is_negated(e)`, `set_tense(e, u8)`, `tense(e) -> u8`
-(rend le défaut si absent), idem modality/aspect ; `set_quantifier(s, role, t, u8)`,
-`quantifier(s, role, t)`. **Écrire le défaut = retirer l'entrée** (`remove`), jamais
-insérer un 0. Les listes : `negated_events() -> Vec<u32>`, etc.
-
-`Snapshot` : chaque colonne devient deux `Vec` parallèles (ids, valeurs) — ou un
-`Vec<(u32, u8)>`.
+**Ce que ça change dans le code.** Rien dans `Memory`. Dans `Takalaya` : les réservés,
+et des aides de lecture : `is_negated(id)` = `parts` contient `(polarité, non)` ;
+`modality(id) -> Option<&str>`, `tense(id)`, `aspect(id)` — lisent la partie, rendent le
+nom de la notion réservée ou `None` (le défaut) ; `quantifier(group_id)`.
 
 **Validation — `tests/scope.rs` :**
-- **T4.1** *No dog can fly* : `e = event("fly", [("agent","dog")])`, `set_negated(e, true)`,
-  `set_modality(e, POSSIBLE)`, `set_quantifier("dog", agent, e, NO)` → `is_negated(e)`,
-  `modality(e) == POSSIBLE`, `quantifier(...) == NO` ; et « les chiens volent-ils ? » =
-  un événement `fly` premier plan, **non nié**, agent `dog` → **aucun**.
-- **T4.2** *Robert can swim* : `modality == POSSIBLE`, `!is_negated`.
-- **T4.3** *All cats hunt* vs *Some cats hunt* : **deux quantifications sur deux événements distincts** — donc, décision D1bis à appliquer : `🔸` la quantification fait partie du squelette ? **Non** (D2 : elle est sur l'arête). Alors même squelette, même événement, et les deux lectures se **contredisent** sur la même arête. **À trancher ici, en codant** : soit le squelette inclut les traits de vérité (négation, modalité, quantification — D1bis dit oui pour négation/modalité), soit la quantification devient un histogramme (B4.2). Écris le test dans les deux sens, choisis, note D27.
-- **T4.4** *Rome was the capital* : `tense == PAST` ; `tense(e_neutre) == PRESENT` et `e_neutre` **absent** de la colonne.
-- **T4.5** le défaut n'est pas stocké : après `set_tense(e, PAST)` puis `set_tense(e, PRESENT)`, `tense_column_len() == 0`.
-- **T4.6** persistance : `save`/`load` conservent chaque colonne.
+- **T4.1** *No dog can fly* : `is_negated`, `modality == Some("possible")`, `quantifier
+  (dog_group) == Some("aucun")` ; et « les chiens volent-ils ? » = `matching(Some("fly"),
+  [("agent","dog")], forbidden = [("polarité","non")])` → **vide** (le composé nié est
+  exclu ; `dog{aucun}` est trouvé par `occurrences[kind]` de `dog` mais rejeté par
+  `forbidden`).
+- **T4.2** *Robert can swim* : `modality == Some("possible")`, `!is_negated` ; sans la
+  modalité, `matching(…, forbidden = [("modalité","possible")])` ne le trouve pas.
+- **T4.3** *All* ≠ *Some* : deux ids, chacun `count` 1 ; **tranché** (ex-D27) : la
+  quantification est une partie du groupe-argument, donc dans l'empreinte.
+- **T4.4** *Rome was* : `tense == Some("passé")` ; l'événement neutre rend `None` et
+  **n'a pas** de partie `temps` (`parts.len()` le montre).
+- **T4.5** persistance : `save`/`load` conservent tout (les parties sont dans le squelette).
 
-**Piège.** Négation et quantification ne se posent **pas** au même endroit : négation
-sur l'**événement**, quantification sur l'**arête de rôle** (D2).
+**Piège.** Négation sur l'**événement**, quantification sur l'**argument** (D2) : ne mets
+pas `quant` sur l'événement, ni `polarité` sur le groupe.
 
 ---
 
-## B4.2 — Les traits de surface (histogrammes)
+## B4.2 — Les nombres et les comparateurs (D45, D23 amendé)
 
-**Ce que c'est.** Nombre, défini, flexion, degré (famille H) — les traits qui servent à
-**reconstituer** la phrase. Ils s'accumulent en **histogrammes** sur l'arête ou
-l'événement dédupliqué (D4) :
+**Ce que c'est.** Un nombre est une **notion** dont l'étiquette est sa chaîne ("1",
+"20.5") — la même dans toutes les langues (ancre d'alignement, SPEC 2.6.6) — et dont la
+valeur est dans la colonne `numeric: FxHashMap<NodeId, f64>`. Une quantité est un
+composé dont la tête est l'**unité** : `kg{nombre: 20.5}`, `heure{nombre: 1, cmp: >}`.
 
 ```
-cat →agent→ eat#1    number : { plural: 10, singular: 3 }
+lynx    →weight→ q1      q1 = kg{nombre: 20}        numeric[20] = 20.0
+cheetah →weight→ q2      q2 = kg{nombre: 50}
+run     { agent: cat, durée: heure{nombre: 1, cmp: >} }
 ```
 
 **Ce que ça change dans le code.**
-- `surface: HashMap<(u32, u8), HashMap<u8, u32>>` — clé (événement ou arête, trait),
-  valeur = histogramme (catégorie → compte). Un `enum Trait { Number, Definite, Inflection, Degree }` en `u8`.
-- `add_surface(target, trait, category)` (+1), `surface(target, trait) -> Option<&HashMap<u8,u32>>`.
+- `Memory.numeric: FxHashMap<NodeId, f64>` ; `set_numeric(id, f64)`, `numeric(id)` ;
+- `Takalaya::number(&mut self, text: &str) -> Result<NodeId, TakalayaError>` : interne
+  l'étiquette, crée la notion si neuve, pose `numeric` (parse `f64`, `TakalayaError::
+  NotANumber` sinon) ;
+- `Takalaya::quantity(&mut self, unit: &str, value: &str, cmp: Option<&str>) -> Result<NodeId, …>`
+  = `compound(unit, [("nombre", value), ("cmp", ">")?], 1)` ; réservés `=`, `>`, `<`, `≈`, `≥`, `≤` ;
+- `Takalaya::quantity_of(&self, source: &str, role: &str) -> Vec<(f64, &str, Option<&str>)>`
+  : suit le profil `source →role→ ?` vers les composés-quantités (via `occurrences[kind]`
+  de l'unité ∩ les cibles) — la moyenne pondérée (D23) est une lecture : `mean_quantity`.
+- Les comparatifs (C7) : un composé `compare{is_a: faster, greater: dog, lesser: cat,
+  axis: speed}` — rôles réservés `greater`, `lesser`, `axis` — rien de neuf.
 
 **Validation :**
-- **T4.7** 10× `cats run` et 3× `cat runs` → `surface(cat→run, Number)` = `{plural: 10, singular: 3}`.
-- **T4.8** un chemin toujours neutre ne porte **aucun** histogramme (`surface(...)` = `None`).
+- **T4.6** `quantity("kg", "20", None)` deux fois → même id ; `numeric(number("20"))` = 20.0 ;
+  `number("abc")` → `Err(NotANumber)`.
+- **T4.7** `heure{1, >}` ≠ `heure{1}` ≠ `heure{2}` (trois ids).
+- **T4.8** `accumulate_role("lynx", "weight", …)` vers `kg{20}` (3 fois) et `kg{25}` (1 fois)
+  → `mean_quantity("lynx", "weight")` = `(21.25, "kg")`.
+- **T4.9** `to_text` montre `--weight--> kg{nombre: 20}` ; `save`/`load` conservent `numeric`.
 
-**Piège.** On perd la **corrélation** entre traits (marges, pas la loi jointe). Ne
-cherche pas à la garder.
+**Piège.** Ne range pas la valeur dans le squelette autrement que par la notion-nombre :
+c'est elle qui rend `kg{20}` unique et partageable entre langues.
 
 ---
 
-## B4.3 — Le timecode `🔸`
+## B4.3 — Les traits de surface, par langue (D4, B4.2 d'origine)
 
-**Ce que c'est.** Chaque arête sait **quand** elle a été vue pour la première et la
-dernière fois. `⬜` SPECS-GLOBALES §5 #8 : date par incrément (lourd) ou agrégée par
-arête (léger). **Proposition : agrégée** — `seen: HashMap<(u32,u8,u32), (u32, u32)>`
-(premier, dernier), où la date est un `u32` = jours depuis 2000-01-01.
+`traits: FxHashMap<(NodeId, LangId, TraitId), FxHashMap<u8, Count>>` — clé (composé ou
+notion, langue, trait), histogramme. `enum Trait { Number, Definite, Inflection, Degree,
+Register, Case }` en `u8`. `add_trait(id, lang, trait, catégorie)`, `traits(id, lang, trait)`.
+À l'étape 4 la langue est la langue par défaut (une seule) ; l'étape 7 en ajoute.
 
-**Ce que ça change dans le code.** `accumulate_role_at(s, role, t, w, day: u32)` ; les
-versions sans date n'écrivent **rien** dans `seen` (le défaut = « date inconnue », non
-stocké). `seen(s, role, t) -> Option<(u32, u32)>`. Lecture pondérée : `weight_recent(s,
-role, t, now, half_life_days) -> Option<f32>` = compte × 2^(−(now − dernier)/demi-vie)
-— un **score calculé** (`f32`) ; le compte stocké reste entier.
-
-**Validation :**
-- **T4.9** deux arêtes contradictoires (`pluto is_a planet` jour 1000 poids 50 000 ;
-  `pluto is_a planet` **nié** jour 9000 poids 200) → `weight_recent` au jour 9100
-  avec demi-vie 365 classe la récente au-dessus ; l'ancienne reste lisible avec sa date.
-
-**Piège.** **Jamais** d'horloge dans le code de stockage : la date est un paramètre.
-Sinon les tests ne sont pas reproductibles.
+- **T4.10** 10× *cats run* et 3× *cat runs* sur le même composé → `traits(e, fr, Number)` =
+  `{plural: 10, singular: 3}` ; un composé neutre → `None`.
 
 ---
 
-## B4.4 — La provenance `🔸`
+## B4.4 — Le timecode et la provenance, par composé (D28, D29 amendés)
 
-**Ce que c'est.** D'où vient un lien. Au minimum un **id de document**, interné dans
-une table `sources: Symbols` (même principe que les notions — un chemin de fichier
-répété un million de fois coûterait un million de `String`).
+`seen: FxHashMap<NodeId, (u32, u32)>` (premier, dernier jour depuis 2000-01-01) ;
+`provenance: FxHashMap<NodeId, SmallVec<[DocId; 8]>>` avec `sources: Symbols`-like pour
+les ids de documents. **Par composé** : les arêtes de profil n'en portent pas — la
+provenance d'un lien se lit par les occurrences qui l'ont produit.
 
-**Ce que ça change dans le code.** `provenance: HashMap<(u32,u8,u32), Vec<u32>>` (ids
-de documents) ; `accumulate_role_from(s, role, t, w, doc: &str)` ; `provenance(s, role,
-t) -> Vec<&str>`. `⬜` §5 #8 : une source par arête ou une liste — **liste**, bornée
-(garder les N premières, N = 8), sinon `cat eat mouse` vu 100 000 fois porte 100 000
-ids.
-
-**Validation :**
-- **T4.10** lire une arête → remonter à ses documents ; 20 documents pour la même arête → 8 conservés.
+- `compound_at(…, day: u32)`, `compound_from(…, doc: &str)` (variantes de `compound`) ;
+  jamais d'horloge dans le stockage ;
+- `weight_recent(id, now, half_life) -> f32` = `count × 2^(−(now − dernier)/demi-vie)`.
+- **T4.11** *pluto is_a planet* (jour 1000, compte 50 000) et le même **nié** (jour 9000,
+  compte 200) → deux composés (polarité) ; `weight_recent` au jour 9100, demi-vie 365,
+  classe le nié au-dessus ; l'ancien reste lisible avec sa date.
+- **T4.12** 20 documents pour le même composé → 8 conservés.
 
 ---
 
-## B4.5 — Les quantités et les comparatifs (D23)
+## B4.5 — La surface, par langue (D25 amendé)
 
-**Ce que c'est.** *« A lynx weighs 20 kg »* : une **valeur numérique** sur un lien. Décision
-D23 : la cible est le **nœud-unité** (`kg`), la valeur est dans une colonne creuse sur
-l'arête — tout lien garde une cible, et `to_text` la montre : `  --weight--> kg 20`.
+`surface: FxHashMap<(NodeId, LangId), Box<str>>` : le texte ou le fragment de code d'un
+composé, opaque, **une par langue** (`fr`, `rust`, `python` sont des langues, SPEC 2.6.6).
+`set_surface(id, lang, &str)`, `surface(id, lang)`. Deux phrases de même squelette : la
+**première** surface est gardée (la provenance garde les documents).
 
-```
-lynx    →weight→ kg     quantity[(lynx, weight, kg)]    = 20.0
-cheetah →weight→ kg     quantity[(cheetah, weight, kg)] = 50.0
-cheetah →speed→  km_h   quantity[(cheetah, speed, km_h)] = 110.0
-```
-
-**Ce que ça change dans le code.**
-- `Memory` : `quantity: HashMap<(NodeId, RoleId, NodeId), f32>` — (source, rôle, cible-unité) → valeur.
-- `Takalaya` : `accumulate_quantity(source: &str, role: &str, unit: &str, value: f32)` — crée le lien (poids +1, comme une
-  arête ordinaire) **et** écrit la valeur ; si la valeur existe déjà, **moyenne
-  pondérée** par le poids du lien (`🔸` : 20 kg vu 3 fois et 25 kg vu 1 fois → 21,25 ;
-  à confirmer — l'alternative est un histogramme comme B4.2).
-- `quantity(s, role) -> Option<(f32, &str)>` — la valeur et le nom de l'unité.
-- `Snapshot` : trois `Vec` (clés aplaties, valeurs).
-
-**Les comparatifs** (catalogue C7, *« dogs are faster than cats »*) ne demandent **rien de
-nouveau** : un événement (B2.2) avec trois rôles réservés, internés dans `new()` :
-`compare#1 { is_a faster, greater dog, lesser cat, axis speed }`. C'est ce que
-`Compare` (étape 5, B5.4) lit quand il n'y a pas de quantité.
-
-**Validation :**
-- **T4.11** `accumulate_quantity("lynx", "weight", "kg", 20.0)` → `quantity("lynx", "weight")`
-  = `(20.0, "kg")` ; `weight("lynx", "kg")` = `Some(1)` (le lien existe, compte 1) ; `links("lynx")`
-  contient `kg`.
-- **T4.12** deux valeurs → la moyenne pondérée (ou l'histogramme, selon la décision) ;
-  une arête sans quantité n'a **rien** dans la colonne.
-- **T4.13** `save`/`load` conservent les valeurs ; `to_text` montre `--weight--> kg 20`.
-
-## B4.6 — La surface d'un événement (D25)
-
-**Ce que c'est.** Le **texte** (ou le **fragment de code**) qui accompagnait un
-événement dans le corpus — ce que la génération (SPEC 3.6.1) recolle :
-
-```
-open#12 →surface→ « let f = File::open(path)?; »                provenance : doc std
-```
-
-**Ce que ça change dans le code.**
-- `Memory` : `surface_text: HashMap<NodeId, String>` — événement → chaîne (une seule par événement ;
-  `🔸` si deux phrases donnent le même squelette avec deux surfaces, garder la
-  **première** — la provenance B4.4 garde les autres documents).
-- `Takalaya` : `set_surface(event: u32, &str)`, `surface_text(event) -> Option<&str>` — délégation directe (l'événement se désigne déjà par id).
-- `Snapshot` : deux `Vec` (ids, chaînes). **Coût** : à l'échelle, c'est la plus grosse
-  colonne (des Mo de texte) ; elle est creuse — seuls les événements dont l'ingestion
-  a demandé la surface en portent une.
-
-**Validation :**
-- **T4.14** `set_surface(e, "fd = open(...)")` → relu identique après `save`/`load` ;
-  un événement sans surface → `None`, rien dans le `Snapshot`.
-
-**Piège.** La surface est de l'**opaque** pour takalaya : il ne la parse pas, ne la
-découpe pas, n'y cherche rien. L'unification des fragments (3.6.2) est Cortex.
+- **T4.13** `set_surface(e, "rust", "let f = File::open(path)?;")` → relu identique après
+  `save`/`load` ; `surface(e, "python")` = `None` ; un composé sans surface n'a rien.
 
 ---
 
 ## Fin d'étape
 
-- [ ] tests `scope` verts ; étapes 1–3 toujours vertes ; commit + push.
-- [ ] `SPECS-A-CADRER.md` : D27 (quantification et squelette), D28 (timecode agrégé),
-      D29 (provenance bornée), et confirmer D23 (moyenne vs histogramme) / D25 (première surface).
+- [ ] `scope` vert ; 1–3 toujours verts ; commit + push.
+- [ ] `SPECS-A-CADRER.md` : ex-D27 tranché (quantification = partie), D28/D29 « par
+      composé », D23 « moyenne = lecture », D25 « par langue ».

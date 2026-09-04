@@ -697,3 +697,99 @@ copie : lecture par id 328 → **95 ns**, `closests` 65–98 → **39 µs**, ing
 à la place de `HashMap::new()` (trois occurrences). Fx n'est pas résistant aux clés
 hostiles — sans objet, les clés sont nos ids. `Symbols` reste en std (clés `String`,
 gain marginal, 766 → 650 ns par nom).
+
+---
+
+# 8. La forme finale (4 septembre 2026) — D42 à D50
+
+> Consignées sur délégation (« si tu estimes le système abouti, consigne »). La référence
+> technique est `REALISATION-FINALE.md` (§ cités). Les **⚠️** inversent une décision
+> antérieure : à contester explicitement si désaccord.
+
+## D42 — Le composé : squelette + empreinte (hash-consing) `✅`
+
+Un composé (événement, groupe nominal, quantité, schéma, forme lexicale) est un nœud
+ordinaire avec `head: Option<NodeId>` et `parts: Box<[(RoleId, NodeId)]>` trié. Son
+identité est l'empreinte 128 bits de `(head, parts)` ; `Memory.skeletons: empreinte →
+ids`, vérifié par comparaison. Un composé ne change jamais ; ses parties existent avant
+lui → aucun cycle. Pas de nom synthétique : `to_text` relit le squelette. **Un seul
+mécanisme** pour `event()`, `group()`, les schémas (REALISATION §1.4, MODELE §7.1).
+Remplace la « table des squelettes `HashMap<Skeleton, NodeId>` » de roadmap 02 et
+`Edge.depth` (retiré, toujours 1).
+
+## D43 — ⚠️ Structure, profil, occurrences : trois tables par nœud, direction inversée `✅`
+
+`Node = { head, parts, count ; outbound, inbound, marges (le PROFIL : agrégats à comptes,
+`FxHashMap<RoleId, FxHashMap<NodeId, Edge>>`) ; occurrences (`FxHashMap<RoleId,
+Occurrences>` : les composés dont je suis une partie) }`. **⚠️ Inverse MODELE §2.3 /
+roadmap 02** (`chat →agent→ e`) : contenir n'est plus une arête de profil ; le composé
+contient (`parts`), la partie est contenue (`occurrences`). `RoleId` passe de `u8` à
+**`u16`** (rôles sémantiques + prépositions + structurels + lexicaux). `Occurrences =
+Open(FxHashSet) | Frozen(Box<[NodeId]> trié)` — le gel (D40) trie, l'intersection lit.
+(REALISATION §1.2)
+
+## D44 — Le profil se projette sur la chaîne des têtes `✅`
+
+À chaque occurrence d'un composé, chaque partie `(r, p)` incrémente `x →r→ head` pour
+tout `x` de la chaîne des têtes de `p` (le groupe, puis son nom ; l'événement, puis son
+verbe). `chat{bleu}` agent de `courir` nourrit `chat →agent→ courir`. Sans ça le profil
+des notions nues mourrait de faim. L'association entre co-participants (`assoc`) reste
+une écriture de l'extracteur. PMI et marges : sur le profil seul, par construction.
+(REALISATION §1.3)
+
+## D45 — ⚠️ Polarité, modalité, temps, aspect, quantification : des parties `✅`
+
+**⚠️ Remplace les colonnes de roadmap 04 B4.1.** Ce sont des parties vers des notions
+réservées (`polarité: non`, `modalité: possible`, `temps: passé`, `aspect: en_cours`,
+`quant: tous` sur le groupe-argument) — obligatoire avec le hash-consing (sinon « mange »
+et « ne mange pas » fusionnent). Le défaut est l'absence. Restent en colonnes creuses ce
+qui n'est pas l'identité : `provenance` et `seen` **par composé** (plus par arête),
+`surface` et `traits` **par (composé, langue)**, `numeric` (les nombres sont des nœuds :
+`heure{nombre: 1, cmp: >}`), `confidence` (dérivés, calques de nuit seulement). D23 :
+la moyenne devient une lecture. D2 respecté dans l'esprit. (REALISATION §1.5–1.6, §2.3)
+
+## D46 — Description contre individu : l'ancrage `✅`
+
+`chat{attribut: bleu}` compte tous les chats bleus (statistique). Un individu est un
+composé avec une partie `contexte: <document | tour>`. L'ingestion de corpus n'ancre pas ;
+la mémoire de dialogue ancre. Un mécanisme, deux régimes. (REALISATION §1.7)
+
+## D47 — La subsomption : `matching(head, parts, forbidden)` `✅`
+
+Intersection des `occurrences[r]` des parties demandées (et de leurs groupes de tête,
+2 niveaux), plus petit ensemble d'abord, filtrée par tête et par parties **interdites**
+(`(polarité, non)` par défaut à l'étape 5). C'est la lecture « un chat court-il après une
+souris ? » sur un événement à cinq parties. (REALISATION §2)
+
+## D48 — Les symboles : dédup par la chaîne, `IdSpace` unique, rôles = notions `✅`
+
+`Symbols = { langs, by_string: (LangId, chaîne) → étiquette, text: étiquette → (LangId,
+chaîne) }` ; les relations lexicales (`dénote`, `de`, `traduit`) sont des arêtes de profil
+de `Memory` ; une étiquette n'a pas de squelette, un composé n'a pas de chaîne. `IdSpace
+{ next: AtomicU32 }` alloue tous les ids (notions, composés, étiquettes, tous calques) —
+avec `Symbols` le seul point d'écriture partagé (D40). `Memory.roles: Vec<NodeId>` :
+un rôle est une notion (étiquetée par langue). Réservés : `0 = kind`, `1 = assoc`, puis
+`is_a`, `dénote`, `de`, `traduit`, `≈`, `instance`, `exception`, `polarité`, `modalité`,
+`temps`, `aspect`, `quant`, `nombre`, `cmp`, `contexte`, `tête`. API : `candidates(lang,
+texte)`. L'étape 1 = une langue par défaut, une étiquette ↔ une notion à la création.
+Étend SPEC 2.6.5 (monde B de 2.6.6). (REALISATION §3)
+
+## D49 — L'alias : fusion et scission `✅`
+
+`alias: id → id` dans un calque de nuit ; le jour, `resolve(id)` à l'entrée des lectures ;
+la nuit suivante fusionne physiquement et **réempreinte** les composés touchés. Fusion :
+`s ≥ 0,9` dans les deux sens et (même langue, ou une ancre commune entre langues).
+Scission : une autre langue partitionne le profil en amas de `s ≤ 0,1` (SPEC 2.5 amendé).
+(REALISATION §3.4, §4.1)
+
+## D50 — ⚠️ La nuit : calques dérivés dans l'ordre, schémas automatiques `✅`
+
+`consolidation` (hash-consing compris : deux composés égaux nés dans deux calques →
+alias + somme) → `alias` → `pmi` → `similaires` (harmonique sur PMI, par rôle, 50) →
+`schémas` (parents = `is_a` de PMI ≥ 1,0, 3 max, chaîne ≤ 3 ; support ≥ 3 ; couverture =
+num / min denom ; instances bornées à 8) → `exceptions` → `motifs` (confiance par
+(motif, tête) par prédiction masquée : 1 000 composés, seuil 60 %). **⚠️ Amende SPEC
+2.8.4** (validation humaine préalable) : dérivés automatiquement, dans des calques
+jetables, tracés par leurs instances ; un schéma de niveau 0 et une phrase générique lue
+sont le même nœud. Mesures M1 (règle plantée), M2 (100 schémas lus ≥ 80 %), M3 (masquage).
+(REALISATION §4, §5)

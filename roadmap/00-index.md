@@ -34,7 +34,8 @@ takalaya/
 ├── roadmap/                  ← ce dossier
 ├── MODELE.md                 ← la forme des objets (duet / triplet / nœud-événement)
 ├── SPECS-GLOBALES.md         ← ce qu'il faut stocker (objets §2, catalogue §3, opérations §4)
-├── SPECS-A-CADRER.md         ← les décisions D1–D40
+├── REALISATION-FINALE.md     ← LA RÉFÉRENCE de la forme finale (04/09) : structures, algorithmes, mesures
+├── SPECS-A-CADRER.md         ← les décisions D1–D50
 ├── tests/SPECS-TESTS.md      ← la sémantique des tests, en prose
 └── cours/                    ← les techniques (graphe, vecteurs creux, persistance, Rust)
 ```
@@ -44,6 +45,13 @@ takalaya/
 l'utilisateur (`Edge`, `Node`, `Memory`) sont conservés (D22) ; quantités (D23) et
 surface (D25) remontent à l'étape 4 ; l'étape 5 devient les primitives de 3.5.11 avec la
 table des motifs stockée dans takalaya (D24) ; l'étape 6 est supprimée (D26).
+
+**Révision du 4 septembre 2026 (D42–D50)** : la forme finale est fixée dans
+`../REALISATION-FINALE.md` — composé `(tête, parties)` hash-consé, trois tables par nœud
+(structure / profil / occurrences), **⚠️ direction inversée** (le composé contient ses
+parties), portées comme parties, symboles dédupliqués par la chaîne, calques de nuit
+(alias, similaires, schémas, exceptions, motifs). Les étapes 2, 3, 4 sont **réécrites**
+contre lui ; 5, 7, 8, 10 amendées. Quand une roadmap et lui divergent, il a raison.
 
 **Révision du 31 août 2026** (D33, D37) : l'architecture en couches est actée — la
 struct **`Takalaya`** (dans `lib.rs`) est la **fusion mince** de `Symbols` et `Memory` :
@@ -100,15 +108,16 @@ Les **noms** de l'API sont fixés (D20) parce que les tests les appellent. La
 ÉTAPE 1   noyau lisible/éditable        memory.rs : accumulate, replace, weight, links,
           (01-noyau.md)                 closest, counts, to_text, save/load      ← ON EST ICI
    │
-ÉTAPE 2   rôles + nœud-événement        la clé d'arête devient (cible, rôle) ; table Roles ;
-          (02-roles-evenement.md)       event() avec dédup par squelette ; deux lectures
+ÉTAPE 2   profil par rôle + composé     outbound[rôle] ; head/parts/count ; empreinte 128 bits
+          (02-roles-evenement.md)       (hash-consing) ; occurrences ; projection sur les têtes ;
+                                        matching (subsomption) ; Symbols refondu (IdSpace, texte creux)
    │
-ÉTAPE 3   réification + détours         une cible peut être un événement ; rien ne fuit
-          (03-reification.md)           au premier plan ; récursion sans borne
+ÉTAPE 3   réification + détours         une partie est un composé ; premier plan = aucune
+          (03-reification.md)           occurrence ; cycles impossibles ; détour = partie du groupe
    │
-ÉTAPE 4   portée de vérité + traces     colonnes creuses : négation, temps, modalité,
-          (04-portee-traces.md)         quantification ; histogrammes ; timecode ; provenance ;
-                                        + quantités (20 kg) et surface (texte/code)
+ÉTAPE 4   portée + nombres + traces     polarité/modalité/temps/aspect/quant = PARTIES vers des
+          (04-portee-traces.md)         notions réservées ; nombres = nœuds + numeric ; traits,
+                                        seen, provenance, surface = colonnes par composé (et langue)
    │
 ÉTAPE 5   parcours (raisonneur)         chemins partiels, step (Follow/Closest/Diffuse/Compare),
           (05-parcours.md)              trace, table des motifs, plan en arbre — primitives, pas politique

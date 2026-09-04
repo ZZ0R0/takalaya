@@ -240,3 +240,27 @@ l'étape. Aperçu :
 **Contrainte de conception venue des étapes futures, à respecter dès l'étape 1 :**
 un nœud est désigné par un **entier** interne, jamais couplé à son texte (permet
 rôles, réification, multilingue plus tard sans refonte — cours 1, décision D8).
+
+
+---
+
+## 8. Étapes 2 à 4 — les tests, en prose (révision du 4 septembre 2026)
+
+Les tests exacts sont dans `roadmap/02`, `03`, `04` ; la référence est
+`REALISATION-FINALE.md`. Ce qu'ils vérifient :
+
+- **Le hash-consing** (T2.x) : même squelette deux fois → même id, `count` 2 ; l'ordre des
+  parties ne compte pas ; `chat{bleu}` ≠ `chat` ; `pleuvoir{}` ≠ `pleuvoir` ; un composé
+  nié ≠ son affirmatif ; `skeleton_of(find(sk)) == sk`.
+- **La projection** (T2.x) : après `courir{agent: chat{bleu}}`, `weight_role("chat",
+  "agent", "courir") == Some(1)` **et** idem pour le groupe ; les marges suivent.
+- **Les occurrences et la subsomption** (T2.x, T3.x) : `matching` à 2 parties trouve le
+  composé à 5 ; « chat » trouve « chat bleu » ; les parties interdites excluent le nié.
+- **La réification** (T3.x) : un événement enchâssé n'est pas de premier plan (aucune
+  occurrence en tant que partie) ; trois niveaux ; **les cycles sont impossibles par
+  construction** (le test montre qu'on ne peut pas les écrire).
+- **Les parties de portée** (T4.x) : les six inversions du catalogue C, chacune par un
+  composé distinct ; le défaut absent ; `to_text` les montre.
+- **Les colonnes** (T4.x) : provenance bornée à 8, `seen`, surface par langue, `numeric`,
+  tout conservé par `save`/`load`.
+- **Le contrat de l'étape 1** reste vert sans modification à chaque étape.

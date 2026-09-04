@@ -1,5 +1,12 @@
 # ÉTAPE 10 — L'intégration à Cortex
 
+> **Amendement du 4 septembre 2026 (D48).** Le pont expose aussi : `candidates(lang,
+> texte) -> [(id, count)]` (les notions qu'une chaîne dénote — la désambiguïsation est à
+> Cortex), `compound`/`event`/`group`, `matching`, `occurrences_of`, `participants`,
+> `resolve`, et la lecture d'un composé par son squelette rendu. Aucune chaîne ne
+> traverse le pont pour un composé : un id, et `to_text(id)` à la demande.
+
+
 **Objectif :** takalaya remplace le stockage actuel de Cortex (`poc/data/…/graphe.npz`
 + `graphe.txt`, lus par `poc/cortex/graph.py`). L'ingestion écrit dedans, le raisonneur
 lit dedans. La frontière est fixée dans `../../docs/SPEC-ARCHITECTURE.md` **5.10**.

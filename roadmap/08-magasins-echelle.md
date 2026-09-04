@@ -125,6 +125,48 @@ toute écriture passe par un calque, la nuit reconstruit. Ne mute jamais l'archi
 
 ---
 
+## B8.4 — La nuit : les calques dérivés, dans l'ordre (D50)
+
+**Ce que c'est.** Six travaux, chacun lit la base gelée et écrit un `Layer` jetable
+(`REALISATION-FINALE.md` §4). L'ordre est un invariant : chaque travail suppose les
+précédents.
+
+0. **consolidation** (B8.2) — avec le **hash-consing** : en fusionnant deux calques, deux
+   composés de même squelette (nés en parallèle dans deux contextes) deviennent un alias
+   + une somme de comptes + une réunion d'occurrences ; les `Occurrences::Open` deviennent
+   `Frozen` (triées) au gel ;
+1. **alias** — fusions (`s ≥ 0,9` dans les deux sens + même langue ou une ancre) et
+   scissions ; le jour, `resolve(id)` dans la façade ; la nuit suivante fusionne
+   physiquement et **réempreinte** les composés touchés (D49) ;
+2. **pmi** — `global_pmi_update` (B10.3) ;
+3. **similaires** — `closests` harmonique **sur les PMI**, par rôle, 50 par notion, écrit
+   `a →≈→ b` (compte ⌊1000·s⌋) ; `rayon::par_iter` sur les notions ;
+4. **schémas** — l'algorithme de `REALISATION-FINALE.md` §4.2 (parents = `is_a` de PMI
+   ≥ 1,0, 3 max ; chaîne ≤ 3 ; 4 rôles ; support ≥ 3 ; couverture ; 8 instances) ; par
+   tête, en parallèle ; `confidence` pour la couverture ;
+5. **exceptions** — §4.3 ;
+6. **motifs** — la prédiction masquée §4.4 : 1 000 composés, confiance par (motif, tête).
+
+**Validation — `tests/night.rs` :**
+- **T8.14** consolidation hash-consing : deux `Layer` ouverts créent `eat{cat, mouse}`
+  chacun → après `consolidate`, **un** id, `count` 2, `occurrences` réunies.
+- **T8.15** M1 : corpus synthétique — 12 événements `manger{X, Y}` avec `X is_a carnivore`,
+  `Y is_a rongeur` parmi 1 000 de bruit → le schéma `manger{carnivore, rongeur}` existe
+  dans le calque avec `support` 12 ; **aucun** schéma de support ≥ 3 sur le bruit.
+- **T8.16** exceptions : `voler{[oiseau]}` (couverture ≥ 0,5) + `voler{pingouin, polarité:
+  non}` → `pingouin →exception→ voler{[oiseau]}`.
+- **T8.17** M3 : sur T8.15, masquer le patient de 100 instances → ≥ 60 % retrouvés au
+  premier rang par le motif `(is_a↑1, kind)`.
+- **T8.18** alias : deux notions de profils identiques (`s ≥ 0,9`) → `resolve` les confond
+  le jour ; après la nuit, un seul nœud, comptes sommés, composés réempreints.
+- **T8.19** perf (`#[ignore]`, release) : la nuit complète sur 1 M d'événements < 10 min
+  sur 16 cœurs.
+
+**Piège.** Un flottant dérivé (`confidence`, `pmi`) ne va **jamais** dans la base : dans
+le calque de nuit seulement. Et l'ordre : `similaires` avant `alias` donnerait des
+fusions sur des voisinages non encore nettoyés — non, `alias` d'abord, sur le profil brut,
+puis `pmi`, puis `similaires` ; la seconde nuit affine.
+
 ## La concurrence, résumée (D39/D40)
 
 | Magasin | Qui écrit | Qui lit | Mécanisme |
@@ -144,5 +186,6 @@ global dans le stockage.
 ## Fin d'étape
 
 - [ ] `tests/layers.rs` verts (T8.1–T8.13, perf en release) ; commit + push.
+- [ ] `tests/night.rs` vert (T8.14–T8.19).
 - [ ] `SPECS-A-CADRER.md` : trancher les deux `🔸` de D40.8 (conflits de `sets` —
       confirmé en codant T8.11 ; profondeur d'empilement) → noter D31/D32.

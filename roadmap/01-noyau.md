@@ -1,5 +1,13 @@
 # ÉTAPE 1 — Le noyau lisible et éditable
 
+> **Note du 4 septembre 2026 — l'étape 1 est finie (24/24) et ne change pas.** Ce que
+> l'étape 2 fera à ses structures (`REALISATION-FINALE.md` §1.2, D42–D43) : `Edge` perd
+> `node` et `depth` (`Edge { count, pmi }`) ; `outbound` devient `FxHashMap<RoleId,
+> FxHashMap<NodeId, Edge>>` et `inbound` `FxHashMap<RoleId, Occurrences>` (l'étape 1 est
+> le rôle `assoc = 1`) ; `Node` gagne `head`, `parts`, `count`, `occurrences` ; `Symbols`
+> est refondu (`IdSpace`, texte creux). Les 24 tests restent le contrat, inchangés.
+
+
 **Objectif :** des notions et des liens pondérés, qu'on écrit, qu'on corrige, qu'on lit
 en clair, qu'on compare (proximité), qu'on écrit sur le disque et qu'on relit. La thèse
 en miniature : *on modifie un poids, la sortie change.*
