@@ -1,65 +1,122 @@
-# ÉTAPE 7 — Les calques d'aspect
+# ÉTAPE 7 — Les langues et les calques lexicaux (dont le son)
 
-> **Amendement du 4 septembre 2026 (D48, SPEC 2.6.6).** Le calque phonétique est le
-> premier des **calques lexicaux** : un par langue (`fr`, `en`, `ja`, `rust`…), chacun un
-> `Layer` (D40) qui porte les nœuds-étiquettes de cette langue et leurs arêtes (`dénote`,
-> `de`, `traduit`) ; `Symbols.by_string` est indexé par `(LangId, chaîne)`. La colonne
-> `aspect` de B7.1 (sens / son / quantité) reste ; « son » devient le calque `phon`.
+> **Restructurée le 4 septembre 2026** (D48 amendée : les étiquettes vivent dans
+> `Symbols`, par langue ; SPEC 2.6.6). L'ancienne « colonne `aspect` » et le « calque
+> phonétique » sont deux cas de la même chose : **une langue de plus dans `Symbols`**.
 
+**Objectif :** plusieurs langues sur les mêmes notions — le français, l'anglais, le
+japonais, le rust, et **le son** (`/vɛʁ/` est une « langue » comme les autres : une
+chaîne qui dénote des notions). La thèse en miniature : *une phrase lue en anglais est
+interrogeable en français sans traduction pivot ; `ver`, `verre`, `vert` se retrouvent
+par leur son.*
 
-**Objectif :** porter, en parallèle du sens, d'autres décompositions de la même entrée
-— le **son** d'abord (SPEC-ARCHITECTURE 2.7, 2.8.3). Même machinerie, une colonne de
-plus. (La **quantité**, autrefois prévue ici, est passée à l'étape 4, B4.5.)
-
-**Prérequis :** étape 4 verte (même machinerie de colonne).
-
----
-
-## B7.1 — La colonne `aspect`
-
-**Ce que c'est.** Un `u8` par nœud : 0 = `sens` (défaut, non stocké), 1 = `son`. (Il n'y a
-plus d'axe « hauteur » — SPEC 2.8.)
-
-**Ce que ça change dans le code.** `Memory` : `aspect: HashMap<NodeId, u8>` ;
-`set_aspect`, `aspect(id)`, `nodes_of_aspect(a)` — tout en ids (règle D33). Et un **filtre de lecture** : `links_in_aspect(source,
-aspect)` — les voisins dont l'aspect est celui demandé. `🔸` Le filtre sur les liens
-(et pas seulement les nœuds) se déduit de l'aspect de la cible — pas de colonne
-d'arête.
-
-**Validation — `tests/aspect.rs` :**
-- **T7.1** trois nœuds `sens`, deux `son` ; `nodes_of_aspect(son)` en rend deux ; la colonne ne contient pas les `sens`.
-- **T7.2** `set_aspect(x, sens)` retire l'entrée (le défaut n'est pas stocké).
-
-**Piège.** L'aspect est une étiquette de **nœud** ; ne la duplique pas sur les arêtes.
+**Le contrat, c'est les tests** : `code/tests/languages.rs` (T7.1–T7.6). Étapes 1–5
+vertes, inchangées. **Aucune structure ne change** : `Symbols` est déjà indexé par
+`(LangId, chaîne)` depuis l'étape 2 ; `traits` et `surface` par langue depuis l'étape 4.
 
 ---
 
-## B7.2 — La décomposition phonétique
+## L'architecture — une langue est une table de plus, pas un type de plus
 
-**Ce que c'est.** Des nœuds d'aspect `son` — une forme phonétique par mot (`/kæt/`) —
-reliés aux notions de sens par un rôle réservé `sounds_like`, et entre eux par
-l'association. **D'où vient** la forme phonétique (règles, dictionnaire, modèle
-graphème→phonème) est un détail **d'ingestion Cortex** (2.7.4). takalaya stocke ce
-qu'on lui donne.
+```
+symbols.langs     : ["fr", "en", "ja", "rust", "phon"]           ← LangId 0..4
+symbols.by_string : (0,"chat") → L1     (1,"cat") → L2     (4,"/ʃa/") → L9
+symbols.labels    : L1 { fr, "chat", denotes [(4711, 12 400)] }
+                    L2 { en, "cat",  denotes [(4711, 9 800)] }         ← la MÊME notion : traduction = partage
+                    L3 { en, "chat", denotes [(9034, 7 200)] }         ← homonymie inter-langues : autre clé
+                    L9 { phon, "/vɛʁ/", denotes [(ver, 3), (verre, 5), (vert, 4)] }   ← homophones : plusieurs notions
+symbols.of_notion : 4711 → [L1, L2]
+```
 
-`⬜` **SPECS-GLOBALES §5 #9** : calque séparé, ou fusionné aux traits de surface (B4.2) ?
-**Proposition :** séparé — les traits de surface sont des **histogrammes sur une
-arête de sens** ; la phonétique est un **jeu de nœuds** avec leur propre voisinage.
-Deux formes différentes, deux mécanismes.
+- **Traduire = partager une notion.** Il n'y a pas d'arête `traduit` : deux étiquettes de
+  langues différentes qui dénotent le même id *sont* une traduction. Ce partage vient de
+  l'ingestion (un lien interlangue, un dictionnaire) ou de la nuit (l'alignement, D49).
+- **Le son est une langue** : `phon` (`LangId 4`). Les homophones sont une étiquette
+  phonétique à plusieurs `denotes`. Aucun nœud `son` dans `Memory`, aucune colonne
+  `aspect` : `closests("cat")` n'est jamais pollué, par construction.
+- **D'où vient la forme phonétique** (règles, dictionnaire, modèle graphème → phonème)
+  est un détail d'ingestion Cortex (SPEC 2.7.4). takalaya stocke ce qu'on lui donne.
 
-**Ce que ça change dans le code.** `Takalaya` : `pub fn phonetic(&mut self, notion: &str, form: &str)`
-(interne `form`, la marque d'aspect `son` dans `Memory`, pose l'arête
-`notion →sounds_like→ form`) ; `sounds_like(notion) -> Vec<&str>` (les notions dont la
-forme phonétique est voisine — la proximité de l'étape 1 **restreinte à l'aspect son**,
-un filtre en ids dans `Memory`).
+---
 
-**Validation :**
-- **T7.3** `ver`, `verre`, `vert` → même forme `/vɛʁ/` → `sounds_like("ver")` = `{verre, vert}`.
-- **T7.4** `closest("cat", …)` (aspect sens) **n'est pas pollué** par les nœuds `son`.
+## Pas 1 — `symbols.rs` : les langues
+
+- `lang_id(&mut self, name: &str) -> LangId` (crée si inconnue ; garde `< 65 536`) ;
+  `lang_id_if_known(name) -> Option<LangId>` ; `lang_name(id) -> &str`.
+- `Takalaya::intern_in(lang: &str, text: &str)` ; `accumulate_role_in(lang, s, r, t, n)`
+  et `compound_in(lang, …)` : les mêmes que l'étape 2, avec la langue des chaînes.
+- `Takalaya::name_in(id, lang) -> Option<&str>` ; `to_text_in(lang)` : les notions
+  rendues dans la langue demandée, **`[sans nom en en]`** quand l'étiquette manque
+  (SPEC 3.6.6, chaîne de replis : l'étape 10 y met la paraphrase).
+
+**Vert quand :** `t7_01` (`intern_in("en", "cat")` et `intern_in("fr", "chat")` sont deux
+notions tant que rien ne les lie ; `denote(L_en, id_fr, 1)` les fait partager ;
+`name_in(id_fr, "en") == Some("cat")`), `t7_02` (`(en, "chat")` ≠ `(fr, "chat")`).
+
+---
+
+## Pas 2 — `symbols.rs` : `denote`, `candidates`, et la lecture d'une chaîne
+
+- `denote(label, notion, count)` (écrit à l'étape 2, utilisé ici) ; `undenote` pour la
+  scission de la nuit.
+- `candidates(lang, text) -> &[(NodeId, Count)]` — trié par compte décroissant ; c'est ce
+  que Cortex désambiguïse par le contexte (étape 5, `closests`).
+- Un mot **inconnu** : `nearest(lang, text, max_dist = 2) -> Vec<(LabelId, usize)>` —
+  Levenshtein de chaînes sur `by_string` de la même langue, restreint aux chaînes de
+  longueur `± 2` (un index `by_len: FxHashMap<(LangId, usize), Vec<LabelId>>` posé à
+  l'internement). Cours : la distance d'édition se code en 15 lignes (deux lignes de DP).
+
+**Vert quand :** `t7_03` (`(fr, "souris")` dénote deux notions après deux `denote` →
+`candidates` les rend dans l'ordre des comptes), `t7_04` (`nearest("fr", "chattes")`
+contient `chats` à distance 1, pas `chien`).
+
+---
+
+## Pas 3 — `symbols.rs` : les formes fléchies
+
+```rust
+forms: FxHashMap<(LangId, Box<str>), Form>,     // Form { lemma: LabelId, traits: Vec<(TraitId, u8)> }
+pub fn add_form(&mut self, lang, text, lemma: LabelId, traits: Vec<(TraitId, u8)>)
+pub fn lemma_of(&self, lang, text) -> Option<(LabelId, &[(TraitId, u8)])>
+pub fn form_of(&self, lemma: LabelId, traits: &[(TraitId, u8)]) -> Option<&str>   // la génération (3.6.5)
+```
+
+Lire `"chats"` : `lemma_of` → `chat` + `[(Number, plural)]` → `candidates`. Écrire `chat`
+au pluriel : `form_of`. La morphologie est **par langue et dans `Symbols`** — jamais
+dans `Memory` (D33 : les chaînes d'un côté, les ids de l'autre).
+
+**Vert quand :** `t7_05` (`add_form("fr", "chats", chat, [(Number, plural)])` →
+`lemma_of` et `form_of` se répondent ; `"court"` peut avoir **deux** lemmes (`courir`,
+`court` adjectif) — `forms` garde une entrée par `(lang, chaîne)` avec `Vec<Form>` si tu
+préfères : décide en codant, note-le).
+
+---
+
+## Pas 4 — Le son
+
+Rien à coder : `lang_id("phon")`, puis `intern_in("phon", "/vɛʁ/")` et `denote` vers
+`ver`, `verre`, `vert`. `sounds_like(notion) -> Vec<&str>` dans la façade = les autres
+notions dénotées par les étiquettes `phon` de cette notion.
+
+**Vert quand :** `t7_06` (`sounds_like("ver") == {verre, vert}` ; `closests("cat")` ne
+contient aucune notion atteinte seulement par `phon`). **L'étape 7 est finie.**
 
 ---
 
 ## Fin d'étape
 
-- [ ] `tests/aspect.rs` vert ; commit + push.
-- [ ] `SPECS-A-CADRER.md` : D30 (phonétique = calque séparé) — ou l'inverse si le code montre le contraire.
+- [ ] `languages` 6/6 · étapes 1–5 vertes · `cargo clippy`
+- [ ] `SPECS-A-CADRER.md` : ex-D30 (phonétique = calque séparé) rayé — c'est une langue
+      de `Symbols` ; SPECS-GLOBALES §5 #9 tranché de même
+- [ ] **commit + push, deux dépôts.**
+
+---
+
+## Ce que la découpe prépare
+
+L'étape 8 mappe `Symbols` **par langue** (un fichier par `LangId` : charger le japonais
+ou non) et fait tourner l'alignement de nuit (D49) qui remplit `denote` entre langues.
+L'étape 10 expose `candidates` et `name_in` au pont. Le vocabulaire : *étiquette* = une
+chaîne dans une langue, avec la liste des notions qu'elle dénote ; *forme* = une chaîne
+fléchie qui pointe vers son lemme avec des traits ; *langue* = un `LangId`, y compris
+`phon` et `rust`.

@@ -241,69 +241,73 @@ d'intervalle (« entre 10 et 20 kg ») demandent un index ordonné sur `numeric`
 
 ---
 
-## 3. Les symboles : dédupliqués par la chaîne, pas par le squelette (D48)
+## 3. Les symboles : dédupliqués par la chaîne, dans `Symbols` (D48, amendée le 04/09 au soir)
 
-### 3.1 — Deux index, deux couches, un allocateur
+> **⚠️ Amendement du soir** (trouvé en écrivant la roadmap 02 sous forme de pas) : si les
+> étiquettes étaient des nœuds de `Memory` reliés par des arêtes `dénote`, ces arêtes
+> compteraient dans `global_links_count` et dans `links` — les tests de l'étape 1
+> casseraient, et la morphologie (une affaire de langue) entrerait dans le graphe
+> sémantique. Donc : **une étiquette n'est pas un nœud.** Elle vit dans `Symbols`, par
+> langue, avec la liste des notions qu'elle dénote. `Memory` reste purement sémantique
+> (D33 : les chaînes d'un côté, les ids de l'autre). Le « calque lexical par langue » de
+> SPEC 2.6.6 devient : **un fichier de `Symbols` par langue**, mappable à part.
 
-- **`Symbols`** déduplique **par la chaîne** : `(langue, "chat")` → un nœud-étiquette, une
-  fois. Son hash-consing à elle.
-- **`Memory`** déduplique **par le squelette** (§1.4). Une étiquette n'a pas de squelette ;
-  un composé n'a pas de chaîne. **Aucun nœud n'a les deux.**
+### 3.1 — Les structures
 
 ```rust
+pub type LangId = u16;   pub type LabelId = u32;
+
+pub struct Label { pub lang: LangId, pub text: Box<str>, pub denotes: Vec<(NodeId, Count)> }   // trié par compte
+
 pub struct Symbols {
-    langs:     Vec<String>,                                   // "fr", "en", "ja", "rust"… ; chaque langue est aussi une notion
-    by_string: FxHashMap<(LangId, Box<str>), NodeId>,         // la porte : (langue, chaîne) → nœud-étiquette
-    text:      FxHashMap<NodeId, (LangId, Box<str>)>,         // creux : seuls les nœuds-étiquettes
+    langs:     Vec<String>,                              // "fr" = 0 ; "en", "ja", "rust", "phon"…
+    labels:    Vec<Label>,                               // LabelId = l'index
+    by_string: FxHashMap<(LangId, Box<str>), LabelId>,   // la porte : dédup PAR LA CHAÎNE
+    of_notion: FxHashMap<NodeId, Vec<LabelId>>,          // l'inverse : les étiquettes d'une notion
+    forms:     FxHashMap<(LangId, Box<str>), Form>,      // étape 7 : Form { lemma: LabelId, traits }
 }
-pub struct IdSpace { next: AtomicU32 }    // L'UNIQUE allocateur : notions, composés, étiquettes, tous les calques
+pub struct IdSpace { next: AtomicU32 }    // L'UNIQUE allocateur : notions, composés, tous les calques
 ```
 
-`IdSpace` et `Symbols` sont « le seul point d'écriture partagé » de D40 (5.11.7), derrière
-le même `RwLock` ; l'allocation est atomique.
+- **Deux index, deux couches** : `Symbols` déduplique par la chaîne ; `Memory` par le
+  squelette. Une étiquette n'a pas de squelette ; un composé n'a pas de chaîne.
+- **`IdSpace`** est partagé par toutes les couches et tous les calques — avec `Symbols`,
+  « le seul point d'écriture partagé » de D40 ; `fetch_add` rend l'allocation atomique.
+- **Les rôles sont des notions** : `Memory.roles: Vec<NodeId>` (`RoleId` u16 ↔ la notion
+  du rôle, étiquetée par langue comme toute notion). Réservés : `0 kind`, `1 assoc`, puis
+  `is_a`, `dénote` (réservé pour la nuit), `de`, `traduit`, `≈`, `instance`, `exception`,
+  `polarité`, `modalité`, `temps`, `aspect`, `quant`, `nombre`, `cmp`, `contexte`, `tête`.
 
-### 3.2 — Les rôles sont des notions
-
-`Memory.roles: Vec<NodeId>` : `RoleId` (u16, compact dans `parts`) ↔ la notion du rôle
-(`agent`, `patient`, `après`…), qui a ses étiquettes par langue comme toute notion, et
-peut porter des liens (`instrument →is_a→ circonstance`). Réservés, internés dans `new()`
-: `0 = kind`, `1 = assoc` (l'étape 1), puis `is_a`, `dénote`, `de`, `traduit`, `≈`,
-`instance`, `exception`, `polarité`, `modalité`, `temps`, `aspect`, `quant`, `nombre`,
-`cmp`, `contexte`, `tête`.
-
-### 3.3 — Les relations lexicales sont des arêtes de profil
+### 3.2 — Lire et écrire
 
 ```
-(fr,"chat")    →dénote→  chat        12 400        (fr,"chats") →de→ (fr,"chat")   3 100   + trait nombre: pluriel
-(en,"cat")     →dénote→  chat         9 800        (en,"chat")  →dénote→ discussion 7 200
-(fr,"bagnole") →dénote→  voiture        310        + trait registre: familier
-(fr,"chat")    →traduit→ (en,"cat")   9 800        ← compte = fois vus alignés (§4.1)
+(fr,"chat")   → denotes [(4711, 12 400)]         (en,"cat")  → [(4711, 9 800)]   ← traduction = PARTAGE d'une notion
+(en,"chat")   → [(9034, 7 200)]                                                  ← homonymie inter-langues : autre clé
+(fr,"bagnole")→ [(4802, 310)]  + trait registre                                   ← synonymie = même notion, autre étiquette
+(fr,"souris") → [(5120, 900), (5121, 140)]                                        ← polysémie (2.5 amendé) : deux notions
+forms (fr,"chats") → Form { lemma: (fr,"chat"), traits [(Number, plural)] }         ← étape 7
 ```
 
-**Lire** `"chats"` (fr) : `by_string` → étiquette → `outbound[de]` → lemme →
-`outbound[dénote]` → notions candidates → `candidates(lang, texte) -> Vec<(NodeId, Count)>`
-est l'API ; la désambiguïsation est une conductance avec le contexte (Cortex, étape 5).
-Chaîne inconnue : Levenshtein de chaînes sur `by_string` de la même langue, distance ≤ 2,
-index par longueur → lemmes candidats.
+**Lire** `"chats"` : `forms` → lemme + traits → `labels[lemme].denotes` → candidats →
+`candidates(lang, texte) -> &[(NodeId, Count)]` est l'API ; Cortex désambiguïse par le
+contexte (conductance, étape 5). Chaîne inconnue : Levenshtein de chaînes sur `by_string`
+de la même langue, distance ≤ 2, index par longueur.
 
-**Écrire** une notion en langue L : `inbound[dénote]` de la notion, filtrer `text[id].0 ==
-L` (une centaine au plus — scan), compte maximal ; fléchir = `inbound[de]` du lemme filtré
-par les traits demandés. Sinon : la chaîne de replis SPEC 3.6.6.
+**Écrire** une notion en langue L : `of_notion[id]` filtré par `lang == L`, compte
+maximal ; fléchir = `form_of(lemme, traits)`. Sinon : SPEC 3.6.6.
 
-**L'étape 1 devient le cas particulier** : une langue par défaut ; `intern("math")` =
-étiquette `(défaut, "math")` + notion neuve + `dénote` (1 : 1 à la création) ;
-`notion_count` compte les notions atomiques.
+**L'étape 1 est le cas particulier** : une langue (`fr`), `intern("math")` = étiquette +
+notion neuve (1 : 1 à la création) ; `notion_count` = `of_notion.len()` — un composé n'y
+est pas.
 
-### 3.4 — Fusion et scission : l'alias (D49)
+### 3.3 — Fusion et scission : l'alias (D49)
 
 `alias: FxHashMap<NodeId, NodeId>` dans le calque `alias` (nuit). Le jour, la façade
-résout `resolve(id)` à l'entrée de chaque lecture (chaîne suivie, compressée la nuit) ; les
-arêtes internes pointent encore vers l'ancien id jusqu'à la nuit suivante, qui **fusionne
-physiquement** (somme des profils, réunion des occurrences, **réempreinte** des composés
-dont une partie a changé d'id — deux composés devenus égaux fusionnent à leur tour). La
-scission est l'inverse : id neuf, répartition des arêtes par amas, réempreinte.
-
----
+résout `resolve(id)` à l'entrée de chaque lecture ; la nuit suivante fusionne
+physiquement (somme des profils, réunion des occurrences, `denotes` redirigés,
+**réempreinte** des composés dont une partie a changé d'id — deux composés devenus égaux
+fusionnent à leur tour). La scission est l'inverse : id neuf, répartition des arêtes
+par amas, `denotes` scindé, réempreinte.
 
 ## 4. La nuit : les calques dérivés, dans l'ordre (D50)
 
@@ -428,7 +432,7 @@ Coût : ~100 `matching` ≈ quelques ms.
 
 | Document | Ce qui a été fait |
 |---|---|
-| `SPECS-A-CADRER.md` | **D42–D50** ajoutés |
+| `SPECS-A-CADRER.md` | **D42–D50** ajoutés (D48 amendée le soir : étiquettes dans `Symbols`) |
 | `MODELE.md` | §2.2–§4 réécrits (structure, direction, parties), §7 aligné |
 | `roadmap/00` | graphe des étapes 2–4 et révision du 04/09 |
 | `roadmap/01` | note : ce que l'étape 2 change dans `Edge`/`Node` |

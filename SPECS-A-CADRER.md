@@ -763,6 +763,16 @@ souris ? » sur un événement à cinq parties. (REALISATION §2)
 
 ## D48 — Les symboles : dédup par la chaîne, `IdSpace` unique, rôles = notions `✅`
 
+> **⚠️ Amendée le 4 septembre au soir** (en écrivant la roadmap 02 en pas) : **une
+> étiquette n'est pas un nœud de `Memory`**. Des arêtes `dénote` dans le graphe auraient
+> compté dans `global_links_count`/`links` (les 24 tests de l'étape 1 cassaient — une
+> refonte déguisée) et mis la morphologie dans le graphe sémantique. `Symbols` porte
+> `labels: Vec<Label { lang, text, denotes: Vec<(NodeId, Count)> }>`, `by_string`,
+> `of_notion`, et à l'étape 7 `forms`. La traduction = le partage d'une notion (pas
+> d'arête `traduit`). Le « calque lexical par langue » = un fichier de `Symbols` par
+> langue. `Memory` reste purement sémantique (D33). Détail : `REALISATION-FINALE.md` §3.
+
+
 `Symbols = { langs, by_string: (LangId, chaîne) → étiquette, text: étiquette → (LangId,
 chaîne) }` ; les relations lexicales (`dénote`, `de`, `traduit`) sont des arêtes de profil
 de `Memory` ; une étiquette n'a pas de squelette, un composé n'a pas de chaîne. `IdSpace
