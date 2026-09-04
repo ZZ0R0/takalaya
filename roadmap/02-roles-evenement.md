@@ -135,9 +135,14 @@ son identité est l'empreinte de `(head, parts)`. `courir{agent: g1, après: g2}
 - `event(verbe, participants)` et `group(nom, modificateurs)` sont deux **alias** de
   `compound` — même code, deux noms lisibles.
 - `IdSpace { next: AtomicU32 }` dans `symbols.rs` ; `Symbols::intern` l'utilise ; la façade
-  aussi. **⚠️ C'est la refonte de `Symbols`** : `to_name: Vec<String>` devient
-  `text: FxHashMap<NodeId, String>` (creux : un composé n'a pas de texte) — `name(id)` rend
-  `None` pour un composé ; à l'étape 7 la clé devient `(LangId, chaîne)` (D48).
+  aussi. **⚠️ C'est la refonte de `Symbols`, faite UNE fois, dans sa forme finale (D48)** :
+  `langs: Vec<String>` (une seule langue à l'étape 2, `"fr"` = `LangId 0`, posée dans
+  `new()`), `by_string: FxHashMap<(LangId, Box<str>), NodeId>`, `text: FxHashMap<NodeId,
+  (LangId, Box<str>)>` (creux : un composé n'a pas de texte). `intern(name)` = `intern_in(0,
+  name)` ; `name(id)` rend `None` pour un composé. **L'étape 7 n'ajoute que des langues** —
+  elle ne retouche ni la clé ni les tables. Règle de toute la roadmap : **on ne retouche
+  jamais deux fois la même structure** ; si une brique t'y oblige, c'est la roadmap qui
+  est fausse — signale-le avant de coder.
 - `to_text` : un composé s'affiche par son squelette, récursivement, avec ses parties
   triées : `courir{agent: chat{attribut: bleu}, après: souris{attribut: vert}}`, et sa
   ligne de profil dessous comme pour toute notion.
