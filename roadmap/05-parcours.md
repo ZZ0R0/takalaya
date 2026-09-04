@@ -184,7 +184,7 @@ colonne `rank` sur l'arête). Feuille = événement sans sous-étape. Détection
 - **T5.14** `gun`/`claw` sans quantité, avec `compare#1 { greater gun, lesser knife, axis
   lethality }` et `claw →is_a→ blade`, `blade ≈ knife` → `Greater` ; sans `compare#1` →
   `Unknown`.
-- **T5.15** le plan VPN de 3.6.1 (construit à la main, 8 événements) → l'arbre attendu,
+- **T5.15** le plan « moyenne CSV » de 3.6.1 (construit à la main, 8 événements) → l'arbre attendu,
   feuilles dans l'ordre ; un cycle `a →requires→ b →requires→ a` ne boucle pas.
 
 ---

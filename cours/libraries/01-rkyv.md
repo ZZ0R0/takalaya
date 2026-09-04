@@ -1,201 +1,155 @@
-# rkyv — sérialisation zéro-copie
+# rkyv — la sérialisation du projet (D18)
 
-> La bibliothèque que tu as demandée. Elle sérialise des structures Rust
-> **complexes** (pas seulement des tableaux plats) et permet de les relire **sans
-> désérialiser** — d'où « zéro-copie ». Lis d'abord le cours bytemuck (03) : si tes
-> données sont de simples tableaux, bytemuck suffit et rkyv est superflu. rkyv
-> devient utile quand tu sérialises **des structures avec des champs variés**.
+> **La bibliothèque de persistance de takalaya, dès l'étape 1** (décision D18). Elle
+> sérialise des structures Rust **complexes** (`Vec`, `String`, `HashMap`, structs
+> imbriquées) et sait les relire de deux façons : reconstruites et modifiables
+> (`from_bytes` — ton pas 9), ou lues **en place dans les octets** sans rien
+> reconstruire (`access` — le cache mmap de l'étape 8, B8.3).
 >
-> **Mise à jour (cadrage, D18) :** contrairement à ce que dit la §2 ci-dessous, rkyv est
-> utilisé **dès l'étape 1** — pas bytemuck. Raison : la persistance doit rendre des
-> structures **modifiables** (consolidation, étape 8) et la base aura vite des colonnes
-> creuses hétérogènes. Les appels exacts sont dans `roadmap/01-noyau.md`, pas 11 —
-> dont le piège d'**alignement** (`AlignedVec<16>`) que ce cours ne mentionne pas.
+> Les appels exacts du pas 9 sont aussi dans `roadmap/01-noyau.md` ; tout ce qui suit
+> a été **validé par sonde** sur nos types (scratchpad : `archived_probe`, et
+> l'implémentation de référence des 24 tests).
 
 ---
 
-## 1. La différence avec bytemuck, en une image
-
-**bytemuck** : tu prends un `Vec<u32>` et tu le vois comme des octets. Marche sur
-les types **plats** (Pod). Pour une struct avec un `Vec`, une `String`, une
-`HashMap` dedans — il ne sait pas faire.
-
-**rkyv** : tu prends une struct **arbitraire** (avec des `Vec`, des `String`, des
-champs imbriqués) et il la sérialise entièrement. Et au rechargement, il te donne
-accès aux données **directement dans les octets du fichier**, sans reconstruire les
-structures en mémoire.
+## 1. Ce que rkyv fait, en une image
 
 ```
-bincode/serde classique :  octets ──[désérialise, alloue tout]──▶ struct   (lent)
-rkyv (zéro-copie)       :  octets ──[lit directement dedans]────▶ &struct  (instantané)
+serde/bincode classique :  octets ──[désérialise, alloue tout]──▶ struct     (reconstruction)
+rkyv, mode from_bytes   :  octets ──[valide, alloue]───────────▶ struct     (reconstruction AUSSI,
+                                                                             mais format zéro-copie)
+rkyv, mode access       :  octets ──[valide, pointe dedans]────▶ &Archived  (RIEN reconstruit)
 ```
 
-C'est ce « lire directement dedans » qui fait la vitesse : charger un graphe de
-20 Go ne coûte presque rien, car on ne reconstruit rien — on lit sur place.
+La particularité de rkyv : le format sur disque **est** une disposition mémoire
+valide. D'où les deux modes de lecture — et c'est pour le second que D18 l'a choisi :
+sérialiser une `HashMap`, c'est **reconstruire sa table en forme contiguë et figée**,
+interrogeable telle quelle (`get()` directement dans les octets). C'est le
+« réordonnancement d'empreinte mémoire » qui remplace le CSR (D17).
 
 ---
 
-## 2. Quand l'utiliser dans takalaya, honnêtement
+## 2. Où il sert dans takalaya
 
-| Situation | Outil |
-|---|---|
-| Écrire les trois tableaux du CSR (u32, f32) | **bytemuck suffit** (cours 03) |
-| Écrire la table de symboles (Vec<String>) | rkyv **ou** format manuel |
-| Écrire toute la `Base` d'un coup (CSR + symboles + colonnes) | **rkyv brille** |
-| Relire un gros fichier sans le charger en RAM | **rkyv + mmap** (cours 02) |
-
-**Recommandation :** commence en bytemuck (étape 1, B6). Passe à rkyv quand ta
-`Base` a plusieurs champs de natures différentes et que tu veux tout sérialiser en
-une fois — typiquement à l'étape 6 (échelle). Ce cours te prépare à ce moment.
+| Usage | Mode | Étape |
+|---|---|---|
+| `base.rkyv` — le **canonique** : la `Snapshot` plate (comptes purs, déterministe) | `to_bytes` / `from_bytes` | **1** (pas 9), c'est toi maintenant |
+| la consolidation : charger → fusionner → réécrire | `from_bytes` (structures **modifiables**) | 8 (B8.2) |
+| `base.cache.rkyv` — le **jetable** : la `Memory` archivée entière, ouverture instantanée | `to_bytes` puis mmap + `access` | 8 (B8.3) |
 
 ---
 
-## 3. Installation
-
-```toml
-[dependencies]
-rkyv = "0.8"
-```
-
-*(rkyv a beaucoup changé entre 0.7 et 0.8 ; l'API ci-dessous vise 0.8. Vérifie
-`docs.rs/rkyv` pour ta version — c'est la bibliothèque la plus susceptible d'avoir
-des différences d'API de toutes celles du cursus.)*
-
----
-
-## 4. Rendre une struct sérialisable
-
-Tu ajoutes trois `derive` :
+## 3. Rendre une struct sérialisable — trois derives (de rkyv, pas de serde)
 
 ```rust
-use rkyv::{Archive, Serialize, Deserialize};
+use rkyv::{Archive, Deserialize, Serialize};
 
 #[derive(Archive, Serialize, Deserialize)]
-struct Symboles {
-    noms: Vec<String>,
-    // (l'index HashMap se reconstruit au chargement, on ne le sérialise pas)
+struct Snapshot {
+    names: Vec<String>,
+    sources: Vec<u32>,
+    targets: Vec<u32>,
+    weights: Vec<u32>,
 }
 ```
 
-- **`Archive`** : génère une version « archivée » de ta struct (`ArchivedSymboles`),
-  celle qu'on lit directement dans les octets.
-- **`Serialize`** : struct → octets.
-- **`Deserialize`** : octets → struct reconstruite (si tu veux la version complète,
-  pas zéro-copie).
+- **`Archive`** : génère le type « archivé » (`ArchivedSnapshot`) — la forme lue en place ;
+- **`Serialize`** : struct → octets ;
+- **`Deserialize`** : archivé → struct reconstruite, possédée, modifiable.
+
+`HashMap` et `HashSet` sont archivables aussi (la `Memory` entière l'est — sonde
+`archived_probe`) ; pour le canonique on préfère la `Snapshot` plate : **déterministe**
+(deux `save` = les mêmes octets), diffable, minimale.
 
 ---
 
-## 5. Sérialiser
+## 4. Écrire — `to_bytes`
 
 ```rust
-let symboles = Symboles {
-    noms: vec!["math".into(), "science".into()],
-};
-
-// struct → Vec<u8>
-let octets = rkyv::to_bytes::<rkyv::rancor::Error>(&symboles).unwrap();
-std::fs::write("symboles.rkyv", &octets).unwrap();
+let octets = rkyv::to_bytes::<rkyv::rancor::Error>(&snap)
+    .map_err(|e| TakalayaError::Corrupt(e.to_string()))?;
+std::fs::write(path, &octets).map_err(|e| TakalayaError::Io(e.to_string()))?;
 ```
 
-`to_bytes` produit un tampon d'octets contenant la structure entière, prête à
-mapper.
+`rancor::Error` est le type d'erreur générique de rkyv 0.8 (le paramètre de type est
+obligatoire). Les `map_err` rangent chaque échec dans SA variante : la sérialisation
+→ `Corrupt`, le disque → `Io`.
 
 ---
 
-## 6. Relire — les deux modes
+## 5. Relire, mode reconstruction — `from_bytes` (ton pas 9)
 
-### Mode zéro-copie (le rapide, l'intérêt de rkyv)
+**LE piège d'abord : l'alignement.** rkyv exige que les octets soient alignés sur 16
+en mémoire. Un `Vec<u8>` sorti de `std::fs::read` ne l'est **pas forcément** — et
+l'échec serait *intermittent* (ça marche neuf fois, ça casse la dixième, selon où
+l'allocateur a posé le tampon). On recopie donc systématiquement dans un tampon
+aligné avant de lire :
 
 ```rust
-let octets = std::fs::read("symboles.rkyv").unwrap();
+let raw = std::fs::read(path).map_err(|e| TakalayaError::Io(e.to_string()))?;
 
-// accès direct dans les octets, SANS reconstruction
-let archive = rkyv::access::<ArchivedSymboles, rkyv::rancor::Error>(&octets).unwrap();
+let mut aligned = rkyv::util::AlignedVec::<16>::new();
+aligned.extend_from_slice(&raw);
 
-// on lit directement : archive.noms est utilisable
-println!("{}", archive.noms[0]);   // "math" — lu dans le fichier, rien alloué
+let snap = rkyv::from_bytes::<Snapshot, rkyv::rancor::Error>(&aligned)
+    .map_err(|e| TakalayaError::Corrupt(e.to_string()))?;
 ```
 
-`archive` **pointe dans `octets`**. Aucune allocation, aucune copie. C'est ce qui
-rend le chargement d'un gros fichier instantané. La contrepartie : `archive` est en
-**lecture seule** et vit tant que `octets` vit.
+Deux propriétés à connaître :
 
-### Mode reconstruction (la struct complète, mutable)
+- **`from_bytes` valide avant de lire** : un fichier corrompu ou quelconque rend une
+  `Err` propre, jamais un plantage ni des données folles — c'est exactement ce que
+  t1_11b provoque avec un fichier de texte.
+- Le résultat est une **vraie `Snapshot` possédée** : tu la parcours et tu reconstruis
+  la base par `intern`/`set` (jamais d'écriture directe — les couches revalident).
+
+---
+
+## 6. Relire, mode zéro-copie — `access` (étape 8)
 
 ```rust
-let symboles: Symboles =
-    rkyv::deserialize::<Symboles, rkyv::rancor::Error>(archive).unwrap();
-// maintenant tu as une vraie Symboles, possédée et modifiable — mais tu as payé
-// la reconstruction (allocation de tous les Vec/String)
+let archive = rkyv::access::<ArchivedSnapshot, rkyv::rancor::Error>(&aligned)?;
+// archive.names[0] se lit — RIEN n'a été alloué, on pointe dans les octets
 ```
 
-**La règle :** pour **lire** un graphe figé (restitution), mode zéro-copie —
-instantané. Pour **modifier** (ingestion, édition), reconstruis, ou travaille sur
-tes structures normales et re-sérialise.
-
----
-
-## 7. Le mariage avec mmap — le vrai gain
-
-Le zéro-copie prend tout son sens avec mmap (cours 02). Au lieu de
-`std::fs::read` (qui charge le fichier en RAM), tu **mappes** le fichier et rkyv
-lit dedans :
+`archive` vit tant que le tampon vit, en **lecture seule**. Marié à mmap
+(cours `02-memmap2`), c'est l'ouverture instantanée d'une base de plusieurs Go :
 
 ```rust
-let fichier = std::fs::File::open("base.rkyv").unwrap();
-let carte = unsafe { memmap2::Mmap::map(&fichier).unwrap() };
-
-// rkyv lit directement dans le fichier mappé — le système charge les pages à la demande
-let archive = rkyv::access::<ArchivedBase, rkyv::rancor::Error>(&carte).unwrap();
+let fichier = std::fs::File::open("base.cache.rkyv")?;
+let carte = unsafe { memmap2::Mmap::map(&fichier)? };
+let archive = rkyv::access::<ArchivedMemory, rkyv::rancor::Error>(&carte)?;
 ```
 
-Résultat : une `Base` de 20 Go « ouverte » en millisecondes, dont seules les
-parties réellement touchées sont chargées du disque. **C'est la cible de l'étape 6
-(« Wikipédia rechargé en secondes »).**
+Et — validé par la sonde `archived_probe` — **les `HashMap` archivées s'interrogent
+en place** : `archive.nodes.get(&id)` fonctionne directement dans le fichier mappé.
+C'est le mécanisme d'échelle de B8.3, qui a remplacé le CSR (D17). Attention aux
+**types archivés** : les entiers y sont des `u32_le` (`.to_native()` pour comparer),
+`ArchivedVec` ≠ `Vec` — lisibles, pas interchangeables. La vue archivée reste
+interne ; l'API publique ne les expose jamais.
 
 ---
 
-## 8. Le piège : les types archivés sont différents
+## 7. Ce qu'il faut retenir
 
-`archive.noms` n'est **pas** un `Vec<String>`, c'est un `ArchivedVec<ArchivedString>`.
-Ça se lit comme un `Vec` (indexation, itération, `.len()`), mais ce n'est pas le
-même type. Tu ne peux pas le passer là où un `&[String]` est attendu sans
-conversion. En pratique :
+- **rkyv partout, dès l'étape 1** (D18) — le pas 9, c'est `to_bytes` + `from_bytes`.
+- Toujours `AlignedVec::<16>` entre `fs::read` et `from_bytes` — l'échec d'alignement
+  est intermittent, le pire genre de bug.
+- `from_bytes` **valide** : fichier pourri → `Err(Corrupt)`, pas de plantage.
+- Le canonique est une `Snapshot` **plate et triée** (déterminisme) ; la forme
+  archivée complète est le **cache** de l'étape 8, lue en place via mmap.
+- Deux familles de types après `access` : normaux et `ArchivedX` — ne jamais laisser
+  les archivés fuir dans l'API.
 
-- pour **lire** (comparer, itérer, afficher) : les types archivés suffisent.
-- pour **passer à du code qui veut les vrais types** : soit tu adaptes ce code à
-  accepter les types archivés, soit tu reconstruis (§6 mode 2).
-
-C'est le prix du zéro-copie : deux familles de types (normale et archivée).
-
----
-
-## 9. rkyv ou bytemuck — le verdict pour toi
-
-- **CSR seul (tableaux d'entiers/flottants)** → bytemuck. Plus simple, aucune
-  contrainte de types archivés.
-- **Base entière hétérogène + gros fichier mappé** → rkyv. Le zéro-copie sur mmap
-  est imbattable au chargement.
-
-Tu peux même **mélanger** : écrire le CSR en bytemuck (simple) et la table de
-symboles + colonnes en rkyv, dans deux fichiers. Rien ne t'oblige à tout faire avec
-une seule bibliothèque.
-
----
-
-## 10. Ce qu'il faut retenir
-
-- rkyv sérialise des structures **complexes**, là où bytemuck ne fait que le plat.
-- Son intérêt : le **zéro-copie** — relire sans reconstruire, instantané sur gros
-  fichier, surtout avec mmap.
-- Les données relues sont des **types archivés** (`ArchivedX`), lisibles mais
-  distincts des types normaux.
-- Pour l'étape 1, **bytemuck suffit**. rkyv est pour l'échelle (étape 6).
+*(Historique : ce cours recommandait bytemuck pour l'étape 1 et rkyv pour l'échelle —
+c'était avant D17/D18. Le CSR est abandonné, bytemuck avec lui ; rkyv couvre tout.)*
 
 ---
 
 ## Références
 
 - **rkyv.org** — le guide officiel (« The rkyv book »)
-- **docs.rs/rkyv** — l'API de ta version (vérifie le numéro, l'API bouge)
-- Comparaison **serde vs rkyv** — rkyv.org explique quand chacun gagne
+- **docs.rs/rkyv/0.8** — l'API exacte (0.7 → 0.8 a beaucoup changé ; nous : 0.8.18)
+- `SPECS-A-CADRER.md` **D18** (canonique), **D17** (forme archivée), **D38.5** (le
+  pmi n'entre jamais dans le canonique) ; `roadmap/01-noyau.md` pas 9 ;
+  `roadmap/08-magasins-echelle.md` B8.3.

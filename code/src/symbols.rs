@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use rkyv::{Archive, Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::NodeId;
@@ -9,7 +10,7 @@ pub enum SymbolError {
     EmptyName,
 }
 
-#[derive(Default)]
+#[derive(Default, Archive, Serialize, Deserialize)]
 pub struct Symbols {
     to_id: HashMap<String, NodeId>,
     to_name: Vec<String>,           

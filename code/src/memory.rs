@@ -9,6 +9,7 @@
 
 use crate::{ALPHA, Count, Depth, NodeId, PMI};
 use std::collections::{HashMap, HashSet};
+use rkyv::{Archive, Deserialize, Serialize};
 use thiserror::Error;
 
 #[derive(Debug, Error, PartialEq)]
@@ -18,6 +19,8 @@ pub enum MemoryError {
     #[error("noeud inexistant")]
     NENode,
 }
+
+#[derive(Archive, Serialize, Deserialize)]
 pub struct Edge {
     pub node: NodeId,
     pub depth: Depth,
@@ -25,7 +28,7 @@ pub struct Edge {
     pub pmi: PMI,
 }
 
-#[derive(Default)]
+#[derive(Default, Archive, Serialize, Deserialize)]
 pub struct Node {
     outbound: HashMap<NodeId, Edge>,
     inbound: HashSet<NodeId>,
@@ -33,7 +36,7 @@ pub struct Node {
     inbound_count: Count,
 }
 
-#[derive(Default)]
+#[derive(Default, Archive, Serialize, Deserialize)]
 pub struct Memory {
     nodes: HashMap<NodeId, Node>,
     total_count: Count,

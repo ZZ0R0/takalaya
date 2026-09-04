@@ -12,7 +12,7 @@
 |---|---|---|---|
 | **Fondation** | `pyo3` | exposer le Rust à Python | déjà couvert (cours 08) |
 | **Fondation** | `maturin` | compiler le paquet mixte | déjà couvert (cours 08) |
-| **Persistance** | `rkyv` | sérialisation zéro-copie (le CSR sur disque) | `01-rkyv.md` |
+| **Persistance** | `rkyv` | sérialisation : le canonique (from_bytes) et le cache archivé mmap (access) — D17/D18 | `01-rkyv.md` |
 | **Persistance** | `memmap2` | mapper un fichier en mémoire (démarrage instantané) | `02-memmap2.md` |
 | **Bas niveau** | `bytemuck` | réinterpréter des tableaux d'octets sans copie | `03-bytemuck.md` |
 | **Confort** | `thiserror` | définir tes types d'erreur proprement | `04-thiserror.md` |

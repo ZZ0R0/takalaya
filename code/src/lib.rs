@@ -15,7 +15,9 @@
 pub mod memory;
 pub mod symbols;
 
-use std::fmt::format;
+use rkyv::{Archive, Deserialize, Serialize, to_bytes, from_bytes};
+use std::fs::{read, write};
+use std::path::Path;
 
 use memory::{Memory, MemoryError};
 use symbols::{SymbolError, Symbols};
@@ -43,17 +45,15 @@ pub enum TakalayaError {
     Corrupt(String),
 }
 
+#[derive(Default, Archive, Serialize, Deserialize)]
 pub struct Takalaya {
     symbols: Symbols,
     memory: Memory,
 }
 
 impl Takalaya {
-    pub fn new() -> Self {
-        Takalaya {
-            symbols: Symbols::new(),
-            memory: Memory::new(),
-        }
+    pub fn new() -> Takalaya {
+        Takalaya::default()
     }
 
     pub fn accumulate(&mut self, source_symbol: &str, target_symbol: &str, count: Count) -> Result<(), TakalayaError> {
@@ -155,11 +155,21 @@ impl Takalaya {
         result
     }
 
-    pub fn save(&self, _path: &std::path::Path) -> Result<(), TakalayaError> {
-        todo!() // pas 9
+    pub fn save(&self, path: &Path) -> Result<(), TakalayaError> {
+        let octets = to_bytes::<rkyv::rancor::Error>(self).map_err(|e| TakalayaError::Corrupt(e.to_string()))?;
+        write(path, &octets).map_err(|e| TakalayaError::Io(e.to_string()))?;
+        Ok(())
     }
-    pub fn load(_path: &std::path::Path) -> Result<Takalaya, TakalayaError> {
-        todo!() // pas 9
+
+    pub fn load(path: &Path) -> Result<Takalaya, TakalayaError> {
+        let raw = read(path).map_err(|e| TakalayaError::Io(e.to_string()))?;
+
+        let mut aligned = rkyv::util::AlignedVec::<16>::new();
+        aligned.extend_from_slice(&raw);
+
+        let snap = from_bytes::<Takalaya, rkyv::rancor::Error>(&aligned)
+            .map_err(|e| TakalayaError::Corrupt(e.to_string()))?;
+        Ok(snap)
     }
 }
 

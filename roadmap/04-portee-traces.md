@@ -180,7 +180,7 @@ nouveau** : un événement (B2.2) avec trois rôles réservés, internés dans `
 événement dans le corpus — ce que la génération (SPEC 3.6.1) recolle :
 
 ```
-open#12 →surface→ « fd = open("/dev/net/tun", O_RDWR); »       provenance : tuntap.txt
+open#12 →surface→ « let f = File::open(path)?; »                provenance : doc std
 ```
 
 **Ce que ça change dans le code.**
