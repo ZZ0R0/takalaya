@@ -59,37 +59,46 @@ nodes[courir].occurrences = { kind: {e1, … tous les événements courir} }
 nodes[chat].occurrences   = { kind: {g1, …} }          nodes[bleu].occurrences = { attribut: {g1, …} }
 ```
 
-### 1.2 — Les structures (D42, D43)
+### 1.2 — Les structures (D42, D43, D51 — amendé le 5 septembre 2026)
 
 ```rust
-pub type NodeId = u32;
-pub type RoleId = u16;                      // ⚠️ u8 → u16 ; index dans Memory.roles (§3.2)
+pub type NodeId = u32;                      // les ids partent de 1 (IdSpace) — 0 n'existe pas
+pub type RoleId = NodeId;                   // D51 : un rôle est un nœud quelconque ; pas de table
 pub type Count  = u32;   pub type PMI = f32;   pub type LangId = u16;
 
-pub struct Edge { count: Count, pmi: PMI }                   // `node` et `depth` retirés : la cible est la clé
+pub struct Edge { count: Count, pmi: PMI }
 
-pub enum Occurrences { Open(FxHashSet<NodeId>), Frozen(Box<[NodeId]>) }   // gelé = trié → intersection
+/// Une seule forme d'adjacence, deux dispositions : petit = trié, grand = table (D51).
+pub enum Adj<V> {
+    Small(Box<[(NodeId, NodeId, V)]>),      // (rôle, nœud, valeur), TRIÉ par (rôle, nœud) — recherche binaire
+    Large(FxHashMap<(NodeId, NodeId), V>),  // promotion à 8 entrées ; l'étape 8 règle le seuil
+}
+// Adj<Edge> = profil ; Adj<()> = entrant et occurrences. Le gel (D40) ramène tout en Small.
 
 pub struct Node {
-    // ── la STRUCTURE (immuable après création ; vide pour une notion atomique ou une étiquette)
-    head:  Option<NodeId>,                  // Some(courir) pour un composé ; None pour une notion / une étiquette
-    parts: Box<[(RoleId, NodeId)]>,         // TRIÉ par (rôle, id) ; un rôle peut se répéter (« chat et chien »)
+    // ── la STRUCTURE (immuable après création ; head = None pour une notion)
+    head:  Option<NonZeroU32>,              // 4 octets (niche) : Some = composé
     count: Count,                           // occurrences de CE composé (0 pour une notion)
-    // ── le PROFIL (ce que le nœud EST : des agrégats à comptes — étape 1 = ce champ seul, rôle assoc)
-    outbound: FxHashMap<RoleId, FxHashMap<NodeId, Edge>>,
-    inbound:  FxHashMap<RoleId, Occurrences>,             // qui m'a dans son profil (closests, D11)
-    outbound_count: Count, inbound_count: Count,          // marges de profil (PMI, D38)
-    // ── les OCCURRENCES (les composés dont je suis une partie, par rôle ; kind = 0 → dont je suis la tête)
-    occurrences: FxHashMap<RoleId, Occurrences>,
+    parts: Box<[(NodeId, NodeId)]>,         // (rôle, partie), TRIÉ ; un rôle peut se répéter
+    // ── le PROFIL (ce que le nœud EST : agrégats à comptes — étape 1 = ce champ, rôle assoc)
+    outbound: Adj<Edge>,
+    inbound:  Adj<()>,                      // qui m'a dans son profil (closests)
+    outbound_count: Count, inbound_count: Count,
+    // ── les OCCURRENCES (les composés dont je suis une partie ; rôle KIND = dont je suis la tête)
+    occurrences: Adj<()>,
 }
 
 pub struct Memory {
     nodes:     FxHashMap<NodeId, Node>,
-    skeletons: FxHashMap<u128, SmallVec<[NodeId; 1]>>,   // empreinte → id(s) — hash-consing (§1.4)
-    roles:     Vec<NodeId>,                              // RoleId → la notion du rôle (§3.2)
+    skeletons: FxHashMap<u128, Vec<NodeId>>,   // empreinte → ids (presque toujours 1)
     // colonnes creuses (§1.6) : provenance, seen, surface, traits, numeric, confidence
 }
+
+pub const KIND: NodeId = 1;  pub const ASSOC: NodeId = 2;   // … IS_A = 3 … TETE = 18 : internés en premier
 ```
+
+**Aucun type « rôle », aucun flag** : ce qui fait d'un nœud un rôle est sa position ;
+composé = `head.is_some()` ; nombre = `numeric` ; réservé = `id <= 18`.
 
 Trois tables par nœud, trois questions : *que contient-il ?* (`parts`), *qu'est-il ?*
 (`outbound`, profil), *où apparaît-il ?* (`occurrences`). Un composé qui participe à un
@@ -217,7 +226,7 @@ squelette *contient* celui de la question.
 
 1. Pour chaque contrainte `(r, p)` : l'ensemble `S(r, p)` = `occurrences[r]` de `p` **∪**
    `occurrences[r]` de chaque composé dont la chaîne des têtes atteint `p`
-   (`occurrences[kind]` de `chat` = `{g1, …}`, puis leurs `occurrences[agent]`) — la
+   (`occurrences.slice(KIND)` de `chat` = `{g1, …}`, puis leurs `occurrences[agent]`) — la
    question « chat » accepte « chat bleu ». Borner la descente à 2 niveaux.
 2. Trier les `S` par taille ; **intersecter** (listes triées → fusion linéaire ; ensembles
    ouverts → `contains`). Le plus petit domine : 2 000 pour `(après, souris)` contre
@@ -228,7 +237,7 @@ squelette *contient* celui de la question.
 4. Rendre les ids ; l'appelant somme les `count` (« 17 fois ») ou les lit un par un.
 
 Coût : linéaire dans le plus petit ensemble — sous la milliseconde à 10⁵ occurrences.
-`Occurrences::Frozen` (trié) est ce que `freeze` (D40) produit ; Roaring (cours 06) est
+`Adj::Small` (trié) est ce que `freeze` (D40) produit ; Roaring (cours 06) est
 la même chose en plus compact — étape 8.
 
 ### 2.3 — Les nombres sont des nœuds (D45)
@@ -273,10 +282,10 @@ pub struct IdSpace { next: AtomicU32 }    // L'UNIQUE allocateur : notions, comp
   squelette. Une étiquette n'a pas de squelette ; un composé n'a pas de chaîne.
 - **`IdSpace`** est partagé par toutes les couches et tous les calques — avec `Symbols`,
   « le seul point d'écriture partagé » de D40 ; `fetch_add` rend l'allocation atomique.
-- **Les rôles sont des notions** : `Memory.roles: Vec<NodeId>` (`RoleId` u16 ↔ la notion
-  du rôle, étiquetée par langue comme toute notion). Réservés : `0 kind`, `1 assoc`, puis
-  `is_a`, `dénote` (réservé pour la nuit), `de`, `traduit`, `≈`, `instance`, `exception`,
-  `polarité`, `modalité`, `temps`, `aspect`, `quant`, `nombre`, `cmp`, `contexte`, `tête`.
+- **Les rôles sont des notions, sans table** (D51) : `RoleId = NodeId`. Réservés, internés
+  en premier dans `new()` donc ids `1..=18` par construction : `kind, assoc, is_a, dénote,
+  de, traduit, ≈, instance, exception, polarité, modalité, temps, aspect, quant, nombre,
+  cmp, contexte, tête`.
 
 ### 3.2 — Lire et écrire
 

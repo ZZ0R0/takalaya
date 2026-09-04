@@ -101,7 +101,7 @@ l'événement neutre rend `None` et `parts` n'a pas de partie `temps`) ; T4.5 (`
   = `number(value)` puis `compound_ids(unit, [(nombre, n), (cmp, c)?], 1)`.
 - `Takalaya::quantities_of(&self, source: &str, role: &str) -> Vec<(f64, &str, Option<&str>, Count)>` :
   suivre le profil `source →role→ ?` ; ne garder que les cibles qui sont des unités
-  ayant des composés-quantités (`occurrences[KIND]` de l'unité) reliés à la source…
+  ayant des composés-quantités (`occurrences.slice(KIND)` de l'unité) reliés à la source…
   **plus simple** : la quantité est **elle-même la cible** du lien de profil —
   `accumulate_role_id("lynx", "weight", q)` où `q` est l'id du composé `kg{20}` ; alors
   `quantities_of` = les cibles de `links(source, role)` qui sont des composés à partie

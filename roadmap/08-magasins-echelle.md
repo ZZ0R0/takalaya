@@ -111,7 +111,7 @@ construction se fait hors verrou, les lecteurs de l'ancienne base ne s'arrêtent
 **Le hash-consing à la consolidation** (D50 #0) : deux composés de même squelette nés
 dans deux calques (deux contextes en parallèle) → **un** id dans la base neuve (le plus
 petit), `count` sommés, `occurrences` réunies, et l'autre id → `alias`. Puis les
-`Occurrences::Open` deviennent `Frozen` (triées) — le gel.
+`Adj::Large` redeviennent `Small` (triées) — le gel.
 
 Sert à : tasser une chaîne de versions ; matérialiser un agrégat ; la passe nocturne.
 **Quels** calques promouvoir est une politique Cortex (SPEC 5.7.3) ; takalaya reçoit la liste.

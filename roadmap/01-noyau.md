@@ -2,9 +2,8 @@
 
 > **Note du 4 septembre 2026 — l'étape 1 est finie (24/24) et ne change pas.** Ce que
 > l'étape 2 fera à ses structures (`REALISATION-FINALE.md` §1.2, D42–D43) : `Edge` perd
-> `node` et `depth` (`Edge { count, pmi }`) ; `outbound` devient `FxHashMap<RoleId,
-> FxHashMap<NodeId, Edge>>` et `inbound` `FxHashMap<RoleId, Occurrences>` (l'étape 1 est
-> le rôle `assoc = 1`) ; `Node` gagne `head`, `parts`, `count`, `occurrences` ; `Symbols`
+> `node` et `depth` (`Edge { count, pmi }`) ; `outbound` devient `Adj<Edge>` (clé `(rôle, cible)`, D51) et `inbound` et `occurrences` des `Adj<()>` (l'étape 1 est
+> le rôle `assoc = 2`) ; `Node` gagne `head`, `parts`, `count`, `occurrences` ; `Symbols`
 > est refondu (`IdSpace`, texte creux). Les 24 tests restent le contrat, inchangés.
 
 
@@ -493,7 +492,7 @@ modifie, la valeur change) et `t1_12` (le fichier est lisible par un humain).
 
 | Étape | Dans `Memory` (entiers, + `MemoryError`) | Dans `Takalaya` (chaînes) |
 |---|---|---|
-| **2 — rôles** | la clé de `outbound` s'élargit en `(NodeId, RoleId)` ; l'index des squelettes | `accumulate_role(&str…)`, la table des rôles, `event()` ; `TooManyRoles` (erreur de traduction) |
+| **2 — rôles, composés** | `outbound` devient `Adj<Edge>` à clé `(rôle, cible)` ; `head`/`parts`/`occurrences` ; l'index des empreintes (D42, D51) | `accumulate_role(&str…)`, `compound()`/`event()`/`group()`, `matching` |
 | **3 — réification** | `Cycle` (invariant du graphe) | enveloppes |
 | **4 — colonnes** | quantité, surface, portée — en ids | enveloppes chaînes |
 | **5 — parcours** | `walk.rs` lit `Memory` en entiers — zéro traduction dans la boucle de recherche | `trace` traduite à la sortie |

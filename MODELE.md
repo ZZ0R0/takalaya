@@ -100,7 +100,7 @@ Une **étiquette** est un nœud sans squelette avec un texte `(langue, chaîne)`
 par la chaîne dans `Symbols` ; elle **dénote** une ou plusieurs notions par une arête de
 profil à compte. Les formes fléchies, les traductions, les synonymes sont des arêtes
 (`de`, `traduit`, deux `dénote`). Un composé n'a jamais de chaîne ; `to_text` le rend en
-relisant son squelette. Un rôle est une notion (`Memory.roles: RoleId → NodeId`).
+relisant son squelette. Un rôle est une notion quelconque — `RoleId = NodeId`, pas de table (D51).
 
 ---
 

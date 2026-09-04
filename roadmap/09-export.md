@@ -57,8 +57,8 @@ perd poids, rôles, ordre.
 ```rust
 #[derive(Archive, Serialize, Deserialize)]
 struct Snapshot { langs: Vec<String>, labels: Vec<(u16, String, Vec<(u32, u32)>)>,
-                  roles: Vec<u32>, heads: Vec<(u32, u32)>, parts: Vec<(u32, u16, u32)>,
-                  profile: Vec<(u32, u16, u32, u32)> }
+                  heads: Vec<(u32, u32)>, parts: Vec<(u32, u32, u32)>,       // (composé, rôle, partie)
+                  profile: Vec<(u32, u32, u32, u32)> }                        // (source, rôle, cible, compte)
 ```
 
 Tout **trié** (ids croissants, parties par `(rôle, id)`), sans `pmi`, sans `confidence`,

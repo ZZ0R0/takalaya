@@ -54,7 +54,7 @@ Deux conséquences :
 ```rust
 pub fn is_top_level(&self, id: NodeId) -> bool {
     match self.nodes.get(&id) {
-        Some(n) if n.head.is_some() => n.occurrences.iter().all(|(r, o)| *r == KIND || o.len() == 0),
+        Some(n) if n.head.is_some() => n.occurrences.iter().all(|(r, _, _)| r == KIND),
         _ => false,
     }
 }
@@ -95,7 +95,7 @@ premier plan **a** un profil vide, mais c'est `occurrences` qui décide, pas `ou
 
 ## Pas 2 — `lib.rs` : `top_level`, et la question qui teste l'absence
 
-- `top_level(&self, verb: &str) -> Vec<NodeId>` : `occurrences[KIND]` de la notion du
+- `top_level(&self, verb: &str) -> Vec<NodeId>` : `occurrences.slice(KIND)` de la notion du
   verbe, filtré par `is_top_level`, trié par `count` décroissant.
 - La question « la terre se réchauffe-t-elle ? » n'est pas une fonction de plus : c'est
   `matching(Some("warm"), &[("agent","earth")], &[])` **intersecté** avec `top_level("warm")`.

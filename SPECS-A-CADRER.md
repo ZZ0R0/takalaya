@@ -529,7 +529,7 @@ Symbols (symbols.rs)— chaîne ↔ entier, gardienne de SON invariant : le nom 
 - Les tests visent la façade et comparent les erreurs **enveloppées** :
   `Err(TakalayaError::Memory(MemoryError::Reflexive))`.
 - Règle pour les étapes 2+ : une table en ids et son invariant → `Memory` ; un nom →
-  `Symbols` ; la traduction (ex. le cast `u8` des rôles, `TooManyRoles`) et le disque →
+  `Symbols` ; la traduction et le disque →
   `Takalaya`.
 
 ## D37 — Un appel refusé ne crée jamais de LIEN ; il peut laisser des noms `✅` (31 août 2026)
@@ -723,8 +723,8 @@ Remplace la « table des squelettes `HashMap<Skeleton, NodeId>` » de roadmap 02
 `FxHashMap<RoleId, FxHashMap<NodeId, Edge>>`) ; occurrences (`FxHashMap<RoleId,
 Occurrences>` : les composés dont je suis une partie) }`. **⚠️ Inverse MODELE §2.3 /
 roadmap 02** (`chat →agent→ e`) : contenir n'est plus une arête de profil ; le composé
-contient (`parts`), la partie est contenue (`occurrences`). `RoleId` passe de `u8` à
-**`u16`** (rôles sémantiques + prépositions + structurels + lexicaux). `Occurrences =
+contient (`parts`), la partie est contenue (`occurrences`). `RoleId = NodeId`
+(D51 : un rôle est un nœud quelconque, pas de table). `Occurrences =
 Open(FxHashSet) | Frozen(Box<[NodeId]> trié)` — le gel (D40) trie, l'intersection lit.
 (REALISATION §1.2)
 
@@ -777,7 +777,7 @@ souris ? » sur un événement à cinq parties. (REALISATION §2)
 chaîne) }` ; les relations lexicales (`dénote`, `de`, `traduit`) sont des arêtes de profil
 de `Memory` ; une étiquette n'a pas de squelette, un composé n'a pas de chaîne. `IdSpace
 { next: AtomicU32 }` alloue tous les ids (notions, composés, étiquettes, tous calques) —
-avec `Symbols` le seul point d'écriture partagé (D40). `Memory.roles: Vec<NodeId>` :
+avec `Symbols` le seul point d'écriture partagé (D40). ~~`Memory.roles: Vec<NodeId>`~~ (retirée par D51 : `RoleId = NodeId`) :
 un rôle est une notion (étiquetée par langue). Réservés : `0 = kind`, `1 = assoc`, puis
 `is_a`, `dénote`, `de`, `traduit`, `≈`, `instance`, `exception`, `polarité`, `modalité`,
 `temps`, `aspect`, `quant`, `nombre`, `cmp`, `contexte`, `tête`. API : `candidates(lang,
@@ -803,3 +803,25 @@ num / min denom ; instances bornées à 8) → `exceptions` → `motifs` (confia
 jetables, tracés par leurs instances ; un schéma de niveau 0 et une phrase générique lue
 sont le même nœud. Mesures M1 (règle plantée), M2 (100 schémas lus ≥ 80 %), M3 (masquage).
 (REALISATION §4, §5)
+
+## D51 — ⚠️ Un rôle est un nœud quelconque ; une seule enum d'adjacence `✅` (5 septembre 2026)
+
+**⚠️ Amende D43 et D48.** `RoleId = NodeId` : plus de table `roles`, plus de
+`register_role`, plus de `TooManyRoles`. Raison mesurée : `size_of::<(u16, u32)>() == 8`
+— le `u16` n'économisait rien dans `parts` et coûtait une indirection. Ce qui fait d'un
+nœud un rôle est sa **position** (premier entier d'une partie, première clé du profil) ;
+`agent`, `is_a`, `après` sont des notions ordinaires. Les réservés sont internés **en
+premier** dans `Takalaya::new()` → ids `1..=18` par construction (`IdSpace` part de 1 :
+`head: Option<NonZeroU32>` tient en 4 octets, sans sentinelle) ; `pub const KIND: NodeId = 1`
+est une garantie testée.
+
+**Aucun flag, aucun enum de type par nœud** : composé = `head.is_some()` ; nombre =
+`numeric` ; réservé = `id <= 18` ; étiquette = pas un nœud. Un flag serait une seconde
+vérité ; un enum interdirait le cumul des natures (un composé est aussi un participant).
+
+**`Adj<V>`** — une seule enum pour les trois tables (profil, entrant, occurrences) :
+`Small(Box<[(NodeId /*rôle*/, NodeId, V)]>)` **trié** (recherche binaire, tranche par
+rôle = plage contiguë) | `Large(FxHashMap<(NodeId, NodeId), V>)` ; promotion à 8
+entrées. Remplace `Occurrences` (`Frozen` = `Small`). Un événement typique passe de
+~220 à ~112 octets. L'étape 8 règle le seuil, mesuré — pas de seconde retouche.
+(REALISATION §1.2 amendé.)
