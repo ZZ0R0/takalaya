@@ -11,8 +11,8 @@ pub enum SymbolError {
 
 #[derive(Default)]
 pub struct Symbols {
-    to_id: HashMap<String, NodeId>, // "guitar" -> 4271
-    to_name: Vec<String>,           // to_name[4271] = "guitar"
+    to_id: HashMap<String, NodeId>,
+    to_name: Vec<String>,           
 }
 
 impl Symbols {

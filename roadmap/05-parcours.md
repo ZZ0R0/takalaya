@@ -72,7 +72,8 @@ pub fn step(m: &Memory, f: &Frontier, op: &Operation, c: &Cursors) -> Frontier
    - `Follow(role)` : pour chaque lien sortant `(t, r, c)` de `p.node` (tous rôles
      si `None`), avec `c > 0` : nouveau partiel `{node t, depth+1, score sérielle,
      motif + [r]}` ;
-   - `Closest(k)` : pour chaque `(u, s)` de `closest(p.node, k)` : nouveau partiel
+   - `Closest(k)` : pour chaque `(u, s)` des `k` premiers de `closests(p.node)`
+     (la lecture rend tout, trié — c'est ICI qu'on tronque, D20 amendée) : nouveau partiel
      `{node u, depth+1, score sérielle avec s, motif + [≈]}` (`≈` est un `RoleId`
      réservé, interné dans `new()` avec `assoc`) ;
    - `Diffuse` : comme `Follow(None)` mais le score est **divisé** par la somme des

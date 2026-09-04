@@ -415,8 +415,8 @@ par la façade `Takalaya`, pas par `Memory` — `load` rend un `Takalaya`.)*
 | remplacer (édition) | `replace(source, target, count: u32) -> Result<(), TakalayaError>` |
 | lire un compte | `weight(source, target) -> Option<u32>` |
 | lister les liens | `links(source) -> Vec<(&str, u32)>` |
-| proximité | `closest(notion, k) -> Vec<(&str, f32)>` |
-| compter | `notion_count() -> usize`, `link_count() -> usize` |
+| proximité | `closests(notion) -> Vec<(&str, f32)>` — **tous** les candidats, triés ; *amendé le 04/09 (choix utilisateur)* : pas de `k`, la troncature appartient à l'appelant (le curseur `largeur` de l'étape 5) |
+| compter | `notion_count() -> usize`, `global_links_count() -> usize` — *renommé le 04/09 (choix utilisateur : « global » dit par opposition aux liens d'une notion)* |
 | texte lisible | `to_text() -> String` |
 | écrire / relire | `save(&Path) -> Result<(), TakalayaError>`, `load(&Path) -> Result<Takalaya, TakalayaError>` |
 

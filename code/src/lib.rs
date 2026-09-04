@@ -86,17 +86,47 @@ impl Takalaya {
 
     // --- Squelettes des pas 7 à 9 : le binaire de tests compile, chaque todo!()
     // --- panique proprement jusqu'à ce que tu le remplaces.
-    pub fn links(&self, _source_symbol: &str) -> Vec<(&str, Count)> {
-        todo!() // pas 7 : translate_counts(memory.links(id))
+    pub fn links(&self, source_symbol: &str) -> Vec<(&str, Count)> {
+        let Some(source_node_id) = self.symbols.id(source_symbol) else {
+            return Vec::new();
+        };
+        let mut result: Vec<(&str, Count)> = self
+            .memory
+            .links(source_node_id)
+            .into_iter()
+            // name() rend Option — mais un id sorti de Memory vient toujours
+            // d'intern, donc a un nom : unwrap = l'invariant, pas un pari
+            .map(|(target_node_id, count)| (self.symbols.name(target_node_id).unwrap(), count))
+            .collect();
+        // le tri vit ici (D19) : compte décroissant, puis nom croissant —
+        // le départage par nom exige les noms, que Memory n'a pas
+        result.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+        result
     }
-    pub fn closest(&self, _notion: &str, _k: usize) -> Vec<(&str, f32)> {
-        todo!() // pas 7 : translate_scores(memory.closests(id)) puis truncate(k)
+
+    /// Tous les candidats, triés — la LIMITE appartient à l'appelant (décision du
+    /// 04/09, D20 amendée) : c'est le curseur `largeur` de l'étape 5 qui tronquera.
+    pub fn closests(&self, source_symbol: &str) -> Vec<(&str, f32)> {
+        let Some(source_node_id) = self.symbols.id(source_symbol) else {
+            return Vec::new();
+        };
+        let mut result: Vec<(&str, f32)> = self
+            .memory
+            .closests(source_node_id)
+            .into_iter()
+            .map(|(candidate_node_id, score)| (self.symbols.name(candidate_node_id).unwrap(), score))
+            .collect();
+        // f32 n'a pas d'Ord (NaN) → total_cmp, l'ordre total IEEE — c'est LA
+        // différence avec le tri des comptes de links (cmp)
+        result.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+        result
     }
+
     pub fn notion_count(&self) -> usize {
-        todo!() // pas 7 : symbols.len()
+        self.symbols.len()
     }
-    pub fn link_count(&self) -> usize {
-        todo!() // pas 7 : memory.global_links_count()
+    pub fn global_links_count(&self) -> usize {
+        self.memory.global_links_count()
     }
     /// La forme lisible (pas 8, T1.12) : TOUTES les notions (via symbols, pas via
     /// memory — les notions sans lien comptent aussi), triées par nom ; dessous,
@@ -124,7 +154,7 @@ impl Takalaya {
         }
         result
     }
-    
+
     pub fn save(&self, _path: &std::path::Path) -> Result<(), TakalayaError> {
         todo!() // pas 9
     }

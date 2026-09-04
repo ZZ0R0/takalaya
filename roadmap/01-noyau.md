@@ -237,7 +237,7 @@ mod tests {
 
 ---
 
-## Pas 5 — `memory.rs` : `closest`, le score harmonique (D21)
+## Pas 5 — `memory.rs` : `closests`, le score harmonique (D21)
 
 Deux notions sont proches si elles pointent vers les **mêmes voisins**. Chaque voisin
 commun `v` est un chemin `a → v ← u` de deux liens, combiné **en série** par
@@ -253,8 +253,8 @@ via calcul  : 1/(1/3 + 1/1) = 0,75
 score       = 2,083
 ```
 
-**`closest(a) -> Vec<(NodeId, f32)>`** — non trié, sans `k` (tronquer avant le tri
-final serait faux ; les deux vivent dans la façade) :
+**`closests(a) -> Vec<(NodeId, f32)>`** — non trié, sans `k` : la lecture rend tout,
+l'appelant tronque (D20 amendée le 04/09) ; le tri lisible vit dans la façade :
 
 1. `let Some(node_a) = self.nodes.get(&a) else { return Vec::new() };`
 2. `scores: HashMap<NodeId, f32>` vide.
@@ -278,7 +278,7 @@ soit la taille de la base. Sans `inbound` (D11), il faudrait parcourir toutes le
         m.accumulate(0, 2, 3).unwrap();
         m.accumulate(3, 1, 4).unwrap();
         m.accumulate(3, 2, 1).unwrap();
-        let close = m.closest(0);
+        let close = m.closests(0);
         assert_eq!(close.len(), 1);
         assert_eq!(close[0].0, 3);
         assert!((close[0].1 - (4.0 / 3.0 + 0.75)).abs() < 1e-5);
@@ -334,7 +334,7 @@ pas seulement ce qui existe déjà — pose les fonctions restantes en squelette
 
 ```rust
 pub fn weight(&self, _source: &str, _target: &str) -> Option<u32> { todo!() }
-// idem : links, closest, notion_count, link_count, to_text, save, load
+// idem : links, closests, notion_count, global_links_count, to_text, save, load
 ```
 
 `todo!()` compile et panique à l'exécution : les tests concernés échoueront proprement
@@ -374,9 +374,11 @@ de vie s'occupe du reste.)
   `self.memory.weight(self.symbols.id(source)?, self.symbols.id(target)?)` — `id`, pas
   `intern` : une lecture ne crée rien.
 - `links(source) -> Vec<(&str, u32)>` : `id` sinon `Vec::new()` ; `translate_counts(...)`.
-- `closest(notion, k) -> Vec<(&str, f32)>` : `id` sinon vide ; `translate_scores(...)` ;
-  **puis** `v.truncate(k)`.
-- `notion_count()` = `self.symbols.len()` ; `link_count()` = délégué.
+- `closests(notion) -> Vec<(&str, f32)>` : `id` sinon vide ; `translate_scores(...)` —
+  **tous** les candidats, triés ; pas de `k` (amendement du 04/09) : la troncature
+  appartient à l'appelant — c'est le curseur `largeur` de l'étape 5 qui limitera.
+- `notion_count()` = `self.symbols.len()` ; `global_links_count()` = délégué (04/09 :
+  le nom dit « global », par opposition aux liens d'une notion).
 
 **Vert quand :** `cargo test --test takalaya` → **17 passés** ; il ne reste que
 `t1_12` (texte, pas 8) et `t1_11`/`t1_11b` (persistance, pas 9), qui paniquent sur

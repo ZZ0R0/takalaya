@@ -112,11 +112,12 @@ tester en premier.
     d'elle-même dans ce sens).
 
 ### T1.9 — Limiter le nombre de résultats
-- **Setup :** `a` → 100 voisins (poids 1) ; 50 notions `o_i` partagent chacune deux
-  voisins avec `a`, poids `i+1` → score(`o_i`) = `2(i+1)/(i+2)`.
-- **Action :** demander les `k = 10` plus proches.
-- **Attendu :** exactement **10** résultats, `o49` (1,961) … `o40` (1,905), triés
-  décroissant ; `k = 0` → vide.
+- **Setup :** `a` → 100 voisins (compte 1) ; 50 notions `o_i` partagent chacune deux
+  voisins avec `a`, compte `i+1` → score(`o_i`) = `2(i+1)/(i+2)`.
+- **Action :** `closests(a)` — pas de `k` (amendé le 04/09, choix utilisateur).
+- **Attendu :** **les 50** candidats, triés décroissant ; les 10 premiers exacts
+  (`o49` à 1,961 … `o40` à 1,905) ; la troncature est un geste de l'**appelant**
+  (`take(k)`/`truncate(k)` sur le Vec — le curseur `largeur` de l'étape 5).
 
 ## 4. Comptage
 

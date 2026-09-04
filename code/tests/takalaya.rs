@@ -153,7 +153,7 @@ fn t1_08_closest_exact_score() {
     m.accumulate("math", "zero", 0).unwrap();
     m.accumulate("physique", "zero", 5).unwrap();
 
-    let close = m.closest("math", 10);
+    let close = m.closests("math");
     assert!(close_to(&close, &[("physique", 4.0 / 3.0 + 0.75)]), "{close:?}");
 }
 
@@ -162,19 +162,21 @@ fn t1_08_closest_exact_score() {
 fn t1_08b_closest_of_isolated_or_unknown_is_empty() {
     let mut m = Takalaya::new();
     m.accumulate("math", "science", 2).unwrap();
-    assert!(m.closest("inconnue", 10).is_empty());
-    assert!(m.closest("science", 10).is_empty()); // science n'a pas de lien sortant
-    assert!(m.closest("math", 10).is_empty()); // personne d'autre ne pointe vers science
+    assert!(m.closests("inconnue").is_empty());
+    assert!(m.closests("science").is_empty()); // science n'a pas de lien sortant
+    assert!(m.closests("math").is_empty()); // personne d'autre ne pointe vers science
 }
 
-/// T1.9 — limiter à k résultats : les k meilleurs, triés décroissant.
+/// T1.9 — TOUS les candidats, triés décroissant ; la limite appartient à l'APPELANT
+/// (décision du 04/09 : pas de k dans l'API — l'appelant tronque le Vec s'il veut,
+/// comme le fera le curseur `largeur` de l'étape 5).
 ///
 /// Construction : `a` pointe vers 100 voisins n0..n99 (compte 1). Cinquante autres
 /// notions o0..o49 partagent chacune deux voisins avec `a` : o_i → n_{2i} et n_{2i+1},
 /// compte (i+1). Par voisin commun : 1/(1/1 + 1/(i+1)) = (i+1)/(i+2) ; deux voisins →
-/// score(o_i) = 2(i+1)/(i+2). Croissant en i : les 10 meilleurs sont o49 (1,9608), o48, …, o40.
+/// score(o_i) = 2(i+1)/(i+2). Croissant en i : le meilleur est o49 (1,9608), puis o48, …
 #[test]
-fn t1_09_closest_limited_to_k() {
+fn t1_09_closests_all_sorted_caller_truncates() {
     let mut m = Takalaya::new();
     for j in 0..100 {
         m.accumulate("a", &format!("n{j}"), 1).unwrap();
@@ -183,8 +185,11 @@ fn t1_09_closest_limited_to_k() {
         m.accumulate(&format!("o{i}"), &format!("n{}", 2 * i), i + 1).unwrap();
         m.accumulate(&format!("o{i}"), &format!("n{}", 2 * i + 1), i + 1).unwrap();
     }
-    let close = m.closest("a", 10);
-    assert_eq!(close.len(), 10);
+    let close = m.closests("a");
+    assert_eq!(close.len(), 50); // tous les candidats, aucune troncature
+    // trié décroissant de bout en bout
+    assert!(close.windows(2).all(|w| w[0].1 >= w[1].1), "{close:?}");
+    // les 10 meilleurs sont exacts…
     let expected: Vec<(String, f32)> = (0..10)
         .map(|r| {
             let i = (49 - r) as f32;
@@ -192,9 +197,10 @@ fn t1_09_closest_limited_to_k() {
         })
         .collect();
     let expected_ref: Vec<(&str, f32)> = expected.iter().map(|(n, s)| (n.as_str(), *s)).collect();
-    assert!(close_to(&close, &expected_ref), "{close:?}");
-    // k = 0 → rien
-    assert!(m.closest("a", 0).is_empty());
+    assert!(close_to(&close[..10], &expected_ref), "{:?}", &close[..10]);
+    // …et c'est l'appelant qui tronque, trivialement :
+    let top3: Vec<_> = close.iter().take(3).collect();
+    assert_eq!(top3.len(), 3);
 }
 
 // ---------------------------------------------------------------------------
@@ -206,16 +212,16 @@ fn t1_09_closest_limited_to_k() {
 fn t1_10_counts() {
     let mut m = Takalaya::new();
     assert_eq!(m.notion_count(), 0);
-    assert_eq!(m.link_count(), 0);
+    assert_eq!(m.global_links_count(), 0);
     m.accumulate("math", "science", 1).unwrap();
     m.accumulate("math", "calcul", 1).unwrap();
     m.accumulate("physique", "science", 1).unwrap();
     assert_eq!(m.notion_count(), 4);
-    assert_eq!(m.link_count(), 3);
+    assert_eq!(m.global_links_count(), 3);
     // accumuler sur un lien existant ne crée ni notion ni lien
     m.accumulate("math", "science", 1).unwrap();
     assert_eq!(m.notion_count(), 4);
-    assert_eq!(m.link_count(), 3);
+    assert_eq!(m.global_links_count(), 3);
 }
 
 // ---------------------------------------------------------------------------
@@ -245,12 +251,12 @@ fn t1_11_save_then_load_is_identical() {
     std::fs::remove_file(&path).ok();
 
     assert_eq!(back.notion_count(), m.notion_count());
-    assert_eq!(back.link_count(), m.link_count());
+    assert_eq!(back.global_links_count(), m.global_links_count());
     for s in notions.iter().chain(["mémoire", "entrée"].iter()) {
         assert_eq!(back.links(s), m.links(s), "liens de {s}");
     }
     // et la proximité, qui dépend de l'index inversé reconstruit au chargement
-    assert_eq!(back.closest("math", 5), m.closest("math", 5));
+    assert_eq!(back.closests("math"), m.closests("math"));
 }
 
 /// T1.11 bis — charger un fichier absent ou corrompu échoue proprement.
@@ -296,7 +302,7 @@ fn t1_13_empty_name_rejected() {
     // mais AUCUN lien (c'est le contrat D37 — un appel refusé ne crée jamais de lien)
     assert_eq!(m.accumulate("math", "", 1), Err(TakalayaError::Symbol(SymbolError::EmptyName)));
     assert_eq!(m.replace("", "science", 1), Err(TakalayaError::Symbol(SymbolError::EmptyName)));
-    assert_eq!(m.link_count(), 0);
+    assert_eq!(m.global_links_count(), 0);
     assert!(m.links("math").is_empty());
     assert_eq!(m.weight("math", ""), None);
 }
@@ -308,7 +314,7 @@ fn t1_14_reflexive_link_rejected() {
     let mut m = Takalaya::new();
     assert_eq!(m.accumulate("math", "math", 1), Err(TakalayaError::Memory(MemoryError::Reflexive)));
     assert_eq!(m.replace("math", "math", 1), Err(TakalayaError::Memory(MemoryError::Reflexive)));
-    assert_eq!(m.link_count(), 0);
+    assert_eq!(m.global_links_count(), 0);
     assert_eq!(m.weight("math", "math"), None);
     assert!(m.links("math").is_empty());
 }
@@ -320,7 +326,7 @@ fn t1_15_replace_missing_link_creates_it() {
     m.replace("math", "science", 5).unwrap();
     assert_eq!(m.weight("math", "science"), Some(5));
     assert_eq!(m.notion_count(), 2);
-    assert_eq!(m.link_count(), 1);
+    assert_eq!(m.global_links_count(), 1);
 }
 
 /// T1.16 — zéro est un compte valide, distinct de « n'existe pas » (D15/D38).
@@ -330,7 +336,7 @@ fn t1_16_zero_is_a_valid_count() {
     let mut m = Takalaya::new();
     m.accumulate("math", "calcul", 0).unwrap();
     assert_eq!(m.weight("math", "calcul"), Some(0)); // le lien existe, à 0
-    assert_eq!(m.link_count(), 1);
+    assert_eq!(m.global_links_count(), 1);
     m.accumulate("math", "science", 5).unwrap();
     m.replace("math", "science", 0).unwrap(); // « couper » un lien sans le supprimer
     assert_eq!(m.weight("math", "science"), Some(0));
@@ -384,9 +390,9 @@ fn t1_18_perf_ingest_100k_notions() {
     let t = Instant::now();
     let m = perf_base();
     let elapsed = t.elapsed();
-    println!("T1.18 ingestion : {:?} pour {} notions / {} liens", elapsed, m.notion_count(), m.link_count());
+    println!("T1.18 ingestion : {:?} pour {} notions / {} liens", elapsed, m.notion_count(), m.global_links_count());
     assert_eq!(m.notion_count(), PERF_NOTIONS);
-    assert!(m.link_count() >= PERF_NOTIONS * PERF_LINKS_PER_NOTION * 9 / 10);
+    assert!(m.global_links_count() >= PERF_NOTIONS * PERF_LINKS_PER_NOTION * 9 / 10);
     assert!(elapsed.as_secs() < 30, "trop lent : {elapsed:?}");
 }
 
@@ -412,7 +418,7 @@ fn t1_19_perf_read_links() {
 fn t1_20_perf_closest() {
     let m = perf_base();
     let t = Instant::now();
-    let close = m.closest("n12345", 10);
+    let close = m.closests("n12345");
     let elapsed = t.elapsed();
     println!("T1.20 proximité : {:?} → {} résultats", elapsed, close.len());
     assert!(elapsed.as_millis() < 100, "trop lent : {elapsed:?}");
@@ -434,7 +440,7 @@ fn t1_21_perf_save_load() {
     println!("T1.21 écriture : {:?}, relecture : {:?}", saved, loaded);
     assert!(saved.as_secs() < 30 && loaded.as_secs() < 30);
     assert_eq!(back.notion_count(), m.notion_count());
-    assert_eq!(back.link_count(), m.link_count());
+    assert_eq!(back.global_links_count(), m.global_links_count());
     for i in [0usize, 1, 999, 50_000, PERF_NOTIONS - 1] {
         let n = format!("n{i}");
         assert_eq!(back.links(&n), m.links(&n));
