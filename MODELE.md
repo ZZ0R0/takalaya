@@ -50,29 +50,30 @@ la brique **B2** accumule.
 > avec `chat →agent→ e`) et §2.4 (colonnes) sont remplacés : la réalisation complète est
 > dans `REALISATION-FINALE.md`, les décisions dans `SPECS-A-CADRER.md` D42–D50.
 
-**Un nœud porte trois tables**, qui répondent à trois questions :
+**Un nœud porte deux tables, et tout ce qu'on en sait est une arête** (D51) :
 
 ```
-nodes[e1] = { head: courir,                                          ← QUE CONTIENT-IL ? (structure, immuable)
-              parts: [(agent, g1), (après, g2), (manière, lentement)],
-              count: 1,
-              outbound: { patient: {voir: 1} },                      ← QU'EST-IL ? (profil : agrégats à comptes)
-              occurrences: { patient: {e2} } }                       ← OÙ APPARAÎT-IL ? (les composés qui le contiennent)
+nodes[courir#1].out  (trié par (famille ‖ rôle, cible))
+  STRUCTURE kind    courir        1     ← QUE CONTIENT-IL ? sa tête et ses parties : l'identité, immuable
+  STRUCTURE agent   chat{bleu}    1
+  STRUCTURE après   souris{verte} 1
+  NATURE    est     composé       1     ← QU'A-T-ON DÉCLARÉ ? sans compte de corpus, monotone
+  NATURE    est     événement     1
+nodes[courir#1].in
+  (vide : premier plan)                 ← OÙ EST-IL CONTENU ? / QUI L'A COMPTÉ ? — rien
+nodes[chat].out
+  PROFIL    is_a    félin       900     ← QU'A-T-ON COMPTÉ ? l'évidence de corpus : comptes, PMI, closests
+  PROFIL    agent   courir      340     ← la projection : chaque occurrence nourrit la chaîne des têtes
+  DERIVE    ≈       lynx        710     ← QU'A ÉTABLI LA NUIT ? jetable, dans un calque
 ```
 
-- **La structure** : `head` (le verbe, le nom-tête, l'unité, la classe) et `parts` triées
-  par `(rôle, id)`. Son **empreinte** (128 bits) est l'identité du composé : deux
-  squelettes égaux = un seul id (hash-consing, D42). Un composé ne change jamais.
-- **Le profil** : `x →rôle→ tête` avec un compte — ce que l'étape 1 stocke déjà (rôle
-  `assoc`). Le PMI, `closests`, les marges vivent ici. Chaque occurrence d'un composé
-  incrémente le profil de chaque partie **et de sa chaîne de têtes** (D44) :
-  `chat{bleu} →agent→ courir` nourrit aussi `chat →agent→ courir`.
-- **Les occurrences** : par rôle, les composés dont ce nœud est une partie. C'est l'index
-  de la subsomption (D47) : « un chat court-il après une souris ? » = intersection de
-  `occurrences[agent]` de `chat` (et de ses groupes) avec `occurrences[après]` de `souris`.
+- **Une famille est une plage** du tableau trié ; un (famille, rôle) une sous-plage ; les
+  cibles y sont triées. Lire = deux recherches binaires ; intersecter = une fusion.
+- **L'empreinte** d'un composé = le hachage de sa tranche `STRUCTURE` (hash-consing, D42).
+- **Le profil** est l'étape 1 : la tranche `PROFIL ‖ assoc`.
 
 **Le triplet typé de l'étape 2** est le profil avec un rôle : `(math, identité, science, 2)`
-= `math.outbound[identité][science] = 2`. **Le groupe nominal, l'événement, la quantité,
+= `out[math] ∋ (PROFIL ‖ identité, science) → 2`. **Le groupe nominal, l'événement, la quantité,
 le schéma** sont le même objet : un composé.
 
 ```

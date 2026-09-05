@@ -804,24 +804,51 @@ jetables, tracés par leurs instances ; un schéma de niveau 0 et une phrase gé
 sont le même nœud. Mesures M1 (règle plantée), M2 (100 schémas lus ≥ 80 %), M3 (masquage).
 (REALISATION §4, §5)
 
-## D51 — ⚠️ Un rôle est un nœud quelconque ; une seule enum d'adjacence `✅` (5 septembre 2026)
+## D51 — Une arête, deux tables, des tranches `✅` (5 septembre 2026, validé point par point)
 
-**⚠️ Amende D43 et D48.** `RoleId = NodeId` : plus de table `roles`, plus de
-`register_role`, plus de `TooManyRoles`. Raison mesurée : `size_of::<(u16, u32)>() == 8`
-— le `u16` n'économisait rien dans `parts` et coûtait une indirection. Ce qui fait d'un
-nœud un rôle est sa **position** (premier entier d'une partie, première clé du profil) ;
-`agent`, `is_a`, `après` sont des notions ordinaires. Les réservés sont internés **en
-premier** dans `Takalaya::new()` → ids `1..=18` par construction (`IdSpace` part de 1 :
-`head: Option<NonZeroU32>` tient en 4 octets, sans sentinelle) ; `pub const KIND: NodeId = 1`
-est une garantie testée.
+**⚠️ Remplace D43 (trois tables typées) et amende D42/D48.** Tout ce qu'on sait d'un nœud
+est **une arête** `(famille, rôle, cible) → Edge { count, pmi }`. Un nœud, c'est **deux
+tables** : `out` (ce qui part de lui) et `in` (le miroir). Une **famille** est un régime
+d'écriture — le sens du compte, l'invariant, qui écrit, si le PMI la mélange — codée sur
+8 bits dans la clé ; un **rôle** est un nœud quelconque (24 bits) ; la cible un nœud.
+Trié par `(famille ‖ rôle, cible)`, **une famille est une plage contiguë** du tableau, un
+(famille, rôle) une sous-plage, les cibles y sont triées → intersection linéaire.
 
-**Aucun flag, aucun enum de type par nœud** : composé = `head.is_some()` ; nombre =
-`numeric` ; réservé = `id <= 18` ; étiquette = pas un nœud. Un flag serait une seconde
-vérité ; un enum interdirait le cumul des natures (un composé est aussi un participant).
+```rust
+pub struct Key  { famrole: u32 /* famille << 24 | rôle */, node: NodeId }
+pub struct Edge { count: Count, pmi: PMI }
+pub enum   Adj  { Small(Box<[(Key, Edge)]>) /* trié */, Large(BTreeMap<Key, Edge>) /* ordonné : plages */ }
+pub struct Node { out: Adj, r#in: Adj }
+```
 
-**`Adj<V>`** — une seule enum pour les trois tables (profil, entrant, occurrences) :
-`Small(Box<[(NodeId /*rôle*/, NodeId, V)]>)` **trié** (recherche binaire, tranche par
-rôle = plage contiguë) | `Large(FxHashMap<(NodeId, NodeId), V>)` ; promotion à 8
-entrées. Remplace `Occurrences` (`Frozen` = `Small`). Un événement typique passe de
-~220 à ~112 octets. L'étape 8 règle le seuil, mesuré — pas de seconde retouche.
-(REALISATION §1.2 amendé.)
+**Les quatre familles de départ** (une cinquième = une constante, jamais un champ) :
+
+| famille | l'arête dit | `count` | invariant (tenu par l'API) | écrit par |
+|---|---|---|---|---|
+| `STRUCTURE = 0` | « je contiens X en rôle r » ; `kind` = ma tête | les occurrences du composé | immuable ; miroir exact | `compound()` seul |
+| `PROFIL = 1` | « X a été r de moi n fois » | co-occurrences | miroir (D11) ; PMI | `accumulate`/`set`, projection D44 |
+| `NATURE = 2` | « je suis un X » (rôle `est`) | déclarations | monotone | `new()`, `event()`, `group()`, `number()`, l'extracteur |
+| `DERIVE = 3` | « la nuit a établi X » : `≈`, `instance`, `exception`, `alias` ; les hypothèses d'une question | ⌊1000·confiance⌋ | jetable (calque) | la nuit, le raisonneur |
+
+**Ce qui disparaît** : `head`, `parts`, `count`, `occurrences`, `outbound`, `inbound`, les
+marges stockées, `natures`/`members`, `RoleId` u16 et sa table, les flags, `kinds[]`, le
+rôle `nature`, `Occurrences`, tout enum de type — et **le Levenshtein des squelettes**
+(SPEC 2.8.5) : c'est `closests` sur la tranche `STRUCTURE`. Une seule écriture bas niveau,
+`link(src, famille, rôle, dst, +n)` ; une seule lecture, la tranche ; `matching` =
+intersection de tranches de `in` (une nature est une contrainte comme une autre) ;
+`closests(x, familles)` = l'harmonique D21 sur les voisins communs dans le même
+(famille, rôle), sur les tranches choisies ; les marges = la somme d'une tranche, à la
+demande ; PMI **par famille**.
+
+**Hors du graphe, et pourquoi** : `Symbols` (les chaînes, D33), les colonnes de **valeurs**
+(`numbers: f64`, `surface`, `seen`, `provenance`, `confidence` — des valeurs, pas des arêtes),
+`IdSpace`, `skeletons` (index dérivé de la tranche structure, reconstructible).
+
+**Coût mesurable** : 16 octets par arête quelle que soit la famille ; `courir#1` ≈ 160 octets
++ ses miroirs ; ~18 Go à 100 M d'événements (+20 % sur les tables typées) — le prix d'une
+forme unique ; la forme archivée compacte. **Réservés** : rôles ids 1..=18 (`kind, assoc,
+is_a, est, dénote, de, traduit, ≈, instance, exception, polarité, modalité, temps, aspect,
+quant, nombre, cmp, contexte, tête`), natures ids 19.. (`réservé, notion, composé,
+événement, groupe, quantité, nombre, rôle, individu, schéma, motif, langue`), posés dans
+cet ordre par `Takalaya::new()`. Détail : `REALISATION-FINALE.md` §1.2 ; résumé validé :
+`resume-in-out-bounds.md`.

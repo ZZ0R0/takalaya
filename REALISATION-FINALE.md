@@ -59,56 +59,68 @@ nodes[courir].occurrences = { kind: {e1, … tous les événements courir} }
 nodes[chat].occurrences   = { kind: {g1, …} }          nodes[bleu].occurrences = { attribut: {g1, …} }
 ```
 
-### 1.2 — Les structures (D42, D43, D51 — amendé le 5 septembre 2026)
+### 1.2 — Les structures (D51 — une arête, deux tables, des tranches ; 5 septembre 2026)
 
 ```rust
-pub type NodeId = u32;                      // les ids partent de 1 (IdSpace) — 0 n'existe pas
-pub type RoleId = NodeId;                   // D51 : un rôle est un nœud quelconque ; pas de table
-pub type Count  = u32;   pub type PMI = f32;   pub type LangId = u16;
+pub type NodeId = u32;   pub type Count = u32;   pub type PMI = f32;          // ids à partir de 1
 
-pub struct Edge { count: Count, pmi: PMI }
-
-/// Une seule forme d'adjacence, deux dispositions : petit = trié, grand = table (D51).
-pub enum Adj<V> {
-    Small(Box<[(NodeId, NodeId, V)]>),      // (rôle, nœud, valeur), TRIÉ par (rôle, nœud) — recherche binaire
-    Large(FxHashMap<(NodeId, NodeId), V>),  // promotion à 8 entrées ; l'étape 8 règle le seuil
+/// La clé d'une arête : famille (8 bits) ‖ rôle (24 bits), puis la cible. Triée → plages.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Key { pub famrole: u32, pub node: NodeId }
+impl Key {
+    pub fn new(family: u8, role: NodeId, node: NodeId) -> Key { Key { famrole: (family as u32) << 24 | role, node } }
+    pub fn family(&self) -> u8 { (self.famrole >> 24) as u8 }
+    pub fn role(&self) -> NodeId { self.famrole & 0x00FF_FFFF }
 }
-// Adj<Edge> = profil ; Adj<()> = entrant et occurrences. Le gel (D40) ramène tout en Small.
+pub struct Edge { pub count: Count, pub pmi: PMI }            // la même valeur pour toutes les familles
 
-pub struct Node {
-    // ── la STRUCTURE (immuable après création ; head = None pour une notion)
-    head:  Option<NonZeroU32>,              // 4 octets (niche) : Some = composé
-    count: Count,                           // occurrences de CE composé (0 pour une notion)
-    parts: Box<[(NodeId, NodeId)]>,         // (rôle, partie), TRIÉ ; un rôle peut se répéter
-    // ── le PROFIL (ce que le nœud EST : agrégats à comptes — étape 1 = ce champ, rôle assoc)
-    outbound: Adj<Edge>,
-    inbound:  Adj<()>,                      // qui m'a dans son profil (closests)
-    outbound_count: Count, inbound_count: Count,
-    // ── les OCCURRENCES (les composés dont je suis une partie ; rôle KIND = dont je suis la tête)
-    occurrences: Adj<()>,
+pub enum Adj { Small(Box<[(Key, Edge)]>), Large(BTreeMap<Key, Edge>) }   // trié / ordonné ; promotion à 8 ; freeze() → Small
+impl Adj {
+    pub fn slice(&self, famrole: u32) -> impl Iterator<Item = (&Key, &Edge)>   // Small : deux partition_point ; Large : range()
+    pub fn family(&self, f: u8) -> impl Iterator<…>                           // la plage f<<24 ..< (f+1)<<24
+    pub fn get(&self, key: Key) -> Option<&Edge>
+    pub fn insert(&mut self, key: Key) -> &mut Edge                           // à sa place ; > 8 → Large
+    pub fn freeze(&mut self)                                                  // Large → Small
 }
+
+pub struct Node { pub(crate) out: Adj, pub(crate) r#in: Adj }               // C'EST TOUT
 
 pub struct Memory {
     nodes:     FxHashMap<NodeId, Node>,
-    skeletons: FxHashMap<u128, Vec<NodeId>>,   // empreinte → ids (presque toujours 1)
-    // colonnes creuses (§1.6) : provenance, seen, surface, traits, numeric, confidence
+    skeletons: FxHashMap<u128, Vec<NodeId>>,      // empreinte de la tranche STRUCTURE → ids
+    numbers:   FxHashMap<NodeId, f64>,            // colonnes de VALEURS (étape 4 : + surface, seen, provenance, confidence)
 }
 
-pub const KIND: NodeId = 1;  pub const ASSOC: NodeId = 2;   // … IS_A = 3 … TETE = 18 : internés en premier
+pub const STRUCTURE: u8 = 0;  pub const PROFIL: u8 = 1;  pub const NATURE: u8 = 2;  pub const DERIVE: u8 = 3;
+pub const KIND: NodeId = 1;   pub const ASSOC: NodeId = 2;   pub const IS_A: NodeId = 3;   pub const EST: NodeId = 4;   // … 18
 ```
 
-**Aucun type « rôle », aucun flag** : ce qui fait d'un nœud un rôle est sa position ;
-composé = `head.is_some()` ; nombre = `numeric` ; réservé = `id <= 18`.
+`in[chat]`, tel qu'il est en mémoire — **un seul tableau trié** :
 
-Trois tables par nœud, trois questions : *que contient-il ?* (`parts`), *qu'est-il ?*
-(`outbound`, profil), *où apparaît-il ?* (`occurrences`). Un composé qui participe à un
-autre a les trois remplies ; une notion atomique n'a que profil et occurrences ; une
-étiquette n'a que profil (`dénote`).
+```
+  famrole          famille | rôle     nœud            count
+  0x00_000001      STRUCTURE kind     chat{bleu}#g1     12   ┐ « les groupes dont je suis la tête »
+  0x00_000001      STRUCTURE kind     chat{noir}#g7      7   ┘
+  0x00_000013      STRUCTURE agent    courir#e1          1   ┐ « les événements où je suis agent »
+  0x00_000013      STRUCTURE agent    manger#e4          1   ┘
+  0x01_000003      PROFIL    is_a     chaton            70   ┐ « chat est une table : ses sous-catégories »
+  0x01_000003      PROFIL    is_a     siamois           40   ┘
+```
+
+Ce que les anciens champs deviennent : `head` = l'arête `(STRUCTURE, kind, tête)` ;
+`count` du composé = son compte ; `parts` = `out.family(STRUCTURE)` ; `occurrences` =
+`in.family(STRUCTURE)` ; `outbound`/`inbound` = la famille `PROFIL` ; `natures`/`members` =
+la famille `NATURE` ; les marges = la somme d'une tranche, à la demande.
+
+**Une seule écriture bas niveau** : `link(src, famille, rôle, dst, +n)` — `out[src]` et
+`in[dst]`, miroir (`Reflexive`, `NENode`). `set`/`accumulate` (profil), `declare`
+(nature), `insert_compound`/`bump` (structure + nature + projection), la nuit (dérivé)
+l'appellent toutes ; les invariants de famille sont vérifiés avant.
 
 **⚠️ La direction consignée est inversée** (MODELE §2.3 et roadmap 02 écrivaient
-`chat →agent→ e`). Ici le composé *contient* (`parts`) et la partie *est contenue*
-(`occurrences`) : ce n'est plus une arête de profil du tout. Le profil ne porte que des
-agrégats.
+`chat →agent→ e`). Ici le composé *contient* (sa tranche `STRUCTURE` sortante) et la
+partie *est contenue* (sa tranche `STRUCTURE` entrante) : ce n'est pas une arête de profil.
+Le profil ne porte que des agrégats.
 
 ### 1.3 — Les deux niveaux, et la projection sur les têtes (D44)
 
@@ -140,18 +152,19 @@ marginal voulu (« combien de fois `chat`, groupé ou non, est agent de `courir`
 > toutes. L'identité d'un composé **est** sa structure.
 
 ```rust
-pub struct Skeleton { head: NodeId, parts: Vec<(RoleId, NodeId)> }
+pub struct Skeleton(Vec<Key>);          // la tranche STRUCTURE sortante, triée — (kind, tête) compris
 impl Skeleton {
-    pub fn canonical(head: NodeId, mut parts: Vec<(RoleId, NodeId)>) -> Skeleton   // trie par (rôle, id)
-    pub fn fingerprint(&self) -> u128                                                 // ex. xxh3_128 sur les octets de (head, parts)
+    pub fn canonical(head: NodeId, parts: Vec<(NodeId, NodeId)>) -> Skeleton   // pousse (kind, head) + (rôle, partie), trie
+    pub fn fingerprint(&self) -> u128                                          // hachage 128 bits des clés triées
 }
 ```
 
 - `find(&sk) -> Option<NodeId>` : `fp = sk.fingerprint()` ; pour chaque `id` de
-  `skeletons[fp]` : comparer `(nodes[id].head, nodes[id].parts)` à `sk` **octet à octet** ;
+  `skeletons[fp]` : comparer `out[id].family(STRUCTURE)` (déjà triée) à `sk` **clé à clé** ;
   égal → `Some(id)`. La comparaison rend l'index exact malgré une collision (2⁻⁶⁴).
-- `insert_compound(id, sk, count)` : pose `head`, `parts`, `count`, les occurrences, le
-  profil (§1.3), `skeletons[fp] += id`. L'`id` vient de `IdSpace` (§3.1), alloué par la
+- `insert_compound(id, sk, count)` : `link(id, STRUCTURE, rôle, partie, count)` pour chaque
+  clé du squelette (miroirs = les occurrences), `declare(id, composé)` + la nature donnée
+  par la façade, la projection (§1.3), `skeletons[fp] += id`. L'`id` vient de `IdSpace` (§3.1), alloué par la
   façade : `compound(sk, count)` = `find` → `bump(id, count)` (count + profil) ou
   `insert_compound(ids.next(), sk, count)`. Rend `(id, créé: bool)`.
 
@@ -228,8 +241,8 @@ squelette *contient* celui de la question.
    `occurrences[r]` de chaque composé dont la chaîne des têtes atteint `p`
    (`occurrences.slice(KIND)` de `chat` = `{g1, …}`, puis leurs `occurrences[agent]`) — la
    question « chat » accepte « chat bleu ». Borner la descente à 2 niveaux.
-2. Trier les `S` par taille ; **intersecter** (listes triées → fusion linéaire ; ensembles
-   ouverts → `contains`). Le plus petit domine : 2 000 pour `(après, souris)` contre
+2. Trier les tranches par taille ; **intersecter** — toutes sont triées par nœud : fusion
+   linéaire (`Small`) ou parcours ordonné (`Large` = `BTreeMap`). Le plus petit domine : 2 000 pour `(après, souris)` contre
    50 000 pour `(agent, chat)`.
 3. Filtrer par `head == head demandé` (si donné) et par **absence** de toute partie
    interdite (`forbidden`, ex. `(polarité, non)` — sinon la question affirmative
@@ -341,7 +354,7 @@ arêtes et composés neufs, `confidence` pour les flottants dérivés (la seule 
 `s(a, b)` = score harmonique (D21) sur le profil avec les **PMI** à la place des comptes
 (sinon les hubs dominent), **par rôle** (`chat →agent→ courir` et `renard →agent→ courir`
 comptent ; agent contre patient, non), normalisé par le score de `a` avec lui-même → [0, 1].
-Écrit `a →≈→ b` (compte ⌊1000·s⌋), 50 par notion.
+Écrit `a →≈→ b` (compte ⌊1000·s⌋), 50 par notion — **famille `DERIVE`** (D51), jamais dans le profil.
 
 **Fusion** : `s(a,b) ≥ 0,9` et `s(b,a) ≥ 0,9` et (même langue d'étiquettes) ou (langues
 différentes **et** une ancre commune : nombre, nom propre, lien interlangue, identifiant
@@ -373,7 +386,7 @@ Pour chaque tête `v`, en parallèle :
    Les deux sont gardés : deux affirmations.
 5. Écrire : `compound(S, num[S])` dans le calque — **le hash-consing dédoublonne** les
    candidats venus d'instances différentes — ; `confidence[S] = cov` ; `S →instance→ c`
-   pour les 8 instances les plus fortes.
+   (famille `DERIVE`) pour les 8 instances les plus fortes ; `declare(S, schéma)`.
 6. **Niveau** : jamais stocké ; Σ des pas `is_a` depuis les instances.
 
 Complexité : 10⁸ × 16 ≈ 1,6·10⁹ opérations de table — l'heure sur un cœur, des minutes sur

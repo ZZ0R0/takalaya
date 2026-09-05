@@ -79,12 +79,12 @@ pub fn freeze(layer: Layer) -> Arc<Layer> { Arc::new(layer) }
   accumuler les `adds` ; au premier `sets` qui a `(s, r, t)` → rendre `sets + accumulé` ;
   sinon `base + accumulé`. `links` fusionne par cible avec la même règle ; `closests`
   tourne sur la vue fusionnée (un voisin commun apporté par un calque compte) ;
-  `matching` = intersection des `occurrences` **réunies** par calque.
+  `matching` = intersection des tranches `in` **réunies** par calque.
 - `View` implémente le **trait de lecture** `Read` que `walk.rs` accepte (`Memory`
   l'implémente aussi — un `impl` par méthode publique, mécanique).
 - Écriture : `View::accumulate` → `open.adds` ; `View::replace` → `open.sets` ;
   `View::compound` → `open.adds` (l'`IdSpace` partagé, D48 ; `find` consulte l'ouvert
-  puis les gelés puis la base).
+  puis les gelés puis la base) ; la nuit écrit ses arêtes dans la famille `DERIVE`.
 - Chaînes de versions : `freeze(open)` poussé dans `frozen`, rouvrir ; rembobiner =
   `open = None`.
 
@@ -137,7 +137,7 @@ chacun → un id, `count` 2, occurrences réunies).
   composés touchés.
 - **`pmi`** : `global_pmi_update` (B10.3), sur la base neuve.
 - **`similaires`** : 50 par notion, par rôle, sur les PMI ; écrit `a →≈→ b` (compte
-  ⌊1000·s⌋) ; `rayon::par_iter` sur les notions — les lectures sont `&self`, aucune
+  ⌊1000·s⌋) dans la famille **`DERIVE`** ; `rayon::par_iter` sur les notions — les lectures sont `&self`, aucune
   signature ne change.
 
 **Vert quand :** `t8_18` (deux notions de profils identiques → `resolve` les confond le

@@ -72,10 +72,10 @@ valeur reste un nombre.
    `non`, `possible`, `obligatoire`, `souhaitable`, `passé`, `futur`, `en_cours`, `tous`,
    `certains`, `aucun`, `la_plupart`, et les comparateurs `=`, `>`, `<`, `≈`, `≥`, `≤`.
    Garde leurs ids dans un petit struct `Reserved { non: NodeId, … }` de la façade.
-2. Les lecteurs, sur un composé : `is_negated(id) -> bool` (= `parts` contient
+2. Les lecteurs, sur un composé : `is_negated(id) -> bool` (= la tranche structure contient
    `(polarité, non)`) ; `modality(id) -> Option<&str>`, `tense(id)`, `aspect(id)` — la
    partie si présente, rendue par son nom, sinon `None` (le défaut) ; `quantifier(group)`.
-   *Idiome :* `self.memory.parts(id).iter().find(|(r, _)| *r == self.roles.polarite).map(|(_, p)| p)`.
+   *Idiome :* `self.memory.out(id).get(Key::new(STRUCTURE, self.roles.polarite, self.reserved.non)).is_some()`.
 
 **Piège :** ces lecteurs ne font que **lire** `parts`. Aucune colonne, aucune écriture :
 la portée est posée par `compound` comme n'importe quelle partie.
@@ -85,7 +85,7 @@ T4.1 (*No dog can fly* : `is_negated`, `modality == Some("possible")`, `quantifi
 Some("aucun")`, et `matching(Some("fly"), [("agent","dog")], forbidden = [("polarité","non")])`
 → **vide**) ; T4.2 (*Robert can swim*) ; T4.3 (*All* ≠ *Some* : deux ids — ex-D27
 **tranché** : la quantification est dans l'empreinte) ; T4.4 (`tense == Some("passé")` ;
-l'événement neutre rend `None` et `parts` n'a pas de partie `temps`) ; T4.5 (`save`/`load`
+l'événement neutre rend `None` et sa tranche structure n'a pas de `temps`) ; T4.5 (`save`/`load`
 — rien à faire : les parties sont dans le squelette).
 
 ---
@@ -101,7 +101,7 @@ l'événement neutre rend `None` et `parts` n'a pas de partie `temps`) ; T4.5 (`
   = `number(value)` puis `compound_ids(unit, [(nombre, n), (cmp, c)?], 1)`.
 - `Takalaya::quantities_of(&self, source: &str, role: &str) -> Vec<(f64, &str, Option<&str>, Count)>` :
   suivre le profil `source →role→ ?` ; ne garder que les cibles qui sont des unités
-  ayant des composés-quantités (`occurrences.slice(KIND)` de l'unité) reliés à la source…
+  ayant des composés-quantités (`in[x].slice(STRUCTURE ‖ kind)` de l'unité) reliés à la source…
   **plus simple** : la quantité est **elle-même la cible** du lien de profil —
   `accumulate_role_id("lynx", "weight", q)` où `q` est l'id du composé `kg{20}` ; alors
   `quantities_of` = les cibles de `links(source, role)` qui sont des composés à partie

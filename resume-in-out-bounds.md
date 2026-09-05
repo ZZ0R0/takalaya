@@ -1,6 +1,8 @@
 # Résumé — tout est une arête ; un nœud, c'est deux tables ; une famille, c'est une tranche
 
-> **Statut : proposition à valider, rien n'est consigné.** Version 2, du 5 septembre 2026,
+> **Statut : VALIDÉ et consigné le 5 septembre 2026 (D51).** Version 3 — v2 corrigée sur un
+> point : `Large` est un `BTreeMap`, pas une `HashMap` (une table de hachage ne rend pas de
+> plage). Version 2, du 5 septembre 2026,
 > après ta remarque : *« toutes les familles doivent être composées de la même chose — une
 > table d'arêtes — pour qu'on puisse les mélanger et en tirer des notions d'ensemble »*.
 > Validé, et poussé au bout : il n'y a plus qu'**une** table par direction ; les familles
@@ -29,7 +31,7 @@ classDiagram
     }
     class Adj~V~ {
         Small( Box~[(Key, V)]~ trié )   « recherche binaire ; une tranche = une plage contiguë »
-        Large( FxHashMap~Key, V~ )      « promotion à 8 entrées ; freeze() ramène en Small »
+        Large( BTreeMap~Key, V~ )       « ordonné : les plages marchent aussi ; promotion à 8 ; freeze() → Small »
     }
     Node --> Adj
     Adj --> Edge

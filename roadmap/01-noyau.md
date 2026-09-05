@@ -1,10 +1,11 @@
 # ÉTAPE 1 — Le noyau lisible et éditable
 
-> **Note du 4 septembre 2026 — l'étape 1 est finie (24/24) et ne change pas.** Ce que
-> l'étape 2 fera à ses structures (`REALISATION-FINALE.md` §1.2, D42–D43) : `Edge` perd
-> `node` et `depth` (`Edge { count, pmi }`) ; `outbound` devient `Adj<Edge>` (clé `(rôle, cible)`, D51) et `inbound` et `occurrences` des `Adj<()>` (l'étape 1 est
-> le rôle `assoc = 2`) ; `Node` gagne `head`, `parts`, `count`, `occurrences` ; `Symbols`
-> est refondu (`IdSpace`, texte creux). Les 24 tests restent le contrat, inchangés.
+> **Note du 5 septembre 2026 — l'étape 1 est finie (24/24) et ne change pas.** Ce que
+> l'étape 2 fera à ses structures (D51, `REALISATION-FINALE.md` §1.2) : `Edge` devient
+> `{ count, pmi }` ; `outbound`/`inbound` deviennent **deux tables d'arêtes uniformes**
+> `out`/`in` à clé `(famille ‖ rôle, cible)` — le profil de l'étape 1 est la tranche
+> `PROFIL ‖ assoc` ; les marges ne sont plus stockées ; `Symbols` est refondu (`IdSpace`,
+> étiquettes par langue). Les 24 tests restent le contrat, inchangés.
 
 
 **Objectif :** des notions et des liens pondérés, qu'on écrit, qu'on corrige, qu'on lit

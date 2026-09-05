@@ -54,7 +54,7 @@ Deux conséquences :
 ```rust
 pub fn is_top_level(&self, id: NodeId) -> bool {
     match self.nodes.get(&id) {
-        Some(n) if n.head.is_some() => n.occurrences.iter().all(|(r, _, _)| r == KIND),
+        Some(n) if n.head.is_some() => n.r#in.family(STRUCTURE).next().is_none(),
         _ => false,
     }
 }
@@ -66,7 +66,7 @@ règle lisible.)
 
 `depth(&self, id) -> Option<usize>` : `None` si ce n'est pas un composé ; `Some(0)` si
 premier plan ; sinon `1 + min` des `depth` de ses contenants — les composés de
-`occurrences[r]` pour tout `r ≠ KIND`. Récursif, **et ça termine** : un contenant a été
+`in[p].slice(STRUCTURE ‖ r)` pour tout `r ≠ KIND`. Récursif, **et ça termine** : un contenant a été
 créé après lui, donc un id **strictement plus grand** (I2 + `IdSpace` croissant) — pas
 de cycle possible ; pas de `HashSet` de visités nécessaire. Un événement cité par deux
 phrases prend la profondeur la plus courte.
@@ -95,7 +95,7 @@ premier plan **a** un profil vide, mais c'est `occurrences` qui décide, pas `ou
 
 ## Pas 2 — `lib.rs` : `top_level`, et la question qui teste l'absence
 
-- `top_level(&self, verb: &str) -> Vec<NodeId>` : `occurrences.slice(KIND)` de la notion du
+- `top_level(&self, verb: &str) -> Vec<NodeId>` : `in[x].slice(STRUCTURE ‖ kind)` de la notion du
   verbe, filtré par `is_top_level`, trié par `count` décroissant.
 - La question « la terre se réchauffe-t-elle ? » n'est pas une fonction de plus : c'est
   `matching(Some("warm"), &[("agent","earth")], &[])` **intersecté** avec `top_level("warm")`.
@@ -133,8 +133,8 @@ Le détour `attribut: blue` est une partie du **groupe**, pas une arête de la c
 et perd *quelle* souris). La classe reçoit la projection, comme d'habitude :
 `mouse →patient→ eat +1`.
 
-- `Memory::detours(&self, id, qualifier_roles: &FxHashSet<RoleId>) -> Vec<(RoleId, NodeId)>` :
-  les parties dont le rôle est dans l'ensemble ;
+- `Memory::detours(&self, id, qualifier_roles: &FxHashSet<NodeId>) -> Vec<(NodeId, NodeId)>` :
+  les clés de `out[id].family(STRUCTURE)` dont le rôle est dans l'ensemble ;
 - `Takalaya` construit l'ensemble des rôles « de qualification » à `new()` (`attribut`,
   `quant`, `nombre`, `cmp`, `contexte`) et expose `detours(&self, id) -> Vec<(&str, String)>` ;
 - la **relative** (D4) : *« the cat that sleeps »* = `cat{attribut: sleep{agent: cat}}` —

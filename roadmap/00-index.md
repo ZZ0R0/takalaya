@@ -46,6 +46,10 @@ l'utilisateur (`Edge`, `Node`, `Memory`) sont conservés (D22) ; quantités (D23
 surface (D25) remontent à l'étape 4 ; l'étape 5 devient les primitives de 3.5.11 avec la
 table des motifs stockée dans takalaya (D24) ; l'étape 6 est supprimée (D26).
 
+**Révision du 5 septembre 2026 (D51)** : un nœud = deux tables d'arêtes uniformes
+`(famille ‖ rôle, cible) → {count, pmi}` ; les familles (structure, profil, nature, dérivé)
+sont des tranches ; ni flag ni type ; `resume-in-out-bounds.md` est le résumé validé.
+
 **Révision du 4 septembre 2026 (D42–D50)** : la forme finale est fixée dans
 `../REALISATION-FINALE.md` — composé `(tête, parties)` hash-consé, trois tables par nœud
 (structure / profil / occurrences), **⚠️ direction inversée** (le composé contient ses
@@ -108,9 +112,9 @@ Les **noms** de l'API sont fixés (D20) parce que les tests les appellent. La
 ÉTAPE 1   noyau lisible/éditable        memory.rs : accumulate, replace, weight, links,
           (01-noyau.md)                 closest, counts, to_text, save/load      ← ON EST ICI
    │
-ÉTAPE 2   profil par rôle + composé     outbound[rôle] ; head/parts/count ; empreinte 128 bits
-          (02-roles-evenement.md)       (hash-consing) ; occurrences ; projection sur les têtes ;
-                                        matching (subsomption) ; Symbols refondu (IdSpace, texte creux)
+ÉTAPE 2   une arête, deux tables        (famille ‖ rôle, cible) → {count, pmi} ; out/in ; 4 familles =
+          (02-roles-evenement.md)       4 tranches ; empreinte du squelette ; nature déclarée ; projection ;
+                                        matching ; Symbols refondu (D51)
    │
 ÉTAPE 3   réification + détours         une partie est un composé ; premier plan = aucune
           (03-reification.md)           occurrence ; cycles impossibles ; détour = partie du groupe

@@ -78,7 +78,7 @@ copier les chemins ; c'est la table qui permet de remonter la trace.
 1. Pour chaque `p` de `f.partials` avec `p.depth < c.max_depth` :
    - `Follow(role)` : pour chaque `(t, c_pt)` de `links(p.node, r)` (tous les rôles si
      `None`), `c_pt > 0` → `{t, depth+1, série(p.score, c_pt), motif + [r]}` ;
-   - `Closest(k)` : les `k` premiers de `closests(p.node)` trié — **c'est ici qu'on
+   - `Closest(k)` : les `k` premiers de `closests(p.node, familles)` trié — **c'est ici qu'on
      tronque** (D20) → `{u, depth+1, série(p.score, s), motif + [≈]}` ;
    - `Diffuse` : comme `Follow(None)`, le score divisé par `outbound_count` de `p.node`
      (l'activation se partage, `marche.py::diffuser`) ;
