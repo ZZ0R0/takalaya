@@ -244,7 +244,7 @@ rôles, réification, multilingue plus tard sans refonte — cours 1, décision 
 
 ---
 
-## 8. Étapes 2 à 4 — les tests, en prose (révision du 4 septembre 2026)
+## 8. Étapes 2 à 10 — les tests, en prose (révision du 5 septembre 2026 : tous écrits et vérifiés)
 
 Les tests exacts sont dans `roadmap/02`, `03`, `04` ; la référence est
 `REALISATION-FINALE.md`. Ce qu'ils vérifient :
@@ -264,3 +264,16 @@ Les tests exacts sont dans `roadmap/02`, `03`, `04` ; la référence est
 - **Les colonnes** (T4.x) : provenance bornée à 8, `seen`, surface par langue, `numeric`,
   tout conservé par `save`/`load`.
 - **Le contrat de l'étape 1** reste vert sans modification à chaque étape.
+
+- **Le parcours** (T5.x, `walk.rs`) : la série (∞ au départ), le parallèle, les curseurs,
+  `Closest` par rôle, la trace, les motifs (la confiance à chaque pas), `compare` (quantités,
+  puis composé de comparaison via `is_a`/`≈`), `plan` (cycle coupé), `fill` (oui / non / inconnu).
+- **Les langues** (T7.x) : deux notions jusqu'au `denote` ; homonymie inter-langues ; polysémie
+  ordonnée ; Levenshtein par longueur ; formes ; le son.
+- **Les calques** (T8.1–T8.14) : le pli chiffré, le rembobinage, le masque, deux contextes,
+  `closests` plié, le gel, le coût du pli, consolider ≡ vue, rappel versé, lecteurs sans
+  attente, conflits signalés, hash-consing à la consolidation.
+- **La nuit** (T8.15–T8.19) : M1 (règle plantée, rien sur le bruit), exceptions, M3 (à la
+  classe près), alias (garde des 10 voisins, fusion physique), perf.
+- **L'archive** (T8.12–T8.13), **l'export** (T9.x, déterminisme entre processus), **le PMI**
+  (T10.7–T10.9), **Python** (T10.1–T10.3).

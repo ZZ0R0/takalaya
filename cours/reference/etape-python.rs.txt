@@ -1,0 +1,63 @@
+//! Le pont PyO3 (étape 10, B10.1) : une classe Python `Takalaya` qui enveloppe LA FAÇADE — jamais `Memory`.
+use crate::{Takalaya, TakalayaError};
+use pyo3::create_exception;
+use pyo3::exceptions::PyException;
+use pyo3::prelude::*;
+
+create_exception!(takalaya, TakalayaException, PyException);      // PAS « MemoryError » : ce nom existe déjà en Python
+
+impl From<TakalayaError> for PyErr {
+    fn from(e: TakalayaError) -> PyErr { TakalayaException::new_err(e.to_string()) }
+}
+
+#[pyclass(name = "Takalaya")]
+pub struct PyTakalaya(Takalaya);
+
+#[pymethods]
+impl PyTakalaya {
+    #[new]
+    fn new() -> Self { PyTakalaya(Takalaya::new()) }
+    fn accumulate(&mut self, s: &str, t: &str, count: u32) -> PyResult<()> { Ok(self.0.accumulate(s, t, count)?) }
+    fn replace(&mut self, s: &str, t: &str, count: u32) -> PyResult<()> { Ok(self.0.replace(s, t, count)?) }
+    fn weight(&self, s: &str, t: &str) -> Option<u32> { self.0.weight(s, t) }
+    fn pmi(&self, s: &str, t: &str) -> Option<f32> { self.0.pmi(s, t) }
+    fn links(&self, s: &str) -> Vec<(String, u32)> { self.0.links(s).into_iter().map(|(n, c)| (n.to_string(), c)).collect() }
+    fn closests(&self, s: &str) -> Vec<(String, f32)> { self.0.closests(s).into_iter().map(|(n, c)| (n.to_string(), c)).collect() }
+    fn notion_count(&self) -> usize { self.0.notion_count() }
+    fn global_links_count(&self) -> usize { self.0.global_links_count() }
+    fn to_text(&self) -> String { self.0.to_text() }
+    fn save(&self, path: &str) -> PyResult<()> { Ok(self.0.save(std::path::Path::new(path))?) }
+    #[staticmethod]
+    fn load(path: &str) -> PyResult<Self> { Ok(PyTakalaya(Takalaya::load(std::path::Path::new(path))?)) }
+    // ── la forme finale (SPEC 5.10.5) : les composés voyagent par leur id ─────────────
+    fn accumulate_role(&mut self, s: &str, role: &str, t: &str, count: u32) -> PyResult<()> { Ok(self.0.accumulate_role(s, role, t, count)?) }
+    fn weight_role(&self, s: &str, role: &str, t: &str) -> Option<u32> { self.0.weight_role(s, role, t) }
+    fn event(&mut self, verb: &str, participants: Vec<(String, String)>) -> PyResult<u32> {
+        let ps: Vec<(&str, &str)> = participants.iter().map(|(r, p)| (r.as_str(), p.as_str())).collect();
+        Ok(self.0.event(verb, &ps)?)
+    }
+    fn group(&mut self, noun: &str, modifiers: Vec<(String, String)>) -> PyResult<u32> {
+        let ps: Vec<(&str, &str)> = modifiers.iter().map(|(r, p)| (r.as_str(), p.as_str())).collect();
+        Ok(self.0.group(noun, &ps)?)
+    }
+    fn render(&self, id: u32) -> String { self.0.render(id) }
+    fn matching(&self, head: Option<&str>, parts: Vec<(String, String)>, forbidden: Vec<(String, String)>, natures: Vec<String>) -> Vec<u32> {
+        let ps: Vec<(&str, &str)> = parts.iter().map(|(r, p)| (r.as_str(), p.as_str())).collect();
+        let fb: Vec<(&str, &str)> = forbidden.iter().map(|(r, p)| (r.as_str(), p.as_str())).collect();
+        let ns: Vec<&str> = natures.iter().map(|s| s.as_str()).collect();
+        self.0.matching(head, &ps, &fb, &ns)
+    }
+    fn candidates(&self, lang: &str, text: &str) -> Vec<(u32, u32)> { self.0.candidates(lang, text).to_vec() }
+    /// PIÈGE : `is` est un mot-clé Python — exposé sous `has_nature`.
+    #[pyo3(name = "has_nature")]
+    fn is(&self, x: &str, nature: &str) -> bool { self.0.is(x, nature) }
+    fn resolve(&self, id: u32) -> u32 { self.0.resolve(id) }
+    fn night(&mut self) -> String { format!("{:?}", self.0.night()) }
+}
+
+#[pymodule]
+fn takalaya_e2(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<PyTakalaya>()?;
+    m.add("TakalayaError", m.py().get_type::<TakalayaException>())?;
+    Ok(())
+}

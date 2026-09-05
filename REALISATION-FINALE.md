@@ -6,6 +6,11 @@
 > Ce document est **la référence** : quand une roadmap et lui divergent, c'est lui qui a
 > raison, et la roadmap se corrige.
 >
+> **Réalisé et vérifié de bout en bout le 5 septembre 2026** : une implémentation de
+> référence (`cours/reference/`) a passé 117 tests + 7 perfs sur les étapes 2 à 10 ; les
+> corrections qu'elle a imposées sont dans `SPECS-A-CADRER.md` partie 9 et dans chaque
+> roadmap. Ce document reste la référence de la forme ; la roadmap dit comment la coder.
+>
 > Il répond à trois questions : (1) comment un composé « tient » dans le graphe ; (2)
 > comment on retrouve un composé sans connaître tous ses détails ; (3) comment on dérive
 > les abstractions, correctement, et comment on le mesure. Les décisions sont numérotées

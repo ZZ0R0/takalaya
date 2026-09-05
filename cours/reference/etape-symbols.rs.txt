@@ -24,6 +24,7 @@ impl Default for IdSpace {
 
 impl IdSpace {
     pub fn new() -> Self { IdSpace::default() }
+    pub fn starting_at(next: u32) -> Self { IdSpace { next: AtomicU32::new(next) } }
     /// Un id neuf ; `&self` — partageable entre fils (étape 8) sans y revenir.
     pub fn next(&self) -> NodeId { self.next.fetch_add(1, Ordering::Relaxed) }
     /// Le prochain id qui sera rendu (= 1 + le plus grand alloué).
@@ -45,18 +46,40 @@ pub enum SymbolError {
     EmptyName,
 }
 
+/// Une forme fléchie : son lemme (une étiquette) et ses traits (trait, catégorie).
+#[derive(Archive, Serialize, Deserialize, Clone)]
+pub struct Form { pub lemma: LabelId, pub traits: Vec<(u8, u8)> }
+
 #[derive(Archive, Serialize, Deserialize)]
 pub struct Symbols {
-    langs: Vec<String>,                              // "fr" = 0, posée dans new()
-    labels: Vec<Label>,                              // LabelId = l'index
-    by_string: FxHashMap<(LangId, Box<str>), LabelId>, // la porte : dédup PAR LA CHAÎNE
-    of_notion: FxHashMap<NodeId, Vec<LabelId>>,      // l'inverse : les étiquettes d'une notion
+    pub(crate) langs: Vec<String>,                              // "fr" = 0, posée dans new()
+    pub(crate) labels: Vec<Label>,                              // LabelId = l'index
+    pub(crate) by_string: FxHashMap<(LangId, Box<str>), LabelId>, // la porte : dédup PAR LA CHAÎNE
+    pub(crate) of_notion: FxHashMap<NodeId, Vec<LabelId>>,      // l'inverse : les étiquettes d'une notion
+    by_len: FxHashMap<(LangId, usize), Vec<LabelId>>, // étape 7 : index par longueur (mots inconnus)
+    forms: FxHashMap<(LangId, Box<str>), Vec<Form>>,  // étape 7 : les formes fléchies (une chaîne peut avoir plusieurs analyses)
 }
 
 impl Default for Symbols {
     fn default() -> Self {
-        Symbols { langs: vec!["fr".to_string()], labels: Vec::new(), by_string: FxHashMap::default(), of_notion: FxHashMap::default() }
+        Symbols { langs: vec!["fr".to_string()], labels: Vec::new(), by_string: FxHashMap::default(), of_notion: FxHashMap::default(),
+                  by_len: FxHashMap::default(), forms: FxHashMap::default() }
     }
+}
+
+/// La distance d'édition (Levenshtein) sur les caractères, en deux lignes de programmation dynamique.
+pub fn levenshtein(a: &str, b: &str) -> usize {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.iter().enumerate() {
+        let mut cur = vec![i + 1];
+        for (j, cb) in b.iter().enumerate() {
+            let cost = if ca == cb { 0 } else { 1 };
+            cur.push((prev[j] + cost).min(prev[j + 1] + 1).min(cur[j] + 1));
+        }
+        prev = cur;
+    }
+    prev[b.len()]
 }
 
 impl Symbols {
@@ -76,6 +99,7 @@ impl Symbols {
         self.labels.push(Label { lang, text: Box::from(text), denotes: vec![(id, 1)] });
         self.by_string.insert((lang, Box::from(text)), l);
         self.of_notion.entry(id).or_default().push(l);
+        self.by_len.entry((lang, text.chars().count())).or_default().push(l);
         Ok(id)
     }
 
@@ -114,6 +138,53 @@ impl Symbols {
     pub fn len(&self) -> usize { self.notion_count() }
     pub fn is_empty(&self) -> bool { self.of_notion.is_empty() }
 
+    /// Étape 7 : les étiquettes de cette langue à distance ≤ max_dist d'une chaîne inconnue
+    /// (index par longueur : on ne compare qu'aux chaînes de longueur voisine).
+    pub fn nearest(&self, lang: LangId, text: &str, max_dist: usize) -> Vec<(LabelId, usize)> {
+        let n = text.chars().count();
+        let mut out = Vec::new();
+        for len in n.saturating_sub(max_dist)..=n + max_dist {
+            if let Some(ls) = self.by_len.get(&(lang, len)) {
+                for &l in ls {
+                    let d = levenshtein(text, &self.labels[l as usize].text);
+                    if d <= max_dist { out.push((l, d)); }
+                }
+            }
+        }
+        out.sort_by_key(|&(l, d)| (d, l));
+        out
+    }
+    pub fn label_text(&self, l: LabelId) -> &str { &self.labels[l as usize].text }
+    pub fn label_lang(&self, l: LabelId) -> LangId { self.labels[l as usize].lang }
+    pub fn denotes_of(&self, l: LabelId) -> &[(NodeId, Count)] { &self.labels[l as usize].denotes }
+    pub fn labels_of(&self, id: NodeId) -> Vec<LabelId> { self.of_notion.get(&id).cloned().unwrap_or_default() }
+    pub fn label_of(&self, lang: LangId, text: &str) -> Option<LabelId> { self.by_string.get(&(lang, Box::from(text))).copied() }
+    /// Étape 7 : une forme fléchie → son lemme et ses traits (plusieurs analyses possibles : « court »).
+    pub fn add_form(&mut self, lang: LangId, text: &str, lemma: LabelId, traits: Vec<(u8, u8)>) {
+        self.forms.entry((lang, Box::from(text))).or_default().push(Form { lemma, traits });
+    }
+    pub fn lemma_of(&self, lang: LangId, text: &str) -> Vec<&Form> {
+        self.forms.get(&(lang, Box::from(text))).map(|v| v.iter().collect()).unwrap_or_default()
+    }
+    /// La génération (3.6.5) : le lemme + les traits demandés → la forme.
+    pub fn form_of(&self, lemma: LabelId, traits: &[(u8, u8)]) -> Option<&str> {
+        self.forms.iter().find(|((lang, _), fs)| *lang == self.labels[lemma as usize].lang && fs.iter().any(|f| f.lemma == lemma && f.traits == traits))
+            .map(|((_, t), _)| &**t)
+    }
+    /// La fusion des alias (D49) : chaque étiquette dénote l'id survivant ; `of_notion` réuni.
+    pub fn redirect(&mut self, alias: &FxHashMap<NodeId, NodeId>) {
+        let resolve = |x: NodeId| -> NodeId { let mut y = x; let mut g = 0; while let Some(&z) = alias.get(&y) { y = z; g += 1; if g > 64 { break; } } y };
+        for lb in &mut self.labels {
+            let mut merged: Vec<(NodeId, Count)> = Vec::new();
+            for &(n, c) in &lb.denotes { let r = resolve(n); match merged.iter_mut().find(|(x, _)| *x == r) { Some(e) => e.1 += c, None => merged.push((r, c)) } }
+            merged.sort_by(|a, b| b.1.cmp(&a.1));
+            lb.denotes = merged;
+        }
+        let mut of: FxHashMap<NodeId, Vec<LabelId>> = FxHashMap::default();
+        for (&n, ls) in &self.of_notion { let e = of.entry(resolve(n)).or_default(); for &l in ls { if !e.contains(&l) { e.push(l); } } }
+        self.of_notion = of;
+    }
+    pub fn lang_of(&self, id: NodeId) -> Option<LangId> { self.of_notion.get(&id)?.first().map(|&l| self.labels[l as usize].lang) }
     pub fn lang_id(&self, name: &str) -> Option<LangId> { self.langs.iter().position(|l| l == name).map(|i| i as LangId) }
     pub fn lang_id_or_create(&mut self, name: &str) -> LangId {
         match self.lang_id(name) { Some(l) => l, None => { self.langs.push(name.to_string()); (self.langs.len() - 1) as LangId } }

@@ -1,182 +1,147 @@
-# ÉTAPE 4 — La portée, les nombres, la surface, le temps, la source
+# ÉTAPE 4 — La portée (des parties), les nombres, la surface, le temps, la source
 
-> **Réécrite le 4 septembre 2026** contre `../REALISATION-FINALE.md` (D45, D46). **⚠️ Les
-> colonnes `negated`/`tense`/`modality`/`aspect`/`quantifier` de l'ancienne version sont
-> remplacées par des parties** : avec le hash-consing, « mange » et « ne mange pas »
-> doivent avoir deux empreintes.
+> **Vérifiée sur l'implémentation de référence le 5 septembre 2026** (`code/tests/scope.rs`
+> 13/13). Les colonnes `negated`/`tense`/… de l'ancienne version sont remplacées par des
+> **parties** (D45) ; les notions de portée et les comparateurs sont **réservés depuis
+> l'étape 2** (ids 36..=52) : cette étape n'ajoute aucun réservé.
 
 **Objectif :** le graphe cesse d'apprendre **le contraire** de ce qu'il lit. La thèse en
 miniature : *« No dog can fly » est stocké, et « les chiens volent-ils ? » répond non.*
 Puis les nombres (« plus d'une heure », « 20 kg »), les traits de surface, le texte
 d'origine, la date et la provenance.
 
-**Le contrat, c'est les tests** : `code/tests/scope.rs` (T4.1–T4.13), écrits par
-l'assistant au démarrage. Étapes 1–3 vertes, inchangées, à chaque pas.
+**Le contrat, c'est les tests** : `code/tests/scope.rs` (T4.1–T4.13). Étapes 1–3 vertes.
 
 | Commande | Quoi |
 |---|---|
 | `cargo test --test scope` | les 13 tests de l'étape |
-| `cargo test` | tout — les étapes précédentes ne bougent pas |
+| `cargo test` | tout |
 
 ---
 
-## L'architecture — deux familles : ce qui fait l'identité, ce qui ne la fait pas
+## L'architecture — ce qui fait l'identité, ce qui ne la fait pas
 
 ```
-                    ┌──────────────── fait partie de L'IDENTITÉ (dans le squelette, D45) ──────────────┐
-                    │  polarité: non · modalité: possible · temps: passé · aspect: en_cours              │
-                    │  quant: tous (sur le GROUPE-argument) · nombre: 20.5 · cmp: > · contexte: doc42   │
-                    └────────────────────────────────────────────────────────────────────────────────────┘
-  composé  ──────── parts ─────►  des PARTIES vers des NOTIONS RÉSERVÉES (internées dans new())
-     │
-     └────────────── colonnes creuses (à côté, le défaut jamais stocké — PAS l'identité) ──────────────
-                       numeric[notion-nombre] = f64       seen[composé] = (jour, jour)
-                       provenance[composé] = [doc; 8]     surface[(composé, langue)] = texte
-                       traits[(composé, langue, trait)] = histogramme
+  PARTIE (dans le squelette, D45)          COLONNE DE VALEURS (à côté, le défaut jamais stocké)
+  polarité: non · modalité: possible        numbers[notion-nombre] = f64
+  temps: passé · aspect: en_cours           seen[composé] = (premier jour, dernier jour)
+  quant: tous  (sur le GROUPE-argument)     provenance[composé] = [doc ; 8]      (un document est une notion)
+  valeur: 20.5 · cmp: >  (sur la quantité)  surface[(composé, langue)] = texte
+  contexte: doc42  (un individu, D46)       traits[(cible, langue, trait)] = histogramme
 ```
 
 - **Le défaut est l'absence** : un événement affirmatif, présent, factuel n'a **aucune**
-  partie de portée. C'est le creux par absence — exactement l'esprit de la colonne
-  creuse, sans colonne.
+  partie de portée. Creux par absence.
 - **D2 respecté** : la négation est une partie de l'**événement**, la quantification une
-  partie du **groupe-argument** (`chat{quant: tous}`). Ne les mets pas ailleurs.
+  partie du **groupe-argument** (`chat{quant: tous}`).
 - **Les nombres sont des nœuds** : `1` est une notion (étiquette "1" dans toutes les
-  langues — une ancre d'alignement gratuite, SPEC 2.6.6) ; sa valeur est dans `numeric`.
+  langues — une ancre) ; sa valeur est dans `numbers`. Une quantité = `unité{valeur: n,
+  cmp: c}`, un composé dont la tête (l'unité) est déclarée `unité`.
+- **PIÈGE vérifié** : les parties sont triées par rôle — `valeur` (16) avant `cmp` (17) :
+  `render` donne `heure{valeur: 1, cmp: >}`.
 
 ## L'objet en mémoire, avec des valeurs
 
 Après *« No dog can fly »* — `fly{agent: dog{quant: aucun}, modalité: possible, polarité: non}` :
 
 ```
-g  = 30 → Node { head: Some(dog), parts: [(quant, aucun)], count 1 }
-e  = 31 → Node { head: Some(fly), parts: [(agent, 30), (modalité, possible), (polarité, non)], count 1 }
-nodes[non].occurrences      = { polarité: Open{31} }       ← « tous les événements niés » = une lecture
-nodes[dog].outbound         = { agent: { fly → 1 } }       ← la projection passe par le groupe
+g = 60 : STRUCTURE kind dog 1 · STRUCTURE quant aucun 1
+e = 61 : STRUCTURE kind fly 1 · STRUCTURE agent 60 1 · STRUCTURE modalité possible 1 · STRUCTURE polarité non 1
+in[non] : STRUCTURE polarité 61                       ← « tous les événements niés » = une tranche
+out[dog] : PROFIL agent fly 1                          ← la projection passe par le groupe
 ```
 
-Et *« plus d'une heure »* — `q = heure{nombre: 1, cmp: >}` :
-
-```
-notion 1  : étiquette "1", numeric[1] = 1.0
-q = 32 → Node { head: Some(heure), parts: [(nombre, 1), (cmp, >)], count 1 }
-```
-
-`heure{1}`, `heure{1, >}` et `heure{2}` sont trois ids : l'identité reste exacte, la
-valeur reste un nombre.
+Et *« plus d'une heure »* — `q = heure{valeur: 1, cmp: >}` : `numbers[id("1")] = 1.0` ;
+`heure{1}`, `heure{1, >}` et `heure{2}` sont trois ids.
 
 ---
 
-## Pas 1 — `lib.rs` : les notions réservées de portée, et leurs lecteurs
+## Pas 1 — `lib.rs` : les lecteurs de portée
 
-1. Dans `Takalaya::new()`, interner — dans cet ordre, après les rôles — les notions :
-   `non`, `possible`, `obligatoire`, `souhaitable`, `passé`, `futur`, `en_cours`, `tous`,
-   `certains`, `aucun`, `la_plupart`, et les comparateurs `=`, `>`, `<`, `≈`, `≥`, `≤`.
-   Garde leurs ids dans un petit struct `Reserved { non: NodeId, … }` de la façade.
-2. Les lecteurs, sur un composé : `is_negated(id) -> bool` (= la tranche structure contient
-   `(polarité, non)`) ; `modality(id) -> Option<&str>`, `tense(id)`, `aspect(id)` — la
-   partie si présente, rendue par son nom, sinon `None` (le défaut) ; `quantifier(group)`.
-   *Idiome :* `self.memory.out(id).get(Key::new(STRUCTURE, self.roles.polarite, self.reserved.non)).is_some()`.
+Rien dans `Memory` (elle a `has_part` et `part` depuis l'étape 3). Dans la façade :
 
-**Piège :** ces lecteurs ne font que **lire** `parts`. Aucune colonne, aucune écriture :
-la portée est posée par `compound` comme n'importe quelle partie.
+```rust
+pub fn is_negated(&self, id) -> bool           { self.memory.has_part(id, POLARITE, NON) }
+pub fn modality(&self, id) -> Option<&str>     { self.symbols.name(self.memory.part(id, MODALITE)?) }
+pub fn tense(&self, id) / aspect(&self, id)    // idem, TEMPS / ASPECT
+pub fn quantifier(&self, group) -> Option<&str> // QUANT
+```
 
-**Vert quand :** `cargo test --test scope t4_01 t4_02 t4_03 t4_04 t4_05` —
-T4.1 (*No dog can fly* : `is_negated`, `modality == Some("possible")`, `quantifier(g) ==
-Some("aucun")`, et `matching(Some("fly"), [("agent","dog")], forbidden = [("polarité","non")])`
-→ **vide**) ; T4.2 (*Robert can swim*) ; T4.3 (*All* ≠ *Some* : deux ids — ex-D27
-**tranché** : la quantification est dans l'empreinte) ; T4.4 (`tense == Some("passé")` ;
-l'événement neutre rend `None` et sa tranche structure n'a pas de `temps`) ; T4.5 (`save`/`load`
-— rien à faire : les parties sont dans le squelette).
+**Vert quand :** `cargo test --test scope t4_01 t4_02 t4_03 t4_04 t4_05` — T4.1 (*No dog can
+fly* : `is_negated`, `modality == Some("possible")`, `quantifier(g) == Some("aucun")`,
+`tense == None` ; `matching(Some("fly"), [("agent","dog")], forbidden = [("polarité","non")])`
+→ **vide** — et **sans** l'interdit, la subsomption le trouverait : c'est pour ça que
+`forbidden` existe) ; T4.2 ; T4.3 (*All* ≠ *Some* : deux groupes, deux événements ; la classe
+`cat` reçoit les deux projections) ; T4.4 (`tense == Some("passé")` ; le neutre n'a que 2
+parties) ; T4.5 (persistance : rien à faire).
 
 ---
 
 ## Pas 2 — `memory.rs` + `lib.rs` : les nombres et les quantités
 
-- `Memory` : `numeric: FxHashMap<NodeId, f64>` ; `set_numeric(id, v)`, `numeric(id) -> Option<f64>`.
-- `Takalaya::number(&mut self, text: &str) -> Result<NodeId, TakalayaError>` : interner
-  l'étiquette ; si la notion est neuve, `text.parse::<f64>()` → `set_numeric`, sinon
-  `TakalayaError::NotANumber` (variante à ajouter — c'est une erreur de **traduction**,
-  donc de la façade, D33).
-- `Takalaya::quantity(&mut self, unit: &str, value: &str, cmp: Option<&str>) -> Result<NodeId, TakalayaError>`
-  = `number(value)` puis `compound_ids(unit, [(nombre, n), (cmp, c)?], 1)`.
-- `Takalaya::quantities_of(&self, source: &str, role: &str) -> Vec<(f64, &str, Option<&str>, Count)>` :
-  suivre le profil `source →role→ ?` ; ne garder que les cibles qui sont des unités
-  ayant des composés-quantités (`in[x].slice(STRUCTURE ‖ kind)` de l'unité) reliés à la source…
-  **plus simple** : la quantité est **elle-même la cible** du lien de profil —
-  `accumulate_role_id("lynx", "weight", q)` où `q` est l'id du composé `kg{20}` ; alors
-  `quantities_of` = les cibles de `links(source, role)` qui sont des composés à partie
-  `nombre`, rendues `(valeur, unité, cmp, compte)`. Fais comme ça.
-- `mean_quantity(source, role) -> Option<(f64, &str)>` : la moyenne pondérée par les
-  comptes (D23 : une **lecture**, rien de stocké).
-- Les comparatifs (C7) : un composé `compare{is_a: faster, greater: dog, lesser: cat,
-  axis: speed}` — rôles réservés `greater`, `lesser`, `axis` à ajouter aux 18. Rien de neuf.
+- `Memory` : `numbers: FxHashMap<NodeId, f64>` ; `set_numeric`, `numeric`.
+- `TakalayaError::NotANumber(String)` (une erreur de **traduction** : la façade, D33).
+- `number(&mut self, text) -> Result<NodeId>` : `text.trim().parse::<f64>()` sinon
+  `NotANumber` ; interner ; si `numeric` est absent : `set_numeric` + `declare(id, NOMBRE)`.
+- `quantity(&mut self, unit, value, cmp: Option<&str>) -> Result<NodeId>` : la tête `unit`
+  déclarée `UNITE` ; `number(value)` ; `compound_ids(u, [(VALEUR, n), (CMP, c)?], 1)`.
+- `accumulate_quantity(s, role, q: NodeId, count)` : un lien de profil **vers le composé-quantité**.
+- `quantities_of(s, role) -> Vec<(f64, &str, Option<&str>, Count)>` : les cibles de
+  `links(s, role)` qui ont une tête et une partie `VALEUR` numérique.
+- `mean_quantity(s, role) -> Option<(f64, &str)>` : la moyenne pondérée par les comptes,
+  sur la première unité rencontrée (D23 : une **lecture**).
+- Les comparatifs (C7) : un composé `compare{supérieur: dog, inférieur: cat, axe: speed}` —
+  rôles réservés `supérieur` (53), `inférieur` (54), `axe` (55). Rien de neuf.
 
 **Vert quand :** `t4_06` (`quantity("kg","20",None)` deux fois → même id ;
-`numeric(number("20")) == Some(20.0)` ; `number("abc")` → `Err(NotANumber)`), `t4_07`
-(`heure{1,>}` ≠ `heure{1}` ≠ `heure{2}`), `t4_08` (`kg{20}` ×3 et `kg{25}` ×1 →
-`mean_quantity == (21.25, "kg")`), `t4_09` (`to_text` montre `--weight--> kg{nombre: 20}` ;
-`numeric` conservé par `save`/`load`).
+`numeric("20") == Some(20.0)` ; `is("20","nombre")`, `is("kg","unité")`, `is_id(q,
+"quantité")` — déduite ; `number("abc")` → `Err(NotANumber)` ; `render(q) == "kg{valeur:
+20}"`), `t4_07` (trois ids ; `render(a) == "heure{valeur: 1, cmp: >}"`), `t4_08` (`kg{20}`
+×3 et `kg{25}` ×1 → `mean_quantity == (21.25, "kg")` ; `height` → `None`), `t4_09`
+(`to_text` montre `  --weight--> kg{valeur: 20} 1` ; `numbers` survit à `save`/`load`).
 
 ---
 
 ## Pas 3 — `memory.rs` : les traits de surface, par langue (D4)
 
-```rust
-pub type TraitId = u8;    // Number 0, Definite 1, Inflection 2, Degree 3, Register 4, Case 5
-traits: FxHashMap<(NodeId, LangId, TraitId), FxHashMap<u8, Count>>,   // → histogramme catégorie → compte
-pub fn add_trait(&mut self, id, lang, t: TraitId, category: u8)          // +1
-pub fn traits(&self, id, lang, t) -> Option<&FxHashMap<u8, Count>>
-```
+`traits: FxHashMap<(NodeId, u16, u8), FxHashMap<u8, Count>>` ; `add_trait(id, lang, t,
+category)` (+1) ; `traits(id, lang, t) -> Option<&FxHashMap<u8, Count>>`. La langue est `0`
+ici ; l'étape 7 en ajoute sans toucher à la clé.
 
-La langue est `0` à l'étape 4 (une seule) ; l'étape 7 en ajoute sans toucher à la clé.
-
-**Vert quand :** `t4_10` (10× *cats run*, 3× *cat runs* sur le même composé →
-`{plural: 10, singular: 3}` ; un composé neutre → `None`).
+**Vert quand :** `t4_10` (10× pluriel, 3× singulier → `{1: 10, 0: 3}` ; un composé neutre → `None`).
 
 ---
 
 ## Pas 4 — `memory.rs` : le timecode et la provenance, par composé (D28, D29)
 
-```rust
-seen:       FxHashMap<NodeId, (u32, u32)>,             // premier / dernier jour depuis 2000-01-01
-provenance: FxHashMap<NodeId, Vec<DocId>>,             // bornée à 8 (garder les 8 premières)
-```
+`seen: FxHashMap<NodeId, (u32, u32)>` ; `mark_seen(id, day)` (min/max) ; `seen(id)`.
+`provenance: FxHashMap<NodeId, Vec<u32>>` bornée à 8 ; **un document est une notion**
+(son chemin est son étiquette) : `add_provenance(id, "doc.txt")` interne et pousse ;
+`provenance(id) -> Vec<&str>`. `weight_recent(id, now, half_life) -> Option<f32>` =
+`count × 2^(−(now − dernier)/demi-vie)`. **Jamais d'horloge** dans le stockage.
 
-`DocId = u32`, alloué par une seconde `Symbols`-like `sources` (un chemin de fichier
-répété un million de fois coûterait un million de `String`). **Par composé, pas par
-arête** : les arêtes de profil ne portent que des comptes — la provenance d'un lien se
-lit par les occurrences qui l'ont produit.
-
-- `Takalaya::compound_at(…, day: u32)` et `compound_from(…, doc: &str)` : `compound` puis
-  `seen` (min/max) et `provenance` (push si `< 8`). **Jamais d'horloge** dans le stockage :
-  la date est un paramètre, sinon les tests ne sont pas reproductibles.
-- `weight_recent(id, now, half_life_days) -> f32` = `count × 2^(−(now − dernier)/demi-vie)`
-  — un score calculé, le compte stocké reste entier.
-
-**Vert quand :** `t4_11` (*pluto is_a planet* jour 1000 compte 50 000, et le même **nié**
-jour 9000 compte 200 → deux composés ; `weight_recent` au jour 9100, demi-vie 365, classe
-le nié au-dessus ; l'ancien reste lisible avec sa date), `t4_12` (20 documents → 8 gardés).
+**Vert quand :** `t4_11` (*pluto is_a planet* ×50 000 au jour 1000 ; le **nié** ×200 au
+jour 9000 — deux composés ; `weight_recent` au jour 9100, demi-vie 365 : le nié gagne ;
+`seen(old) == Some((1000, 1000))`), `t4_12` (20 documents → 8).
 
 ---
 
-## Pas 5 — `memory.rs` : la surface, par langue (D25)
+## Pas 5 — `memory.rs` + `symbols.rs` : la surface, par langue (D25)
 
-`surface: FxHashMap<(NodeId, LangId), Box<str>>` — le texte ou le fragment de code d'un
-composé, **opaque** (takalaya ne le parse jamais), une par langue (`fr`, `rust`,
-`python` sont des langues, SPEC 2.6.6). `set_surface(id, lang, text)` ne remplace pas
-une surface existante (la **première** gagne ; la provenance garde les autres documents) ;
-`surface(id, lang) -> Option<&str>`.
+`surface: FxHashMap<(NodeId, u16), Box<str>>` ; `set_surface(id, lang, text)` ne remplace
+**pas** (la première gagne) ; `surface(id, lang)`. Côté façade, la langue est une chaîne :
+`Symbols::lang_id_or_create(name)` / `lang_id(name)` (`"rust"`, `"python"` sont des langues).
 
-**Vert quand :** `t4_13` (`set_surface(e, rust, "let f = File::open(path)?;")` relu
-identique après `save`/`load` ; `surface(e, python) == None`). **L'étape 4 est finie.**
+**Vert quand :** `t4_13` (`set_surface(e, "rust", …)` deux fois → la première ; `surface(e,
+"python") == None` ; survit à `save`/`load`). **L'étape 4 est finie.**
 
 ---
 
 ## Fin d'étape
 
 - [ ] `scope` 13/13 · étapes 1–3 vertes · `cargo clippy`
-- [ ] `SPECS-A-CADRER.md` : ex-D27 tranché (quantification = partie), D28/D29 « par
-      composé », D23 « moyenne = lecture », D25 « par langue »
+- [ ] `SPECS-A-CADRER.md` : ex-D27 tranché (quantification = partie), D28/D29 « par composé »,
+      D23 « moyenne = lecture », D25 « par langue »
 - [ ] **commit + push, deux dépôts.**
 
 ---
@@ -185,10 +150,6 @@ identique après `save`/`load` ; `surface(e, python) == None`). **L'étape 4 est
 
 | Étape | Ce qu'elle lit d'ici |
 |---|---|
-| **5 — parcours** | `numeric` pour `Compare` ; `matching(…, forbidden = [(polarité, non)])` par défaut ; `weight_recent` pour la révision de croyance |
-| **7 — langues** | `traits` et `surface` déjà indexés par langue |
-| **8 — nuit** | `seen`/`provenance` pour la consolidation ; les composés niés pour `exceptions` |
-
-Le vocabulaire : *portée* = les parties de polarité/modalité/temps/aspect/quantification ;
-*réservée* = une notion internée par `new()` dont l'id est connu de la façade ;
-*colonne creuse* = une `HashMap` d'ids à côté du graphe où le défaut n'est jamais stocké.
+| **5** | `numeric`/`part(VALEUR)` pour `compare` ; `matching(…, forbidden = [(polarité, non)])` ; les composés `compare{…}` |
+| **7** | `traits` et `surface` déjà par langue |
+| **8** | `seen`/`provenance` copiés par la consolidation ; les composés niés pour `exceptions` |

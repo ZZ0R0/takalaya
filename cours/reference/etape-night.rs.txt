@@ -1,0 +1,255 @@
+//! La nuit (étape 8, D50) : chaque travail lit la base et écrit un calque DÉRIVÉ, dans l'ordre —
+//! alias → pmi → similaires → schémas → exceptions → motifs.
+use crate::layer::{Layer, Read};
+use crate::memory::{Key, Memory, Skeleton, DERIVE, EXCEPTION, INSTANCE, IS_A, KIND, PROFIL, POLARITE, NON, SIMILAIRE, STRUCTURE};
+use crate::symbols::IdSpace;
+use crate::{Count, NodeId};
+use rayon::prelude::*;
+use rustc_hash::FxHashMap;
+
+/// La similarité normalisée s(a, b) ∈ [0, 1] : l'harmonique de D21, sur les PMI si la nuit les a
+/// posés (sinon sur les comptes), divisée par le score de `a` avec lui-même.
+pub fn similarity(m: &Memory, a: NodeId, use_pmi: bool) -> Vec<(NodeId, f32)> {
+    let Some(out) = m.out(a) else { return Vec::new() };
+    let w = |e: &crate::memory::Edge| -> f32 { if use_pmi && e.pmi > 0.0 { e.pmi } else { e.count as f32 } };
+    let mut self_score = 0.0f32;
+    let mut scores: FxHashMap<NodeId, f32> = FxHashMap::default();
+    for (k, e_av) in out.family(PROFIL) {
+        let wav = w(e_av);
+        if wav <= 0.0 { continue; }
+        self_score += wav / 2.0;
+        let Some(nv) = m.r#in(k.node) else { continue };
+        for (ku, e_uv) in nv.slice(k.famrole) {
+            if ku.node == a { continue; }
+            // le poids côté source (une seule vérité) — sur les PMI il faut relire out[u]
+            let wuv = if use_pmi { m.out(ku.node).and_then(|o| o.get(Key { famrole: k.famrole, node: k.node })).map(|e| w(e)).unwrap_or(0.0) } else { e_uv.count as f32 };
+            if wuv <= 0.0 { continue; }
+            *scores.entry(ku.node).or_insert(0.0) += 1.0 / (1.0 / wav + 1.0 / wuv);
+        }
+    }
+    if self_score <= 0.0 { return Vec::new(); }
+    let mut v: Vec<(NodeId, f32)> = scores.into_iter().map(|(u, s)| (u, (s / self_score).min(1.0))).collect();
+    v.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+    v
+}
+
+/// #3 `similaires` : les 50 plus proches de chaque notion, écrits `a →≈→ b` (⌊1000·s⌋) dans un calque.
+pub fn similaires(m: &Memory, top: usize, use_pmi: bool) -> Layer {
+    let ids: Vec<NodeId> = m.ids().into_iter().filter(|&id| !m.is_compound(id)).collect();
+    let rows: Vec<(NodeId, Vec<(NodeId, f32)>)> = ids.par_iter().map(|&a| (a, similarity(m, a, use_pmi).into_iter().take(top).collect())).collect();
+    let mut l = Layer::new();
+    for (a, sims) in rows {
+        for (b, s) in sims {
+            let c = (s * 1000.0) as Count;
+            if c == 0 { continue; }
+            l.adds.touch(a); l.adds.touch(b); l.adds.touch(SIMILAIRE);
+            l.adds.link(a, DERIVE, SIMILAIRE, b, c).ok();
+        }
+    }
+    l
+}
+
+/// #1 `alias` : fusion si s ≥ seuil dans les deux sens (la condition « même langue ou une ancre »
+/// est vérifiée par la façade, qui seule voit les étiquettes) → `b → a` (le plus petit id gagne).
+/// Garde (D49) : on ne fusionne que des profils assez riches — deux notions à trois voisins
+/// identiques sont indistinguables sans être la même chose.
+pub const ALIAS_MIN_PROFILE: usize = 10;
+pub fn alias(m: &Memory, threshold: f32, use_pmi: bool, allowed: &dyn Fn(NodeId, NodeId) -> bool) -> FxHashMap<NodeId, NodeId> {
+    let rich = |id: NodeId| -> bool { m.out(id).map(|a| a.family(PROFIL).count() >= ALIAS_MIN_PROFILE).unwrap_or(false) };
+    let ids: Vec<NodeId> = m.ids().into_iter().filter(|&id| !m.is_compound(id) && rich(id)).collect();
+    let sims: FxHashMap<NodeId, Vec<(NodeId, f32)>> = ids.par_iter().map(|&a| (a, similarity(m, a, use_pmi))).collect();
+    let mut alias: FxHashMap<NodeId, NodeId> = FxHashMap::default();
+    for &a in &ids {
+        for &(b, s) in &sims[&a] {
+            if b <= a || s < threshold || !allowed(a, b) || !rich(b) { continue; }
+            let back = sims.get(&b).and_then(|v| v.iter().find(|(x, _)| *x == a)).map(|(_, s)| *s).unwrap_or(0.0);
+            if back >= threshold { alias.entry(b).or_insert(a); }
+        }
+    }
+    alias
+}
+
+/// Fusion PHYSIQUE des alias : une base neuve où chaque id est traduit, les profils sommés, les
+/// composés réempreints (deux composés devenus égaux fusionnent à leur tour).
+pub fn merge_aliases(m: &Memory, alias: &FxHashMap<NodeId, NodeId>) -> Result<(Memory, FxHashMap<NodeId, NodeId>), crate::memory::MemoryError> {
+    let resolve = |x: NodeId| -> NodeId { let mut y = x; let mut guard = 0; while let Some(&z) = alias.get(&y) { y = z; guard += 1; if guard > 64 { break; } } y };
+    let mut out = Memory::new();
+    let mut comp_alias: FxHashMap<NodeId, NodeId> = alias.clone();
+    let mut ids = m.ids(); ids.sort();
+    // 1. les nœuds atomiques et leurs profils/natures (ids traduits)
+    for &id in &ids {
+        if m.is_compound(id) { continue; }
+        let s = resolve(id);
+        out.touch(s);
+        for (k, e) in m.out(id).unwrap().iter() {
+            if k.family() == STRUCTURE { continue; }
+            let t = resolve(k.node);
+            if s == t { continue; }
+            out.touch(t); out.touch(k.role());
+            out.link_raw(s, Key { famrole: k.famrole, node: t }, e.count)?;
+        }
+    }
+    // 2. les composés, par id croissant, squelettes traduits — le hash-consing fusionne les égaux
+    for &id in &ids {
+        if !m.is_compound(id) { continue; }
+        let sk = m.skeleton_of(id).unwrap();
+        let mut mk = Skeleton(sk.0.iter().map(|k| { let y = comp_alias.get(&k.node).copied().unwrap_or(k.node); Key { famrole: k.famrole, node: resolve(y) } }).collect());
+        mk.0.sort_unstable();
+        let count = m.compound_count(id).unwrap_or(0);
+        match out.find(&mk) {
+            Some(existing) => { comp_alias.insert(id, existing); out.bump_raw(existing, count)?; }
+            None => { out.touch(id); for k in &mk.0 { out.touch(k.node); out.touch(k.role()); } out.insert_compound_raw(id, &mk, count)?; }
+        }
+        // ses arêtes non structurelles
+        for (k, e) in m.out(id).unwrap().iter() {
+            if k.family() == STRUCTURE { continue; }
+            let (s, t) = (*comp_alias.get(&id).unwrap_or(&id), resolve(k.node));
+            if s == t { continue; }
+            out.touch(t); out.touch(k.role());
+            out.link_raw(s, Key { famrole: k.famrole, node: t }, e.count)?;
+        }
+    }
+    out.copy_columns_from(m, &|x| { let y = comp_alias.get(&x).copied().unwrap_or(x); resolve(y) });
+    Ok((out, comp_alias))
+}
+
+/// Les parents d'une notion : ses `is_a` de PMI ≥ seuil (ou de compte, si la nuit n'a pas posé de PMI), 3 au plus.
+pub fn parents(m: &Memory, x: NodeId, pmi_min: f32) -> Vec<NodeId> {
+    let Some(out) = m.out(x) else { return Vec::new() };
+    let mut v: Vec<(NodeId, f32, Count)> = out.slice(Key::famrole(PROFIL, IS_A)).map(|(k, e)| (k.node, e.pmi, e.count)).collect();
+    let any_pmi = v.iter().any(|(_, p, _)| *p > 0.0);
+    if any_pmi {
+        v.sort_by(|a, b| b.1.total_cmp(&a.1));
+        // le seuil écarte « chat is_a problème » ; mais le parent le plus fort reste toujours (petites bases)
+        let kept: Vec<_> = v.iter().filter(|(_, p, _)| *p >= pmi_min).cloned().collect();
+        if !kept.is_empty() { v = kept; } else { v.truncate(1); }
+    } else { v.sort_by(|a, b| b.2.cmp(&a.2)); }
+    v.into_iter().take(3).map(|(n, _, _)| n).collect()
+}
+
+/// La chaîne d'ancêtres d'une partie : elle-même (niveau 0), sa tête si c'est un groupe, puis is_a ≤ 3.
+fn chain(m: &Memory, p: NodeId, pmi_min: f32) -> Vec<(NodeId, usize)> {
+    let mut out = vec![(p, 0usize)];
+    let mut frontier = vec![p];
+    let mut level = 0usize;
+    if let Some(h) = m.head(p) { level = 1; out.push((h, 1)); frontier = vec![h]; }     // un groupe → sa tête : un niveau
+    for _ in 0..3 {
+        level += 1;
+        let mut next = Vec::new();
+        for &x in &frontier { for a in parents(m, x, pmi_min) { if !out.iter().any(|(y, _)| *y == a) { out.push((a, level)); next.push(a); } } }
+        if next.is_empty() { break; }
+        frontier = next;
+    }
+    out
+}
+
+pub struct SchemaStats { pub id: NodeId, pub support: usize, pub num: Count, pub coverage: f32, pub level: usize }
+
+/// #4 `schémas` : par tête, les généralisations des instances (produit borné des chaînes),
+/// gardées si support ≥ s_min ; couverture = num / min denom ; écrites dans un calque avec leurs instances.
+pub fn schemas(m: &Memory, ids: &IdSpace, s_min: usize, pmi_min: f32) -> (Layer, Vec<SchemaStats>) {
+    let heads: Vec<NodeId> = m.ids().into_iter().filter(|&h| !m.is_compound(h) && !m.occurrences(h, KIND).is_empty()).collect();
+    type Cand = (Vec<Key>, Count, usize, usize, Vec<(NodeId, Count)>);   // squelette, num, support, niveau, instances
+    let per_head: Vec<(FxHashMap<Vec<Key>, Cand>, FxHashMap<(NodeId, NodeId), Count>)> = heads.par_iter().map(|&v| {
+        let mut num: FxHashMap<Vec<Key>, Cand> = FxHashMap::default();
+        let mut denom: FxHashMap<(NodeId, NodeId), Count> = FxHashMap::default();      // (rôle, classe) → comptes
+        for c in m.occurrences(v, KIND) {
+            let parts = m.parts(c);
+            if parts.is_empty() || parts.len() > 4 { continue; }
+            let count = m.compound_count(c).unwrap_or(0);
+            let chains: Vec<Vec<(NodeId, usize)>> = parts.iter().map(|&(_, p)| chain(m, p, pmi_min)).collect();
+            for (i, ch) in chains.iter().enumerate() { for &(a, _) in ch { *denom.entry((parts[i].0, a)).or_insert(0) += count; } }
+            let mut combos: Vec<Vec<usize>> = vec![Vec::new()];
+            for ch in &chains { let mut nc = Vec::new(); for cmb in &combos { for i in 0..ch.len() { let mut w = cmb.clone(); w.push(i); nc.push(w); } } combos = nc; if combos.len() > 256 { combos.truncate(256); } }
+            for combo in combos.into_iter().filter(|c| c.iter().any(|&i| i > 0)) {
+                let ps: Vec<(NodeId, NodeId)> = parts.iter().enumerate().map(|(i, &(r, _))| (r, chains[i][combo[i]].0)).collect();
+                let level: usize = combo.iter().enumerate().map(|(i, &ci)| chains[i][ci].1).sum();
+                let sk = Skeleton::canonical(v, &ps);
+                let e = num.entry(sk.0.clone()).or_insert((sk.0.clone(), 0, 0, level, Vec::new()));
+                e.1 += count; e.2 += 1; e.4.push((c, count));
+            }
+        }
+        (num, denom)
+    }).collect();
+    let mut layer = Layer::new();
+    let mut stats = Vec::new();
+    for (num, denom) in per_head {
+        for (_, (sk, n, support, level, mut instances)) in num {
+            if support < s_min { continue; }
+            let skel = Skeleton(sk.clone());
+            let head = skel.head().unwrap();
+            let min_denom = skel.0.iter().filter(|k| k.role() != KIND).map(|k| *denom.get(&(k.role(), k.node)).unwrap_or(&1)).min().unwrap_or(1).max(1);
+            let coverage = n as f32 / min_denom as f32;
+            // le schéma est un composé : dans la base s'il y est déjà (une phrase générique lue), sinon neuf dans le calque
+            let id = match m.find(&skel) {
+                Some(id) => id,
+                None => { let id = ids.next(); layer.adds.touch(id); for k in &skel.0 { layer.adds.touch(k.node); layer.adds.touch(k.role()); } layer.adds.insert_compound_raw(id, &skel, n).ok(); id }
+            };
+            layer.adds.set_confidence(id, coverage);
+            instances.sort_by(|a, b| b.1.cmp(&a.1));
+            for (c, _) in instances.into_iter().take(8) { layer.adds.touch(id); layer.adds.touch(c); layer.adds.touch(INSTANCE); layer.adds.link(id, DERIVE, INSTANCE, c, 1).ok(); }
+            let _ = head;
+            stats.push(SchemaStats { id, support, num: n, coverage, level });
+        }
+    }
+    (layer, stats)
+}
+
+/// #5 `exceptions` : pour chaque schéma de couverture ≥ seuil, chaque composé NIÉ dont une partie
+/// est un descendant de la classe (chaîne ≤ 3) et dont les autres parties passent → x →exception→ S.
+pub fn exceptions(m: &Memory, schemas: &Layer, stats: &[SchemaStats], cov_min: f32, pmi_min: f32) -> Layer {
+    let mut l = Layer::new();
+    let negated: Vec<NodeId> = m.ids().into_iter().filter(|&c| m.is_compound(c) && m.has_part(c, POLARITE, NON)).collect();
+    for st in stats.iter().filter(|s| s.coverage >= cov_min) {
+        let sk = schemas.adds.skeleton_of(st.id).or_else(|| m.skeleton_of(st.id)).unwrap();
+        let head = sk.head().unwrap();
+        let sparts: Vec<(NodeId, NodeId)> = sk.0.iter().filter(|k| k.role() != KIND).map(|k| (k.role(), k.node)).collect();
+        for &n in &negated {
+            if m.head(n) != Some(head) { continue; }
+            let nparts = m.parts(n);
+            // chaque partie du schéma doit être atteinte par une partie de n (même rôle) : elle-même ou un ancêtre
+            let mut x_specific: Option<NodeId> = None;
+            let ok = sparts.iter().all(|&(r, class)| nparts.iter().any(|&(nr, np)| nr == r && (np == class || { let up = chain(m, np, pmi_min); let hit = up.iter().any(|&(a, lvl)| a == class && lvl > 0); if hit { x_specific = Some(np); } hit })));
+            if ok { if let Some(x) = x_specific { l.adds.touch(x); l.adds.touch(st.id); l.adds.touch(EXCEPTION); l.adds.link(x, DERIVE, EXCEPTION, st.id, m.compound_count(n).unwrap_or(1)).ok(); } }
+        }
+    }
+    l
+}
+
+/// #6 `motifs` : la prédiction masquée — pour chaque composé de premier plan (compte ≥ 2), cacher une
+/// partie et la re-deviner par chaque motif ; confiance[motif, tête] = réussites / tentatives.
+pub fn motifs(m: &Memory, sample: usize) -> Vec<((Vec<NodeId>, NodeId), f32, usize)> {
+    let tops: Vec<NodeId> = m.ids().into_iter().filter(|&c| m.is_compound(c) && m.is_top_level(c) && m.compound_count(c).unwrap_or(0) >= 2).take(sample).collect();
+    let mut tries: FxHashMap<(Vec<NodeId>, NodeId), (usize, usize)> = FxHashMap::default();
+    for c in tops {
+        let head = m.head(c).unwrap();
+        let parts = m.parts(c);
+        for (i, &(role, truth)) in parts.iter().enumerate() {
+            let others: Vec<(u8, NodeId, NodeId)> = parts.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, &(r, p))| (STRUCTURE, r, p)).collect();
+            // motif « lecture » : les composés de même tête et mêmes autres parties, hors c → la partie au rôle masqué
+            let mut cs = vec![(STRUCTURE, KIND, head)]; cs.extend(others.iter().cloned());
+            let hits: Vec<NodeId> = Read::matching(m, &cs, &[]).into_iter().filter(|&h| h != c).collect();
+            let mut votes: FxHashMap<NodeId, Count> = FxHashMap::default();
+            for h in &hits { if let Some(p) = m.part(*h, role) { *votes.entry(p).or_insert(0) += m.compound_count(*h).unwrap_or(1); } }
+            // réussite = le nœud masqué, OU un nœud de la même classe (un parent is_a commun) :
+            // deux composés qui partagent toutes leurs autres parties ET la partie masquée seraient
+            // le même composé — la prédiction exacte est impossible par construction, la classe est la bonne cible.
+            let same_class = |a: NodeId, b: NodeId| -> bool { a == b || parents(m, a, 1.0).iter().any(|p| parents(m, b, 1.0).contains(p)) };
+            let best = votes.iter().max_by_key(|(_, c)| **c).map(|(p, _)| *p);
+            let e = tries.entry((vec![KIND, role], head)).or_insert((0, 0)); e.1 += 1; if best.map(|b| same_class(b, truth)).unwrap_or(false) { e.0 += 1; }
+            // motif « ≈ » : substituer une AUTRE partie par sa plus similaire, puis lire
+            if let Some(&(orole, opart)) = parts.iter().enumerate().find(|(j, _)| *j != i).map(|(_, x)| x) {
+                if let Some((q, _)) = m.derived(opart, SIMILAIRE).first().copied() {
+                    let mut cs2 = vec![(STRUCTURE, KIND, head), (STRUCTURE, orole, q)];
+                    cs2.extend(others.iter().filter(|(_, r, _)| *r != orole).cloned());
+                    let hits2: Vec<NodeId> = Read::matching(m, &cs2, &[]).into_iter().filter(|&h| h != c).collect();
+                    let mut votes2: FxHashMap<NodeId, Count> = FxHashMap::default();
+                    for h in &hits2 { if let Some(p) = m.part(*h, role) { *votes2.entry(p).or_insert(0) += m.compound_count(*h).unwrap_or(1); } }
+                    let best2 = votes2.iter().max_by_key(|(_, c)| **c).map(|(p, _)| *p);
+                    let e = tries.entry((vec![SIMILAIRE, role], head)).or_insert((0, 0)); e.1 += 1; if best2.map(|b| same_class(b, truth)).unwrap_or(false) { e.0 += 1; }
+                }
+            }
+        }
+    }
+    tries.into_iter().map(|(k, (ok, n))| (k, if n == 0 { 1.0 } else { ok as f32 / n as f32 }, n)).collect()
+}

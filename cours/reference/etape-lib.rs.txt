@@ -1,5 +1,12 @@
 //! takalaya — la mémoire longue durée de Cortex. Étape 2 : une arête, deux tables, des tranches.
+pub mod layer;
 pub mod memory;
+pub mod export;
+pub mod night;
+#[cfg(feature = "python")]
+pub mod python;
+pub mod store;
+
 pub mod symbols;
 pub mod walk;
 
@@ -54,9 +61,15 @@ pub enum TakalayaError {
 #[derive(Archive, Serialize, Deserialize)]
 pub struct Takalaya {
     ids: IdSpace,
-    symbols: Symbols,
-    memory: Memory,
+    pub(crate) symbols: Symbols,
+    pub(crate) memory: Memory,
+    /// Les alias du jour (D49) : résolus à l'entrée des lectures, fusionnés physiquement la nuit.
+    alias: rustc_hash::FxHashMap<NodeId, NodeId>,
 }
+
+/// Ce que la nuit rapporte.
+#[derive(Debug, Default)]
+pub struct NightReport { pub aliases: usize, pub similar_edges: usize, pub schemas: usize, pub exceptions: usize, pub motifs: usize }
 
 impl Default for Takalaya {
     fn default() -> Self { Takalaya::new() }
@@ -64,7 +77,7 @@ impl Default for Takalaya {
 
 impl Takalaya {
     pub fn new() -> Takalaya {
-        let mut t = Takalaya { ids: IdSpace::new(), symbols: Symbols::new(), memory: Memory::new() };
+        let mut t = Takalaya { ids: IdSpace::new(), symbols: Symbols::new(), memory: Memory::new(), alias: Default::default() };
         for name in RESERVED {
             let id = t.symbols.intern(&t.ids, name).unwrap();
             t.memory.touch(id);
@@ -157,6 +170,9 @@ impl Takalaya {
     }
     /// Le « sommeil » de l'étape 10, disponible dès maintenant : recalcule tous les PMI.
     pub fn sleep(&mut self) { self.memory.global_pmi_update() }
+    /// Étape 10 : le PMI vivant — chaque écriture de profil remplit `Edge.pmi` depuis les marges vivantes.
+    pub fn enable_live_pmi(&mut self) { self.memory.enable_live_pmi() }
+    pub fn z_alpha(&self) -> (f64, f64) { (self.memory.z_alpha(), self.memory.z_alpha_recount()) }
     /// L'id d'une notion nommée (ne crée rien).
     pub fn find_id(&self, text: &str) -> Option<NodeId> { self.symbols.id(text) }
     /// Le prochain id libre — pour les tests d'allocation.
@@ -359,6 +375,10 @@ impl Takalaya {
         v
     }
     pub fn memory(&self) -> &Memory { &self.memory }
+    /// La base, pour une vue (étape 8) : consomme la façade.
+    pub fn into_memory(self) -> Memory { self.memory }
+    /// L'allocateur partagé (étape 8) — une copie qui continue au même point.
+    pub fn ids_clone(&self) -> IdSpace { IdSpace::starting_at(self.ids.allocated()) }
     /// Une arête DÉRIVÉE (ce que la nuit écrira à l'étape 8) : ≈, instance, exception, alias — compte = ⌊1000·confiance⌋.
     pub fn link_derived(&mut self, s: &str, role: &str, t: &str, confidence: f32) -> Result<(), TakalayaError> {
         let (si, ri, ti) = (self.notion(s)?, self.role(role)?, self.notion(t)?);
@@ -376,6 +396,120 @@ impl Takalaya {
         let mut ps = Vec::with_capacity(parts.len());
         for (role, part) in parts { ps.push((self.symbols.id(role)?, self.symbols.id(part)?)); }
         Some(Skeleton::canonical(h, &ps))
+    }
+
+    // ── étape 7 : les langues ───────────────────────────────────────────────────────
+    pub fn lang(&mut self, name: &str) -> u16 { self.symbols.lang_id_or_create(name) }
+    /// Interner dans une langue : une notion neuve si l'étiquette est neuve (la nuit fusionnera).
+    pub fn intern_in(&mut self, lang: &str, text: &str) -> Result<NodeId, TakalayaError> {
+        let l = self.symbols.lang_id_or_create(lang);
+        let before = self.ids.allocated();
+        let id = self.symbols.intern_in(&self.ids, l, text)?;
+        if self.ids.allocated() != before { self.memory.touch(id); self.memory.declare(id, NOTION)?; }
+        Ok(id)
+    }
+    pub fn name_in(&self, id: NodeId, lang: &str) -> Option<&str> { self.symbols.name_in(id, self.symbols.lang_id(lang)?) }
+    pub fn candidates(&self, lang: &str, text: &str) -> &[(NodeId, Count)] {
+        match self.symbols.lang_id(lang) { Some(l) => self.symbols.candidates(l, text), None => &[] }
+    }
+    /// « L'étiquette `text` (langue) dénote aussi `notion` » — ce que fait l'alignement de nuit.
+    pub fn denote(&mut self, lang: &str, text: &str, notion: NodeId, count: Count) -> Result<(), TakalayaError> {
+        let l = self.symbols.lang_id_or_create(lang);
+        let label = match self.symbols.label_of(l, text) { Some(x) => x, None => { self.symbols.intern_in(&self.ids, l, text)?; let lb = self.symbols.label_of(l, text).unwrap(); self.memory.touch(self.symbols.candidates(l, text)[0].0); lb } };
+        self.symbols.denote(label, notion, count);
+        Ok(())
+    }
+    pub fn nearest(&self, lang: &str, text: &str, max_dist: usize) -> Vec<(&str, usize)> {
+        let Some(l) = self.symbols.lang_id(lang) else { return Vec::new() };
+        self.symbols.nearest(l, text, max_dist).into_iter().map(|(lb, d)| (self.symbols.label_text(lb), d)).collect()
+    }
+    pub fn add_form(&mut self, lang: &str, text: &str, lemma: &str, traits: &[(u8, u8)]) -> Result<(), TakalayaError> {
+        let l = self.symbols.lang_id_or_create(lang);
+        let lemma_label = match self.symbols.label_of(l, lemma) { Some(x) => x, None => { self.intern_in(lang, lemma)?; self.symbols.label_of(l, lemma).unwrap() } };
+        self.symbols.add_form(l, text, lemma_label, traits.to_vec());
+        Ok(())
+    }
+    pub fn lemma_of(&self, lang: &str, text: &str) -> Vec<(&str, Vec<(u8, u8)>)> {
+        let Some(l) = self.symbols.lang_id(lang) else { return Vec::new() };
+        self.symbols.lemma_of(l, text).into_iter().map(|f| (self.symbols.label_text(f.lemma), f.traits.clone())).collect()
+    }
+    pub fn form_of(&self, lang: &str, lemma: &str, traits: &[(u8, u8)]) -> Option<&str> {
+        let l = self.symbols.lang_id(lang)?;
+        self.symbols.form_of(self.symbols.label_of(l, lemma)?, traits)
+    }
+    /// Le son est une langue : les autres notions dénotées par les étiquettes `phon` de cette notion.
+    pub fn sounds_like(&self, notion: &str) -> Vec<&str> {
+        let (Some(id), Some(phon)) = (self.symbols.id(notion), self.symbols.lang_id("phon")) else { return Vec::new() };
+        let mut out: Vec<&str> = Vec::new();
+        for lb in self.symbols.labels_of(id) {
+            if self.symbols.label_lang(lb) != phon { continue; }
+            for &(other, _) in self.symbols.denotes_of(lb) { if other != id { if let Some(n) = self.symbols.name(other) { out.push(n); } } }
+        }
+        out.sort(); out.dedup(); out
+    }
+    /// Le texte dans une langue : les notions sans étiquette y sont marquées [sans nom en L] (3.6.6).
+    pub fn to_text_in(&self, lang: &str) -> String {
+        let Some(l) = self.symbols.lang_id(lang) else { return String::new() };
+        let mut ids: Vec<NodeId> = self.symbols.notions().map(|(id, _)| id).filter(|&id| id > memory::RESERVED_COUNT).collect();
+        ids.sort();
+        ids.into_iter().map(|id| self.symbols.name_in(id, l).map(|n| n.to_string()).unwrap_or_else(|| format!("[sans nom en {lang}]")) + "\n").collect()
+    }
+
+    // ── étape 8 : les alias du jour et la nuit ─────────────────────────────────────
+    /// L'alias du jour : suit la chaîne jusqu'au survivant.
+    pub fn resolve(&self, id: NodeId) -> NodeId {
+        let mut y = id; let mut g = 0;
+        while let Some(&z) = self.alias.get(&y) { y = z; g += 1; if g > 64 { break; } }
+        y
+    }
+    /// #1 alias, calculés et gardés pour le jour (pas encore fusionnés) : même langue d'étiquettes exigée.
+    pub fn compute_aliases(&mut self, threshold: f32) -> usize {
+        let syms = &self.symbols;
+        let allowed = |a: NodeId, b: NodeId| -> bool { syms.lang_of(a).is_some() && syms.lang_of(a) == syms.lang_of(b) };
+        let found = night::alias(&self.memory, threshold, true, &allowed);
+        let n = found.len();
+        self.alias.extend(found);
+        n
+    }
+    fn apply_layer(&mut self, layer: layer::Layer) {
+        let (m, _) = layer::consolidate_into_base(&self.memory, &[layer::freeze(layer)]).expect("consolidation");
+        self.memory = m;
+    }
+    /// La nuit, dans l'ordre : alias (fusion physique) → pmi → similaires → schémas → exceptions → motifs.
+    pub fn night(&mut self) -> NightReport {
+        let mut report = NightReport::default();
+        if self.alias.is_empty() { self.compute_aliases(0.9); }
+        if !self.alias.is_empty() {
+            let (m, comp_alias) = night::merge_aliases(&self.memory, &self.alias).expect("fusion");
+            self.memory = m;
+            self.symbols.redirect(&comp_alias);
+            report.aliases = self.alias.len();
+            self.alias.clear();
+        }
+        self.memory.global_pmi_update();
+        let sims = night::similaires(&self.memory, 50, true);
+        report.similar_edges = sims.adds.edge_count();        // edge_count = les arêtes SORTANTES (pas les miroirs)
+        self.apply_layer(sims);
+        let (sch, stats) = night::schemas(&self.memory, &self.ids, 3, 1.0);
+        report.schemas = stats.len();
+        let exc = night::exceptions(&self.memory, &sch, &stats, 0.5, 1.0);
+        report.exceptions = exc.adds.edge_count();
+        self.apply_layer(sch);
+        self.apply_layer(exc);
+        let mots = night::motifs(&self.memory, 1000);
+        for ((roles, head), conf, n) in mots { if n > 0 { self.memory.set_motif(roles, Some(head), conf); report.motifs += 1; } }
+        report
+    }
+    pub fn confidence(&self, id: NodeId) -> Option<f32> { self.memory.confidence(id) }
+    pub fn derived(&self, s: &str, role: &str) -> Vec<(String, f32)> {
+        let (Some(si), Some(ri)) = (self.symbols.id(s), self.symbols.id(role)) else { return Vec::new() };
+        let mut v: Vec<(String, f32)> = self.memory.derived(si, ri).into_iter().map(|(t, c)| (self.render(t), c as f32 / 1000.0)).collect();
+        v.sort_by(|a, b| b.1.total_cmp(&a.1));
+        v
+    }
+    pub fn derived_ids(&self, s: NodeId, role: &str) -> Vec<(NodeId, f32)> {
+        let Some(ri) = self.symbols.id(role) else { return Vec::new() };
+        self.memory.derived(s, ri).into_iter().map(|(t, c)| (t, c as f32 / 1000.0)).collect()
     }
 
     // ── la forme lisible ───────────────────────────────────────────────────────────

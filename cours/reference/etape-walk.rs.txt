@@ -1,5 +1,6 @@
 //! Le parcours : les primitives du raisonneur (étape 5, SPEC 3.5.11). Ne fait que LIRE `Memory`.
-use crate::memory::{Memory, Skeleton, STRUCTURE, PROFIL, KIND, IS_A, SIMILAIRE, EXCEPTION, POLARITE, NON, VALEUR, SUPERIEUR, INFERIEUR, AXE, Key};
+use crate::layer::Read;
+use crate::memory::{Skeleton, STRUCTURE, PROFIL, KIND, IS_A, SIMILAIRE, EXCEPTION, POLARITE, NON, VALEUR, SUPERIEUR, INFERIEUR, AXE, Key};
 use crate::{Count, Depth, NodeId};
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -28,7 +29,7 @@ pub struct Cursors { pub width: usize, pub max_depth: Depth, pub threshold: Scor
 pub fn series(a: Score, w: Score) -> Score { 1.0 / (1.0 / a + 1.0 / w) }
 
 /// Un pas de recherche : ne décide RIEN — allonge les partiels selon l'opération, agrège, tronque.
-pub fn step(m: &Memory, f: &Frontier, op: &Operation, c: &Cursors) -> Frontier {
+pub fn step<R: Read + ?Sized>(m: &R, f: &Frontier, op: &Operation, c: &Cursors) -> Frontier {
     let mut acc: FxHashMap<NodeId, Partial> = FxHashMap::default();
     let mut push = |node: NodeId, depth: Depth, score: Score, motif: Vec<NodeId>| {
         let score = score * m.motif_confidence(&motif, None);
@@ -79,7 +80,7 @@ pub fn step(m: &Memory, f: &Frontier, op: &Operation, c: &Cursors) -> Frontier {
     Frontier { partials, parent }
 }
 
-fn reaches(m: &Memory, a: NodeId, b: NodeId) -> bool {
+fn reaches<R: Read + ?Sized>(m: &R, a: NodeId, b: NodeId) -> bool {
     m.links_typed(a).iter().any(|&(_, t, _)| t == b) || m.closests(a, &[PROFIL]).iter().any(|&(u, _)| u == b)
 }
 
@@ -94,7 +95,7 @@ pub fn trace(f: &Frontier, node: NodeId) -> Vec<NodeId> {
 }
 
 /// La trace avec le rôle de chaque pas, relu dans le profil (≈ si le pas venait de `Closest`).
-pub fn trace_roles(m: &Memory, f: &Frontier, node: NodeId) -> Vec<(NodeId, NodeId, NodeId)> {
+pub fn trace_roles<R: Read + ?Sized>(m: &R, f: &Frontier, node: NodeId) -> Vec<(NodeId, NodeId, NodeId)> {
     let t = trace(f, node);
     t.windows(2).map(|w| {
         let role = m.links_typed(w[0]).into_iter().find(|&(_, x, _)| x == w[1]).map(|(r, _, _)| r).unwrap_or(SIMILAIRE);
@@ -103,7 +104,7 @@ pub fn trace_roles(m: &Memory, f: &Frontier, node: NodeId) -> Vec<(NodeId, NodeI
 }
 
 /// La proximité d'un nœud à une région : la somme des scores `closests` vers ses membres.
-pub fn proximity(m: &Memory, a: NodeId, region: &[NodeId]) -> Score {
+pub fn proximity<R: Read + ?Sized>(m: &R, a: NodeId, region: &[NodeId]) -> Score {
     let cs = m.closests(a, &[PROFIL]);
     region.iter().map(|r| cs.iter().find(|(u, _)| u == r).map(|(_, s)| *s).unwrap_or(0.0)
         + m.links_typed(a).iter().filter(|&&(_, t, _)| t == *r).map(|&(_, _, c)| c as Score).sum::<Score>()).sum()
@@ -113,7 +114,7 @@ pub fn proximity(m: &Memory, a: NodeId, region: &[NodeId]) -> Score {
 pub enum Ordering3 { Greater, Less, Equal, Unknown }
 
 /// Les quantités atteintes par `a →dim→ ·` : (valeur, unité, compte).
-fn quantities(m: &Memory, a: NodeId, dim: NodeId) -> Vec<(f64, NodeId, Count)> {
+fn quantities<R: Read + ?Sized>(m: &R, a: NodeId, dim: NodeId) -> Vec<(f64, NodeId, Count)> {
     m.links(a, dim).into_iter().filter_map(|(q, c)| {
         let unit = m.head(q)?;
         let v = m.numeric(m.part(q, VALEUR)?)?;
@@ -123,7 +124,7 @@ fn quantities(m: &Memory, a: NodeId, dim: NodeId) -> Vec<(f64, NodeId, Count)> {
 
 /// Comparer a et b sur une dimension : les quantités (même unité), sinon un composé de
 /// comparaison atteignable via `is_a` (≤ max_depth), sinon Unknown.
-pub fn compare(m: &Memory, a: NodeId, b: NodeId, dim: NodeId, max_depth: Depth) -> Ordering3 {
+pub fn compare<R: Read + ?Sized>(m: &R, a: NodeId, b: NodeId, dim: NodeId, max_depth: Depth) -> Ordering3 {
     let (qa, qb) = (quantities(m, a, dim), quantities(m, b, dim));
     if let (Some(x), Some(y)) = (qa.first(), qb.first()) {
         if x.1 != y.1 { return Ordering3::Unknown; }           // unités différentes : la conversion est Cortex
@@ -161,8 +162,8 @@ pub struct Tree { pub node: NodeId, pub children: Vec<Tree> }
 
 /// Le plan en arbre (forme « procédure ») : suivre les rôles donnés en profondeur, enfants par
 /// compte décroissant ; feuille = sans sous-étape ; un cycle ne boucle pas (visités).
-pub fn plan(m: &Memory, goal: NodeId, roles: &[NodeId], max_depth: Depth) -> Tree {
-    fn go(m: &Memory, n: NodeId, roles: &[NodeId], depth: Depth, max: Depth, visited: &mut FxHashSet<NodeId>) -> Tree {
+pub fn plan<R: Read + ?Sized>(m: &R, goal: NodeId, roles: &[NodeId], max_depth: Depth) -> Tree {
+    fn go<R: Read + ?Sized>(m: &R, n: NodeId, roles: &[NodeId], depth: Depth, max: Depth, visited: &mut FxHashSet<NodeId>) -> Tree {
         let mut children = Vec::new();
         if depth < max && visited.insert(n) {
             let mut subs: Vec<(NodeId, NodeId, Count)> = m.links_typed(n).into_iter().filter(|(r, _, _)| roles.contains(r)).collect();
@@ -187,7 +188,7 @@ pub struct Answer { pub verdict: Verdict, pub paths: Vec<Path>, pub yes: Score, 
 fn constraints_of(sk: &Skeleton) -> Vec<(u8, NodeId, NodeId)> { sk.0.iter().map(|k| (STRUCTURE, k.role(), k.node)).collect() }
 
 /// Les parents d'une notion : ses `is_a` de profil, les 3 plus comptés (le PMI filtre à l'étape 8).
-fn parents(m: &Memory, x: NodeId) -> Vec<(NodeId, Count)> {
+fn parents<R: Read + ?Sized>(m: &R, x: NodeId) -> Vec<(NodeId, Count)> {
     let mut v = m.links(x, IS_A);
     v.sort_by(|a, b| b.1.cmp(&a.1));
     v.truncate(3);
@@ -196,7 +197,7 @@ fn parents(m: &Memory, x: NodeId) -> Vec<(NodeId, Count)> {
 
 /// Combler un trou (REALISATION §5) : lecture exacte, latéral (≈ dérivé ou closests), montée
 /// (is_a, schémas), coupures (exceptions, négatif direct), agrégation série/parallèle.
-pub fn fill(m: &Memory, question: &Skeleton, c: &Cursors) -> Answer {
+pub fn fill<R: Read + ?Sized>(m: &R, question: &Skeleton, c: &Cursors) -> Answer {
     let head = question.head().unwrap_or(0);
     let forbidden_neg = [(POLARITE, NON)];
     let mut paths: Vec<Path> = Vec::new();

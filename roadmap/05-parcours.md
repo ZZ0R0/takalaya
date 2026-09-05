@@ -1,210 +1,192 @@
 # ÉTAPE 5 — Le parcours : les primitives du raisonneur
 
-> **Restructurée le 4 septembre 2026** (amendements D47, D50 intégrés ; référence :
-> `../REALISATION-FINALE.md` §5 et `../../docs/SPEC-ARCHITECTURE.md` 3.5.11).
+> **Vérifiée sur l'implémentation de référence le 5 septembre 2026** (`cours/reference/
+> etape-walk.rs.txt`, `code/tests/walk.rs` 15/15 + T5.7). Référence théorique :
+> `../REALISATION-FINALE.md` §5, SPEC 3.5.11.
 
-**Objectif :** les **primitives** du raisonnement — le chemin partiel, les opérations, un
-pas de recherche, la trace, la table des motifs, la comparaison, le plan en arbre — et
-le **calque de question**. takalaya fournit les primitives ; la **politique** (quelle
-opération ensuite, quand s'arrêter, les six formes) est Cortex. La thèse en miniature :
-*« que chasse un lynx ? » sans rien de stocké sur `lynx` → `mouse`, par `Closest` puis
-`Follow`, avec une trace qu'un humain lit.*
+**Objectif :** les **primitives** — le chemin partiel, les opérations, un pas, la trace, la
+table des motifs, la comparaison, le plan en arbre, et **combler un trou**. takalaya
+fournit les primitives ; la **politique** (quelle opération ensuite, quand s'arrêter, les
+six formes) est Cortex. La thèse en miniature : *« que chasse un lynx ? » sans rien de
+stocké sur `lynx` → `hunt`, par `Closest` puis `Follow`, avec une trace lisible.*
 
-**Le contrat, c'est les tests** : `code/tests/walk.rs` (T5.1–T5.15), écrits par
-l'assistant au démarrage. B5.1 et B5.2 se codent dès l'étape 2 ; `Compare` attend
-l'étape 4 ; le calque de question attend l'étape 8 (un `Layer`) — d'ici là, un
-`Vec<(NodeId, RoleId, NodeId)>` d'hypothèses passé en paramètre fait le même travail.
+**Le contrat, c'est les tests** : `code/tests/walk.rs` (T5.1–T5.16). Étapes 1–4 vertes.
 
 | Commande | Quoi |
 |---|---|
-| `cargo test --test walk` | les 15 tests de l'étape |
-| `cargo test --release --test walk -- --ignored` | T5.7, la performance |
+| `cargo test --test walk` | les 16 tests |
+| `cargo test --release --test walk -- --ignored --nocapture` | T5.7 (référence : un `step` en **20 µs**) |
 
 ---
 
-## L'architecture — un fichier qui ne fait que lire
+## L'architecture — un fichier qui ne fait que lire, à travers un trait
 
 ```
-        Cortex (la politique : formes, arrêt, région cible)
-                 │  step(m, frontier, op, cursors) → frontier
+        Cortex (la politique)
+                 │  step(m, frontier, op, cursors) → frontier ; fill(m, question, cursors) → Answer
                  ▼
 ┌─ walk.rs ────────────────────────────────────────────────────────────────┐
-│  Partial, Frontier, Operation, Cursors, step, trace, compare, plan       │
-│  LIT Memory par son API publique — jamais un champ                        │
-│  matching / occurrences / links / closests / parts / numeric / motifs     │
+│  générique sur `R: Read + ?Sized` (layer.rs) : Memory ET View (étape 8)   │
+│  Partial, Frontier, Operation, Cursors, step, trace, proximity,          │
+│  compare, plan, fill                                                     │
 └─────────────────────────────────┬────────────────────────────────────────┘
                                   ▼
                        Memory (étapes 1–4, inchangée)
 ```
 
-Trois règles :
-
-- **`step` ne décide rien** (3.5.11.4) : pas d'arrêt, pas de choix d'opération, pas de
-  région cible — tout est paramètre. Un `if` sur le *sens* d'un nœud dans `walk.rs`,
-  c'est Cortex qui déborde.
-- **Le score est un `f32` calculé, ici et seulement ici.** `Edge.count` reste un `u32`
-  stocké ; `Partial.score` est l'harmonique des comptes traversés (D21). Ne réutilise
-  pas `Edge`.
-- **Tout lit en `&self`** : une frontière s'étendra en parallèle (rayon, étape 8) sans
-  qu'une signature change. Écris tes fonctions sur ce qu'elles *lisent* (un
-  `&impl Read`-like trait viendra à l'étape 8 pour `View` et la forme archivée), pas sur
-  qui le stocke.
+- **`step` ne décide rien** : tout est paramètre. Un `if` sur le *sens* d'un nœud dans
+  `walk.rs`, c'est Cortex qui déborde.
+- **Le score est un `f32` calculé, ici seulement** ; `Partial.score` part de **`INFINITY`**
+  (le premier pas rend le poids : `1/(1/∞ + 1/w) = w`). **PIÈGE** : partir de `0.0` fait
+  tout tomber à 0.
+- **`walk.rs` est écrit sur le trait `Read`** dès maintenant (le trait vit dans `layer.rs`,
+  avec son `impl for Memory` — l'étape 8 ajoute `impl for View` sans toucher à `walk.rs`).
+  Les méthodes du trait sont exactement celles que `walk.rs` lit : `links_typed`, `links`,
+  `out_count`, `closests(a, familles)`, `motif_confidence`, `head`, `parts`, `part`,
+  `compound_count`, `numeric`, `derived`, `occurrences`, `matching`, `is_compound`.
 
 ## L'objet en mémoire, avec des valeurs
 
 ```rust
 pub type Score = f32;
-pub struct Partial  { pub node: NodeId, pub depth: Depth, pub score: Score, pub motif: Vec<RoleId> }
-pub struct Frontier { pub partials: Vec<Partial>, pub parent: FxHashMap<NodeId, NodeId> }
-pub enum Operation  { Follow(Option<RoleId>), Closest(usize), Diffuse, Compare(RoleId) }
+pub struct Partial  { pub node: NodeId, pub depth: Depth, pub score: Score, pub motif: Vec<NodeId> }
+pub struct Frontier { pub partials: Vec<Partial>, pub parent: FxHashMap<NodeId, NodeId> }   // Frontier::start(node)
+pub enum Operation  { Follow(Option<NodeId>), Closest(usize), Diffuse, Compare(NodeId) }
 pub struct Cursors  { pub width: usize, pub max_depth: Depth, pub threshold: Score }
 ```
 
-Sur `lynx` (3.5.11.5), largeur 2, après `Follow(None)` + `Closest(2)` :
+Sur `lynx` (fur 4, claw 2 · cat : fur 5, claw 3 · wolf : forest 4, prey 5), `Closest(2)` :
 
 ```
-partials : [ {node: forest, depth 1, score 3.0, motif [assoc]},
-             {node: cat,    depth 1, score 2.6, motif [≈]} ]
-parent   : { forest → lynx, cat → lynx }
+partials : [ {cat,  depth 1, score 3.42, motif [≈]},      ← fur 1/(1/4+1/5)=2,22 + claw 1/(1/2+1/3)=1,2
+             {wolf, depth 1, score 3.14, motif [≈]} ]
+parent   : { cat → lynx, wolf → lynx }
 ```
-
-`parent` (nœud → d'où on y est arrivé) est tenu **à part** des partiels pour ne pas
-copier les chemins ; c'est la table qui permet de remonter la trace.
 
 ---
 
-## Pas 1 — `walk.rs` : `step`
+## Pas 1 — `layer.rs` : le trait `Read`, puis `walk.rs` : `step`
 
-1. Pour chaque `p` de `f.partials` avec `p.depth < c.max_depth` :
-   - `Follow(role)` : pour chaque `(t, c_pt)` de `links(p.node, r)` (tous les rôles si
-     `None`), `c_pt > 0` → `{t, depth+1, série(p.score, c_pt), motif + [r]}` ;
-   - `Closest(k)` : les `k` premiers de `closests(p.node, familles)` trié — **c'est ici qu'on
-     tronque** (D20) → `{u, depth+1, série(p.score, s), motif + [≈]}` ;
-   - `Diffuse` : comme `Follow(None)`, le score divisé par `outbound_count` de `p.node`
-     (l'activation se partage, `marche.py::diffuser`) ;
-   - `Compare(dim)` : pas 4.
-2. **Série** : `1 / (1/score_parent + 1/w)` ; au départ `score = f32::INFINITY` (donc le
-   premier pas rend `w`). C'est 5.6.9.2.
-3. **Parallèle** : deux partiels sur le **même** nœud → scores **additionnés**, motif du
-   meilleur.
-4. **Motif** : multiplier par `m.motif_confidence(&motif)` (pas 3 ; 1,0 si inconnu).
-5. Écarter sous `c.threshold` ; trier décroissant ; garder `c.width`.
-6. `parent` : ne **jamais** écraser un parent existant (le premier chemin est le plus court).
+1. Dans un nouveau `src/layer.rs` (qui grandira à l'étape 8) : `pub trait Read { … }` avec
+   les méthodes ci-dessus, et `impl Read for Memory` par délégation (mécanique).
+2. `step<R: Read + ?Sized>(m: &R, f: &Frontier, op: &Operation, c: &Cursors) -> Frontier` :
+   - un accumulateur `FxHashMap<NodeId, Partial>` et une fermeture `push(node, depth,
+     score, motif)` qui **multiplie par `motif_confidence(&motif, None)`**, puis *somme* si
+     le nœud est déjà là (parallèle) en gardant le motif du meilleur ;
+   - `Follow(role)` : `links_typed(p.node)` — `(r, t, count)`, `count > 0`, filtré par le
+     rôle si donné → `series(p.score, count)`, motif `+ [r]` ;
+   - `Closest(k)` : `closests(p.node, &[PROFIL])` **trié** (`total_cmp` puis id), les `k`
+     premiers — **c'est ici qu'on tronque** (D20) → motif `+ [SIMILAIRE]` (le rôle 8, `≈`) ;
+   - `Diffuse` : comme `Follow(None)`, divisé par `out_count(p.node)` ;
+   - `Compare(_)` : rien (voir `compare`, pas 4) ;
+   - seuil, tri décroissant (`total_cmp` puis id), `truncate(width)` ; `parent` : **ne
+     jamais écraser** une entrée existante ; le parent d'un nouveau nœud est le premier
+     partiel qui l'atteint (`links_typed` ou `closests`).
+3. `series(a, w) = 1/(1/a + 1/w)`.
 
-**Piège :** l'infini initial — si tu pars de `0.0`, `1/0` donne `inf` et tout s'effondre
-à `0`. Et l'ordre des pas 3–5 : le motif **avant** le seuil.
-
-**Vert quand :** `t5_01` (`math → {science 0.8, physique 0.3}`, seuil 0,5 → `science`
-seul), `t5_02` (série : `a →2→ b →4→ c` → `c` à 1,333), `t5_03` (parallèle : `d` à
-**2,083** — T1.8 rejoué en deux pas), `t5_04` (curseurs), `t5_05` (`Closest(2)` depuis
-`lynx` → `cat`, `wolf`, motif `[≈]`), `t5_06` (le déroulé complet : un partiel sur
-`hunt{…}` de motif `[≈, agent]`), `t5_07` en release (un `step` `Follow(None)` largeur 8
-< 5 ms sur la base T1.18).
+**Vert quand :** `t5_01` (`math → science 8, physique 3`, seuil 5 → `science` seul à 8,0,
+motif `[assoc]`), `t5_02` (série : `c` à 1,333, profondeur 2), `t5_03` (parallèle : `d` à
+**2,083**), `t5_04` (profondeur 1 → le second pas est vide ; largeur 1 → `c`, le meilleur),
+`t5_05` (`Closest(2)` → cat puis wolf, motif `[≈]`), `t5_06` (Closest(2) puis Follow(agent)
+→ `hunt`, motif `[≈, agent]`), `t5_07` en release (< 5 ms ; référence 20 µs).
 
 ---
 
-## Pas 2 — `walk.rs` : `trace` et la région cible
+## Pas 2 — `walk.rs` : `trace`, `trace_roles`, `proximity`
 
-- `trace(f, node) -> Vec<NodeId>` : suivre `parent` jusqu'au départ, inverser ;
-  `trace_roles(m, f, node) -> Vec<(NodeId, RoleId, NodeId)>` relit chaque pas dans le profil.
-- `proximity(m, a, region: &[NodeId]) -> Score` = somme des scores `closests` de `a`
-  vers chaque nœud de la région (régime dirigé, 3.5.4.1). Cortex multiplie ; takalaya
-  calcule.
+- `trace(f, node)` : suivre `parent` jusqu'au départ, inverser (garde anti-boucle).
+- `trace_roles(m, f, node)` : pour chaque pas `(a, b)`, le rôle relu dans `links_typed(a)`,
+  sinon `SIMILAIRE` (le pas venait de `Closest`).
+- `proximity(m, a, region)` = Σ sur la région des scores `closests` de `a` + des comptes
+  directs `a →·→ r`.
 
-**Vert quand :** `t5_08` (`trace(hunt) == [lynx, cat, hunt]` ; `trace_roles` donne
-`(lynx, ≈, cat), (cat, agent, hunt)`), `t5_09` (`proximity(paris, [capital, france]) >
-proximity(paris, [guitar])`).
+**Vert quand :** `t5_08` (`trace(hunt) == [lynx, cat, hunt]` ; `trace_roles` = `(lynx, ≈,
+cat), (cat, agent, hunt)`), `t5_09` (`proximity(paris, [capital, france]) > proximity(paris,
+[guitar]) == 0`).
 
 ---
 
 ## Pas 3 — `memory.rs` + `lib.rs` : la table des motifs (D24, D50)
 
-> **Motif** : la forme d'un chemin, en rôles — `[≈, agent]` = « passer à un voisin
-> similaire, puis suivre agent ». Sa **confiance** est un flottant **dérivé** : il vit
-> dans la colonne `confidence` (D45), pas dans un compte.
-
-Un motif est **un composé** (`motif{tête: v, forme: …}`) : rien de neuf à stocker. À
-l'étape 5, la forme la plus simple suffit et ne sera pas refaite :
-
 ```rust
-// Memory
-motifs: FxHashMap<Vec<RoleId>, f32>                          // défaut 1,0 — jamais stocké
-pub fn set_motif(&mut self, roles: Vec<RoleId>, confidence: f32)   // 1,0 = remove
-pub fn motif_confidence(&self, roles: &[RoleId]) -> f32
+// Memory — clé (forme, tête?) dès maintenant : la nuit remplit par tête (étape 8), sans retouche
+motifs: FxHashMap<(Vec<NodeId>, Option<NodeId>), f32>
+pub fn set_motif(&mut self, roles: Vec<NodeId>, head: Option<NodeId>, confidence: f32)   // 1,0 = remove
+pub fn motif_confidence(&self, roles: &[NodeId], head: Option<NodeId>) -> f32            // tête, sinon None, sinon 1,0
+pub fn motifs(&self) -> Vec<(Vec<NodeId>, Option<NodeId>, f32)>
 // Takalaya
-pub fn set_motif(&mut self, roles: &[&str], confidence: f32) -> Result<(), TakalayaError>
-pub fn motifs(&self) -> Vec<(Vec<&str>, f32)>                // pour to_text et l'export
+pub fn set_motif(&mut self, roles: &[&str], confidence: f32)
+pub fn set_motif_for(&mut self, roles: &[&str], head: &str, confidence: f32)
+pub fn motifs(&self) -> Vec<(Vec<&str>, Option<&str>, f32)>
 ```
 
-`to_text` gagne une section finale `motifs:` — `≈ agent 0.8`. **La nuit** (étape 8,
-B8.4) remplit cette table par prédiction masquée, par (motif, tête) : la clé s'élargit
-alors à `(Vec<RoleId>, Option<NodeId>)` — prévois-la **dès maintenant** avec `None`
-pour « toute tête », et tu n'y reviendras pas.
+`to_text` gagne une section finale `motifs:` — une ligne par motif : `≈ agent 0.8`,
+`is_a kind [manger] 0.9`. rkyv archive `FxHashMap<(Vec<u32>, Option<u32>), f32>` tel quel.
 
-**Piège :** `step` **lit** la table (facteur multiplicatif), ne la **modifie** jamais.
-
-**Vert quand :** `t5_10` (`[≈, agent]` à 0,8 et `[assoc, assoc, agent]` à 0,15 : le
-chemin aux poids bruts meilleurs passe **sous** l'autre), `t5_11` (inconnu = 1,0, pas
-dans la colonne ; `set_motif(…, 1.0)` retire), `t5_12` (`save`/`load`, `to_text`).
+**Vert quand :** `t5_10` (la base lynx + `lynx →forest 30 →hunter 30 →agent→ hunt 30` :
+en brut le chemin `assoc` (10) bat le chemin `≈` (~4,5) ; avec `[≈, agent]` à 0,8 et
+`[assoc, assoc, agent]` à 0,15, c'est l'inverse — **PIÈGE** : la confiance s'applique à
+chaque pas sur le motif *courant*, donc `[assoc]` et `[assoc, assoc]` valent 1,0), `t5_11`
+(inconnu = 1,0 ; `set_motif(…, 1.0)` retire), `t5_12` (persistance ; `to_text` contient
+`motifs:`).
 
 ---
 
 ## Pas 4 — `walk.rs` : `compare` et `plan`
 
-- `compare(m, a, b, dim: RoleId, max_depth) -> Ordering3` (`Greater | Less | Equal | Unknown`) :
-  1. `a` et `b` ont une quantité sur `dim` (étape 4, `quantities_of`) → comparer les
-     `numeric` (même unité, sinon `Unknown` — la conversion est Cortex) ;
-  2. sinon un **chemin d'ordre** borné (≤ 3) : un composé `compare{greater, lesser, axis = dim}`
-     atteignable depuis `a` et `b` via `is_a` ;
-  3. sinon `Unknown`.
-- `plan(m, goal, roles: &[RoleId], max_depth) -> Tree` : depuis `goal`, suivre
-  `requires`/`sequence` en profondeur, ordre de `sequence` par compte décroissant
-  (`🔸` une partie `rang` si l'ordre doit être exact), feuille = composé sans sous-étape,
-  visités dans un `FxHashSet` (le profil, lui, peut avoir des cycles).
+- `compare(m, a, b, dim, max_depth) -> Ordering3` : (1) les quantités de `a` et `b` sur
+  `dim` (`links(x, dim)` → composés à tête + partie `VALEUR` numérique) — même unité, sinon
+  `Unknown` ; (2) sinon les ancêtres de chaque côté (`is_a` **et** `≈` dérivé, ≤ max_depth)
+  et un composé `compare{supérieur: x, inférieur: y, axe: dim}` (rôles 53–55) reliant les
+  deux ensembles ; (3) sinon `Unknown`.
+- `plan(m, goal, roles, max_depth) -> Tree { node, children }` : DFS sur `links_typed`
+  filtré par les rôles, enfants par compte décroissant, visités dans un `FxHashSet` (le
+  profil peut avoir des cycles).
 
-**Vert quand :** `t5_13` (`lynx` 20 kg, `cheetah` 50 kg → `Less`), `t5_14` (`gun`/`claw`
-sans quantité, avec `compare{greater gun, lesser knife, axis lethality}` et `claw is_a
-blade`, `blade ≈ knife` → `Greater` ; sans le composé → `Unknown`), `t5_15` (le plan
-« moyenne CSV » de 3.6.1, 8 composés → l'arbre attendu ; un cycle `a requires b requires
-a` ne boucle pas).
+**Vert quand :** `t5_13` (`kg{20}` < `kg{50}` → `Less`, et l'inverse), `t5_14` (`gun`/`claw`
+sans quantité, `claw is_a blade`, `blade ≈ knife` **dérivé** (`link_derived`), puis le
+composé `compare{supérieur: gun, inférieur: knife, axe: lethality}` → `Greater` ; sans
+lui → `Unknown`), `t5_15` (le plan « moyenne CSV » : 3 enfants par compte décroissant,
+`read_rows` → `open` en premier ; le cycle `open →requires→ mean_col` est coupé).
 
 ---
 
-## Pas 5 — `walk.rs` : combler un trou (REALISATION §5)
+## Pas 5 — `walk.rs` : `fill`, combler un trou (REALISATION §5)
 
-La procédure n'est **pas** une primitive de plus : c'est une composition de `matching`,
-`Closest`, `Follow` et des calques de nuit, écrite **une fois** dans `walk.rs` comme
-`fill(m, question: &Skeleton, hypotheses: &mut Vec<(NodeId, RoleId, NodeId)>, c: &Cursors) -> Answer`
-avec `Answer { verdict: Yes | No | Unknown, paths: Vec<(Vec<(NodeId, RoleId, NodeId)>, Score)> }` :
+`fill(m, question: &Skeleton, c) -> Answer { verdict: Yes|No|Unknown, paths, yes, no }` :
 
-1. `matching(head, parts, forbidden = [(polarité, non)])` → hit → `Yes`, fin ;
-2. **latéral** : pour chaque partie `p`, `links(p, ≈)` (le calque `similaires` — ou
-   `closests(p)` tronqué si la nuit n'a pas tourné), `matching` avec `p := q` ;
-3. **montée** : `parents(p)` = `links(p, is_a)` de PMI ≥ 1,0, 3 max, chaîne ≤ 3 ;
-   `find` du squelette généralisé (le calque `schémas`, ou la base : une phrase générique
-   lue est le même nœud) ;
-4. **coupures** : `links(x, exception)` pour `x` = partie ou ancêtre plus proche ;
-   `matching` avec `(polarité, non)` **requis** ;
-5. agréger : série dans un chemin, parallèle entre chemins, × `motif_confidence` ; verdict
-   par rapport et seuil ; les chemins triés = la trace.
+1. **lecture** : `matching(question, forbidden = [(POLARITE, NON)])` → un chemin « oui » de
+   score Σ comptes ; et le **négatif direct** : la même question **avec** `(polarité, non)`
+   → un chemin « non » ;
+2. **latéral** : pour chaque partie `p` : les `≈` **dérivés** (`derived(p, SIMILAIRE)`,
+   la nuit) — sinon `closests(p, &[PROFIL])` normalisés par le meilleur — tronqués à
+   `c.width` ; substituer, `matching` → chemin `[p ≈ q, hit]` de score
+   `series(s·1000, hits) × motif_confidence([≈, rôle], tête)` ;
+3. **montée** : pour chaque partie, sa chaîne d'ancêtres (elle-même, puis `is_a` ≤ 3, les 3
+   plus comptés par niveau) ; les candidats = le **produit** des chaînes (borné à 256),
+   sauf « tout au niveau 0 » ; `matching` sur le squelette généralisé (un schéma **lu**
+   — « les carnivores mangent des rongeurs » — est le même nœud qu'un schéma **dérivé**) ;
+   une **exception** dérivée (`derived(p, EXCEPTION)` contient le schéma) coupe ;
+4. **agréger** : série dans un chemin, somme entre chemins ; verdict par rapport à **1,5**
+   (première valeur : l'étape 8 calibre).
 
-Les hypothèses (`renard ≈ chat`) sont poussées dans `hypotheses` — à l'étape 8 c'est
-un `Layer` ouvert (D40), et `fill` prend une `View` : **la signature ne change pas**, le
-paramètre change de type par un trait de lecture.
+Le squelette d'une question : `Takalaya::question(head, parts) -> Option<Skeleton>` (sans
+créer). `Takalaya::link_derived(s, "≈", t, 0.7)` écrit un `≈` dérivé à la main (ce que la
+nuit fera).
 
-**Vert quand :** le test de REALISATION §5 rejoué (`manger{chat, souris}` 340,
-`is_a` et `manger{carnivore, rongeur}` 25) → `fill(manger{renard, souris})` = `Yes` avec
-**deux** chemins (latéral et montée) ; avec `manger{renard, souris, polarité: non}`
-ajouté → `No`. **L'étape 5 est finie.**
+**Vert quand :** `t5_16` (la base de REALISATION §2.8.5 — `manger{chat, souris}` ×340,
+`manger{renard, lapin}` ×80, « les carnivores mangent des rongeurs » ×25, les `is_a`, et un
+profil partagé chat/renard — → `Yes` avec **≥ 2 chemins** (latéral et montée) ; + 800
+`manger{renard, souris, polarité: non}` → `No` ; une question sans rien → `Unknown`).
+**L'étape 5 est finie.**
 
 ---
 
 ## Fin d'étape
 
-- [ ] `walk` 15/15 + `fill` · étapes 1–4 vertes · `walk.rs` ne touche aucun champ privé
-- [ ] `SPECS-A-CADRER.md` : D24 « codée » ; le `🔸` de `plan` (ordre exact) tranché
-- [ ] **commit + push, deux dépôts.** Côté Cortex : `marche.py` devient la politique
-      sur ces primitives (étape 10).
+- [ ] `walk` 15/15 + T5.7 · étapes 1–4 vertes · `walk.rs` ne touche aucun champ privé
+- [ ] `SPECS-A-CADRER.md` : D24 « codée » ; les seuils de `fill` (1,5 ; largeur) notés comme premières valeurs
+- [ ] **commit + push, deux dépôts.**
 
 ---
 
@@ -212,11 +194,6 @@ ajouté → `No`. **L'étape 5 est finie.**
 
 | Étape | Ce qu'elle apporte à `walk.rs` |
 |---|---|
-| **8 — calques** | `View` derrière le trait de lecture ; `similaires`, `schémas`, `exceptions`, `motifs` remplis par la nuit ; rayon sur la frontière |
-| **9 — export** | `trace_to_json` |
-| **10 — Cortex** | `marche.py` appelle `step`/`fill`/`compare`/`plan` |
-
-Le vocabulaire : *partiel* = un nœud atteint, sa profondeur, son score, son motif ;
-*frontière* = les partiels vivants + la table des parents ; *opération* = une lecture
-qui allonge des partiels sans rien choisir ; *motif* = la forme d'un chemin en rôles,
-avec une confiance dérivée ; *trou* = la partie absente d'un squelette-question.
+| **8** | `impl Read for View` (le pli) ; `similaires`, `schémas`, `exceptions`, `motifs` remplis par la nuit ; la calibration de `fill` |
+| **9** | `trace_to_json` |
+| **10** | `marche.py` appelle `step`/`fill`/`compare`/`plan` |

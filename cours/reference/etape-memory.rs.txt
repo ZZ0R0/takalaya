@@ -205,6 +205,12 @@ impl Adj {
         match self { Adj::Small(v) => v.len(), Adj::Large(m) => m.len() }
     }
     pub fn is_empty(&self) -> bool { self.len() == 0 }
+    pub fn remove(&mut self, key: Key) -> Option<Edge> {
+        match self {
+            Adj::Small(v) => v.binary_search_by_key(&key, |(k, _)| *k).ok().map(|i| v.remove(i).1),
+            Adj::Large(m) => m.remove(&key),
+        }
+    }
     /// Large → Small (déjà ordonné : un collect) + shrink. Le gel de l'étape 8.
     pub fn freeze(&mut self) {
         if let Adj::Large(m) = self {
@@ -218,8 +224,8 @@ impl Adj {
 /// Un nœud : deux tables. C'est tout.
 #[derive(Default, Archive, Serialize, Deserialize)]
 pub struct Node {
-    out: Adj,
-    r#in: Adj,
+    pub(crate) out: Adj,
+    pub(crate) r#in: Adj,
 }
 
 /// La base est DENSE (ids 1, 2, 3… → un Vec indexé par id) ; un calque (étape 8) est CREUX.
@@ -286,13 +292,18 @@ impl Skeleton {
 
 #[derive(Default, Archive, Serialize, Deserialize)]
 pub struct Memory {
-    nodes: NodeStore,
+    pub(crate) nodes: NodeStore,
     skeletons: FxHashMap<u64, NodeId>,      // empreinte → id, VÉRIFIÉE
     collisions: FxHashMap<u64, Vec<NodeId>>, // les rares empreintes partagées
     total_count: Count,
     update_count: Count,
     // ── la table des motifs (étape 5, D24) : (forme, tête?) → confiance ; défaut 1,0 jamais stocké
     motifs: FxHashMap<(Vec<NodeId>, Option<NodeId>), f32>,
+    // ── la confiance d'un dérivé (étape 8) : la couverture d'un schéma — un flottant DÉRIVÉ
+    confidence: FxHashMap<NodeId, f32>,
+    // ── étape 10 : le PMI VIVANT (D38.5) — z_alpha entretenu par différence, Edge.pmi rempli à l'écriture
+    live_pmi: bool,
+    z_alpha: f64,
     // ── colonnes de VALEURS (étape 4) : le défaut n'est jamais stocké ──────────────
     numbers: FxHashMap<NodeId, f64>,                         // la valeur d'une notion-nombre
     seen: FxHashMap<NodeId, (u32, u32)>,                     // premier / dernier jour, par composé
@@ -303,6 +314,59 @@ pub struct Memory {
 
 impl Memory {
     pub fn new() -> Memory { Memory::default() }
+    /// Une mémoire CREUSE — pour un calque (étape 8, D52.1).
+    pub fn sparse() -> Memory { Memory { nodes: NodeStore::Sparse(FxHashMap::default()), ..Memory::default() } }
+    pub fn ids(&self) -> Vec<NodeId> { self.nodes.ids().collect() }
+    pub fn edge_count(&self) -> usize { self.nodes.ids().filter_map(|id| self.out(id)).map(|a| a.len()).sum() }
+    pub(crate) fn out_mut(&mut self, id: NodeId) -> Option<&mut Adj> { self.nodes.get_mut(id).map(|n| &mut n.out) }
+    pub(crate) fn in_mut(&mut self, id: NodeId) -> Option<&mut Adj> { self.nodes.get_mut(id).map(|n| &mut n.r#in) }
+    /// Une copie complète (la base neuve de la consolidation).
+    pub fn clone_all(&self) -> Memory {
+        let mut m = if matches!(self.nodes, NodeStore::Dense(_)) { Memory::new() } else { Memory::sparse() };
+        for id in self.nodes.ids() {
+            m.touch(id);
+            for (k, e) in self.out(id).unwrap().iter() { m.touch(k.node); *m.nodes.get_mut(id).unwrap().out.entry(*k) = *e; }
+            for (k, e) in self.r#in(id).unwrap().iter() { m.touch(k.node); *m.nodes.get_mut(id).unwrap().r#in.entry(*k) = *e; }
+        }
+        m.skeletons = self.skeletons.clone(); m.collisions = self.collisions.clone();
+        m.motifs = self.motifs.clone(); m.numbers = self.numbers.clone(); m.seen = self.seen.clone();
+        m.provenance = self.provenance.clone(); m.surface = self.surface.clone(); m.traits = self.traits.clone();
+        m.confidence = self.confidence.clone();
+        m
+    }
+    /// Copier les colonnes de valeurs d'une autre mémoire, ids traduits (la fusion des alias).
+    pub(crate) fn copy_columns_from(&mut self, src: &Memory, map: &dyn Fn(NodeId) -> NodeId) {
+        for (&id, &v) in &src.numbers { self.numbers.insert(map(id), v); }
+        for (&id, &v) in &src.seen { let e = self.seen.entry(map(id)).or_insert(v); e.0 = e.0.min(v.0); e.1 = e.1.max(v.1); }
+        for (&id, v) in &src.provenance { let e = self.provenance.entry(map(id)).or_default(); for d in v { if e.len() < 8 && !e.contains(d) { e.push(*d); } } }
+        for (&(id, l), v) in &src.surface { self.surface.entry((map(id), l)).or_insert_with(|| v.clone()); }
+        for (&(id, l, t), h) in &src.traits { let e = self.traits.entry((map(id), l, t)).or_default(); for (&c, &n) in h { *e.entry(c).or_insert(0) += n; } }
+        for (&id, &c) in &src.confidence { self.confidence.insert(map(id), c); }
+        self.motifs = src.motifs.clone();
+    }
+    /// Écritures « brutes » à clé complète (famille comprise) — pour le rejeu des calques.
+    pub(crate) fn link_raw(&mut self, src: NodeId, key: Key, delta: Count) -> Result<(), MemoryError> {
+        self.link(src, key.family(), key.role(), key.node, delta)
+    }
+    pub(crate) fn set_raw(&mut self, src: NodeId, key: Key, count: Count) -> Result<(), MemoryError> {
+        self.set_count(src, key.family(), key.role(), key.node, count)
+    }
+    /// Un composé SANS projection (les têtes peuvent vivre dans une autre couche).
+    pub(crate) fn insert_compound_raw(&mut self, id: NodeId, sk: &Skeleton, count: Count) -> Result<(), MemoryError> {
+        let head = sk.head().ok_or(MemoryError::NENode)?;
+        if !self.exists(id) { return Err(MemoryError::NENode); }
+        if self.is_compound(id) { return Err(MemoryError::AlreadyCompound); }
+        self.link(id, STRUCTURE, KIND, head, count)?;
+        for k in &sk.0 { if k.role() != KIND { self.link(id, STRUCTURE, k.role(), k.node, 1)?; } }
+        let fp = sk.fingerprint();
+        match self.skeletons.get(&fp) { None => { self.skeletons.insert(fp, id); } Some(_) => self.collisions.entry(fp).or_default().push(id) }
+        Ok(())
+    }
+    /// +count sur kind, SANS projection.
+    pub(crate) fn bump_raw(&mut self, id: NodeId, count: Count) -> Result<(), MemoryError> {
+        let head = self.head(id).ok_or(MemoryError::NENode)?;
+        self.link(id, STRUCTURE, KIND, head, count)
+    }
 
     /// Crée le nœud (vide). La façade l'appelle après chaque `ids.next()`.
     pub fn touch(&mut self, id: NodeId) { self.nodes.touch(id) }
@@ -315,19 +379,42 @@ impl Memory {
     pub fn link(&mut self, src: NodeId, family: u8, role: NodeId, dst: NodeId, delta: Count) -> Result<(), MemoryError> {
         if src == dst { return Err(MemoryError::Reflexive); }
         if !self.exists(src) || !self.exists(dst) || !self.exists(role) { return Err(MemoryError::NENode); }
+        let live = self.live_pmi && family == PROFIL;
+        let (ms_old, mt_old) = if live { (self.margin(src, PROFIL), self.margin(dst, PROFIL)) } else { (0, 0) };
         self.nodes.get_mut(src).unwrap().out.entry(Key::new(family, role, dst)).count += delta;
         self.nodes.get_mut(dst).unwrap().r#in.entry(Key::new(family, role, src)).count += delta;
         self.total_count += delta;
         self.update_count += 1;
+        if live { self.refresh_live_pmi(src, role, dst, ms_old, mt_old); }
         Ok(())
     }
+    /// Étape 10 (D38.5) : z_alpha ajusté PAR DIFFÉRENCE (m_new^α − m_old^α, pour les deux nœuds), puis
+    /// le PMI de l'arête écrite, depuis les marges vivantes — trois logarithmes, pas une passe globale.
+    fn refresh_live_pmi(&mut self, src: NodeId, role: NodeId, dst: NodeId, ms_old: u64, mt_old: u64) {
+        let (ms, mt) = (self.margin(src, PROFIL), self.margin(dst, PROFIL));
+        self.z_alpha += (ms as f64).powf(ALPHA) - (ms_old as f64).powf(ALPHA) + (mt as f64).powf(ALPHA) - (mt_old as f64).powf(ALPHA);
+        let z = self.z_alpha;
+        if let Some(e) = self.nodes.get_mut(src).unwrap().out.get_mut(Key::new(PROFIL, role, dst)) { e.pmi = Self::pmi_value(e.count, ms, mt, z); }
+    }
+    /// Activer le PMI vivant : un recomptage complet de z_alpha (une fois), puis chaque écriture l'entretient.
+    pub fn enable_live_pmi(&mut self) {
+        self.live_pmi = true;
+        self.z_alpha = self.nodes.ids().map(|id| (self.margin(id, PROFIL) as f64).powf(ALPHA)).sum();
+        self.global_pmi_update();
+    }
+    pub fn z_alpha(&self) -> f64 { self.z_alpha }
+    /// Le z_alpha recompté depuis zéro — pour vérifier l'entretien par différence.
+    pub fn z_alpha_recount(&self) -> f64 { self.nodes.ids().map(|id| (self.margin(id, PROFIL) as f64).powf(ALPHA)).sum() }
     /// Poser un compte exact (un `replace`) : des deux côtés.
     fn set_count(&mut self, src: NodeId, family: u8, role: NodeId, dst: NodeId, count: Count) -> Result<(), MemoryError> {
         if src == dst { return Err(MemoryError::Reflexive); }
         if !self.exists(src) || !self.exists(dst) || !self.exists(role) { return Err(MemoryError::NENode); }
-        self.nodes.get_mut(src).unwrap().out.entry(Key::new(family, role, dst)).count = count;
+        let live = self.live_pmi && family == PROFIL;
+        let (ms_old, mt_old) = if live { (self.margin(src, PROFIL), self.margin(dst, PROFIL)) } else { (0, 0) };
+        self.nodes.get_mut(src).unwrap().out.entry(Key::new(family, role, dst)).count = count;   // un replace peut BAISSER
         self.nodes.get_mut(dst).unwrap().r#in.entry(Key::new(family, role, src)).count = count;
         self.update_count += 1;
+        if live { self.refresh_live_pmi(src, role, dst, ms_old, mt_old); }
         Ok(())
     }
 
@@ -404,6 +491,7 @@ impl Memory {
         let ids: Vec<NodeId> = self.nodes.ids().collect();
         let margins: FxHashMap<NodeId, u64> = ids.iter().map(|&id| (id, self.margin(id, PROFIL))).collect();
         let z: f64 = margins.values().map(|&m| (m as f64).powf(ALPHA)).sum();
+        self.z_alpha = z;
         for id in ids {
             let ms = margins[&id];
             let n = self.nodes.get_mut(id).unwrap();
@@ -522,6 +610,8 @@ impl Memory {
     }
 
     // ── étape 4 : les colonnes de valeurs ────────────────────────────────────────
+    pub fn set_confidence(&mut self, id: NodeId, c: f32) { self.confidence.insert(id, c); }
+    pub fn confidence(&self, id: NodeId) -> Option<f32> { self.confidence.get(&id).copied() }
     pub fn set_numeric(&mut self, id: NodeId, v: f64) { self.numbers.insert(id, v); }
     pub fn numeric(&self, id: NodeId) -> Option<f64> { self.numbers.get(&id).copied() }
     pub fn mark_seen(&mut self, id: NodeId, day: u32) {

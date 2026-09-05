@@ -1,206 +1,196 @@
 # ÉTAPE 8 — Les calques, la nuit, l'échelle
 
-> **Restructurée le 4 septembre 2026** (D39/D40, D17, D18 bis, D49, D50 ; référence :
-> `../REALISATION-FINALE.md` §3.4, §4 ; SPEC 5.11).
+> **Vérifiée sur l'implémentation de référence le 5 septembre 2026** (`cours/reference/
+> etape-layer.rs.txt`, `etape-night.rs.txt`, `etape-store.rs.txt` ; `code/tests/layers.rs`
+> 11/11 + T8.7, `night.rs` 4/4 + T8.19, `archived.rs` 2/2). D39/D40, D49, D50, D52.
 
-**Objectif :** la mémoire courte comme **piles de deltas** sur une base gelée (les
-calques) ; la **nuit** — consolidation, alias, PMI, similaires, schémas, exceptions,
-motifs — comme des calques dérivés jetables ; l'**échelle** par la forme archivée (mmap).
-La thèse en miniature : *on ouvre un calque « document », on l'édite, on le jette :
-la base n'a jamais bougé ; la nuit, les schémas apparaissent, avec leurs preuves.*
+**Objectif :** la mémoire courte comme **piles de deltas** sur une base gelée (les calques) ;
+la **nuit** — consolidation, alias, PMI, similaires, schémas, exceptions, motifs — comme des
+calques dérivés jetables ; l'**échelle** par la forme archivée (mmap). La thèse en
+miniature : *on ouvre un calque, on l'édite, on le jette : la base n'a jamais bougé ; la
+nuit, les schémas apparaissent, avec leurs preuves.*
 
-**Le contrat, c'est les tests** : `code/tests/layers.rs` (T8.1–T8.13) et
-`code/tests/night.rs` (T8.14–T8.19). Étapes 1–5, 7 vertes, inchangées : **le code de
-`Memory` ne bouge pas** à cette étape — on l'enveloppe, on le lit, on le gèle.
+**Le contrat, c'est les tests** : `layers.rs` (T8.1–T8.11, T8.14), `night.rs` (T8.15–T8.19),
+`archived.rs` (T8.12–T8.13). **Le code de `Memory` ne bouge pas** : on l'enveloppe, on le
+lit, on le gèle.
 
 | Commande | Quoi |
 |---|---|
-| `cargo test --test layers` · `--test night` | les tests de l'étape |
-| `cargo test --release --test layers -- --ignored` | T8.7, T8.12, T8.19 |
+| `cargo test --test layers` · `--test night` · `--test archived` | les 17 tests |
+| `cargo test --release --test layers -- --ignored --nocapture` | T8.7 (référence : pli à 3 étages = **2,6×** la lecture simple) |
+| `cargo test --release --test night -- --ignored --nocapture` | T8.19 (référence : **2,2 s** pour 100 000 événements, 16 cœurs) |
 
-**Prérequis :** étape 4 (timecode, provenance), étape 5 (`fill` lit les calques de nuit).
+Dépendances : `rayon` (la nuit, par tête / par notion), `memmap2` (l'archive).
 
 ---
 
-## L'architecture — une base gelée, des deltas, une vue qui plie
+## L'architecture — une base gelée, des deltas, une vue qui plie, une nuit qui dérive
 
 ```
-   jour                                              nuit
-   ────                                              ────
-   View { frozen: [Arc<Layer>…], open: Option<Layer> }     consolidate(calques promus) → base neuve
-        │ lecture = PLI : sommer les adds en descendant,      alias → pmi → similaires → schémas
-        │ s'arrêter au premier sets                              → exceptions → motifs  (six Layers)
-        ▼                                                     bascule : Arc échangé, les lecteurs ne s'arrêtent pas
-   Layer { adds: Memory, sets: Memory }   ← DEUX Memory ordinaires : machinerie unique
-        │
-        ▼
-   base : Arc<Memory>  ou  mmap + access (la forme archivée, lecture seule, 26 µs)
+   jour                                                       nuit
+   View { base: Arc<Memory>, frozen: Vec<Arc<Layer>>,          consolidate_into_base(base, calques) → (base neuve, alias)
+          open: Option<Layer> }                                   HASH-CONSING : deux composés égaux nés dans deux calques → un id
+        │ lecture = PLI (fold_out) : sommer les adds en          alias → pmi → similaires → schémas → exceptions → motifs
+        │ descendant, s'arrêter au premier sets                   chacun : lit la base, écrit un Layer, apply_layer
+        ▼                                                     bascule : Arc échangé
+   Layer { adds: Memory::sparse(), sets: Memory::sparse() }   ArchivedView : mmap + access — lecture en place, ~0,3 ms
 ```
 
-- **Inscriptible = une position, pas un attribut** (D40) : le seul `&mut` d'un contexte
-  est son `open` ; `freeze(layer) -> Arc<Layer>` **consomme** — écrire après ne compile pas.
-- **`sets` en plus d'`adds`** : les comptes sont `u32` — un delta ne peut pas *baisser*
-  une valeur du dessous (`corde 12 400 → 0` exigerait −12 400). `accumulate` écrit dans
-  `adds`, `replace` dans `sets`.
-- **La nuit écrit des calques comme le jour** : un flottant dérivé (`pmi`, `confidence`)
-  ne va jamais dans la base ; un schéma est un composé dans un `Layer` jetable.
-- **L'échelle sans CSR** (D17) : `save` archive déjà `Takalaya` entière ; mmap +
-  `rkyv::access_unchecked` l'ouvre en 26 µs, sans RAM, avec `nodes.get(id)` en place
-  (mesuré, cours rkyv §8). Deux fichiers : le canonique (D18 bis A, le fichier de
-  travail) et — si mesuré utile — un export `Snapshot` diffable (étape 9).
+- **Inscriptible = une position** : le seul `&mut` est `open` ; `freeze(layer) -> Arc<Layer>`
+  consomme. **Le miroir `in` se lit côté source** dans une vue (`merged_in` plie `out` de
+  chaque source) : une seule vérité.
+- **Les calques sont des `Memory::sparse()`** (D52.1) ; `link` exige que les nœuds existent
+  **dans le calque** → `View::accumulate` fait `touch` sur `s`, `r`, `t` dans l'ouvert.
+- **La nuit écrit des calques comme le jour** ; un flottant dérivé va dans `confidence`.
+- **L'échelle sans CSR** (D17) : `save` archive `Takalaya` entière ; `ArchivedView::open` =
+  mmap + `access` (validé jusqu'à 64 Mio, `access_unchecked` au-delà, `check()` à la demande).
 
-## L'objet en mémoire, avec des valeurs
-
-Le cas chiffré de SPEC 5.11.3 :
+## L'objet en mémoire, avec des valeurs (SPEC 5.11.3)
 
 ```
 base            :  guitare →assoc→ corde 12 400
 v1 (gelé)       :  adds { guitare → corde +3, guitare → luthier +2 }
 v2 (gelé)       :  sets { guitare → luthier = 0 }
 v3 (ouvert)     :  adds { guitare → micro +1 }
-
-vue [base, v1, v2, v3] :  corde 12 403 · luthier 0 · micro 1
+vue             :  corde 12 403 · luthier 0 · micro 1
 ```
-
-`luthier` : v3 n'a rien, v2 a un `sets` → **stop** : 0 (le `+2` de v1 est masqué).
-`corde` : aucun `sets` → base + tous les `adds` = 12 403.
 
 ---
 
-## Pas 1 — `layer.rs` : `Layer`, `View`, `freeze`, et le pli
+## Pas 1 — `layer.rs` : `Layer`, `View`, `freeze`, le pli, `impl Read for View`
 
 ```rust
-pub struct Layer { pub adds: Memory, pub sets: Memory }
-pub struct View  { frozen: Vec<Arc<Layer>>, open: Option<Layer> }
-pub fn freeze(layer: Layer) -> Arc<Layer> { Arc::new(layer) }
+pub struct Layer { pub adds: Memory, pub sets: Memory }              // Layer::new() = deux Memory::sparse()
+pub fn freeze(layer: Layer) -> Arc<Layer>
+pub struct View { pub base: Arc<Memory>, pub frozen: Vec<Arc<Layer>>, pub open: Option<Layer> }
 ```
 
-- `View::weight(s, r, t)` : parcourir `open` puis `frozen` **du haut vers le bas** :
-  accumuler les `adds` ; au premier `sets` qui a `(s, r, t)` → rendre `sets + accumulé` ;
-  sinon `base + accumulé`. `links` fusionne par cible avec la même règle ; `closests`
-  tourne sur la vue fusionnée (un voisin commun apporté par un calque compte) ;
-  `matching` = intersection des tranches `in` **réunies** par calque.
-- `View` implémente le **trait de lecture** `Read` que `walk.rs` accepte (`Memory`
-  l'implémente aussi — un `impl` par méthode publique, mécanique).
-- Écriture : `View::accumulate` → `open.adds` ; `View::replace` → `open.sets` ;
-  `View::compound` → `open.adds` (l'`IdSpace` partagé, D48 ; `find` consulte l'ouvert
-  puis les gelés puis la base) ; la nuit écrit ses arêtes dans la famille `DERIVE`.
-- Chaînes de versions : `freeze(open)` poussé dans `frozen`, rouvrir ; rembobiner =
-  `open = None`.
+- `fold_out(x, key) -> Option<Count>` : l'ouvert, puis les gelés **du haut vers le bas** :
+  `acc += adds` ; au premier `sets` → `Some(sets + acc)` ; sinon `base + acc` (ou `acc` si le
+  calque a créé l'arête).
+- `merged_out(x) -> Vec<(Key, Count)>` : l'union des clés (calques + base), chacune pliée ;
+  `merged_in(x)` : les clés entrantes, **pliées côté source**.
+- `weight`, `weight_all` ; écritures : `accumulate` → `open.adds`, `replace` → `open.sets`,
+  `link_derived` ; `find(sk)` : l'ouvert, les gelés, la base ; **`compound(ids, sk, count)`** :
+  rappel → `+count` sur `kind` dans l'ouvert + la projection (les chaînes de têtes lues
+  dans **toute la vue, avant** d'emprunter l'ouvert — E0502 sinon) ; neuf →
+  `insert_compound_raw` dans l'ouvert (structure seule) + projection.
+- `commit()` = geler l'ouvert, rouvrir ; `rewind()` = jeter l'ouvert.
+- **`impl Read for View`** : `links_typed`, `closests` (sur `merged_out`/`merged_in`), `head`,
+  `parts`, `compound_count`, `numeric`, `derived`, `occurrences`, `matching` — le pli partout.
 
-**Piège :** ne duplique jamais la base dans un calque (tout l'intérêt est le delta), et
-ne « débloque » jamais un gelé — `Arc::get_mut` est interdit ici ; si tu en as besoin,
-c'est que tu voulais la consolidation.
+**PIÈGE :** `Memory::sparse()` pour un calque ; un `Vec<Node>` de 100 M pour 1 000 nœuds
+touchés coûterait 6 Go (D52.1).
 
-**Vert quand :** `t8_01` (le cas chiffré : `corde 12 403`, `luthier 0`, `micro 1`),
-`t8_02` (rembobiner : `micro` disparaît, la base n'a pas bougé), `t8_03` (un `adds{luthier
-+5}` **au-dessus** du `sets` → 5), `t8_04` (deux calques ouverts sur la même base ne se
-voient pas), `t8_05` (`closests` sur la vue), `t8_06` (doc-test `compile_fail` : écrire
-après `freeze` ne compile pas), `t8_07` en release (vue à 3 étages : lecture < 3× la simple).
+**Vert quand :** `t8_01` (le cas chiffré), `t8_02` (rembobiner ; la base n'a pas bougé),
+`t8_03` (un `adds` au-dessus du `sets` → 5), `t8_04` (deux vues ne se voient pas), `t8_05`
+(`closests` sur la vue : un voisin apporté par un calque compte), `t8_06` (`freeze` consomme),
+`t8_07` en release.
 
 ---
 
 ## Pas 2 — `layer.rs` : la consolidation, hash-consing compris
 
-`consolidate(layers: &[Arc<Layer>]) -> Layer` : rejouer les deltas dans l'ordre du pli
-en **un** calque équivalent — via `accumulate`/`set`/`compound`, les fonctions
-existantes. `consolidate_into_base(base: &Memory, layers) -> Memory` : la même chose
-dans une base neuve, puis **bascule** du pointeur (`Arc` échangé atomiquement — la
-construction se fait hors verrou, les lecteurs de l'ancienne base ne s'arrêtent jamais).
+- `consolidate(layers) -> Layer` : rejouer du plus ancien au plus récent ; un `sets` **efface**
+  dans le résultat les `adds` du dessous (`Adj::remove`).
+- `consolidate_into_base(base, layers) -> (Memory, alias)` : `base.clone_all()`, puis par
+  calque : **les composés d'abord**, par id croissant — un composé **déjà dans la base** n'est
+  qu'un rappel (le calque ne porte que son delta `kind`) → `bump_raw` ; un composé neuf dont
+  le squelette traduit par l'alias existe déjà → `alias[c] = existant`, `bump_raw` ; sinon
+  `insert_compound_raw` ; puis les autres arêtes (ids traduits, `link_raw`/`set_raw`).
+- `set_conflicts(layers) -> Vec<(NodeId, Key)>` : les arêtes écrasées par plus d'un calque.
+- Écritures « brutes » à ajouter dans `Memory` : `link_raw`, `set_raw`, `insert_compound_raw`
+  (sans projection : les têtes peuvent vivre ailleurs), `bump_raw`, `clone_all`, `copy_columns_from`.
 
-**Le hash-consing à la consolidation** (D50 #0) : deux composés de même squelette nés
-dans deux calques (deux contextes en parallèle) → **un** id dans la base neuve (le plus
-petit), `count` sommés, `occurrences` réunies, et l'autre id → `alias`. Puis les
-`Adj::Large` redeviennent `Small` (triées) — le gel.
+**PIÈGE vérifié :** sans le test « déjà composé dans la base → bump », `insert_compound_raw`
+rend `AlreadyCompound` (T8.9).
 
-Sert à : tasser une chaîne de versions ; matérialiser un agrégat ; la passe nocturne.
-**Quels** calques promouvoir est une politique Cortex (SPEC 5.7.3) ; takalaya reçoit la liste.
-
-**Vert quand :** `t8_08` (consolider [v1, v2] ≡ la vue [v1, v2] sur 1 000 arêtes tirées,
-masques compris), `t8_09` (un composé dit en calque, versé dans la base → fusionné au
-squelette existant, compte additionné, `seen.dernier` mis à jour), `t8_10` (pendant une
-consolidation lente simulée, un fil lit l'ancienne base sans attendre ; après bascule il
-voit la neuve), `t8_11` (conflit de `sets` entre frères : l'ordre de la liste décide et
-`consolidate` **signale**), **`t8_14`** (deux `Layer` ouverts créent `eat{cat, mouse}`
-chacun → un id, `count` 2, occurrences réunies).
+**Vert quand :** `t8_08` (consolider ≡ la vue), `t8_09` (un rappel en calque, versé : compte
+2, la base intacte), `t8_10` (un lecteur ne s'arrête jamais ; bascule par `RwLock<Arc<_>>`),
+`t8_11` (conflit signalé ; le dernier gagne), **`t8_14`** (deux calques créent `eat{cat,
+mouse}` → un id, compte 2, occurrences réunies, projection sommée).
 
 ---
 
-## Pas 3 — `night.rs` : `alias`, `pmi`, `similaires`
+## Pas 3 — `night.rs` : `similarity`, `alias`, `merge_aliases`, `similaires`
 
-- **`alias`** (D49) : `s(a, b)` = `closests` harmonique **sur les PMI**, par rôle,
-  normalisé ; fusion si `≥ 0,9` dans les deux sens et (même langue d'étiquettes, ou une
-  ancre commune — nombre, nom propre, identifiant) ; scission si les étiquettes d'une
-  autre langue partitionnent le profil en amas de `s ≤ 0,1`. Écrit `alias: FxHashMap
-  <NodeId, NodeId>` dans son `Layer`. Le jour, `Takalaya::resolve(id)` à l'entrée de
-  chaque lecture ; la nuit suivante fusionne physiquement et **réempreinte** les
-  composés touchés.
-- **`pmi`** : `global_pmi_update` (B10.3), sur la base neuve.
-- **`similaires`** : 50 par notion, par rôle, sur les PMI ; écrit `a →≈→ b` (compte
-  ⌊1000·s⌋) dans la famille **`DERIVE`** ; `rayon::par_iter` sur les notions — les lectures sont `&self`, aucune
-  signature ne change.
+- `similarity(m, a, use_pmi) -> Vec<(NodeId, f32)>` : l'harmonique D21 sur le profil, avec
+  les **PMI** quand ils existent (sinon les comptes), **par (famille, rôle)**, divisée par le
+  score de `a` avec lui-même (Σ w/2) → [0, 1].
+- `alias(m, seuil, use_pmi, allowed)` : `s ≥ seuil` **dans les deux sens**, `allowed(a, b)`
+  (la façade exige la même langue d'étiquettes), et **⚠️ la garde D49** :
+  `ALIAS_MIN_PROFILE = 10` voisins de profil des deux côtés — sans elle, deux notions à
+  trois voisins identiques fusionnent (T8.16 l'a montré : les quatre oiseaux devenaient un).
+- `merge_aliases(m, alias) -> (Memory, alias_complet)` : une base neuve, ids traduits,
+  profils sommés, **composés réempreints** (deux composés devenus égaux fusionnent) ;
+  `Symbols::redirect(alias)` côté façade.
+- `similaires(m, top, use_pmi) -> Layer` : 50 par notion, `a →≈→ b` (⌊1000·s⌋) dans
+  **DERIVE** ; `rayon::par_iter` sur les notions.
+- Façade : `compute_aliases(seuil)` (gardés pour le jour), `resolve(id)`, et **`night()`**.
 
-**Vert quand :** `t8_18` (deux notions de profils identiques → `resolve` les confond le
-jour ; après la nuit, un seul nœud, comptes sommés, composés réempreints) ; et le
-mini-test : `similaires` de `renard` contient `chat` avec `s ≥ 0,5` sur la base de
-REALISATION §2.8.5.
-
----
-
-## Pas 4 — `night.rs` : `schémas`, `exceptions`, `motifs`
-
-L'algorithme de `REALISATION-FINALE.md` §4.2, en clair :
-
-1. `parents(x)` = `links(x, is_a)` de PMI ≥ 1,0, 3 max ; pour un groupe : sa tête ;
-   chaîne bornée à 3.
-2. Pour chaque tête `v` (en parallèle) : `I = occurrences[KIND](v)`. Pour chaque instance
-   `c` : les 4 rôles les plus fréquents de `v` ; pour chaque rôle la chaîne
-   `[pᵢ, parents…]` ; le produit (≤ 256, ~16) ; pour chaque candidat `S` ayant au moins
-   une classe : `num[S] += count(c)`, `support[S] += 1`, `denom[v, rᵢ, aᵢ] += count(c)`.
-3. Garder `support ≥ 3` ; `cov(S) = num[S] / minᵢ denom[v, rᵢ, aᵢ]`.
-4. Écrire dans le `Layer` : `compound(S, num)` — le hash-consing dédoublonne —,
-   `confidence[S] = cov`, `S →instance→ c` pour les 8 instances les plus fortes.
-5. **`exceptions`** : pour chaque `S` de `cov ≥ 0,5`, chaque composé **nié** `n` dont le
-   participant est `is_a` la classe (≤ 3) et dont les autres parties passent
-   `matching` → `x →exception→ S`.
-6. **`motifs`** : 1 000 composés de premier plan de `count ≥ 2` ; masquer une partie ;
-   pour chaque motif (~20, ≤ 3 pas) produire les candidats par `fill` restreint à ce
-   motif ; `confiance[motif, tête] = réussites / tentatives` → `set_motif`.
-
-**Piège :** l'**ordre** — `alias` avant `pmi` avant `similaires` avant `schémas` : chaque
-travail suppose les précédents ; la seconde nuit affine.
-
-**Vert quand :** `t8_15` (M1 : 12 événements carnivore/rongeur dans 1 000 de bruit → le
-schéma `manger{carnivore, rongeur}` avec `support` 12 ; **aucun** schéma de support ≥ 3
-sur le bruit), `t8_16` (`voler{[oiseau]}` + `voler{pingouin, polarité: non}` →
-`pingouin →exception→ …`), `t8_17` (M3 : masquer le patient de 100 instances → ≥ 60 %
-retrouvés au premier rang par `(is_a↑1, kind)`).
+**Vert quand :** `t8_18` (`auto`/`voiture` à **12 voisins identiques** → un alias ;
+`resolve(voiture) == auto` le jour ; après `night()` : une notion, `weight("auto","roue") ==
+20`, les deux `conduire{…}` réempreints en un seul, compte 2).
 
 ---
 
-## Pas 5 — `store.rs` : l'échelle — mmap et la forme archivée (D17)
+## Pas 4 — `night.rs` : `schemas`, `exceptions`, `motifs`, et `Takalaya::night()`
 
-- `open_archived(path) -> ArchivedView` : `memmap2::Mmap` + `rkyv::access_unchecked`
-  (le fichier est le nôtre ; `access` validé coûte ~0,3 ms/Mo — à faire une fois après
-  un `save`, pas à chaque ouverture). `ArchivedView` implémente le trait `Read` — les
-  types archivés (`u32_le`) restent internes.
-- La `View` du jour = `ArchivedView` en base + les calques vivants. `Symbols` par
-  langue : un fichier par `LangId`, mappé à la demande.
-- `⬜` la compaction des petits nœuds (2–6 parties : `Vec` trié au lieu de deux
-  `HashMap`) — **seulement si T8.12 le réclame**, derrière la même API.
+- `parents(m, x, pmi_min)` : les `is_a` de PMI ≥ seuil, 3 au plus — **et le plus fort reste
+  toujours** si le seuil vide la liste (petites bases) ; sans PMI : par compte.
+- `chain(m, p)` : `(p, 0)` ; la tête si groupe `(h, 1)` ; puis les parents, **niveau 1, 2, 3**
+  (PIÈGE corrigé : le premier parent est au niveau 1).
+- `schemas(m, ids, s_min, pmi_min) -> (Layer, Vec<SchemaStats>)` : par tête (`rayon`), les
+  instances (`occurrences(v, KIND)`), ≤ 4 rôles, le produit des chaînes (≤ 256), `num`,
+  `support`, `denom[(rôle, classe)]` ; garder `support ≥ s_min` ; `coverage = num / min denom` ;
+  le schéma = un composé (**dans la base s'il y est déjà** — une phrase générique lue —,
+  sinon neuf dans le calque, par `ids`), `confidence`, `S →instance→ c` (8 max, DERIVE).
+- `exceptions(m, schemas, stats, cov_min, pmi_min) -> Layer` : les composés **niés** de
+  même tête dont une partie descend de la classe → `x →exception→ S` (DERIVE).
+- `motifs(m, sample)` : la prédiction masquée — **⚠️ à la classe près** (D50 amendée) :
+  deux composés qui partagent toutes leurs autres parties ET la partie masquée seraient le
+  même composé, donc la prédiction *exacte* est impossible par construction ; réussite =
+  le nœud, ou un nœud de la même classe (un parent `is_a` commun). Motifs mesurés :
+  `[kind, rôle]` (lecture) et `[≈, rôle]` (substituer une autre partie par son `≈`).
+- `Takalaya::night() -> NightReport` : `compute_aliases(0.9)` → `merge_aliases` +
+  `Symbols::redirect` → `global_pmi_update` → `similaires` (apply) → `schemas` → `exceptions`
+  (apply) → `motifs` → `set_motif(…, Some(tête), conf)`. `apply_layer` =
+  `consolidate_into_base(&memory, &[freeze(layer)])`. **PIÈGE :** `edge_count()` compte les
+  arêtes sortantes — pas de `/ 2`.
 
-**Vert quand :** `t8_12` en release (ouverture d'une base de 2 M liens < 10 ms ; les
-T1.x rejoués sur la vue archivée donnent les mêmes lectures), `t8_13` (fichier absent ou
-périmé → `load` puis `save`), `t8_19` en release (la nuit complète sur 1 M d'événements
-< 10 min sur 16 cœurs). **L'étape 8 est finie.**
+**Vert quand :** `t8_15` (M1 : 4 carnivores × 3 rongeurs ×2 parmi 1 000 de bruit → le schéma
+`manger{carnivore, rongeur}` : support 12, num 24, couverture 1,0, niveau 2, 8 instances ;
+**aucun** schéma sur le bruit), `t8_16` (« les oiseaux volent » ≥ 0,5 + « le pingouin ne
+vole pas » → `pingouin →exception→ S` ; puis `night()` entière : `schemas ≥ 1`, `exceptions
+≥ 1`), `t8_17` (M3 : lecture/patient pour `manger` ≥ 12 tentatives, précision ≥ 0,6),
+`t8_19` en release.
+
+---
+
+## Pas 5 — `store.rs` : la forme archivée, mmap, lue en place
+
+- `ArchivedView::open(path)` : `memmap2::Mmap` ; **PIÈGE** : `access_unchecked` **panique**
+  si le tampon est plus court que la racine — garde `len ≥ size_of::<ArchivedTakalaya>()` ;
+  validé (`access`) jusqu'à 64 Mio, non validé au-delà ; **PIÈGE de syntaxe** : `unsafe {…} as
+  T` ne se parse pas — lier d'abord la référence. `check(path)` valide tout.
+- Les lectures dans l'archive : `weight(s, r, t)` (recherche binaire dans `ArchivedAdj::Small`
+  — **rkyv archive un tuple en `ArchivedTuple2` : `.0`/`.1`, pas de motif `(a, b)`** ;
+  `u32_le::to_native()`), `weight_all`, `links_all`, `compound_count`, `name(id)`
+  (`of_notion` archivée), **`id(text)`** par `by_string.get_with(&(0u16, text), |q, k| …)`.
+- `Takalaya::open_or_rebuild(path)` : le cache, sinon `load` + `save`.
+
+**Vert quand :** `t8_12` (ouverture < 10 ms — référence < 1 ms ; lectures par id **et par
+nom** identiques à la base vivante ; `compound_count` ; `id("inconnu") == None`), `t8_13`
+(absent → erreur ; 23 octets de texte → `Corrupt` propre, pas une panique ; puis un
+canonique valide → lisible). **L'étape 8 est finie.**
 
 ---
 
 ## Fin d'étape
 
-- [ ] `layers` 13/13 · `night` 6/6 · perfs en release · étapes 1–7 vertes
-- [ ] `SPECS-A-CADRER.md` : les `🔸` de D40.8 tranchés (conflits de `sets`, profondeur)
-      → D31/D32 ; D49/D50 « codées » ; les seuils mesurés notés (SPEC 8.1 #27)
+- [ ] `layers` 11/11 + T8.7 · `night` 4/4 + T8.19 · `archived` 2/2 · étapes 1–7 vertes
+- [ ] `SPECS-A-CADRER.md` : D40.8 tranchés (conflits : le dernier gagne, signalé) ; D49 (garde
+      des 10 voisins) ; D50 (masquage à la classe près, parents : le plus fort reste)
 - [ ] **commit + push, deux dépôts.**
 
 ---
@@ -209,14 +199,8 @@ périmé → `load` puis `save`), `t8_19` en release (la nuit complète sur 1 M 
 
 | Magasin | Qui écrit | Qui lit | Mécanisme |
 |---|---|---|---|
-| base, le jour | personne | N fils | `Arc<Memory>` ou mmap — zéro verrou |
-| calque ouvert | son contexte (1 écrivain) | le raisonneur du même contexte | possession `&mut` |
-| calques gelés | personne, jamais | toutes les vues | `Arc<Layer>` |
-| `Symbols` + `IdSpace` | tout contexte, sur mot **nouveau** / id neuf | tous | `RwLock<Symbols>` append-only ; `AtomicU32` |
-| la nuit | la consolidation, hors ligne | les lecteurs, sur l'ancienne base | construire à côté, bascule atomique |
-
-Les contraintes qui rendent ça possible sont tenues depuis l'étape 1 : lectures
-`&self`, écritures `&mut self`, aucune mutabilité intérieure hors `IdSpace`, aucune
-horloge dans le stockage. Le vocabulaire : *calque* = deux `Memory` de deltas ; *vue* =
-la pile qu'un contexte lit ; *pli* = la lecture du haut vers le bas ; *gel* = `Arc`,
-définitif ; *nuit* = six calques dérivés dans l'ordre.
+| base | personne | N fils | `Arc<Memory>` ou `ArchivedView` |
+| calque ouvert | son contexte | son raisonneur | possession `&mut` |
+| calques gelés | personne | toutes les vues | `Arc<Layer>` |
+| `Symbols` + `IdSpace` | tout contexte, sur mot neuf / id neuf | tous | `RwLock` append-only ; `AtomicU32` |
+| la nuit | `consolidate_into_base`, hors ligne | les lecteurs, sur l'ancienne base | construire à côté, `RwLock<Arc<Memory>>` échangé (T8.10) |

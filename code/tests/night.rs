@@ -1,0 +1,115 @@
+//! Étape 8, T8.15–T8.19 : la nuit — schémas (M1), exceptions, prédiction masquée (M3), alias, perf.
+use std::time::Instant;
+use takalaya::memory::{Skeleton, KIND};
+use takalaya::night;
+use takalaya::Takalaya;
+
+fn m1_base(noise: usize) -> Takalaya {
+    let mut t = Takalaya::new();
+    let carnivores = ["chat", "renard", "chouette", "belette"];
+    let rongeurs = ["souris", "mulot", "campagnol"];
+    for c in carnivores { t.accumulate_role(c, "is_a", "carnivore", 50).unwrap(); }
+    for r in rongeurs { t.accumulate_role(r, "is_a", "rongeur", 50).unwrap(); }
+    for c in carnivores { for r in rongeurs { for _ in 0..2 { t.event("manger", &[("agent", c), ("patient", r)]).unwrap(); } } }   // 12 instances, compte 2
+    for i in 0..noise {                                                                                                   // du bruit : des paires uniques
+        let (a, b, v) = (format!("a{i}"), format!("b{i}"), format!("v{}", i % 7));
+        t.event(&v, &[("agent", &a), ("patient", &b)]).unwrap();
+    }
+    t
+}
+
+/// T8.15 — M1 : la règle plantée ressort avec support 12 ; aucun schéma de support ≥ 3 sur le bruit.
+#[test]
+fn t8_15_planted_rule_is_found_and_noise_is_not() {
+    let t = m1_base(1000);
+    let ids = t.ids_clone();
+    let (layer, stats) = night::schemas(t.memory(), &ids, 3, 1.0);
+    let (manger, agent, patient) = (t.find_id("manger").unwrap(), t.find_id("agent").unwrap(), t.find_id("patient").unwrap());
+    let (carnivore, rongeur) = (t.find_id("carnivore").unwrap(), t.find_id("rongeur").unwrap());
+    let target = Skeleton::canonical(manger, &[(agent, carnivore), (patient, rongeur)]);
+    let id = layer.adds.find(&target).expect("le schéma existe dans le calque");
+    let st = stats.iter().find(|s| s.id == id).unwrap();
+    assert_eq!(st.support, 12);
+    assert_eq!(st.num, 24);
+    assert!((st.coverage - 1.0).abs() < 1e-6, "{}", st.coverage);          // 24 / 24 : tous les manger à agent carnivore suivent le motif
+    assert_eq!(st.level, 2);
+    for s in &stats { assert_eq!(layer.adds.head(s.id).or_else(|| t.memory().head(s.id)), Some(manger), "un schéma sur le bruit : {s:?}", s = s.id); }
+    assert!(layer.adds.derived(id, t.find_id("instance").unwrap()).len() == 8);   // 8 instances gardées sur 12
+    let _ = KIND;
+}
+
+/// T8.16 — les exceptions : « les oiseaux volent » (couverture ≥ 0,5) + « le pingouin ne vole pas ».
+#[test]
+fn t8_16_exceptions() {
+    let mut t = Takalaya::new();
+    for b in ["moineau", "merle", "aigle", "mésange", "pingouin"] { t.accumulate_role(b, "is_a", "oiseau", 40).unwrap(); }
+    for b in ["moineau", "merle", "aigle", "mésange"] { for _ in 0..3 { t.event("voler", &[("agent", b)]).unwrap(); } }
+    for _ in 0..5 { t.event("voler", &[("agent", "pingouin"), ("polarité", "non")]).unwrap(); }
+    let ids = t.ids_clone();
+    let (sch, stats) = night::schemas(t.memory(), &ids, 3, 1.0);
+    let (voler, agent, oiseau) = (t.find_id("voler").unwrap(), t.find_id("agent").unwrap(), t.find_id("oiseau").unwrap());
+    let s = sch.adds.find(&Skeleton::canonical(voler, &[(agent, oiseau)])).expect("voler{[oiseau]}");
+    let st = stats.iter().find(|x| x.id == s).unwrap();
+    assert!(st.coverage >= 0.5, "{}", st.coverage);
+    let exc = night::exceptions(t.memory(), &sch, &stats, 0.5, 1.0);
+    let pingouin = t.find_id("pingouin").unwrap();
+    let e = exc.adds.derived(pingouin, t.find_id("exception").unwrap());
+    assert_eq!(e, vec![(s, 5)]);
+    // via la façade : la nuit entière, puis la lecture du jour
+    let report = t.night();
+    assert!(report.schemas >= 1 && report.exceptions >= 1, "{report:?}");
+    assert!(!t.derived_ids(pingouin, "exception").is_empty());
+}
+
+/// T8.17 — M3 : la prédiction masquée « à la classe près » sur la base M1 : ≥ 60 % pour manger.
+#[test]
+fn t8_17_masked_prediction() {
+    let t = m1_base(0);
+    let res = night::motifs(t.memory(), 100);
+    let manger = t.find_id("manger").unwrap();
+    let patient = t.find_id("patient").unwrap();
+    let lecture = res.iter().find(|((roles, h), _, _)| *h == manger && roles == &vec![KIND, patient]).expect("motif lecture/patient pour manger");
+    assert!(lecture.2 >= 12, "tentatives : {}", lecture.2);
+    assert!(lecture.1 >= 0.6, "précision à la classe près : {}", lecture.1);
+}
+
+/// T8.18 — alias : deux notions de même profil → confondues le jour (resolve), fusionnées la nuit.
+#[test]
+fn t8_18_alias_then_merge() {
+    let mut t = Takalaya::new();
+    // deux profils identiques ET riches (≥ 10 voisins : la garde de l'alias, D49)
+    for (i, w) in ["roue", "moteur", "route", "volant", "essence", "frein", "phare", "siège", "pneu", "garage", "vitesse", "coffre"].iter().enumerate() {
+        t.accumulate("auto", w, 10 - i as u32 / 2).unwrap(); t.accumulate("voiture", w, 10 - i as u32 / 2).unwrap();
+    }
+    t.accumulate("vélo", "roue", 10).unwrap(); t.accumulate("vélo", "pédale", 9).unwrap();
+    let e1 = t.event("conduire", &[("patient", "auto")]).unwrap();
+    let e2 = t.event("conduire", &[("patient", "voiture")]).unwrap();
+    let (auto, voiture) = (t.find_id("auto").unwrap(), t.find_id("voiture").unwrap());
+    assert_eq!(t.compute_aliases(0.9), 1);
+    assert_eq!(t.resolve(voiture), auto);                                    // le jour : confondues
+    assert_eq!(t.resolve(t.find_id("vélo").unwrap()), t.find_id("vélo").unwrap());
+    let report = t.night();
+    assert_eq!(report.aliases, 1);
+    assert_eq!(t.find_id("voiture"), Some(auto));                            // l'étiquette dénote le survivant
+    assert_eq!(t.weight("auto", "roue"), Some(20));                          // comptes sommés (10 + 10)
+    assert_eq!(t.find("conduire", &[("patient", "auto")]), Some(e1));        // les deux composés réempreints : un seul
+    assert_eq!(t.compound_count(e1), Some(2));
+    assert!(t.compound_count(e2).is_none() || e2 == e1);
+}
+
+/// T8.19 — perf : la nuit complète sur 100 000 événements (× 10 pour l'échelle du cahier des charges).
+#[test]
+#[ignore]
+fn t8_19_perf_night() {
+    let mut t = Takalaya::new();
+    let names: Vec<String> = (0..20_000).map(|i| format!("n{i}")).collect();
+    for i in 0..20_000usize { t.accumulate_role(&names[i], "is_a", &format!("c{}", i % 200), 5).unwrap(); }
+    let verbs = ["build", "eat", "see", "give", "take"];
+    for i in 0..100_000usize {
+        t.event(verbs[i % 5], &[("agent", &names[i % 20_000]), ("patient", &names[(i * 7 + 1) % 20_000])]).unwrap();
+    }
+    let tt = Instant::now();
+    let r = t.night();
+    println!("T8.19 nuit sur 100 000 événements : {:?} — {r:?}", tt.elapsed());
+    assert!(tt.elapsed().as_secs() < 60);
+}

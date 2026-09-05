@@ -46,6 +46,11 @@ l'utilisateur (`Edge`, `Node`, `Memory`) sont conservés (D22) ; quantités (D23
 surface (D25) remontent à l'étape 4 ; l'étape 5 devient les primitives de 3.5.11 avec la
 table des motifs stockée dans takalaya (D24) ; l'étape 6 est supprimée (D26).
 
+**Vérification du 5 septembre 2026** : les roadmaps **02 à 10 ont été réalisées dans une
+copie du crate**, chaque étape testée (117 tests + 7 perfs, `cours/reference/`), puis
+réécrites sur ce qui a compilé — derives, signatures, pièges. Les 55 réservés sont posés
+dès l'étape 2. Les tests de chaque étape sont installés dans `code/tests/`.
+
 **Révision du 5 septembre 2026 (D51, D52)** : un nœud = deux tables d'arêtes uniformes
 `(famille ‖ rôle, cible) → {count, pmi}` ; les familles (structure, profil, nature, dérivé)
 sont des tranches ; ni flag ni type ; `resume-in-out-bounds.md` est le résumé validé.
@@ -77,8 +82,8 @@ retiré. Ce qui revient plus tard revient **à son étape** (voir le tableau §3
 
 | Commande | Ce qu'elle fait |
 |---|---|
-| `cargo test --lib` | les tests unitaires **dans** `src/` (symbols + memory ; 10 en fin d'étape 1) |
-| `cargo test --test takalaya` | les 20 tests fonctionnels de `tests/takalaya.rs` (T1.1–T1.17) |
+| `cargo test --lib` | les tests unitaires **dans** `src/` (10 en fin d'étape 1, 14 en fin d'étape 2) |
+| `cargo test --test takalaya` | les 20 tests fonctionnels de `tests/takalaya.rs` (T1.1–T1.17) — puis `--test roles`, `compounds`, `reification`, `scope`, `walk`, `languages`, `layers`, `night`, `archived`, `export`, `pmi` |
 | `cargo test --test takalaya t1_06` | un seul test (préfixe du nom) |
 | `cargo test --release --test takalaya -- --ignored` | les 4 tests de performance (T1.18–T1.21) |
 | `cargo clippy` | l'analyse statique (rust-analyzer l'utilise aussi, voir `.vscode/settings.json`) |

@@ -886,3 +886,43 @@ forme (une arête, deux tables, des tranches), toutes changent des octets et des
 
 Résultat pour un événement à 5 parties : ~150 octets + 12 d'index (contre ~220 + 50) ;
 ~12 Go à 10⁸ événements au lieu de ~18. (REALISATION §1.2, roadmap 02 pas 2/4/6.)
+
+
+---
+
+# 9. Ce que la référence compilée a corrigé (5 septembre 2026, étapes 2 → 10)
+
+> Toute la roadmap 02–10 a été réalisée dans une copie du crate, chaque étape testée
+> (117 tests + 7 perfs, `cours/reference/`). Les décisions amendées par ce que le
+> compilateur et les tests ont montré :
+
+- **D51/D52 — les réservés sont 55** : 20 rôles (1..=20, `attribut` compris), 15 natures
+  (21..=35), 11 notions de portée (36..=46), 6 comparateurs (47..=52), 3 rôles de
+  comparaison (53..=55 : `supérieur`, `inférieur`, `axe`). Complets dès l'étape 2 : les
+  étapes 3–5 n'en ajoutent aucun, les ids ne bougent plus. Le rôle de quantité s'appelle
+  `valeur` ; `réservé` ne se déclare pas lui-même.
+- **D52.1 — l'id 0** : la case 0 du `Vec<Node>` est un trou ; `get(0)` rend `None` (sinon un
+  nœud fantôme accepte des composés à partie 0).
+- **D49 — la garde de l'alias** : fusion seulement entre profils d'au moins **10 voisins**
+  (`ALIAS_MIN_PROFILE`) — sans elle, quatre oiseaux à deux voisins identiques fusionnent.
+- **D50 — les parents** : `is_a` de PMI ≥ 1,0, 3 au plus, **et le plus fort reste** si le
+  seuil vide la liste ; la chaîne compte le premier parent au niveau 1.
+- **D50 — la prédiction masquée est « à la classe près »** : deux composés partageant toutes
+  leurs autres parties et la partie masquée seraient le même composé — la prédiction exacte
+  est impossible par construction ; réussite = le nœud ou un parent `is_a` commun. M3 sur
+  la base M1 : 1,0.
+- **D50 — l'ordre de la nuit tient** : alias → pmi → similaires → schémas → exceptions →
+  motifs ; un schéma de niveau 0 est le même nœud qu'une phrase générique lue (vérifié :
+  « les carnivores mangent des rongeurs » ×25 est retrouvé par `find`).
+- **D17/D18 bis — l'archive** : `ArchivedView::open` valide (`access`) jusqu'à 64 Mio et fait
+  confiance au-delà ; `access_unchecked` panique sur un tampon court — garde obligatoire.
+  Ouverture < 1 ms ; lectures par id **et par nom** (`get_with`) identiques.
+- **D18 bis — la Snapshot** est bien déterministe entre processus (T9.4) ; `save` l'est dans
+  un processus (`Vec<Node>` + tranches triées).
+- **D38.5 — le PMI vivant** : `z_alpha` entretenu par différence à chaque écriture de profil,
+  exact à 1e-6 après des `replace` ; 400 000 liens en 0,46 s.
+- **D33/D37 tenus** : `link` exige que le **rôle** existe (la façade `touch` + `declare`) ; un
+  refus laisse un nom interné (T2.7 le montre) ; `AlreadyCompound` protège la structure.
+- **Rust** : `Adj::entry` promeut en trois temps (E0506) ; les tranches rendent
+  `Box<dyn Iterator>` ; `Key` archivée doit dériver `Ord` ; `unsafe {…} as T` ne se parse pas ;
+  rkyv archive un tuple en `ArchivedTuple2` (`.0`/`.1`) ; `is` est un mot-clé Python.

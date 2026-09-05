@@ -1,0 +1,100 @@
+//! L'échelle (étape 8, D17) : la forme archivée de `Takalaya`, ouverte par mmap et lue EN PLACE.
+use crate::memory::{ArchivedAdj, ArchivedMemory, ArchivedNodeStore, Key, KIND, PROFIL, STRUCTURE};
+use crate::{ArchivedTakalaya, Count, NodeId, Takalaya, TakalayaError};
+use rkyv::rend::u32_le;
+use std::path::Path;
+
+/// Une vue archivée : le fichier mappé, et l'accès rkyv dedans — rien n'est reconstruit.
+pub struct ArchivedView { _map: memmap2::Mmap, ptr: *const ArchivedTakalaya }
+
+impl ArchivedView {
+    /// mmap + `access_unchecked` (le fichier est le nôtre ; `check()` valide à la demande).
+    pub fn open(path: &Path) -> Result<ArchivedView, TakalayaError> {
+        let file = std::fs::File::open(path).map_err(|e| TakalayaError::Io(e.to_string()))?;
+        let map = unsafe { memmap2::Mmap::map(&file) }.map_err(|e| TakalayaError::Io(e.to_string()))?;
+        // PIÈGE : `access_unchecked` PANIQUE si le tampon est plus court que la racine — la garde est
+        // obligatoire. Et un fichier de moins de 64 Mio est VALIDÉ à l'ouverture (~0,3 ms/Mo) ;
+        // au-delà, on fait confiance au fichier (il est le nôtre) et `check()` reste disponible.
+        if map.len() < core::mem::size_of::<ArchivedTakalaya>() || (map.as_ptr() as usize) % 16 != 0 {
+            return Err(TakalayaError::Corrupt("fichier trop court ou non aligné".into()));
+        }
+        // PIÈGE de syntaxe : « unsafe { … } as T » ne se parse pas — on lie d'abord la référence.
+        let root: &ArchivedTakalaya = if map.len() <= 64 << 20 {
+            rkyv::access::<ArchivedTakalaya, rkyv::rancor::Error>(&map[..]).map_err(|e| TakalayaError::Corrupt(e.to_string()))?
+        } else {
+            unsafe { rkyv::access_unchecked::<ArchivedTakalaya>(&map[..]) }
+        };
+        let ptr = root as *const ArchivedTakalaya;
+        Ok(ArchivedView { _map: map, ptr })
+    }
+    /// La validation complète (bytecheck) — ~0,3 ms/Mo : une fois après un `save`, pas à chaque ouverture.
+    pub fn check(path: &Path) -> Result<(), TakalayaError> {
+        let raw = std::fs::read(path).map_err(|e| TakalayaError::Io(e.to_string()))?;
+        let mut aligned = rkyv::util::AlignedVec::<16>::new(); aligned.extend_from_slice(&raw);
+        rkyv::access::<ArchivedTakalaya, rkyv::rancor::Error>(&aligned).map(|_| ()).map_err(|e| TakalayaError::Corrupt(e.to_string()))
+    }
+    fn a(&self) -> &ArchivedTakalaya { unsafe { &*self.ptr } }
+    fn memory(&self) -> &ArchivedMemory { &self.a().memory }
+    fn node_out(&self, id: NodeId) -> Option<&ArchivedAdj> {
+        if id == 0 { return None; }
+        match &self.memory().nodes {
+            ArchivedNodeStore::Dense(v) => v.get(id as usize).map(|n| &n.out),
+            ArchivedNodeStore::Sparse(m) => m.get(&u32_le::from_native(id)).map(|n| &n.out),
+        }
+    }
+    /// Une lecture ponctuelle dans l'archive : recherche binaire dans la tranche archivée.
+    fn get(&self, id: NodeId, key: Key) -> Option<Count> {
+        let adj = self.node_out(id)?;
+        match adj {
+            ArchivedAdj::Small(v) => v.binary_search_by(|t| (t.0.famrole.to_native(), t.0.node.to_native()).cmp(&(key.famrole, key.node))).ok().map(|i| v[i].1.count.to_native()),   // rkyv archive un tuple en ArchivedTuple2 : .0 / .1, pas de motif (a, b)
+            ArchivedAdj::Large(m) => m.iter().find(|(k, _)| k.famrole.to_native() == key.famrole && k.node.to_native() == key.node).map(|(_, e)| e.count.to_native()),
+        }
+    }
+    pub fn weight(&self, s: NodeId, r: NodeId, t: NodeId) -> Option<Count> { self.get(s, Key::new(PROFIL, r, t)) }
+    pub fn weight_all(&self, s: NodeId, t: NodeId) -> Option<Count> {
+        let adj = self.node_out(s)?;
+        let mut sum = 0; let mut any = false;
+        for (k, e) in self.iter(adj) { if (k.famrole >> 24) as u8 == PROFIL && k.node == t { sum += e; any = true; } }
+        if any { Some(sum) } else { None }
+    }
+    fn iter<'a>(&'a self, adj: &'a ArchivedAdj) -> Box<dyn Iterator<Item = (Key, Count)> + 'a> {
+        match adj {
+            ArchivedAdj::Small(v) => Box::new(v.iter().map(|t| (Key { famrole: t.0.famrole.to_native(), node: t.0.node.to_native() }, t.1.count.to_native()))),
+            ArchivedAdj::Large(m) => Box::new(m.iter().map(|(k, e)| (Key { famrole: k.famrole.to_native(), node: k.node.to_native() }, e.count.to_native()))),
+        }
+    }
+    pub fn links_all(&self, s: NodeId) -> Vec<(NodeId, Count)> {
+        let Some(adj) = self.node_out(s) else { return Vec::new() };
+        let mut acc: rustc_hash::FxHashMap<NodeId, Count> = rustc_hash::FxHashMap::default();
+        for (k, c) in self.iter(adj) { if (k.famrole >> 24) as u8 == PROFIL { *acc.entry(k.node).or_insert(0) += c; } }
+        acc.into_iter().collect()
+    }
+    pub fn compound_count(&self, id: NodeId) -> Option<Count> {
+        let adj = self.node_out(id)?;
+        self.iter(adj).find(|(k, _)| k.famrole == Key::famrole(STRUCTURE, KIND)).map(|(_, c)| c)
+    }
+    /// Le nom d'une notion, lu dans les symboles archivés (langue 0).
+    pub fn name(&self, id: NodeId) -> Option<&str> {
+        let sy = &self.a().symbols;
+        let ls = sy.of_notion.get(&u32_le::from_native(id))?;
+        for l in ls.iter() { let lb = &sy.labels[l.to_native() as usize]; if lb.lang.to_native() == 0 { return Some(&lb.text); } }
+        None
+    }
+    /// L'id d'une chaîne (langue 0), par la table archivée — sans reconstruction.
+    pub fn id(&self, text: &str) -> Option<NodeId> {
+        let sy = &self.a().symbols;
+        let l = sy.by_string.get_with(&(0u16, text), |q, k| k.0.to_native() == q.0 && &*k.1 == q.1)?;
+        sy.labels[l.to_native() as usize].denotes.first().map(|t| t.0.to_native())
+    }
+    pub fn weight_by_name(&self, s: &str, t: &str) -> Option<Count> { self.weight_all(self.id(s)?, self.id(t)?) }
+}
+
+impl Takalaya {
+    /// Ouvrir le cache archivé, ou — absent / illisible — recharger le canonique et le réécrire.
+    pub fn open_or_rebuild(path: &Path) -> Result<ArchivedView, TakalayaError> {
+        match ArchivedView::open(path) {
+            Ok(v) => Ok(v),
+            Err(_) => { let t = Takalaya::load(path)?; t.save(path)?; ArchivedView::open(path) }
+        }
+    }
+}

@@ -1,75 +1,82 @@
 # ÉTAPE 9 — L'export (le visualiseur, le diff)
 
-> **Restructurée le 4 septembre 2026.** Le visualiseur est un outil **séparé** ; takalaya
-> lui donne du JSON. S'y ajoute l'export **canonique** (la `Snapshot` plate de l'ancienne
-> D18), devenu un format de diff — D18 bis A.
+> **Vérifiée sur l'implémentation de référence le 5 septembre 2026** (`cours/reference/
+> etape-export.rs.txt`, `code/tests/export.rs` 5/5 — le déterminisme entre processus a été
+> vérifié en relançant T9.4 trois fois).
 
-**Objectif :** sortir un sous-graphe et une trace lisibles par un outil externe ; sortir
-une forme **déterministe** de la base pour la comparer d'une nuit à l'autre. La thèse en
-miniature : *deux `export_snapshot` de la même base sont identiques octet à octet ; deux
-bases différentes ont un diff lisible.*
+**Objectif :** sortir un sous-graphe et une trace lisibles par un outil externe ; sortir une
+forme **déterministe** de la base pour la comparer d'une nuit à l'autre. La thèse en
+miniature : *deux `export_snapshot` de la même base, dans deux processus, sont identiques
+octet à octet ; `import(export(base))` répond comme `base`.*
 
-**Le contrat, c'est les tests** : `code/tests/export.rs` (T9.1–T9.5).
-**Prérequis :** étape 5 (`trace_roles`).
-
----
-
-## L'architecture — trois sorties, aucune entrée
-
-```
-Takalaya ──► export.rs ──► neighborhood(notion, k, max) → JSON  { nodes, edges }
-                       ──► trace_to_json(frontier, node)  → JSON  { steps ordonnés, motif, score }
-                       ──► export_snapshot(path)          → Snapshot plate triée (rkyv) — déterministe
-```
-
-Le JSON est écrit à la main (`format!`, pas de serde : deux listes). L'export parle en
-**noms** (il prend la façade) ; un composé est rendu par son squelette (`render`).
+**Le contrat, c'est les tests** : `code/tests/export.rs` (T9.1–T9.5). Prérequis : étape 5.
 
 ---
 
-## Pas 1 — `export.rs` : le voisinage à k sauts
+## L'architecture — trois sorties, une entrée
 
-`neighborhood(t: &Takalaya, notion: &str, k: usize, max_nodes: usize) -> Subgraph` —
-BFS sur le profil, borné par `k` **et** par `max_nodes` (arrêt strict : un hub ferait
-exploser l'export) ; `to_json(&Subgraph) -> String` avec
-`{"nodes": [{"id", "name", "kind"?}], "edges": [{"source", "role", "target", "count", "pmi"?}]}`.
+```
+Takalaya ──► neighborhood(notion, k, max) → Subgraph → to_json          { nodes, edges }
+         ──► trace_to_json(frontier, node)                              { steps ordonnés, edges, motif, score }
+         ──► export_snapshot(path)  ──► Snapshot plate, triée (rkyv)     déterministe
+Takalaya ◄── import_snapshot(path)     rejoue par l'API : les ids sont RECRÉÉS, les couches revalident
+```
 
-**Vert quand :** `t9_01` (`neighborhood("guitar", 2, 500)` sur la base de perf : ≤ 500
-nœuds, chaque arête relie deux nœuds présents, accolades équilibrées), `t9_02`
-(`k = 0` → le seul nœud, aucune arête).
+Le JSON est écrit à la main (`format!`, une fonction `json_str` pour échapper). L'export
+parle en **noms** : un composé est rendu par `render(id)`.
+
+---
+
+## Pas 1 — `export.rs` : le voisinage et son JSON
+
+`neighborhood(&self, notion, k, max_nodes) -> Subgraph { nodes: Vec<(NodeId, String)>, edges:
+Vec<(NodeId, String, NodeId, Count)> }` — BFS sur `links_typed`, borné par `k` **et**
+`max_nodes` (arrêt strict) ; `to_json(&Subgraph) -> String` :
+`{"nodes":[{"id":…,"name":"…"}],"edges":[{"source":…,"role":"…","target":…,"count":…}]}`.
+
+**Vert quand :** `t9_01` (5 000 notions × 20 liens : `neighborhood("n42", 2, 500)` ≤ 500
+nœuds, chaque arête relie deux nœuds présents, accolades équilibrées), `t9_02` (`k = 0` → un
+nœud, aucune arête ; notion inconnue → vide).
 
 ---
 
 ## Pas 2 — `export.rs` : la trace
 
-`trace_to_json(t, frontier, node) -> String` : la `trace_roles` de l'étape 5 avec
-`"order": n` sur chaque pas, le `"motif"` et le `"score"`. C'est le raisonnement, pas un
-sous-graphe.
+`trace_to_json(&self, f: &Frontier, node) -> String` : `trace_roles` de l'étape 5 avec
+`"order": n`, les `edges` `{from, role, to}`, le `"motif"` et le `"score"` du partiel.
 
-**Vert quand :** `t9_03` (le déroulé lynx : `lynx` order 1, `cat` 2, `hunt{…}` 3,
-`"motif": ["≈","agent"]`, `"score"` présent). **Piège :** pas de markdown Obsidian — il
-perd poids, rôles, ordre.
+**Vert quand :** `t9_03` (le déroulé lynx : `order 1` lynx, cat, hunt ; `"motif":["≈","agent"]` ;
+`"score"` présent).
 
 ---
 
-## Pas 3 — `export.rs` : la `Snapshot` canonique, déterministe
+## Pas 3 — `export.rs` : la Snapshot déterministe, et son import
 
 ```rust
 #[derive(Archive, Serialize, Deserialize)]
-struct Snapshot { langs: Vec<String>, labels: Vec<(u16, String, Vec<(u32, u32)>)>,
-                  heads: Vec<(u32, u32)>, parts: Vec<(u32, u32, u32)>,       // (composé, rôle, partie)
-                  profile: Vec<(u32, u32, u32, u32)> }                        // (source, rôle, cible, compte)
+pub struct Snapshot {
+    pub langs: Vec<String>,
+    pub labels: Vec<(u16, String, Vec<(u32, u32)>)>,      // (langue, chaîne, dénote) — triées
+    pub heads: Vec<(u32, u32, u32)>,                       // (composé, tête, compte) — par composé
+    pub parts: Vec<(u32, u32, u32)>,                       // (composé, rôle, partie) — triées
+    pub edges: Vec<(u8, u32, u32, u32, u32)>,              // (famille, source, rôle, cible, compte) — hors structure, triées
+    pub numbers: Vec<(u32, f64)>,
+}
 ```
 
-Tout **trié** (ids croissants, parties par `(rôle, id)`), sans `pmi`, sans `confidence`,
-sans `occurrences` (dérivées). `export_snapshot(path)` ; `import_snapshot(path)` rejoue
-par `intern`/`compound`/`accumulate_role` — les couches revalident. Le fichier de
-travail reste `save` (D18 bis A) ; la `Snapshot` sert au **diff** et à l'archivage.
+Tout **trié** ; ni `pmi`, ni `confidence`, ni miroirs. `import_snapshot` **rejoue par l'API**
+(`intern_in`, `compound_ids`, `link`, `declare`) : les ids sont recréés dans l'ordre des
+étiquettes puis des composés (une table `ancien → nouveau`) ; le profil déjà écrit par la
+projection n'est complété que de ce qui manque.
 
-**Vert quand :** `t9_04` (deux `export_snapshot` de la même base, **dans deux processus**,
-sont identiques octet à octet — le banc `cours/libraries/rkyv-bench` l'a montré),
-`t9_05` (`import_snapshot(export_snapshot(base))` ≡ `base` sur 1 000 lectures).
-**L'étape 9 est finie.**
+**PIÈGE :** avec `nodes: Vec<Node>` (D52.1) et des tranches triées, `save` **est déjà**
+déterministe dans un processus ; la Snapshot ajoute le déterminisme **entre** processus
+(l'ordre des étiquettes dans `by_string` est celui d'une `HashMap`) et l'indépendance aux ids.
+
+**Vert quand :** `t9_04` (deux exports dans le même processus identiques ; et contre un
+fichier de référence laissé par un **autre** processus — relance le test), `t9_05`
+(`import(export(base))` : mêmes `weight`, `weight_role`, compte du composé, nature `verbe`
+de la tête, `mean_quantity`, `notion_count`). **L'étape 9 est finie.**
 
 ---
 

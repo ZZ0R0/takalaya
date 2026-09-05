@@ -1,0 +1,265 @@
+//! Les calques (étape 8, D39/D40) : un calque = deux `Memory` de deltas ; une vue = la pile
+//! qu'un contexte lit ; la lecture est un pli, du haut vers le bas.
+use crate::memory::{Key, Memory, Skeleton, KIND, PROFIL, STRUCTURE, DERIVE};
+use crate::symbols::IdSpace;
+use crate::{Count, NodeId};
+use rustc_hash::{FxHashMap, FxHashSet};
+use std::sync::Arc;
+
+/// Ce que le raisonneur lit — `Memory` et `View` l'implémentent ; `walk.rs` accepte les deux.
+pub trait Read {
+    fn links_typed(&self, s: NodeId) -> Vec<(NodeId, NodeId, Count)>;
+    fn links(&self, s: NodeId, r: NodeId) -> Vec<(NodeId, Count)> {
+        self.links_typed(s).into_iter().filter(|&(x, _, _)| x == r).map(|(_, t, c)| (t, c)).collect()
+    }
+    fn out_count(&self, s: NodeId) -> Count { self.links_typed(s).iter().map(|&(_, _, c)| c).sum() }
+    fn closests(&self, a: NodeId, families: &[u8]) -> Vec<(NodeId, f32)>;
+    fn motif_confidence(&self, roles: &[NodeId], head: Option<NodeId>) -> f32;
+    fn head(&self, x: NodeId) -> Option<NodeId>;
+    fn parts(&self, x: NodeId) -> Vec<(NodeId, NodeId)>;
+    fn part(&self, x: NodeId, role: NodeId) -> Option<NodeId> { self.parts(x).into_iter().find(|&(r, _)| r == role).map(|(_, p)| p) }
+    fn compound_count(&self, x: NodeId) -> Option<Count>;
+    fn numeric(&self, id: NodeId) -> Option<f64>;
+    fn derived(&self, s: NodeId, role: NodeId) -> Vec<(NodeId, Count)>;
+    fn occurrences(&self, p: NodeId, r: NodeId) -> Vec<NodeId>;
+    fn matching(&self, constraints: &[(u8, NodeId, NodeId)], forbidden: &[(NodeId, NodeId)]) -> Vec<NodeId>;
+    fn is_compound(&self, x: NodeId) -> bool { self.head(x).is_some() }
+}
+
+impl Read for Memory {
+    fn links_typed(&self, s: NodeId) -> Vec<(NodeId, NodeId, Count)> { Memory::links_typed(self, s) }
+    fn links(&self, s: NodeId, r: NodeId) -> Vec<(NodeId, Count)> { Memory::links(self, s, r) }
+    fn out_count(&self, s: NodeId) -> Count { Memory::out_count(self, s) }
+    fn closests(&self, a: NodeId, families: &[u8]) -> Vec<(NodeId, f32)> { Memory::closests(self, a, families) }
+    fn motif_confidence(&self, roles: &[NodeId], head: Option<NodeId>) -> f32 { Memory::motif_confidence(self, roles, head) }
+    fn head(&self, x: NodeId) -> Option<NodeId> { Memory::head(self, x) }
+    fn parts(&self, x: NodeId) -> Vec<(NodeId, NodeId)> { Memory::parts(self, x) }
+    fn part(&self, x: NodeId, role: NodeId) -> Option<NodeId> { Memory::part(self, x, role) }
+    fn compound_count(&self, x: NodeId) -> Option<Count> { Memory::compound_count(self, x) }
+    fn numeric(&self, id: NodeId) -> Option<f64> { Memory::numeric(self, id) }
+    fn derived(&self, s: NodeId, role: NodeId) -> Vec<(NodeId, Count)> { Memory::derived(self, s, role) }
+    fn occurrences(&self, p: NodeId, r: NodeId) -> Vec<NodeId> { Memory::occurrences(self, p, r) }
+    fn matching(&self, c: &[(u8, NodeId, NodeId)], f: &[(NodeId, NodeId)]) -> Vec<NodeId> { Memory::matching(self, c, f) }
+}
+
+/// Un calque : deux mémoires CREUSES de deltas. `adds` s'additionne ; `sets` masque le dessous.
+pub struct Layer { pub adds: Memory, pub sets: Memory }
+
+impl Default for Layer { fn default() -> Self { Layer::new() } }
+impl Layer {
+    pub fn new() -> Layer { Layer { adds: Memory::sparse(), sets: Memory::sparse() } }
+    pub fn is_empty(&self) -> bool { self.adds.edge_count() == 0 && self.sets.edge_count() == 0 }
+}
+
+/// Le gel : CONSOMME le calque — après, écrire ne compile plus (le `&mut` a disparu par le type).
+pub fn freeze(layer: Layer) -> Arc<Layer> { Arc::new(layer) }
+
+/// La vue d'un contexte : une base gelée, des calques gelés, au plus un calque ouvert.
+pub struct View { pub base: Arc<Memory>, pub frozen: Vec<Arc<Layer>>, pub open: Option<Layer> }
+
+impl View {
+    pub fn new(base: Arc<Memory>) -> View { View { base, frozen: Vec::new(), open: Some(Layer::new()) } }
+    /// Les calques, du haut vers le bas (l'ouvert d'abord).
+    fn layers_top_down(&self) -> Vec<&Layer> {
+        let mut v: Vec<&Layer> = Vec::new();
+        if let Some(o) = &self.open { v.push(o); }
+        for l in self.frozen.iter().rev() { v.push(l); }
+        v
+    }
+    /// LE PLI : sommer les `adds` en descendant ; au premier `sets`, s'arrêter.
+    fn fold_out(&self, x: NodeId, key: Key) -> Option<Count> {
+        let mut acc: Count = 0; let mut seen = false;
+        for l in self.layers_top_down() {
+            if let Some(e) = l.adds.out(x).and_then(|a| a.get(key)) { acc += e.count; seen = true; }
+            if let Some(e) = l.sets.out(x).and_then(|a| a.get(key)) { return Some(e.count + acc); }
+        }
+        match self.base.out(x).and_then(|a| a.get(key)) { Some(e) => Some(e.count + acc), None => if seen { Some(acc) } else { None } }
+    }
+    fn keys_out(&self, x: NodeId) -> Vec<Key> {
+        let mut ks: FxHashSet<Key> = FxHashSet::default();
+        for l in self.layers_top_down() {
+            for m in [&l.adds, &l.sets] { if let Some(a) = m.out(x) { for (k, _) in a.iter() { ks.insert(*k); } } }
+        }
+        if let Some(a) = self.base.out(x) { for (k, _) in a.iter() { ks.insert(*k); } }
+        let mut v: Vec<Key> = ks.into_iter().collect(); v.sort(); v
+    }
+    fn keys_in(&self, x: NodeId) -> Vec<Key> {
+        let mut ks: FxHashSet<Key> = FxHashSet::default();
+        for l in self.layers_top_down() {
+            for m in [&l.adds, &l.sets] { if let Some(a) = m.r#in(x) { for (k, _) in a.iter() { ks.insert(*k); } } }
+        }
+        if let Some(a) = self.base.r#in(x) { for (k, _) in a.iter() { ks.insert(*k); } }
+        let mut v: Vec<Key> = ks.into_iter().collect(); v.sort(); v
+    }
+    /// La table sortante pliée : (clé, compte) pour toutes les clés vivantes.
+    pub fn merged_out(&self, x: NodeId) -> Vec<(Key, Count)> {
+        self.keys_out(x).into_iter().filter_map(|k| self.fold_out(x, k).filter(|&c| c > 0 || k.family() == STRUCTURE).map(|c| (k, c))).collect()
+    }
+    /// L'entrante pliée : le miroir se lit côté source (une seule vérité : `out`).
+    pub fn merged_in(&self, x: NodeId) -> Vec<(Key, Count)> {
+        self.keys_in(x).into_iter().filter_map(|k| self.fold_out(k.node, Key { famrole: k.famrole, node: x }).filter(|&c| c > 0 || k.family() == STRUCTURE).map(|c| (k, c))).collect()
+    }
+    pub fn weight(&self, s: NodeId, r: NodeId, t: NodeId) -> Option<Count> { self.fold_out(s, Key::new(PROFIL, r, t)).filter(|&c| c > 0 || true) }
+    pub fn weight_all(&self, s: NodeId, t: NodeId) -> Option<Count> {
+        let v: Vec<Count> = self.merged_out(s).into_iter().filter(|(k, _)| k.family() == PROFIL && k.node == t).map(|(_, c)| c).collect();
+        if v.is_empty() { None } else { Some(v.iter().sum()) }
+    }
+
+    // ── écritures : dans l'ouvert seulement ────────────────────────────────────────
+    fn open_mut(&mut self) -> &mut Layer { self.open.get_or_insert_with(Layer::new) }
+    fn touch3(m: &mut Memory, a: NodeId, b: NodeId, c: NodeId) { m.touch(a); m.touch(b); m.touch(c); }
+    pub fn accumulate(&mut self, s: NodeId, r: NodeId, t: NodeId, n: Count) -> Result<(), crate::memory::MemoryError> {
+        let l = self.open_mut(); Self::touch3(&mut l.adds, s, r, t); l.adds.link(s, PROFIL, r, t, n)
+    }
+    pub fn replace(&mut self, s: NodeId, r: NodeId, t: NodeId, n: Count) -> Result<(), crate::memory::MemoryError> {
+        let l = self.open_mut(); Self::touch3(&mut l.sets, s, r, t); l.sets.set(s, r, t, n)
+    }
+    pub fn link_derived(&mut self, s: NodeId, r: NodeId, t: NodeId, n: Count) -> Result<(), crate::memory::MemoryError> {
+        let l = self.open_mut(); Self::touch3(&mut l.adds, s, r, t); l.adds.link(s, DERIVE, r, t, n)
+    }
+    /// `find` consulte l'ouvert, puis les gelés, puis la base.
+    pub fn find(&self, sk: &Skeleton) -> Option<NodeId> {
+        for l in self.layers_top_down() { if let Some(id) = l.adds.find(sk) { return Some(id); } }
+        self.base.find(sk)
+    }
+    /// Un composé dans la vue : rappel → +count dans l'ouvert (kind + projection) ; neuf → structure dans l'ouvert.
+    pub fn compound(&mut self, ids: &IdSpace, sk: Skeleton, count: Count) -> Result<(NodeId, bool), crate::memory::MemoryError> {
+        let head = sk.head().ok_or(crate::memory::MemoryError::NENode)?;
+        if let Some(id) = self.find(&sk) {
+            // les chaînes de têtes se lisent dans TOUTE la vue, AVANT d'emprunter l'ouvert
+            let mut chains: Vec<(NodeId, NodeId)> = Vec::new();
+            for (r, p) in self.parts(id) { let mut x = p; loop { chains.push((r, x)); match self.head(x) { Some(h) => x = h, None => break } } }
+            let l = self.open_mut();
+            Self::touch3(&mut l.adds, id, KIND, head);
+            l.adds.link(id, STRUCTURE, KIND, head, count)?;
+            for (r, x) in chains { Self::touch3(&mut l.adds, x, r, head); if x != head { l.adds.link(x, PROFIL, r, head, count)?; } }
+            return Ok((id, false));
+        }
+        let id = ids.next();
+        // les têtes de la chaîne se lisent dans TOUTE la vue : on les copie pour la projection
+        let mut chains: Vec<(NodeId, NodeId)> = Vec::new();
+        for k in &sk.0 { if k.role() != KIND { let mut x = k.node; loop { chains.push((k.role(), x)); match self.head(x) { Some(h) => x = h, None => break } } } }
+        let l = self.open_mut();
+        l.adds.touch(id);
+        for k in &sk.0 { l.adds.touch(k.node); l.adds.touch(k.role()); }
+        l.adds.insert_compound_raw(id, &sk, count)?;                       // structure seule, sans projection (les têtes sont ailleurs)
+        for (r, x) in chains { Self::touch3(&mut l.adds, x, r, head); if x != head { l.adds.link(x, PROFIL, r, head, count)?; } }
+        Ok((id, true))
+    }
+    /// Nouvelle version : geler l'ouvert, rouvrir. Rembobiner = `self.open = None`.
+    pub fn commit(&mut self) { if let Some(o) = self.open.take() { if !o.is_empty() { self.frozen.push(freeze(o)); } } self.open = Some(Layer::new()); }
+    pub fn rewind(&mut self) { self.open = Some(Layer::new()); }
+}
+
+impl Read for View {
+    fn links_typed(&self, s: NodeId) -> Vec<(NodeId, NodeId, Count)> {
+        self.merged_out(s).into_iter().filter(|(k, _)| k.family() == PROFIL).map(|(k, c)| (k.role(), k.node, c)).collect()
+    }
+    fn closests(&self, a: NodeId, families: &[u8]) -> Vec<(NodeId, f32)> {
+        let mut scores: FxHashMap<NodeId, f32> = FxHashMap::default();
+        for (k, c_av) in self.merged_out(a) {
+            if !families.contains(&k.family()) || c_av == 0 { continue; }
+            for (ku, c_uv) in self.merged_in(k.node) {
+                if ku.famrole != k.famrole || ku.node == a || c_uv == 0 { continue; }
+                *scores.entry(ku.node).or_insert(0.0) += 1.0 / (1.0 / c_av as f32 + 1.0 / c_uv as f32);
+            }
+        }
+        scores.into_iter().collect()
+    }
+    fn motif_confidence(&self, roles: &[NodeId], head: Option<NodeId>) -> f32 { self.base.motif_confidence(roles, head) }
+    fn head(&self, x: NodeId) -> Option<NodeId> { self.merged_out(x).into_iter().find(|(k, _)| k.famrole == Key::famrole(STRUCTURE, KIND)).map(|(k, _)| k.node) }
+    fn parts(&self, x: NodeId) -> Vec<(NodeId, NodeId)> { self.merged_out(x).into_iter().filter(|(k, _)| k.family() == STRUCTURE && k.role() != KIND).map(|(k, _)| (k.role(), k.node)).collect() }
+    fn compound_count(&self, x: NodeId) -> Option<Count> { self.fold_out(x, Key::new(STRUCTURE, KIND, self.head(x)?)) }
+    fn numeric(&self, id: NodeId) -> Option<f64> { self.base.numeric(id).or_else(|| self.layers_top_down().iter().find_map(|l| l.adds.numeric(id))) }
+    fn derived(&self, s: NodeId, role: NodeId) -> Vec<(NodeId, Count)> { self.merged_out(s).into_iter().filter(|(k, _)| k.famrole == Key::famrole(DERIVE, role)).map(|(k, c)| (k.node, c)).collect() }
+    fn occurrences(&self, p: NodeId, r: NodeId) -> Vec<NodeId> { self.merged_in(p).into_iter().filter(|(k, _)| k.famrole == Key::famrole(STRUCTURE, r)).map(|(k, _)| k.node).collect() }
+    fn matching(&self, constraints: &[(u8, NodeId, NodeId)], forbidden: &[(NodeId, NodeId)]) -> Vec<NodeId> {
+        if constraints.is_empty() { return Vec::new(); }
+        let mut sets: Vec<Vec<NodeId>> = constraints.iter().map(|&(f, r, p)| {
+            let fr = Key::famrole(f, r);
+            let mut s: Vec<NodeId> = self.merged_in(p).into_iter().filter(|(k, _)| k.famrole == fr).map(|(k, _)| k.node).collect();
+            if f == STRUCTURE { for g in self.occurrences(p, KIND) { s.extend(self.merged_in(g).into_iter().filter(|(k, _)| k.famrole == fr).map(|(k, _)| k.node)); } }
+            s.sort_unstable(); s.dedup(); s
+        }).collect();
+        sets.sort_by_key(|s| s.len());
+        let (first, rest) = sets.split_first().unwrap();
+        first.iter().copied().filter(|id| rest.iter().all(|s| s.binary_search(id).is_ok()))
+            .filter(|&id| !forbidden.iter().any(|&(r, n)| self.parts(id).contains(&(r, n)))).collect()
+    }
+}
+
+/// La consolidation : rejouer les deltas d'une liste (du plus ancien au plus récent) dans UN calque.
+pub fn consolidate(layers: &[Arc<Layer>]) -> Result<Layer, crate::memory::MemoryError> {
+    let mut out = Layer::new();
+    for l in layers {
+        replay_into(&l.sets, &mut out.sets, true)?;
+        replay_into(&l.adds, &mut out.adds, false)?;
+        // un sets masque les adds du dessous : on les efface dans le résultat
+        for id in l.sets.ids() { for (k, _) in l.sets.out(id).unwrap().iter() { if let Some(a) = out.adds.out_mut(id) { a.remove(*k); } if let Some(a) = out.adds.in_mut(k.node) { a.remove(Key { famrole: k.famrole, node: id }); } } }
+    }
+    Ok(out)
+}
+
+fn replay_into(src: &Memory, dst: &mut Memory, set: bool) -> Result<(), crate::memory::MemoryError> {
+    for id in src.ids() {
+        let out = src.out(id).unwrap();
+        for (k, e) in out.iter() {
+            dst.touch(id); dst.touch(k.node); dst.touch(k.role());
+            if set { dst.set_raw(id, *k, e.count)?; } else { dst.link_raw(id, *k, e.count)?; }
+        }
+    }
+    Ok(())
+}
+
+/// La passe nocturne : rejouer les calques dans une base NEUVE (clone de la base), avec le
+/// HASH-CONSING : un composé né dans un calque dont le squelette existe déjà (dans la base ou
+/// dans un calque rejoué avant) devient un alias de l'existant, comptes sommés.
+pub fn consolidate_into_base(base: &Memory, layers: &[Arc<Layer>]) -> Result<(Memory, FxHashMap<NodeId, NodeId>), crate::memory::MemoryError> {
+    let mut m = base.clone_all();
+    let mut alias: FxHashMap<NodeId, NodeId> = FxHashMap::default();
+    let map = |alias: &FxHashMap<NodeId, NodeId>, x: NodeId| -> NodeId { *alias.get(&x).unwrap_or(&x) };
+    for l in layers {
+        // 1. les composés du calque, par id croissant (les parties avant les contenants)
+        let mut comps: Vec<NodeId> = l.adds.ids().into_iter().filter(|&id| l.adds.is_compound(id)).collect();
+        comps.sort();
+        for c in comps {
+            // un composé DÉJÀ dans la base : le calque ne porte qu'un delta sur `kind` (un rappel) → bump
+            if m.is_compound(c) { m.bump_raw(c, l.adds.compound_count(c).unwrap_or(0))?; continue; }
+            let sk = l.adds.skeleton_of(c).unwrap();
+            let mapped = Skeleton(sk.0.iter().map(|k| Key { famrole: k.famrole, node: map(&alias, k.node) }).collect::<Vec<_>>());
+            let mut mk = mapped; mk.0.sort_unstable();
+            let count = l.adds.compound_count(c).unwrap_or(0);
+            match m.find(&mk) {
+                Some(existing) => { if existing != c { alias.insert(c, existing); } m.bump_raw(existing, count)?; }
+                None => { m.touch(c); for k in &mk.0 { m.touch(k.node); m.touch(k.role()); } m.insert_compound_raw(c, &mk, count)?; }
+            }
+        }
+        // 2. les autres arêtes (profil, nature, dérivé), ids traduits par l'alias
+        for id in l.adds.ids() {
+            for (k, e) in l.adds.out(id).unwrap().iter() {
+                if k.family() == STRUCTURE { continue; }
+                let (s, t) = (map(&alias, id), map(&alias, k.node));
+                if s == t { continue; }
+                m.touch(s); m.touch(t); m.touch(k.role());
+                m.link_raw(s, Key { famrole: k.famrole, node: t }, e.count)?;
+            }
+        }
+        for id in l.sets.ids() {
+            for (k, e) in l.sets.out(id).unwrap().iter() {
+                let (s, t) = (map(&alias, id), map(&alias, k.node));
+                m.touch(s); m.touch(t); m.touch(k.role());
+                m.set_raw(s, Key { famrole: k.famrole, node: t }, e.count)?;
+            }
+        }
+    }
+    Ok((m, alias))
+}
+
+/// Les conflits de `sets` entre calques frères : les arêtes écrasées par plus d'un calque.
+pub fn set_conflicts(layers: &[Arc<Layer>]) -> Vec<(NodeId, Key)> {
+    let mut seen: FxHashMap<(NodeId, Key), usize> = FxHashMap::default();
+    for l in layers { for id in l.sets.ids() { for (k, _) in l.sets.out(id).unwrap().iter() { *seen.entry((id, *k)).or_insert(0) += 1; } } }
+    let mut v: Vec<(NodeId, Key)> = seen.into_iter().filter(|(_, n)| *n > 1).map(|(k, _)| k).collect();
+    v.sort(); v
+}
+
