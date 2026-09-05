@@ -1,30 +1,34 @@
 # ÉTAPE 2 — Une arête, deux tables, des tranches : le profil par rôle, le composé, la nature
 
-> **Réécrite le 5 septembre 2026** contre D51 (`../REALISATION-FINALE.md` §1.2, résumé
-> validé : `../resume-in-out-bounds.md`). C'est **la** refonte de la roadmap — la seule :
-> elle pose la forme finale du nœud ; les étapes 3 à 10 n'y reviennent pas.
-> **⚠️ Deux inversions par rapport aux anciens documents** : le composé contient ses
-> parties (plus de `chat →agent→ e`) ; les étiquettes vivent dans `Symbols`, pas dans le graphe.
+> **Réécrite le 5 septembre 2026 contre une implémentation de référence compilée**
+> (D51, D52 ; `../REALISATION-FINALE.md` §1.2 ; résumé validé : `../resume-in-out-bounds.md`).
+> Chaque pas ci-dessous a été réalisé dans une copie du crate, l'étape 1 restant verte
+> après chacun ; les derives, signatures et pièges sont ceux que le compilateur a exigés.
+> C'est **la** refonte de la roadmap — la seule : les étapes 3 à 10 n'y reviennent pas.
 
 **Objectif :** tout ce qu'on sait d'un nœud devient **une arête** `(famille, rôle, cible)
 → {count, pmi}` ; un nœud, c'est deux tables — `out` et `in` — dont les **familles** sont
 des tranches. Avec ça : le profil par rôle (`army →agent→ build 1`), le **composé**
 (événement, groupe) qui n'existe qu'une fois par structure, la **nature** (« est un
-verbe », « est un événement ») lue et non flaguée, et la subsomption (`matching`). La
-thèse en miniature : *deux phrases de même structure, un seul nœud, compte 2 — et
-« army » retrouve « build » sans connaître le reste de la phrase.*
+verbe ») lue et non flaguée, et la subsomption (`matching`). La thèse en miniature :
+*deux phrases de même structure, un seul nœud, compte 2 — et « army » retrouve « build »
+sans connaître le reste de la phrase.*
 
 **Le contrat, c'est les tests** : `code/tests/roles.rs` (T2.1–T2.7) et
-`code/tests/compounds.rs` (T2.8–T2.19), **écrits par l'assistant au démarrage de
-l'étape**, avant ton premier pas. En attendant, chaque pas porte son mini-test. **Les
-24 tests de l'étape 1 ne sont jamais modifiés** et doivent rester verts après chaque pas.
+`code/tests/compounds.rs` (T2.8–T2.19), **écrits et vérifiés** sur la référence. Ils ne
+compilent pas tant que l'API n'existe pas — comme à l'étape 1. **Les 24 tests de
+l'étape 1 ne sont jamais modifiés** et restent verts après chaque pas.
 
 | Commande | Quoi |
 |---|---|
-| `cargo test --lib` | les tests unitaires dans `src/` |
+| `cargo test --lib` | les tests unitaires dans `src/` (14 en fin d'étape) |
 | `cargo test --test takalaya` | l'étape 1 — **20/20 à chaque pas** |
-| `cargo test --test roles` · `--test compounds` | les tests de l'étape |
-| `cargo test --release --test compounds -- --ignored` | T2.19, la performance |
+| `cargo test --test roles` · `--test compounds` | 7 + 11 tests de l'étape |
+| `cargo test --release --test compounds -- --ignored --nocapture` | T2.19, la performance |
+
+Mesures de la référence (release) : l'étape 1 inchangée (ingestion 1,5 s, `closests`
+27 µs, `save`/`load` 0,19 s) ; **100 000 événements ingérés en 0,21 s, `matching` à deux
+contraintes en 350 µs, `occurrences` en 0,4 µs**.
 
 ---
 
@@ -33,20 +37,21 @@ l'étape**, avant ton premier pas. En attendant, chaque pas porte son mini-test.
 ```
         Cortex, les tests, l'humain
                  │  des CHAÎNES : accumulate_role("army", "agent", "build", 1)
-                 │                compound("build", &[("agent","army"), ("patient","dam")], 1)
+                 │                event("build", &[("agent","army"), ("patient","dam")])
                  ▼
 ┌─ Takalaya (lib.rs) ─ MINCE ─────────────────────────────────────────────────┐
-│  TRADUIT (symbols) → ALLOUE (ids) → DÉLÈGUE (memory) → PRÉSENTE               │
+│  TRADUIT (symbols) → ALLOUE (ids) → touch/declare (memory) → PRÉSENTE         │
 └───────┬──────────────────────────┬──────────────────────────┬───────────────┘
         │ des ENTIERS              │ chaîne ↔ notion          │ next()
         ▼                          ▼                          ▼
 ┌─ Memory ──────────────────┐  ┌─ Symbols ────────────────┐  ┌─ IdSpace ──┐
-│ nodes : id → { out, in }  │  │ (langue, "chat") ↔ 4711  │  │ AtomicU32  │
-│   UNE forme d'arête,      │  │ une étiquette DÉNOTE     │  │ l'unique   │
-│   4 familles = 4 tranches │  │ une ou plusieurs notions │  │ allocateur │
-│ skeletons : empreinte→id  │  │ SON refus : nom vide     │  └────────────┘
-│ SON refus : réflexif,     │  └──────────────────────────┘
-│   nœud inconnu            │
+│ nodes : Vec<Node> (dense) │  │ (langue, "chat") ↔ 4711  │  │ AtomicU32  │
+│   Node = { out, in }      │  │ une étiquette DÉNOTE     │  │ part de 1  │
+│   UNE forme d'arête,      │  │ une ou plusieurs notions │  └────────────┘
+│   4 familles = 4 tranches │  │ SON refus : nom vide     │
+│ skeletons : u64 → id      │  └──────────────────────────┘
+│ SON refus : réflexif,     │
+│   inexistant, déjà posé   │
 └───────────────────────────┘
 ```
 
@@ -59,182 +64,220 @@ Les règles qui tiennent toute l'étape :
 - **Une famille est une plage** du tableau trié ; un (famille, rôle) une sous-plage ; les
   cibles y sont triées. Lire = deux recherches binaires. Intersecter = une fusion.
 - **Une seule écriture** : `link(src, famille, rôle, dst, +n)` — `out[src]` et `in[dst]`.
-  Tout l'appelle. Les invariants d'une famille sont vérifiés **avant** l'appel, par l'API.
-- **Rien n'a de type** : « est-ce un composé ? » = a-t-il une arête `(STRUCTURE, kind, ·)` ;
-  « est-ce un verbe ? » = `(NATURE, est, verbe)` ; « tous les verbes » = `in[verbe]`.
+  Elle exige que **les trois nœuds existent** (`src`, `dst`, et le rôle) : c'est la façade
+  qui `touch` un nœud à sa création. Les invariants d'une famille sont vérifiés avant.
+- **Rien n'a de type** : composé = a une arête `(STRUCTURE, kind, ·)` ; « est un verbe » =
+  `(NATURE, est, verbe)` ; « tous les verbes » = `in[verbe]`. La nature d'un composé se
+  **déduit de sa tête** (D52.3).
 - **`Memory` ne connaît ni chaîne ni allocation** ; une étiquette n'est pas un nœud.
 
 ## L'objet en mémoire, avec des valeurs
 
-Après `compound("build", &[("agent","army"), ("patient","dam"), ("lieu","valley")], 1)`
-sur une base neuve. Réservés déjà posés par `new()` : rôles `1 kind … 18 tête`, natures
-`19 réservé, 20 notion, 21 composé, 22 événement, 23 groupe …`. Internés à la volée :
-`agent 31`, `patient 32`, `lieu 33`, `build 34`, `army 35`, `dam 36`, `valley 37` ; le
-composé reçoit `38`.
+Après `event("build", &[("agent","army"), ("patient","dam"), ("lieu","valley")])` sur une
+base neuve. Réservés posés par `new()` : rôles `1 kind … 19 tête`, natures `20 réservé …
+34 unité`. Internés à la volée : `build 35`, `agent 36`, `army 37`, `patient 38`,
+`dam 39`, `lieu 40`, `valley 41` ; le composé reçoit `42`.
 
 ```
-nodes[38].out   (le composé — un seul tableau, trié par (famille ‖ rôle, cible))
-  0x00_000001  STRUCTURE kind    34 build     1      ← sa tête ; LE COMPTE du composé est ici (D52.4)
-  0x00_00001F  STRUCTURE agent   35 army      1      ← ses parties (toujours 1 = présente) : LE SQUELETTE = cette plage
-  0x00_000020  STRUCTURE patient 36 dam       1
-  0x00_000021  STRUCTURE lieu    37 valley    1
+nodes[42].out   (le composé — un seul tableau, trié par (famille ‖ rôle, cible))
+  0x00_000001  STRUCTURE kind    35 build     1      ← sa tête ; LE COMPTE du composé est ici (D52.4)
+  0x00_000024  STRUCTURE agent   37 army      1      ← ses parties (toujours 1 = présente) : LE SQUELETTE = cette plage
+  0x00_000026  STRUCTURE patient 39 dam       1
+  0x00_000028  STRUCTURE lieu    41 valley    1
   (pas de NATURE : « événement » se déduit — build est déclaré verbe par event(), D52.3)
-nodes[38].in    (vide : contenu par personne — PREMIER PLAN)
+nodes[42].in    (vide : contenu par personne — PREMIER PLAN)
 
-nodes[35].out   (army)
-  0x01_00001F  PROFIL    agent   34 build     1      ← la PROJECTION : army a été agent de build 1 fois
-  0x02_000004  NATURE    est     20 notion    1      ← posé par intern()
-nodes[34].out   (build)
-  0x02_000004  NATURE    est     20 notion    1
-  0x02_000004  NATURE    est     31 verbe     1      ← posé par event() : c'est ÇA qui fait de 38 un événement
+nodes[37].out   (army)
+  0x01_000024  PROFIL    agent   35 build     1      ← la PROJECTION : army a été agent de build 1 fois
+  0x02_000004  NATURE    est     21 notion    1      ← posé par la façade à la création
+nodes[37].in
+  0x00_000024  STRUCTURE agent   42           1      ← « les composés où je suis agent » (miroir)
+nodes[35].out   (build)
+  0x02_000004  NATURE    est     21 notion    1
+  0x02_000004  NATURE    est     32 verbe     1      ← posé par event() : c'est ÇA qui fait de 42 un événement
 nodes[35].in
-  0x00_00001F  STRUCTURE agent   38           1      ← « les composés où je suis agent » (miroir)
-nodes[34].in    (build)
-  0x00_000001  STRUCTURE kind    38           1      ← « les événements build » : build EST cette table
-  0x01_00001F  PROFIL    agent   35 army      1      ← miroir du profil
-  0x01_000020  PROFIL    patient 36 dam       1
-  0x01_000021  PROFIL    lieu    37 valley    1
-memory.skeletons : { fp64([(0x1,34),(0x1F,35),(0x20,36),(0x21,37)]) → 38 }      ← 64 bits, VÉRIFIÉ à la lecture (D52.5)
-memory.nodes     : Vec<Node> indexé par id — la base est DENSE (D52.1)
+  0x00_000001  STRUCTURE kind    42           1      ← « les événements build » : build EST cette table
+  0x01_000024  PROFIL    agent   37 army      1      ← miroirs du profil
+  0x01_000026  PROFIL    patient 39 dam       1
+  0x01_000028  PROFIL    lieu    41 valley    1
+nodes[36].out   (agent)
+  0x02_000004  NATURE    est     21 notion    1      ← un rôle est une notion…
+  0x02_000004  NATURE    est     27 rôle      1      ← …déclarée rôle à sa première utilisation
+memory.skeletons : { fp64([(0x1,35),(0x24,37),(0x26,39),(0x28,41)]) → 42 }   ← vérifiée à la lecture (D52.5)
+memory.nodes     : Vec<Node>, index = id — la base est DENSE (D52.1)
 ```
 
-- `count` : sur l'arête `kind` = les occurrences du composé ; sur une partie = `1`
-  (présente) ; sur le profil = les co-occurrences ; sur la nature = les déclarations.
-- Le squelette n'a pas de champ : **c'est la plage STRUCTURE de `out`**, déjà triée.
+- `count` : sur `kind` = les occurrences du composé ; sur une partie = `1` ; sur le profil
+  = les co-occurrences ; sur la nature = les déclarations.
+- **Les rôles sont des notions** : `notion_count()` les compte (`army, build, dam, valley`
+  + `agent, patient, lieu` = 7) — les réservés, non.
 - Sur le disque : rien à faire — `save` sérialise `Takalaya` entière (D18 bis).
 
 ---
 
 ## Pas 1 — `symbols.rs` : les étiquettes, par langue, et l'allocateur
 
-Ce pas est la refonte de `Symbols`, faite une fois, dans sa forme finale (D48). **Il ne
-dépend pas de D51** — si tu l'as commencé, rien ne change.
+La refonte de `Symbols`, faite une fois, dans sa forme finale (D48). Indépendante de D51.
 
-1. Les types et l'allocateur :
+1. Les types. **Tout ce qui est dans `Takalaya` doit dériver rkyv** — y compris
+   l'atomique, par un `with` :
    ```rust
+   use rkyv::with::{AtomicLoad, Relaxed};
+   use rkyv::{Archive, Deserialize, Serialize};
+   use rustc_hash::FxHashMap;
    use std::sync::atomic::{AtomicU32, Ordering};
+
    pub type LangId  = u16;
    pub type LabelId = u32;
 
-   pub struct IdSpace { next: AtomicU32 }                     // part de 1 : l'id 0 n'existe pas
-   impl IdSpace {
-       pub fn new() -> Self { IdSpace { next: AtomicU32::new(1) } }
-       pub fn next(&self) -> NodeId { self.next.fetch_add(1, Ordering::Relaxed) }
-       pub fn allocated(&self) -> u32 { self.next.load(Ordering::Relaxed) }
+   #[derive(Archive, Serialize, Deserialize)]
+   pub struct IdSpace {
+       #[rkyv(with = AtomicLoad<Relaxed>)]        // rkyv archive un AtomicU32 en u32, et le restaure
+       next: AtomicU32,
    }
+   impl Default for IdSpace { fn default() -> Self { IdSpace { next: AtomicU32::new(1) } } }   // PART DE 1 (D52.1)
+   impl IdSpace {
+       pub fn new() -> Self { IdSpace::default() }
+       pub fn next(&self) -> NodeId { self.next.fetch_add(1, Ordering::Relaxed) }   // &self : partageable (étape 8)
+       pub fn allocated(&self) -> u32 { self.next.load(Ordering::Relaxed) }        // = 1 + le plus grand alloué
+   }
+
+   #[derive(Archive, Serialize, Deserialize)]
    pub struct Label { pub lang: LangId, pub text: Box<str>, pub denotes: Vec<(NodeId, Count)> }
-   #[derive(Default)]
+
+   #[derive(Archive, Serialize, Deserialize)]          // PAS de Default dérivé : langs doit contenir "fr"
    pub struct Symbols {
        langs:     Vec<String>,                              // "fr" = 0, posée dans new()
        labels:    Vec<Label>,                               // LabelId = l'index
-       by_string: FxHashMap<(LangId, Box<str>), LabelId>,   // la porte
+       by_string: FxHashMap<(LangId, Box<str>), LabelId>,   // la porte : dédup PAR LA CHAÎNE
        of_notion: FxHashMap<NodeId, Vec<LabelId>>,          // l'inverse
    }
+   impl Default for Symbols { fn default() -> Self { Symbols { langs: vec!["fr".into()], … } } }
    ```
 2. `intern_in(&mut self, ids: &IdSpace, lang, text) -> Result<NodeId, SymbolError>` : vide →
-   `EmptyName` ; connu → `labels[l].denotes[0].0` ; sinon `id = ids.next()`, pousser le
-   `Label`, indexer. `intern(ids, text)` = `intern_in(ids, 0, text)` — l'API de l'étape 1.
-3. Lectures sans création : `id_in`, `id`, `candidates(lang, text) -> &[(NodeId, Count)]`,
-   `name(id)`, `name_in(id, lang)`, `notion_count() = of_notion.len()` (un composé n'y est
-   pas), `len()` alias.
-4. `denote(label, notion, count)` — pour la nuit, écrite maintenant.
-5. `lib.rs` : `Takalaya { ids: IdSpace, symbols: Symbols, memory: Memory }`.
-
-**Vert quand :** `cargo test --lib` (les 7 tests de symbols adaptés) et **`cargo test
---test takalaya` → 20/20**, plus :
+   `EmptyName` ; `by_string` connaît `(lang, text)` → `labels[l].denotes[0].0` ; sinon
+   `id = ids.next()`, pousser le `Label { denotes: vec![(id, 1)] }`, indexer `by_string` et
+   `of_notion`. *Idiome de la clé :* `self.by_string.get(&(lang, Box::from(text)))` — une
+   allocation par lecture ; accepté (note pour l'étape 8).
+3. `intern(&mut self, ids, text)` = `intern_in(ids, 0, text)` — **l'API de l'étape 1**.
+4. Lectures sans création : `id_in(lang, text)`, `id(text)`, `candidates(lang, text) ->
+   &[(NodeId, Count)]` (vide si inconnue), `name_in(id, lang)`, `name(id)`,
+   **`notions() -> impl Iterator<Item = (NodeId, &str)>`** (les notions nommées — pour
+   `to_text`), `notion_count() = of_notion.len()`, `len()`, `is_empty()`.
+5. `denote(&mut self, l: LabelId, notion, count)` — l'écriture de la nuit, prête maintenant.
+6. `lib.rs` : `Takalaya { ids: IdSpace, symbols: Symbols, memory: Memory }` ; chaque
+   `self.symbols.intern(x)` devient `self.symbols.intern(&self.ids, x)` (deux champs
+   distincts : l'emprunt passe). **Et `to_text` change dès ce pas** : les ids ne sont plus
+   `0..len` — itérer `self.symbols.notions()`, trier par nom.
+7. Les 7 tests unitaires : `intern` prend `&IdSpace` ; **les ids partent de 1**
+   (`ids_are_contiguous_from_one` : 1, 2, 1 ; `ten_thousand` : `i + 1`) ; `empty_name_rejected`
+   vérifie aussi `ids.allocated() == 1` (rien alloué). Le 8ᵉ :
 
 ```rust
     #[test]
     fn labels_are_not_nodes() {
-        let ids = IdSpace::new();
-        let mut s = Symbols::new();
+        let (ids, mut s) = (IdSpace::new(), Symbols::new());
         let a = s.intern(&ids, "chat").unwrap();
-        assert_eq!(s.intern(&ids, "chat").unwrap(), a);
         assert_eq!(s.candidates(0, "chat"), &[(a, 1)]);
-        assert_eq!(s.name(a), Some("chat"));
         let c = ids.next();                                   // un composé : un id sans étiquette
         assert_eq!(s.name(c), None);
         assert_eq!(s.notion_count(), 1);
+        let cat = s.intern_in(&ids, 1, "cat").unwrap();       // deux langues, deux notions…
+        s.denote(0, cat, 5);                                  // …jusqu'à ce que la nuit fasse dénoter "chat" → cat, plus fort
+        assert_eq!(s.id("chat"), Some(cat));
     }
 ```
 
+**Vert quand :** `cargo test --lib` → 11 passés (8 symbols + tes 3 de memory), et
+**`cargo test --test takalaya` → 20/20** — l'étape 1 ne voit pas la différence.
+
 ---
 
-## Pas 2 — `memory.rs` : la forme unique — `Key`, `Edge`, `Adj`, `Node`
+## Pas 2 — `memory.rs` : la forme unique — `Key`, `Edge`, `Adj`, `Node`, `NodeStore`
 
 Remplace les structs de l'étape 1 par celles-ci, **d'un coup** :
 
 ```rust
+use rkyv::{Archive, Deserialize, Serialize};
+use rustc_hash::FxHashMap;
 use std::collections::BTreeMap;
-
-pub type NodeId = u32;   pub type Count = u32;   pub type PMI = f32;
+use std::hash::{Hash, Hasher};
 
 pub const STRUCTURE: u8 = 0;  pub const PROFIL: u8 = 1;  pub const NATURE: u8 = 2;  pub const DERIVE: u8 = 3;
 pub const KIND: NodeId = 1;   pub const ASSOC: NodeId = 2;   pub const IS_A: NodeId = 3;   pub const EST: NodeId = 4;
-// … les 18 rôles réservés, puis les natures 19.. — voir « L'objet en mémoire »
+pub const ROLE_COUNT: NodeId = 19;                                   // … 16 valeur · 17 cmp · 18 contexte · 19 tête
+pub const RESERVE: NodeId = 20;  pub const NOTION: NodeId = 21;  pub const COMPOSE: NodeId = 22;
+pub const EVENEMENT: NodeId = 23;  pub const GROUPE: NodeId = 24;  pub const QUANTITE: NodeId = 25;
+pub const NOMBRE: NodeId = 26;  pub const ROLE: NodeId = 27;  pub const INDIVIDU: NodeId = 28;
+pub const SCHEMA: NodeId = 29;  pub const MOTIF: NodeId = 30;  pub const LANGUE: NodeId = 31;
+pub const VERBE: NodeId = 32;  pub const NOM: NodeId = 33;  pub const UNITE: NodeId = 34;
+pub const RESERVED_COUNT: NodeId = 34;
 
 #[derive(Debug, Error, PartialEq)]
-pub enum MemoryError { #[error("lien réflexif")] Reflexive, #[error("noeud inexistant")] NENode }
+pub enum MemoryError {
+    #[error("lien réflexif")]        Reflexive,
+    #[error("noeud inexistant")]     NENode,
+    #[error("composé déjà posé")]    AlreadyCompound,      // insert_compound sur un nœud qui a déjà une structure
+}
 
+/// La clé d'une arête : famille (8 bits) ‖ rôle (24 bits), puis la cible.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Archive, Serialize, Deserialize)]
+#[rkyv(derive(PartialEq, Eq, PartialOrd, Ord, Hash))]   // EXIGÉ : la clé archivée d'un BTreeMap doit être Ord
 pub struct Key { pub famrole: u32, pub node: NodeId }
 impl Key {
-    pub fn new(family: u8, role: NodeId, node: NodeId) -> Key { Key { famrole: (family as u32) << 24 | role, node } }
+    pub fn new(family: u8, role: NodeId, node: NodeId) -> Key { Key { famrole: Key::famrole(family, role), node } }
     pub fn famrole(family: u8, role: NodeId) -> u32 { (family as u32) << 24 | role }
     pub fn family(&self) -> u8 { (self.famrole >> 24) as u8 }
     pub fn role(&self) -> NodeId { self.famrole & 0x00FF_FFFF }
 }
 
-#[derive(Clone, Copy, Default, Debug, Archive, Serialize, Deserialize)]
+#[derive(Clone, Copy, Default, Debug, PartialEq, Archive, Serialize, Deserialize)]
 pub struct Edge { pub count: Count, pub pmi: PMI }
 
 pub const PROMOTE_AT: usize = 8;
 #[derive(Archive, Serialize, Deserialize)]
-pub enum Adj { Small(Vec<(Key, Edge)>), Large(BTreeMap<Key, Edge>) }     // Vec, pas Box<[…]> : pas de réallocation à chaque insertion (D52.2)
-impl Adj {
-    pub fn get(&self, key: Key) -> Option<&Edge>                 // Small : binary_search_by_key ; Large : get
-    pub fn get_mut(&mut self, key: Key) -> Option<&mut Edge>
-    pub fn entry(&mut self, key: Key) -> &mut Edge                // insère Edge::default() à sa place ; > PROMOTE_AT → Large
-    pub fn slice(&self, famrole: u32) -> impl Iterator<Item = (&Key, &Edge)> + '_   // Small : partition_point ×2 ; Large : range(lo..=hi)
-    pub fn family(&self, f: u8) -> impl Iterator<Item = (&Key, &Edge)> + '_          // f<<24 ..< (f+1)<<24
-    pub fn iter(&self) -> impl Iterator<Item = (&Key, &Edge)> + '_
-    pub fn len(&self) -> usize
-    pub fn freeze(&mut self)                                      // Large → Small (déjà ordonné : collect) + shrink_to_fit
-}
+pub enum Adj { Small(Vec<(Key, Edge)>), Large(BTreeMap<Key, Edge>) }   // Vec (D52.2) ; BTreeMap : les plages marchent
 impl Default for Adj { fn default() -> Self { Adj::Small(Vec::new()) } }
 
 #[derive(Default, Archive, Serialize, Deserialize)]
-pub struct Node { out: Adj, r#in: Adj }
-
-/// La base est DENSE (ids 1, 2, 3… → un Vec indexé par id : pas de hachage, sauvegarde
-/// déterministe) ; un calque (étape 8) est CREUX. Les deux variantes dès maintenant (D52.1).
-#[derive(Archive, Serialize, Deserialize)]
-pub enum NodeStore { Dense(Vec<Node>), Sparse(FxHashMap<NodeId, Node>) }
-impl NodeStore {
-    pub fn get(&self, id: NodeId) -> Option<&Node>          // Dense : vec.get(id as usize) ; Sparse : map.get
-    pub fn get_mut(&mut self, id: NodeId) -> Option<&mut Node>
-    pub fn touch(&mut self, id: NodeId)                     // Dense : resize_with jusqu'à id ; Sparse : entry
-}
+pub struct Node { out: Adj, r#in: Adj }                              // `in` est un mot-clé : r#in
 
 #[derive(Archive, Serialize, Deserialize)]
+pub enum NodeStore { Dense(Vec<Node>), Sparse(FxHashMap<NodeId, Node>) }   // base dense / calque creux (D52.1)
+impl Default for NodeStore { fn default() -> Self { NodeStore::Dense(Vec::new()) } }
+
+#[derive(Default, Archive, Serialize, Deserialize)]
 pub struct Memory {
-    nodes:      NodeStore,                          // Dense par défaut
-    skeletons:  FxHashMap<u64, NodeId>,             // empreinte 64 bits → id, VÉRIFIÉE (D52.5)
-    collisions: FxHashMap<u64, Vec<NodeId>>,        // les rares empreintes partagées
+    nodes:      NodeStore,
+    skeletons:  FxHashMap<u64, NodeId>,        // empreinte 64 bits → id, VÉRIFIÉE (D52.5)
+    collisions: FxHashMap<u64, Vec<NodeId>>,   // les rares empreintes partagées
     total_count: Count, update_count: Count,
 }
 ```
 
-*Idiome de la plage dans `Small`* :
-`let lo = v.partition_point(|(k, _)| k.famrole < fr); let hi = v.partition_point(|(k, _)| k.famrole <= fr); &v[lo..hi]`.
-*Dans `Large`* : `map.range(Key { famrole: fr, node: 0 }..=Key { famrole: fr, node: u32::MAX })`.
+**Les méthodes d'`Adj`** — `get(key)`, `get_mut(key)`, `entry(key) -> &mut Edge`,
+`slice(famrole)`, `family(f)`, `iter()`, `len()`, `is_empty()`, `freeze()` :
 
-**Pourquoi `BTreeMap` et pas `FxHashMap` pour `Large`** : une table de hachage ne rend pas
-de plage ; un hub (`in[build]`, un million d'événements) est lu **par tranche**
-(`matching`), et `BTreeMap::range` la donne en O(log n + k).
+- `get` : `Small` → `v.binary_search_by_key(&key, |(k, _)| *k).ok().map(|i| &v[i].1)` ;
+  `Large` → `m.get(&key)`.
+- `slice`/`family`/`iter` rendent **`Box<dyn Iterator<Item = (&Key, &Edge)> + '_>`** : les
+  deux variantes produisent deux types d'itérateurs différents, une boîte est le moyen
+  simple de les unifier. `Small` : `lo = v.partition_point(|(k, _)| k.famrole < fr)`,
+  `hi = v.partition_point(|(k, _)| k.famrole <= fr)`, `v[lo..hi].iter()` ; `Large` :
+  `m.range(Key { famrole: fr, node: 0 }..=Key { famrole: fr, node: u32::MAX })`. `family(f)`
+  = la même chose entre `f << 24` et `f << 24 | 0x00FF_FFFF`.
+- **`entry` — LE piège d'emprunt de l'étape.** On ne peut pas remplacer `*self` pendant
+  qu'on tient `v` (E0506). Trois temps : *décider* (un booléen : `matches!(self,
+  Adj::Small(v) if v.len() >= PROMOTE_AT && v.binary_search_by_key(&key, …).is_err())`),
+  *promouvoir* (`let v = match std::mem::take(self) { Adj::Small(v) => v, _ => unreachable!() };
+  *self = Adj::Large(v.into_iter().collect());`), *insérer* (`match self { Small(v) =>
+  binary_search → Ok(i) => &mut v[i].1 / Err(i) => v.insert(i, (key, Edge::default())) ;
+  Large(m) => m.entry(key).or_default() }`). `mem::take` exige `Default` — d'où le `impl`.
+- `freeze` : `Large` → `Small(m.into_iter().collect())` (déjà ordonné), puis `shrink_to_fit`.
 
-`touch(id)` sur un `Dense` : `vec.resize_with(id as usize + 1, Node::default)` — les ids
-arrivent dans l'ordre, le `Vec` grandit d'une case à la fois (amorti).
+**`NodeStore`** : `get(id)`, `get_mut(id)`, `contains(id)`, `touch(id)` (`Dense` :
+`if v.len() <= id { v.resize_with(id + 1, Node::default) }` — les ids arrivent dans l'ordre,
+amorti), `ids()` (`Dense` : `1..v.len()` — l'id 0 n'existe jamais).
 
 **Vert quand :** `cargo build` compile (les fonctions de l'étape 1 ne compilent plus —
 pas 3), et :
@@ -259,52 +302,75 @@ pas 3), et :
 
 ---
 
-## Pas 3 — `memory.rs` : `link`, et l'étape 1 rejouée sur la famille PROFIL
+## Pas 3 — `memory.rs` + `lib.rs` : `link`, et l'étape 1 rejouée sur la famille PROFIL
 
 **L'unique écriture bas niveau :**
 
 ```rust
-fn link(&mut self, src: NodeId, family: u8, role: NodeId, dst: NodeId, delta: Count) -> Result<(), MemoryError> {
+pub fn link(&mut self, src: NodeId, family: u8, role: NodeId, dst: NodeId, delta: Count) -> Result<(), MemoryError> {
     if src == dst { return Err(MemoryError::Reflexive); }
-    if !self.nodes.contains_key(&src) || !self.nodes.contains_key(&dst) || !self.nodes.contains_key(&role) { return Err(MemoryError::NENode); }
-    self.nodes.get_mut(&src).unwrap().out.entry(Key::new(family, role, dst)).count += delta;   // emprunt 1
-    self.nodes.get_mut(&dst).unwrap().r#in.entry(Key::new(family, role, src)).count += delta;  // emprunt 2, après
+    if !self.exists(src) || !self.exists(dst) || !self.exists(role) { return Err(MemoryError::NENode); }   // LE RÔLE AUSSI
+    self.nodes.get_mut(src).unwrap().out.entry(Key::new(family, role, dst)).count += delta;   // emprunt 1
+    self.nodes.get_mut(dst).unwrap().r#in.entry(Key::new(family, role, src)).count += delta;  // emprunt 2, après
+    self.total_count += delta; self.update_count += 1;
     Ok(())
 }
 ```
 
-(`touch(id)` crée le `Node` vide — c'est la façade qui l'appelle après `ids.next()`. Un
-`replace` = lire l'ancien compte, écrire le nouveau des deux côtés : `set_count`.)
+Plus `touch(id)`, `exists(id)`, `out(id) -> Option<&Adj>`, `r#in(id)`, et `set_count(…)`
+(un `replace` : poser le compte exact des deux côtés). Puis l'API de l'étape 1 sur `PROFIL` :
 
-Puis l'API de l'étape 1, sur `PROFIL` :
-- `set(s, r, t, n)` / `accumulate(s, r, t, n)` → `link(s, PROFIL, r, t, …)` ;
-- `weight(s, r, t)` = `out[s].get(Key::new(PROFIL, r, t))` ; `weight_all(s, t)` = la somme
-  sur `out[s].family(PROFIL)` filtrée par `node == t` ; `links(s, r)` = `slice` ;
-  `links_all(s)` fusionne par cible ; `global_links_count()` = Σ `out.family(PROFIL).count()` ;
-- **marges** : `m(x)` = Σ des comptes de `out[x].family(PROFIL)` + `in[x].family(PROFIL)` —
-  **calculée**, plus stockée ; `update_pmi` / `global_pmi_update` : par famille (PROFIL
-  seule à l'étape 2) ;
-- **`closests(a, families)`** : pour chaque `(k, e)` de `out[a]` dans les familles choisies,
-  les candidats sont `in[k.node].slice(k.famrole)` — voisins communs **dans le même
-  (famille, rôle)** ; l'harmonique et l'accumulateur sont ceux du pas 5 de l'étape 1.
-  `closests(a)` de l'étape 1 = `closests(a, &[PROFIL])`.
-- `lib.rs` : `accumulate(s, t, w)` = `accumulate_role(s, "assoc", t, w)` ; `weight(s, t)` →
-  `weight_all` ; `links(s)` → `links_all` (tri D19) ; `accumulate_role`, `replace_role`,
-  `weight_role`, `links_role` : interner source, cible **et rôle** (une notion comme les
-  autres) ; en lecture `symbols.id(role)` ne crée rien.
+- `set(s, r, t, n)` → `set_count(s, PROFIL, r, t, n)` ; `accumulate(s, r, t, n)` → `link` ;
+- `weight(s, r, t)` = `out(s)?.get(Key::new(PROFIL, r, t))` ; `weight_all(s, t)` = la somme
+  sur `out(s).family(PROFIL)` filtrée par `k.node == t` — `None` si aucune ;
+  `links(s, r)` = la tranche, non triée ; `links_all(s)` fusionne par cible (`FxHashMap`
+  accumulateur) ; `global_links_count()` = Σ sur `nodes.ids()` de `out.family(PROFIL).count()` ;
+- **marges CALCULÉES** : `margin(x, family)` = Σ des comptes de `out.family(f)` + `in.family(f)` ;
+  `update_pmi(s, r, t)` et `global_pmi_update()` (deux passes : les marges de tous les
+  ids, `z`, puis chaque arête PROFIL — `pmi_value` inchangé) ;
+- **`closests(a, families: &[u8])`** : pour chaque `(k, e_av)` de `out[a].family(f)`, les
+  candidats sont **`in[k.node].slice(k.famrole)`** — voisins communs dans le même
+  (famille, rôle) ; l'harmonique de l'étape 1 ; `closests(a)` de l'étape 1 = `closests(a, &[PROFIL])`.
 
-**Vert quand :** **`cargo test --test takalaya` → 20/20**, `cargo test --lib` (tes trois
-tests de memory adaptés à `ASSOC`), et :
+Côté `lib.rs`, deux aides que **tout** appelle — c'est là que « la façade crée les nœuds » :
+
+```rust
+/// Interner une notion : si elle est neuve (ids.allocated() a bougé), touch + declare(notion).
+fn notion(&mut self, text: &str) -> Result<NodeId, TakalayaError> {
+    let before = self.ids.allocated();
+    let id = self.symbols.intern(&self.ids, text)?;
+    if self.ids.allocated() != before { self.memory.touch(id); self.memory.declare(id, NOTION)?; }
+    Ok(id)
+}
+/// Un rôle : une notion, déclarée `rôle` à sa première utilisation.
+fn role(&mut self, text: &str) -> Result<NodeId, TakalayaError> {
+    let id = self.notion(text)?;
+    if !self.memory.is(id, ROLE) { self.memory.declare(id, ROLE)?; }
+    Ok(id)
+}
+```
+
+(`declare` et `is` sont au pas 4 — écris-les en même temps, ils tiennent en trois lignes.)
+`accumulate(s, t, w)` = `accumulate_role(s, "assoc", t, w)` ; `replace` idem ; `weight(s, t)`
+→ `weight_all` ; `pmi(s, t)` → rôle `ASSOC` ; `links(s)` → `links_all` puis tri D19 ;
+`closests(s)` → `closests(id, &[PROFIL])`, `filter_map(name)` (un candidat composé n'a pas
+de nom), tri `total_cmp` ; `accumulate_role`, `replace_role`, `weight_role`, `links_role`
+(lecture : `symbols.id`, ne crée rien) ; **`notion_count()` = `symbols.notion_count() −
+RESERVED.len()`** (les réservés sont internés mais ne sont pas des notions de l'utilisateur).
+
+**Vert quand :** **`cargo test --test takalaya` → 20/20** (rien n'a changé pour l'étape 1),
+`cargo test --lib` (tes tests de memory adaptés : `base(n)` qui `touch` 1..=n, rôle `ASSOC`,
+`NENode` sur un id inconnu, le miroir lu dans `in`), et :
 
 ```rust
     #[test]
-    fn roles_are_slices() {
-        let mut m = Memory::new();   // réservés 1..=30 posés par new_with_reserved() dans le test ; 31=agent 32=patient 35=army 34=build
-        for i in [31, 32, 34, 35] { m.touch(i); }
-        m.accumulate(35, 31, 34, 1).unwrap();
-        m.accumulate(35, 32, 34, 2).unwrap();
+    fn accumulate_adds_up_and_roles_are_slices() {
+        let mut m = base(40);
+        m.accumulate(35, 31, 34, 1).unwrap();     // 31 = agent
+        m.accumulate(35, 32, 34, 2).unwrap();     // 32 = patient
         assert_eq!(m.weight(35, 31, 34), Some(1));
         assert_eq!(m.weight_all(35, 34), Some(3));
+        assert_eq!(m.weight(34, 31, 35), None);   // dirigé
         assert_eq!(m.links(35, 31), vec![(34, 1)]);
         assert_eq!(m.global_links_count(), 2);
     }
@@ -312,47 +378,38 @@ tests de memory adaptés à `ASSOC`), et :
 
 ---
 
-## Pas 4 — `memory.rs` + `lib.rs` : la nature — `declare`, et les réservés par construction
+## Pas 4 — la nature : `declare`, `is`, `members`, et les réservés par construction
 
-- `declare(&mut self, x, nature) -> Result<(), MemoryError>` = `link(x, NATURE, EST, nature, 1)`.
-  **Jamais de retrait** : aucune fonction ne retire une arête de nature.
-- `is(&self, x, nature) -> bool` = `out[x].get(Key::new(NATURE, EST, nature)).is_some()` ;
-  `members(&self, nature) -> impl Iterator<NodeId>` = `in[nature].slice(Key::famrole(NATURE, EST))`.
-- `Takalaya::new()` : interner **en premier, dans cet ordre**, les 18 rôles puis les
-  natures (`réservé, notion, composé, événement, groupe, quantité, nombre, rôle, individu,
-  schéma, motif, langue, verbe, nom, unité`) → ids `1..=33` **par construction** ;
-  `declare(chacun, réservé)` ; `intern` d'une notion ordinaire déclare `notion` ; la
-  première utilisation d'un nœud en position de rôle déclare `rôle` (une fois).
-- **La nature d'un composé n'est jamais déclarée : elle se déduit de sa tête** (D52.3).
-  `event(verbe, …)` déclare `verbe` sur la **tête** ; `group(nom, …)` déclare `nom` ;
-  `quantity(unité, …)` déclare `unité`. `Memory::is(x, nature)` : l'arête `(NATURE, est,
-  nature)` de `x` **ou**, si `x` est un composé et que `nature ∈ {événement, groupe,
-  quantité}`, la nature correspondante de sa tête (`verbe`, `nom`, `unité`). « Tous les
-  événements » n'est pas une table : on les lit **par tête** (`in[verbe].slice(NATURE ‖
-  est)`, puis `in[v].slice(STRUCTURE ‖ kind)` pour chaque verbe `v`) — c'est ainsi que la
-  nuit travaille.
-- `Takalaya::is(x: &str, nature: &str)`, `members(nature: &str) -> Vec<&str>` (tri D19).
+- `declare(&mut self, x, nature)` = `link(x, NATURE, EST, nature, 1)`. Jamais de retrait.
+- `is(&self, x, nature) -> bool` : l'arête `(NATURE, est, nature)` de `x` ; **sinon, pour un
+  composé, la déduction par la tête** (D52.3) : `événement ↔ tête verbe`, `groupe ↔ nom`,
+  `quantité ↔ unité`, `composé ↔ a une tête` :
+  ```rust
+  let head_nature = match nature { EVENEMENT => VERBE, GROUPE => NOM, QUANTITE => UNITE, COMPOSE => 0, _ => return false };
+  match self.head(x) { Some(h) => nature == COMPOSE || self.is(h, head_nature), None => false }
+  ```
+- `members(&self, nature) -> Vec<NodeId>` = `in[nature].slice(Key::famrole(NATURE, EST))`.
+- `Takalaya::new()` : une constante **`RESERVED: [&str; 34]`** — les 19 rôles `kind, assoc,
+  is_a, est, dénote, de, traduit, ≈, instance, exception, polarité, modalité, temps, aspect,
+  quant, valeur, cmp, contexte, tête` puis les 15 natures `réservé, notion, composé,
+  événement, groupe, quantité, nombre, rôle, individu, schéma, motif, langue, verbe, nom,
+  unité` — internés **dans cet ordre, en premier** (`intern` + `touch`), donc ids `1..=34`
+  par construction ; puis `declare(id, RESERVE)` pour chacun et `declare(id, ROLE)` pour
+  `id <= 19`. **Deux pièges** : le rôle de quantité s'appelle **`valeur`** (pas `nombre` :
+  la chaîne "nombre" est la nature, une chaîne = une notion) ; et **`réservé` ne peut pas
+  se déclarer lui-même** (`declare(20, 20)` = réflexif) — on le saute, c'est bénin.
+- Façade : `is(x: &str, nature: &str)`, `is_id(x: NodeId, nature)`, `members(nature) ->
+  Vec<&str>` (tri), `role_count()`, `find_id(text) -> Option<NodeId>` (= `symbols.id`).
 
-**Vert quand :** `cargo test --test roles t2_01` (`id("kind") == Some(1)` … `id("langue") ==
-Some(30)` ; `is("kind", "réservé")`), `t2_05` (`closests` par rôle : `chat →agent→ courir`,
-`renard →agent→ courir`, `souris →patient→ courir` → `closests("chat")` contient `renard`,
-pas `souris`), `t2_06` (persistance), `t2_07` (l'étape 1 rejouée). Et :
-
-```rust
-    #[test]
-    fn nature_is_read_not_flagged() {
-        let mut t = Takalaya::new();
-        t.accumulate_role("army", "agent", "build", 1).unwrap();
-        assert!(t.is("army", "notion"));
-        assert!(t.is("agent", "rôle"));                 // déclaré à l'usage
-        assert!(!t.is("army", "rôle"));
-        assert_eq!(t.members("rôle").len(), 18 + 1);   // les réservés + agent
-        let e = t.event("build", &[("agent", "army")]).unwrap();
-        assert!(t.is("build", "verbe"));                // déclaré par event() sur la TÊTE
-        assert!(t.is_id(e, "événement"));               // DÉDUIT : aucune arête de nature sur e
-        assert_eq!(t.memory_natures_of(e), 0);           // (aide de test : out[e].family(NATURE).count())
-    }
-```
+**Vert quand :** `cargo test --test roles` → **7/7** : T2.1 (`find_id("kind") == Some(1)` …
+`find_id("unité") == Some(34)` ; `is("kind", "rôle")` ; `notion_count() == 0`,
+`global_links_count() == 0` — les natures ne sont pas du profil), T2.2–T2.4 (le profil
+typé, les deux lectures, un rôle inconnu ne crée rien), T2.5 (`closests` par rôle :
+`chat →agent→ courir 3`, `renard →agent→ courir 2`, `souris →patient→ courir 4` → `renard`
+à `1/(1/3 + 1/2) = 1,2`, pas `souris`), T2.6 (`is("agent", "rôle")`, `role_count() == 20`),
+T2.7 (les erreurs des couches ; `save`/`load` conservent rôles et natures ; `IdSpace`
+restauré ; **et D37** : le refus réflexif de `x` a laissé `x` interné — `notion_count`
+le compte).
 
 ---
 
@@ -361,29 +418,31 @@ pas `souris`), `t2_06` (persistance), `t2_07` (l'étape 1 rejouée). Et :
 ```rust
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Skeleton(pub Vec<Key>);      // la tranche STRUCTURE sortante, triée — (kind, tête) comprise
-
 impl Skeleton {
     pub fn canonical(head: NodeId, parts: &[(NodeId, NodeId)]) -> Skeleton {
         let mut v: Vec<Key> = parts.iter().map(|&(r, p)| Key::new(STRUCTURE, r, p)).collect();
         v.push(Key::new(STRUCTURE, KIND, head));
-        v.sort_unstable();                          // les doublons RESTENT (« chat et chien » = deux (agent, ·))
+        v.sort_unstable();                          // les doublons RESTENT (« chat et chien »)
         Skeleton(v)
     }
-    pub fn fingerprint(&self) -> u64 { /* un FxHasher sur les clés triées — 64 bits suffisent : on VÉRIFIE (D52.5) */ }
+    pub fn fingerprint(&self) -> u64 {              // un FxHasher sur les clés triées — VÉRIFIÉ ensuite (D52.5)
+        let mut h = rustc_hash::FxHasher::default();
+        for k in &self.0 { k.famrole.hash(&mut h); k.node.hash(&mut h); }
+        h.finish()
+    }
+    pub fn head(&self) -> Option<NodeId> { … la clé de famrole == Key::famrole(STRUCTURE, KIND) … }
 }
 ```
 
-- `find(&self, sk) -> Option<NodeId>` : le candidat `skeletons.get(&fp)`, puis ceux de
-  `collisions.get(&fp)` ; pour chacun **comparer** `out[id].family(STRUCTURE)` (déjà triée)
-  à `sk.0` clé à clé. Insertion : si `skeletons[fp]` est pris par un autre squelette →
-  `collisions[fp].push(id)`.
-- `skeleton_of(id) -> Option<Skeleton>` (= la plage, copiée) ; `head(id)` = l'unique
-  `(STRUCTURE, kind, ·)` ; `parts(id)` = la plage sans `kind` ; `compound_count(id)` = le
-  compte de l'arête `kind` ; `is_compound(id)` = `head(id).is_some()`.
+- `head(x)` = la première entrée de `out[x].slice(Key::famrole(STRUCTURE, KIND))` ;
+  `is_compound(x) = head(x).is_some()` ; `compound_count(x)` = le compte de cette entrée ;
+  `parts(x)` = la plage STRUCTURE sans `kind`, en `(rôle, partie)` ; `skeleton_of(x)`.
+- `find(&self, sk)` : le candidat `skeletons[fp]`, puis ceux de `collisions[fp]` ; pour
+  chacun **comparer** `out[id].family(STRUCTURE)` (déjà triée) à `sk.0` clé à clé
+  (`Iterator::eq`).
 
-**Piège :** trier **avant** d'empreindre ; comparer **après** avoir trouvé l'empreinte —
-sans le tri T2.8 échoue, sans la comparaison une collision fusionne deux événements en
-silence.
+**Piège :** `kind = 1` est le plus petit rôle : l'arête de tête est toujours **la première**
+de la plage — `skeleton_is_order_independent` le vérifie.
 
 **Vert quand :**
 
@@ -395,7 +454,7 @@ silence.
         assert_eq!(a, b);
         assert_eq!(a.fingerprint(), b.fingerprint());
         assert_ne!(a.fingerprint(), Skeleton::canonical(34, &[(31, 36), (32, 35)]).fingerprint());
-        assert_eq!(a.0[0], Key::new(STRUCTURE, KIND, 34));   // kind est le plus petit rôle : premier
+        assert_eq!(a.0[0], Key::new(STRUCTURE, KIND, 34));
     }
 ```
 
@@ -405,130 +464,145 @@ silence.
 
 `insert_compound(&mut self, id, sk: Skeleton, count) -> Result<(), MemoryError>` :
 
-1. **Vérifier avant d'écrire** : chaque `k.node` du squelette existe (`NENode`) ; `id` existe
-   (la façade a fait `touch`) et n'a **aucune** arête de structure (sinon ce n'est pas neuf).
+1. **Vérifier avant d'écrire** : la tête existe (`sk.head()`, sinon `NENode`) ; `id` existe ;
+   chaque `k.node` **et chaque `k.role()`** existent ; `id` n'a **aucune** arête sortante
+   (sinon `AlreadyCompound`).
 2. Structure : `link(id, STRUCTURE, KIND, tête, count)` — **le compte vit ici** (D52.4) —
-   puis, pour chaque partie : `link(id, STRUCTURE, k.role(), k.node, 1)` (présente). Les
-   miroirs sont les occurrences.
-3. Nature : **rien** (D52.3) — la façade a déclaré `verbe`/`nom`/`unité` sur la tête.
-4. `skeletons.insert(fp, id)` (ou `collisions` si l'empreinte est prise).
-5. **Projection** : pour chaque `k` **hors `kind`**, remonter la chaîne des têtes :
-   ```
-   let head = self.head(id).unwrap();
-   let mut x = k.node;
-   loop {
-       self.link(x, PROFIL, k.role(), head, count)?;     // le profil : x →rôle→ tête du composé
-       match self.head(x) { Some(h) => x = h, None => break }   // un groupe → son nom ; un événement → son verbe
-   }
-   ```
+   puis, pour chaque partie : `link(id, STRUCTURE, k.role(), k.node, 1)`. Les miroirs sont
+   les occurrences.
+3. Nature : **rien** (D52.3).
+4. `skeletons.insert(fp, id)` si libre, sinon `collisions[fp].push(id)`.
+5. `project(id, count)` — pour chaque `(rôle, partie)` de `parts(id)`, remonter la chaîne
+   des têtes : `x = partie ; loop { if x != head { link(x, PROFIL, rôle, head, count)? } ;
+   match head(x) { Some(h) => x = h, None => break } }`. Le garde `x != head` évite un lien
+   réflexif si une partie est la tête elle-même.
 
-`bump(&mut self, id, count)` : `+count` sur l'arête `kind` de `id` et son miroir (**deux
-écritures**, D52.4), puis la projection.
+`bump(&mut self, id, count)` : `link(id, STRUCTURE, KIND, head, count)` (deux écritures) puis
+`project(id, count)`.
 
-**Piège :** la projection cible la **tête du composé**, pas le composé : `army →agent→
-build`, jamais `army →agent→ 38`.
+Lectures : `occurrences(p, r)` = `in[p].slice(Key::famrole(STRUCTURE, r))` ;
+`is_top_level(x)` = composé **et** `in[x].family(STRUCTURE)` vide.
 
 **Vert quand :**
 
 ```rust
     #[test]
     fn compound_projects_on_head_chain() {
-        let mut m = Memory::new_with_reserved();   // 31=agent 32=patient 33=attribut 34=build 35=army 36=dam 37=united_states
-        for i in 31..=37 { m.touch(i); }
-        m.declare(34, 31 /*verbe*/).unwrap(); m.declare(35, 32 /*nom*/).unwrap();   // ce que event()/group() font sur les TÊTES
-        m.touch(40); m.insert_compound(40, Skeleton::canonical(35, &[(33, 37)]), 1).unwrap();
-        m.touch(41); m.insert_compound(41, Skeleton::canonical(34, &[(31, 40), (32, 36)]), 1).unwrap();
-        assert_eq!(m.weight(40, 31, 34), Some(1));                // le groupe est agent de build
-        assert_eq!(m.weight(35, 31, 34), Some(1));                // ET army, sa tête
-        assert_eq!(m.weight(37, 31, 34), None);                   // pas le modificateur
-        assert!(m.in_slice(36, STRUCTURE, 32).any(|c| c == 41));  // dam apparaît en patient dans 41
-        assert!(m.is(41, 22 /*événement*/));                      // DÉDUIT de la tête 34, déclarée verbe
-        assert_eq!(m.compound_count(41), Some(1));                // sur l'arête kind
+        let mut m = base(41);   // 31=agent 32=patient 33=attribut 34=build 35=army 36=dam 37=united_states
+        m.declare(34, VERBE).unwrap(); m.declare(35, NOM).unwrap();          // ce que event()/group() font sur les TÊTES
+        m.insert_compound(40, Skeleton::canonical(35, &[(33, 37)]), 1).unwrap();           // army{attribut: united_states}
+        m.insert_compound(41, Skeleton::canonical(34, &[(31, 40), (32, 36)]), 1).unwrap();  // build{agent: g, patient: dam}
+        assert_eq!(m.weight(40, 31, 34), Some(1));            // le groupe est agent de build
+        assert_eq!(m.weight(35, 31, 34), Some(1));            // ET army, sa tête
+        assert_eq!(m.weight(37, 31, 34), None);               // pas le modificateur
+        assert!(m.occurrences(36, 32).contains(&41));
+        assert!(m.is(41, EVENEMENT) && m.is(40, GROUPE) && m.is(41, COMPOSE));   // déduit de la tête
+        assert_eq!(m.compound_count(41), Some(1));
         assert_eq!(m.find(&Skeleton::canonical(34, &[(32, 36), (31, 40)])), Some(41));
+        m.bump(41, 2).unwrap();
+        assert_eq!(m.compound_count(41), Some(3));
+        assert_eq!(m.weight(35, 31, 34), Some(3));            // la projection suit
+        assert!(m.is_top_level(41) && !m.is_top_level(40));
     }
 ```
 
-`cargo test --lib` vert, `cargo test --test takalaya` 20/20.
+`cargo test --lib` → 14 passés ; `cargo test --test takalaya` 20/20.
 
 ---
 
-## Pas 7 — `lib.rs` : `compound`, `event`, `group`, et les lectures rendues
+## Pas 7 — `lib.rs` : `compound`, `event`, `group`, `event_ids`, et les lectures rendues
 
 ```rust
 pub fn compound(&mut self, head: &str, parts: &[(&str, &str)], count: Count) -> Result<(NodeId, bool), TakalayaError> {
-    let h = self.symbols.intern(&self.ids, head)?;
+    let h = self.notion(head)?;
     let mut ps = Vec::with_capacity(parts.len());
-    for (role, part) in parts { ps.push((self.role(role)?, self.symbols.intern(&self.ids, part)?)); }   // role() interne + déclare `rôle`
+    for (role, part) in parts { ps.push((self.role(role)?, self.notion(part)?)); }
     self.compound_ids(h, ps, count)
 }
 pub fn compound_ids(&mut self, head: NodeId, parts: Vec<(NodeId, NodeId)>, count: Count) -> Result<(NodeId, bool), TakalayaError> {
     let sk = Skeleton::canonical(head, &parts);
     if let Some(id) = self.memory.find(&sk) { self.memory.bump(id, count)?; return Ok((id, false)); }
-    let id = self.ids.next(); self.memory.touch(id);
+    for k in &sk.0 {                                        // vérifier AVANT d'allouer : pas d'id consommé pour rien
+        if !self.memory.exists(k.node) || !self.memory.exists(k.role()) { return Err(MemoryError::NENode.into()); }
+    }
+    let id = self.ids.next();
+    self.memory.touch(id);
     self.memory.insert_compound(id, sk, count)?;
     Ok((id, true))
 }
 pub fn event(&mut self, verb: &str, participants: &[(&str, &str)]) -> Result<NodeId, TakalayaError> {
-    let v = self.symbols.intern(&self.ids, verb)?; self.memory.declare(v, VERBE)?;      // la nature va sur la TÊTE (D52.3)
+    let v = self.notion(verb)?;
+    if !self.memory.is(v, VERBE) { self.memory.declare(v, VERBE)?; }   // la nature va sur la TÊTE (D52.3)
     self.compound(verb, participants, 1).map(|(id, _)| id)
 }
-pub fn group(&mut self, noun: &str, modifiers: &[(&str, &str)]) -> Result<NodeId, TakalayaError> { … declare(nom, NOM) … }
+pub fn event_ids(&mut self, verb: &str, participants: &[(&str, NodeId)]) -> Result<NodeId, TakalayaError>   // des ids : réification
+pub fn group(&mut self, noun: &str, modifiers: &[(&str, &str)]) -> Result<NodeId, TakalayaError>              // declare(nom, NOM)
 ```
 
-Lectures : `participants(id) -> Vec<(&str, String)>` (nom du rôle, rendu de la partie) ;
-`render(id) -> String` (notion → nom ; composé → `tête{rôle: rendu, …}` récursif) ;
-`occurrences_of(notion, role) -> Vec<NodeId>` ; `to_text` : les notions triées par nom
-(les lignes de profil avec leur rôle ; `assoc` s'écrit comme à l'étape 1 pour **T1.12**),
-puis les composés par id, rendus.
+Lectures : `find(head, parts) -> Option<NodeId>` (sans créer) ; `compound_count`,
+`is_compound`, `skeleton_of`, `is_top_level` (déléguées) ; **`render(id) -> String`** —
+une notion → son nom ; un composé → `tête{rôle: rendu, …}` récursif ; `participants(id)
+-> Vec<(&str, String)>` ; `occurrences_of(notion, role) -> Vec<NodeId>`.
 
-**Piège (D37 étendu) :** un refus laisse les notions déjà internées et, si
-`insert_compound` échoue après `next()`, un id consommé — bénin. Vérifie les parties
-**dans `insert_compound` avant d'écrire**, jamais après.
+`to_text` : les notions nommées **hors réservés**, triées par nom ; sous chacune, ses
+arêtes PROFIL — `  cible n` pour `assoc` (le format de l'étape 1, **T1.12 reste vert**),
+`  --rôle--> cible n` pour les autres ; puis les composés, par id : `#42 = build{agent:
+army, lieu: valley, patient: dam} 1`.
 
-**Vert quand :** `t2_08` (même id, `créé` vrai puis faux, compte 2 — participants dans
-l'ordre inverse), `t2_09` (`cat eat mouse` ≠ `mouse eat cat` ; `chat{bleu}` ≠ `chat` ;
-`pleuvoir{}` ≠ `pleuvoir`), `t2_10` (`skeleton_of(find(sk)) == sk` ; partie inexistante →
-`Err`, rien créé), `t2_11` (rendu ; `name(id) == None` ; `notion_count` inchangé), `t2_16`.
+**Vert quand :** `cargo test --test compounds t2_08` … `t2_16` : T2.8 (même id, `créé`
+vrai/faux, compte 2, projection à 2), T2.9 (rôles inversés ≠ ; `chat{bleu}` ≠ `chat` ;
+`pleuvoir{}` ≠ `pleuvoir`), T2.10 (`find` ; une partie vide → `Err`, rien créé ; le rendu),
+T2.11 (`to_text` — et **`notion_count() == 8`** : `eat, cat, mouse, blue, "blue mouse"` +
+les rôles `agent, patient, attribut`), T2.12 (persistance des composés, `is_id(e,
+"événement")` après `load`), T2.13 (la projection : groupe **et** tête, pas le modificateur ;
+premier plan), T2.14, T2.15 (`sleep()` = `global_pmi_update` ; `pmi_role` non `None` des deux
+côtés), T2.16 (occurrences, participants).
 
 ---
 
-## Pas 8 — `memory.rs` + `lib.rs` : `matching`, la subsomption (D47)
+## Pas 8 — `matching`, la subsomption (D47)
 
-`Memory::matching(&self, constraints: &[(u8, NodeId, NodeId)] /* (famille, rôle, nœud) */, forbidden: &[(NodeId, NodeId)]) -> Vec<NodeId>` :
+`Memory::matching(&self, constraints: &[(u8, NodeId, NodeId)], forbidden: &[(NodeId, NodeId)]) -> Vec<NodeId>` :
 
-1. Pour chaque contrainte `(f, r, p)` : la tranche `in[p].slice(Key::famrole(f, r))`, **∪**
-   la même tranche de chaque composé `g` de `in[p].slice(STRUCTURE ‖ kind)` (les groupes
-   dont `p` est la tête — un niveau à l'étape 2). Une contrainte de **nature** (`(NATURE,
-   EST, individu)`) est une contrainte comme une autre.
-2. Trier par taille ; partir de la plus petite ; garder les ids présents dans toutes les
-   autres (fusion sur `k.node` — toutes sont triées).
-3. Filtrer par `forbidden` : aucune `(rôle, nœud)` interdite dans `out[id].family(STRUCTURE)`.
-4. Rendre les ids ; la façade trie par `compound_count` décroissant.
+1. Pour chaque contrainte `(f, r, p)` : la tranche `in[p].slice(Key::famrole(f, r))` en un
+   `Vec<NodeId>` ; si `f == STRUCTURE`, **y ajouter** la même tranche de chaque composé `g`
+   de `occurrences(p, KIND)` (les groupes dont `p` est la tête) ; trier, dédoublonner.
+2. Trier les ensembles par taille ; partir du plus petit ; garder les ids présents dans
+   tous les autres (`binary_search`).
+3. Filtrer par `forbidden` : aucune `Key::new(STRUCTURE, r, n)` interdite dans `out[id]`.
+4. Rendre les ids (la façade trie par `compound_count` décroissant).
 
-`Takalaya::matching(head: Option<&str>, parts: &[(&str, &str)], forbidden: &[(&str, &str)], natures: &[&str]) -> Vec<NodeId>`
-— traduit **sans créer** ; `head` devient la contrainte `(STRUCTURE, kind, tête)`.
+`Takalaya::matching(&self, head: Option<&str>, parts: &[(&str, &str)], forbidden: &[(&str, &str)], natures: &[&str]) -> Vec<NodeId>`
+— `head` devient la contrainte `(STRUCTURE, KIND, h)` ; chaque nature `(NATURE, EST, n)` ;
+un nom inconnu → `Vec::new()` ; rien n'est créé.
 
-**Vert quand :** `t2_17` (2 contraintes trouvent l'événement à 3 parties ; une fausse →
-vide), `t2_18` (« army » trouve l'événement dont l'agent est le groupe `army{…}`), en
-release `t2_19` (`matching` à 2 contraintes < 1 ms sur 100 000 événements).
+**Piège :** une contrainte de nature seule (`natures = ["événement"]`, sans tête) ne rend
+**rien** : la nature d'un composé n'est pas une arête (D52.3) — « tous les événements » se
+lit par tête. T2.17 le vérifie.
+
+**Vert quand :** `t2_17` (deux contraintes trouvent l'événement à trois parties ; une fausse
+→ vide ; une partie interdite l'exclut ; `matching(Some("build"), [], [], [])` = tous les
+`build`), `t2_18` (« army » trouve l'événement dont l'agent est le groupe `army{…}` ; pas
+`united_states`), et en release `t2_19` (100 000 événements : ingestion, `matching` < 1 ms,
+`occurrences` < 1 ms).
 
 ---
 
 ## Pas 9 — La persistance et la performance
 
-`save`/`load` ne changent pas (D18 bis) ; ajoute les derives à `Key`, `Edge`, `Adj` (rkyv
-archive `BTreeMap`), `IdSpace` (archiver `next` en `u32`). `find` doit marcher après
-`load` (`skeletons` est sérialisé).
+Rien de neuf : `save`/`load` inchangés (D18 bis) — les derives posés aux pas 1 et 2
+suffisent ; `IdSpace` est restauré (T2.7), `skeletons` aussi (T2.12). `Takalaya` n'a plus
+`#[derive(Default)]` : `Default` = `new()` (les réservés).
 
-**Vert quand :** `roles` 7/7, `compounds` 11/11 + T2.19, `takalaya` 20/20 + perfs.
-**L'étape 2 est finie.**
+**Vert quand :** `cargo test` complet — `--lib` 14, `takalaya` 20, `roles` 7, `compounds`
+11 — puis en release les 4 perfs de l'étape 1 et T2.19. **L'étape 2 est finie.**
 
 ---
 
 ## Fin d'étape
 
-- [ ] `takalaya` 20/20 + 4 perfs · `roles` 7/7 · `compounds` 11/11 + T2.19 · `cargo clippy`
-- [ ] `SPECS-A-CADRER.md` : D42, D44, D47, D48, D51 marqués « codés » ; l'ordre des réservés confirmé
+- [ ] `takalaya` 20/20 + 4 perfs · `roles` 7/7 · `compounds` 11/11 + T2.19 · `--lib` 14 · `cargo clippy`
+- [ ] `SPECS-A-CADRER.md` : D42, D44, D47, D48, D51, D52 marqués « codés »
 - [ ] **`git add -A && git commit && git push` — deux dépôts.**
 
 ---
@@ -537,14 +611,14 @@ archive `BTreeMap`), `IdSpace` (archiver `next` en `u32`). `find` doit marcher a
 
 | Étape | Dans `Memory` (entiers) | Dans `Takalaya` (chaînes) |
 |---|---|---|
-| **3 — réification** | rien : une partie est un id ; `is_top_level` = `in[x].family(STRUCTURE)` vide | `top_level(verbe)` |
-| **4 — portée, nombres** | des natures réservées de plus ; `numbers` et les colonnes de valeurs | `number`, `quantity` |
-| **5 — parcours** | `walk.rs` lit `matching`, les tranches, `closests(x, familles)` — le Levenshtein des squelettes = `closests(x, &[STRUCTURE])` | la trace |
-| **7 — langues** | rien | `langs` s'allonge |
-| **8 — calques, nuit** | `Adj::freeze` au gel ; la nuit écrit `DERIVE` ; `Layer { adds, sets }` | `resolve` |
+| **3 — réification** | rien : `event_ids` existe déjà ; `is_top_level`, `depth` | `top_level(verbe)` |
+| **4 — portée, nombres** | des natures réservées de plus ; `numbers` et les colonnes de valeurs | `number`, `quantity` (déclare `unité` sur la tête) |
+| **5 — parcours** | `walk.rs` lit `matching`, les tranches, `closests(x, familles)` | la trace |
+| **7 — langues** | rien | `intern_in(lang, …)`, `langs` s'allonge |
+| **8 — calques, nuit** | `NodeStore::Sparse` pour un calque ; `Adj::freeze` ; la nuit écrit `DERIVE` | `resolve` |
 
 **Le vocabulaire de l'étape** : *arête* = `(famille ‖ rôle, cible) → {count, pmi}` ;
-*famille* = un régime d'écriture, une plage ; *tranche* = une plage `(famille, rôle)`
-d'un tableau trié ; *profil* = la famille PROFIL (l'héritage de l'étape 1) ; *structure*
-= la famille STRUCTURE (l'identité d'un composé, son squelette) ; *nature* = déclaré ;
-*dérivé* = la nuit ; *projection* = l'écriture automatique du profil depuis la structure.
+*famille* = un régime d'écriture, une plage ; *tranche* = une plage `(famille, rôle)` ;
+*profil* = PROFIL (l'héritage de l'étape 1) ; *structure* = STRUCTURE (le squelette) ;
+*nature* = déclaré, déduit pour un composé ; *dérivé* = la nuit ; *projection* = l'écriture
+automatique du profil depuis la structure, sur la chaîne des têtes.

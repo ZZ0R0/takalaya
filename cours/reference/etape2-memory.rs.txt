@@ -1,0 +1,601 @@
+//! Le graphe en entiers — une arête, deux tables, des tranches (D51, D52).
+//!
+//! Tout ce qu'on sait d'un nœud est une arête `(famille ‖ rôle, cible) → Edge { count, pmi }`.
+//! Un nœud = `out` (ce qui part de lui) et `in` (le miroir). Une famille est une plage du
+//! tableau trié. `Memory` ne connaît ni chaîne ni allocation : les ids viennent d'IdSpace.
+
+use crate::{ALPHA, Count, NodeId, PMI};
+use rkyv::{Archive, Deserialize, Serialize};
+use rustc_hash::FxHashMap;
+use std::collections::BTreeMap;
+use std::hash::{Hash, Hasher};
+use thiserror::Error;
+
+// ── les familles (8 bits hauts de la clé) ───────────────────────────────────────────
+pub const STRUCTURE: u8 = 0;
+pub const PROFIL: u8 = 1;
+pub const NATURE: u8 = 2;
+pub const DERIVE: u8 = 3;
+
+// ── les rôles réservés : ids par construction (Takalaya::new() les interne en premier) ─
+pub const KIND: NodeId = 1;
+pub const ASSOC: NodeId = 2;
+pub const IS_A: NodeId = 3;
+pub const EST: NodeId = 4;
+// 5 dénote · 6 de · 7 traduit · 8 ≈ · 9 instance · 10 exception · 11 polarité · 12 modalité
+// 13 temps · 14 aspect · 15 quant · 16 valeur · 17 cmp · 18 contexte · 19 tête
+pub const ROLE_COUNT: NodeId = 19;
+// ── les natures réservées : 20.. ───────────────────────────────────────────────────
+pub const RESERVE: NodeId = 20;
+pub const NOTION: NodeId = 21;
+pub const COMPOSE: NodeId = 22;
+pub const EVENEMENT: NodeId = 23;
+pub const GROUPE: NodeId = 24;
+pub const QUANTITE: NodeId = 25;
+pub const NOMBRE: NodeId = 26;
+pub const ROLE: NodeId = 27;
+pub const INDIVIDU: NodeId = 28;
+pub const SCHEMA: NodeId = 29;
+pub const MOTIF: NodeId = 30;
+pub const LANGUE: NodeId = 31;
+pub const VERBE: NodeId = 32;
+pub const NOM: NodeId = 33;
+pub const UNITE: NodeId = 34;
+pub const RESERVED_COUNT: NodeId = 34;
+
+#[derive(Debug, Error, PartialEq)]
+pub enum MemoryError {
+    #[error("lien réflexif")]
+    Reflexive,
+    #[error("noeud inexistant")]
+    NENode,
+    #[error("composé déjà posé")]
+    AlreadyCompound,
+}
+
+/// La clé d'une arête : famille (8 bits) ‖ rôle (24 bits), puis la cible.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Archive, Serialize, Deserialize)]
+#[rkyv(derive(PartialEq, Eq, PartialOrd, Ord, Hash))]
+pub struct Key {
+    pub famrole: u32,
+    pub node: NodeId,
+}
+
+impl Key {
+    pub fn new(family: u8, role: NodeId, node: NodeId) -> Key {
+        Key { famrole: Key::famrole(family, role), node }
+    }
+    pub fn famrole(family: u8, role: NodeId) -> u32 {
+        debug_assert!(role < 1 << 24);
+        (family as u32) << 24 | role
+    }
+    pub fn family(&self) -> u8 { (self.famrole >> 24) as u8 }
+    pub fn role(&self) -> NodeId { self.famrole & 0x00FF_FFFF }
+}
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Archive, Serialize, Deserialize)]
+pub struct Edge {
+    pub count: Count,
+    pub pmi: PMI,
+}
+
+pub const PROMOTE_AT: usize = 8;
+
+/// Une seule forme d'adjacence, deux dispositions : petit = tableau trié, grand = arbre
+/// ordonné (les plages marchent dans les deux). Jamais une table de hachage : elle ne
+/// sait pas rendre une plage.
+#[derive(Archive, Serialize, Deserialize)]
+pub enum Adj {
+    Small(Vec<(Key, Edge)>),
+    Large(BTreeMap<Key, Edge>),
+}
+
+impl Default for Adj {
+    fn default() -> Self { Adj::Small(Vec::new()) }
+}
+
+impl Adj {
+    pub fn get(&self, key: Key) -> Option<&Edge> {
+        match self {
+            Adj::Small(v) => v.binary_search_by_key(&key, |(k, _)| *k).ok().map(|i| &v[i].1),
+            Adj::Large(m) => m.get(&key),
+        }
+    }
+    pub fn get_mut(&mut self, key: Key) -> Option<&mut Edge> {
+        match self {
+            Adj::Small(v) => match v.binary_search_by_key(&key, |(k, _)| *k) {
+                Ok(i) => Some(&mut v[i].1),
+                Err(_) => None,
+            },
+            Adj::Large(m) => m.get_mut(&key),
+        }
+    }
+    /// L'arête, créée à sa place si absente ; promotion en `Large` au-delà de PROMOTE_AT.
+    pub fn entry(&mut self, key: Key) -> &mut Edge {
+        // PIÈGE d'emprunt : on ne peut pas remplacer `*self` pendant qu'on tient `v` — on
+        // décide d'abord (un booléen), on promeut ensuite (mem::take), on insère enfin.
+        let promote = matches!(self, Adj::Small(v)
+            if v.len() >= PROMOTE_AT && v.binary_search_by_key(&key, |(k, _)| *k).is_err());
+        if promote {
+            let v = match std::mem::take(self) { Adj::Small(v) => v, Adj::Large(_) => unreachable!() };
+            *self = Adj::Large(v.into_iter().collect());
+        }
+        match self {
+            Adj::Small(v) => match v.binary_search_by_key(&key, |(k, _)| *k) {
+                Ok(i) => &mut v[i].1,
+                Err(i) => { v.insert(i, (key, Edge::default())); &mut v[i].1 }
+            },
+            Adj::Large(m) => m.entry(key).or_default(),
+        }
+    }
+    /// La tranche d'un (famille, rôle) : une plage contiguë.
+    pub fn slice(&self, famrole: u32) -> Box<dyn Iterator<Item = (&Key, &Edge)> + '_> {
+        match self {
+            Adj::Small(v) => {
+                let lo = v.partition_point(|(k, _)| k.famrole < famrole);
+                let hi = v.partition_point(|(k, _)| k.famrole <= famrole);
+                Box::new(v[lo..hi].iter().map(|(k, e)| (k, e)))
+            }
+            Adj::Large(m) => Box::new(
+                m.range(Key { famrole, node: 0 }..=Key { famrole, node: u32::MAX }),
+            ),
+        }
+    }
+    /// La plage d'une famille entière.
+    pub fn family(&self, f: u8) -> Box<dyn Iterator<Item = (&Key, &Edge)> + '_> {
+        let lo_fr = (f as u32) << 24;
+        let hi_fr = lo_fr | 0x00FF_FFFF;
+        match self {
+            Adj::Small(v) => {
+                let lo = v.partition_point(|(k, _)| k.famrole < lo_fr);
+                let hi = v.partition_point(|(k, _)| k.famrole <= hi_fr);
+                Box::new(v[lo..hi].iter().map(|(k, e)| (k, e)))
+            }
+            Adj::Large(m) => Box::new(
+                m.range(Key { famrole: lo_fr, node: 0 }..=Key { famrole: hi_fr, node: u32::MAX }),
+            ),
+        }
+    }
+    pub fn iter(&self) -> Box<dyn Iterator<Item = (&Key, &Edge)> + '_> {
+        match self {
+            Adj::Small(v) => Box::new(v.iter().map(|(k, e)| (k, e))),
+            Adj::Large(m) => Box::new(m.iter()),
+        }
+    }
+    pub fn len(&self) -> usize {
+        match self { Adj::Small(v) => v.len(), Adj::Large(m) => m.len() }
+    }
+    pub fn is_empty(&self) -> bool { self.len() == 0 }
+    /// Large → Small (déjà ordonné : un collect) + shrink. Le gel de l'étape 8.
+    pub fn freeze(&mut self) {
+        if let Adj::Large(m) = self {
+            let v: Vec<(Key, Edge)> = std::mem::take(m).into_iter().collect();
+            *self = Adj::Small(v);
+        }
+        if let Adj::Small(v) = self { v.shrink_to_fit(); }
+    }
+}
+
+/// Un nœud : deux tables. C'est tout.
+#[derive(Default, Archive, Serialize, Deserialize)]
+pub struct Node {
+    out: Adj,
+    r#in: Adj,
+}
+
+/// La base est DENSE (ids 1, 2, 3… → un Vec indexé par id) ; un calque (étape 8) est CREUX.
+#[derive(Archive, Serialize, Deserialize)]
+pub enum NodeStore {
+    Dense(Vec<Node>),
+    Sparse(FxHashMap<NodeId, Node>),
+}
+
+impl Default for NodeStore {
+    fn default() -> Self { NodeStore::Dense(Vec::new()) }
+}
+
+impl NodeStore {
+    pub fn get(&self, id: NodeId) -> Option<&Node> {
+        match self { NodeStore::Dense(v) => v.get(id as usize), NodeStore::Sparse(m) => m.get(&id) }
+    }
+    pub fn get_mut(&mut self, id: NodeId) -> Option<&mut Node> {
+        match self { NodeStore::Dense(v) => v.get_mut(id as usize), NodeStore::Sparse(m) => m.get_mut(&id) }
+    }
+    pub fn contains(&self, id: NodeId) -> bool { self.get(id).is_some() }
+    /// Crée le nœud (vide) s'il n'existe pas.
+    pub fn touch(&mut self, id: NodeId) {
+        match self {
+            NodeStore::Dense(v) => {
+                if v.len() <= id as usize { v.resize_with(id as usize + 1, Node::default) }
+            }
+            NodeStore::Sparse(m) => { m.entry(id).or_default(); }
+        }
+    }
+    /// Les ids existants (Dense : 1..len ; l'id 0 n'existe jamais).
+    pub fn ids(&self) -> Box<dyn Iterator<Item = NodeId> + '_> {
+        match self {
+            NodeStore::Dense(v) => Box::new(1..v.len() as NodeId),
+            NodeStore::Sparse(m) => Box::new(m.keys().copied()),
+        }
+    }
+}
+
+/// Le squelette d'un composé : sa tranche STRUCTURE sortante, triée — (kind, tête) comprise.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Skeleton(pub Vec<Key>);
+
+impl Skeleton {
+    pub fn canonical(head: NodeId, parts: &[(NodeId, NodeId)]) -> Skeleton {
+        let mut v: Vec<Key> = parts.iter().map(|&(r, p)| Key::new(STRUCTURE, r, p)).collect();
+        v.push(Key::new(STRUCTURE, KIND, head));
+        v.sort_unstable(); // les doublons RESTENT (« chat et chien » = deux (agent, ·))
+        Skeleton(v)
+    }
+    /// 64 bits suffisent : le squelette est toujours VÉRIFIÉ après (D52.5).
+    pub fn fingerprint(&self) -> u64 {
+        let mut h = rustc_hash::FxHasher::default();
+        for k in &self.0 { k.famrole.hash(&mut h); k.node.hash(&mut h); }
+        h.finish()
+    }
+    pub fn head(&self) -> Option<NodeId> {
+        self.0.iter().find(|k| k.famrole == Key::famrole(STRUCTURE, KIND)).map(|k| k.node)
+    }
+}
+
+#[derive(Default, Archive, Serialize, Deserialize)]
+pub struct Memory {
+    nodes: NodeStore,
+    skeletons: FxHashMap<u64, NodeId>,      // empreinte → id, VÉRIFIÉE
+    collisions: FxHashMap<u64, Vec<NodeId>>, // les rares empreintes partagées
+    total_count: Count,
+    update_count: Count,
+}
+
+impl Memory {
+    pub fn new() -> Memory { Memory::default() }
+
+    /// Crée le nœud (vide). La façade l'appelle après chaque `ids.next()`.
+    pub fn touch(&mut self, id: NodeId) { self.nodes.touch(id) }
+    pub fn exists(&self, id: NodeId) -> bool { self.nodes.contains(id) }
+    pub fn out(&self, id: NodeId) -> Option<&Adj> { self.nodes.get(id).map(|n| &n.out) }
+    pub fn r#in(&self, id: NodeId) -> Option<&Adj> { self.nodes.get(id).map(|n| &n.r#in) }
+
+    // ── l'unique écriture bas niveau ───────────────────────────────────────────────
+    /// `out[src]` et `in[dst]`, miroir. Le rôle est un nœud : il doit exister.
+    pub fn link(&mut self, src: NodeId, family: u8, role: NodeId, dst: NodeId, delta: Count) -> Result<(), MemoryError> {
+        if src == dst { return Err(MemoryError::Reflexive); }
+        if !self.exists(src) || !self.exists(dst) || !self.exists(role) { return Err(MemoryError::NENode); }
+        self.nodes.get_mut(src).unwrap().out.entry(Key::new(family, role, dst)).count += delta;
+        self.nodes.get_mut(dst).unwrap().r#in.entry(Key::new(family, role, src)).count += delta;
+        self.total_count += delta;
+        self.update_count += 1;
+        Ok(())
+    }
+    /// Poser un compte exact (un `replace`) : des deux côtés.
+    fn set_count(&mut self, src: NodeId, family: u8, role: NodeId, dst: NodeId, count: Count) -> Result<(), MemoryError> {
+        if src == dst { return Err(MemoryError::Reflexive); }
+        if !self.exists(src) || !self.exists(dst) || !self.exists(role) { return Err(MemoryError::NENode); }
+        self.nodes.get_mut(src).unwrap().out.entry(Key::new(family, role, dst)).count = count;
+        self.nodes.get_mut(dst).unwrap().r#in.entry(Key::new(family, role, src)).count = count;
+        self.update_count += 1;
+        Ok(())
+    }
+
+    // ── la famille PROFIL : l'étape 1, avec un rôle ────────────────────────────────
+    pub fn set(&mut self, s: NodeId, r: NodeId, t: NodeId, count: Count) -> Result<(), MemoryError> {
+        self.set_count(s, PROFIL, r, t, count)
+    }
+    pub fn accumulate(&mut self, s: NodeId, r: NodeId, t: NodeId, count: Count) -> Result<(), MemoryError> {
+        self.link(s, PROFIL, r, t, count)
+    }
+    pub fn weight(&self, s: NodeId, r: NodeId, t: NodeId) -> Option<Count> {
+        self.out(s)?.get(Key::new(PROFIL, r, t)).map(|e| e.count)
+    }
+    /// La somme sur les rôles (`None` si aucun lien).
+    pub fn weight_all(&self, s: NodeId, t: NodeId) -> Option<Count> {
+        let sum: Count = self.out(s)?.family(PROFIL).filter(|(k, _)| k.node == t).map(|(_, e)| e.count).sum();
+        let any = self.out(s)?.family(PROFIL).any(|(k, _)| k.node == t);
+        if any { Some(sum) } else { None }
+    }
+    pub fn pmi(&self, s: NodeId, r: NodeId, t: NodeId) -> Option<PMI> {
+        self.out(s)?.get(Key::new(PROFIL, r, t)).map(|e| e.pmi)
+    }
+    /// La tranche : les cibles d'un rôle, non triées par compte (le tri lisible est à la façade).
+    pub fn links(&self, s: NodeId, r: NodeId) -> Vec<(NodeId, Count)> {
+        match self.out(s) {
+            Some(a) => a.slice(Key::famrole(PROFIL, r)).map(|(k, e)| (k.node, e.count)).collect(),
+            None => Vec::new(),
+        }
+    }
+    /// Tous les rôles, fusionnés par cible.
+    pub fn links_all(&self, s: NodeId) -> Vec<(NodeId, Count)> {
+        let Some(a) = self.out(s) else { return Vec::new() };
+        let mut acc: FxHashMap<NodeId, Count> = FxHashMap::default();
+        for (k, e) in a.family(PROFIL) { *acc.entry(k.node).or_insert(0) += e.count; }
+        acc.into_iter().collect()
+    }
+    pub fn global_links_count(&self) -> usize {
+        self.nodes.ids().filter_map(|id| self.out(id)).map(|a| a.family(PROFIL).count()).sum()
+    }
+
+    // ── PMI (cours 09) : marges CALCULÉES, par famille ─────────────────────────────
+    fn margin(&self, x: NodeId, family: u8) -> u64 {
+        let n = self.nodes.get(x).unwrap();
+        n.out.family(family).map(|(_, e)| e.count as u64).sum::<u64>()
+            + n.r#in.family(family).map(|(_, e)| e.count as u64).sum::<u64>()
+    }
+    fn pmi_value(count: Count, m_source: u64, m_target: u64, z_alpha: f64) -> PMI {
+        if count == 0 || m_source == 0 || m_target == 0 || z_alpha <= 0.0 { return 0.0; }
+        let v = (count as f64).ln() + z_alpha.ln() - (m_source as f64).ln() - ALPHA * (m_target as f64).ln();
+        v.max(0.0) as PMI
+    }
+    pub fn update_pmi(&mut self, s: NodeId, r: NodeId, t: NodeId) -> Result<(), MemoryError> {
+        let count = self.weight(s, r, t).ok_or(MemoryError::NENode)?;
+        let (ms, mt) = (self.margin(s, PROFIL), self.margin(t, PROFIL));
+        let z: f64 = self.nodes.ids().map(|id| (self.margin(id, PROFIL) as f64).powf(ALPHA)).sum();
+        let pmi = Self::pmi_value(count, ms, mt, z);
+        self.nodes.get_mut(s).unwrap().out.get_mut(Key::new(PROFIL, r, t)).ok_or(MemoryError::NENode)?.pmi = pmi;
+        Ok(())
+    }
+    /// Le « sommeil » : toutes les arêtes PROFIL, deux passes, O(E).
+    pub fn global_pmi_update(&mut self) {
+        let ids: Vec<NodeId> = self.nodes.ids().collect();
+        let margins: FxHashMap<NodeId, u64> = ids.iter().map(|&id| (id, self.margin(id, PROFIL))).collect();
+        let z: f64 = margins.values().map(|&m| (m as f64).powf(ALPHA)).sum();
+        for id in ids {
+            let ms = margins[&id];
+            let n = self.nodes.get_mut(id).unwrap();
+            let keys: Vec<Key> = n.out.family(PROFIL).map(|(k, _)| *k).collect();
+            for k in keys {
+                let e = n.out.get_mut(k).unwrap();
+                e.pmi = Self::pmi_value(e.count, ms, margins[&k.node], z);
+            }
+        }
+    }
+
+    /// Les plus proches : voisins communs dans le MÊME (famille, rôle), harmonique (D21).
+    pub fn closests(&self, a: NodeId, families: &[u8]) -> Vec<(NodeId, f32)> {
+        let Some(na) = self.nodes.get(a) else { return Vec::new() };
+        let mut scores: FxHashMap<NodeId, f32> = FxHashMap::default();
+        for &f in families {
+            for (k, e_av) in na.out.family(f) {
+                if e_av.count == 0 { continue; }
+                let Some(nv) = self.nodes.get(k.node) else { continue };
+                for (ku, e_uv) in nv.r#in.slice(k.famrole) {
+                    if ku.node == a || e_uv.count == 0 { continue; }
+                    *scores.entry(ku.node).or_insert(0.0) += 1.0 / (1.0 / e_av.count as f32 + 1.0 / e_uv.count as f32);
+                }
+            }
+        }
+        scores.into_iter().collect()
+    }
+
+    // ── la famille NATURE ──────────────────────────────────────────────────────────
+    /// « x est un `nature` » — monotone : rien ne retire une nature.
+    pub fn declare(&mut self, x: NodeId, nature: NodeId) -> Result<(), MemoryError> {
+        self.link(x, NATURE, EST, nature, 1)
+    }
+    /// Directement, ou — pour un composé — déduit de sa tête (D52.3).
+    pub fn is(&self, x: NodeId, nature: NodeId) -> bool {
+        let Some(n) = self.nodes.get(x) else { return false };
+        if n.out.get(Key::new(NATURE, EST, nature)).is_some() { return true; }
+        let head_nature = match nature { EVENEMENT => VERBE, GROUPE => NOM, QUANTITE => UNITE, COMPOSE => 0, _ => return false };
+        match self.head(x) {
+            Some(h) => nature == COMPOSE || self.is(h, head_nature),
+            None => false,
+        }
+    }
+    pub fn members(&self, nature: NodeId) -> Vec<NodeId> {
+        match self.r#in(nature) {
+            Some(a) => a.slice(Key::famrole(NATURE, EST)).map(|(k, _)| k.node).collect(),
+            None => Vec::new(),
+        }
+    }
+
+    // ── la famille STRUCTURE : le composé ──────────────────────────────────────────
+    pub fn head(&self, x: NodeId) -> Option<NodeId> {
+        self.out(x)?.slice(Key::famrole(STRUCTURE, KIND)).next().map(|(k, _)| k.node)
+    }
+    pub fn is_compound(&self, x: NodeId) -> bool { self.head(x).is_some() }
+    /// Le compte du composé : sur son arête `kind` (D52.4).
+    pub fn compound_count(&self, x: NodeId) -> Option<Count> {
+        self.out(x)?.slice(Key::famrole(STRUCTURE, KIND)).next().map(|(_, e)| e.count)
+    }
+    /// Les parties (rôle, partie), sans la tête, dans l'ordre trié.
+    pub fn parts(&self, x: NodeId) -> Vec<(NodeId, NodeId)> {
+        match self.out(x) {
+            Some(a) => a.family(STRUCTURE).filter(|(k, _)| k.role() != KIND).map(|(k, _)| (k.role(), k.node)).collect(),
+            None => Vec::new(),
+        }
+    }
+    pub fn skeleton_of(&self, x: NodeId) -> Option<Skeleton> {
+        let a = self.out(x)?;
+        let v: Vec<Key> = a.family(STRUCTURE).map(|(k, _)| *k).collect();
+        if v.is_empty() { None } else { Some(Skeleton(v)) }
+    }
+    /// Les composés où `p` est une partie en rôle `r` (la tranche STRUCTURE entrante).
+    pub fn occurrences(&self, p: NodeId, r: NodeId) -> Vec<NodeId> {
+        match self.r#in(p) {
+            Some(a) => a.slice(Key::famrole(STRUCTURE, r)).map(|(k, _)| k.node).collect(),
+            None => Vec::new(),
+        }
+    }
+    pub fn is_top_level(&self, x: NodeId) -> bool {
+        self.is_compound(x) && self.r#in(x).map(|a| a.family(STRUCTURE).next().is_none()).unwrap_or(true)
+    }
+
+    fn skeleton_matches(&self, id: NodeId, sk: &Skeleton) -> bool {
+        match self.out(id) {
+            Some(a) => a.family(STRUCTURE).map(|(k, _)| *k).eq(sk.0.iter().copied()),
+            None => false,
+        }
+    }
+    /// L'empreinte, puis la VÉRIFICATION clé à clé.
+    pub fn find(&self, sk: &Skeleton) -> Option<NodeId> {
+        let fp = sk.fingerprint();
+        if let Some(&id) = self.skeletons.get(&fp) {
+            if self.skeleton_matches(id, sk) { return Some(id); }
+        }
+        self.collisions.get(&fp)?.iter().copied().find(|&id| self.skeleton_matches(id, sk))
+    }
+
+    /// Pose un composé neuf : structure (le compte sur `kind`, 1 sur les parties),
+    /// empreinte, projection sur la chaîne des têtes. Aucune nature (D52.3).
+    pub fn insert_compound(&mut self, id: NodeId, sk: Skeleton, count: Count) -> Result<(), MemoryError> {
+        let head = sk.head().ok_or(MemoryError::NENode)?;
+        // 1. vérifier AVANT d'écrire
+        if !self.exists(id) { return Err(MemoryError::NENode); }
+        for k in &sk.0 {
+            if !self.exists(k.node) || !self.exists(k.role()) { return Err(MemoryError::NENode); }
+        }
+        if self.is_compound(id) || !self.out(id).unwrap().is_empty() { return Err(MemoryError::AlreadyCompound); }
+        // 2. la structure
+        self.link(id, STRUCTURE, KIND, head, count)?;
+        for k in &sk.0 {
+            if k.role() != KIND { self.link(id, STRUCTURE, k.role(), k.node, 1)?; }
+        }
+        // 3. l'empreinte
+        let fp = sk.fingerprint();
+        match self.skeletons.get(&fp) {
+            None => { self.skeletons.insert(fp, id); }
+            Some(_) => self.collisions.entry(fp).or_default().push(id),
+        }
+        // 4. la projection (D44)
+        self.project(id, count)
+    }
+    /// Une occurrence de plus : le compte sur `kind` (deux écritures), puis la projection.
+    pub fn bump(&mut self, id: NodeId, count: Count) -> Result<(), MemoryError> {
+        let head = self.head(id).ok_or(MemoryError::NENode)?;
+        self.link(id, STRUCTURE, KIND, head, count)?;
+        self.project(id, count)
+    }
+    /// Chaque partie, et chaque tête de sa chaîne, reçoit `x →rôle→ tête` dans le profil.
+    fn project(&mut self, id: NodeId, count: Count) -> Result<(), MemoryError> {
+        let head = self.head(id).ok_or(MemoryError::NENode)?;
+        for (role, part) in self.parts(id) {
+            let mut x = part;
+            loop {
+                if x != head { self.link(x, PROFIL, role, head, count)?; }
+                match self.head(x) { Some(h) => x = h, None => break }
+            }
+        }
+        Ok(())
+    }
+
+    /// La subsomption : intersection des tranches `in` des contraintes (et des groupes de
+    /// tête, un niveau) ; une nature est une contrainte comme une autre ; `forbidden`
+    /// exclut les composés dont la structure contient une (rôle, nœud) interdite.
+    pub fn matching(&self, constraints: &[(u8, NodeId, NodeId)], forbidden: &[(NodeId, NodeId)]) -> Vec<NodeId> {
+        if constraints.is_empty() { return Vec::new(); }
+        let mut sets: Vec<Vec<NodeId>> = constraints.iter().map(|&(f, r, p)| {
+            let fr = Key::famrole(f, r);
+            let mut s: Vec<NodeId> = match self.r#in(p) { Some(a) => a.slice(fr).map(|(k, _)| k.node).collect(), None => Vec::new() };
+            if f == STRUCTURE {
+                for g in self.occurrences(p, KIND) {           // les groupes dont p est la tête
+                    if let Some(a) = self.r#in(g) { s.extend(a.slice(fr).map(|(k, _)| k.node)); }
+                }
+            }
+            s.sort_unstable(); s.dedup(); s
+        }).collect();
+        sets.sort_by_key(|s| s.len());
+        let (first, rest) = sets.split_first().unwrap();
+        first.iter().copied()
+            .filter(|id| rest.iter().all(|s| s.binary_search(id).is_ok()))
+            .filter(|&id| {
+                let a = self.out(id).unwrap();
+                !forbidden.iter().any(|&(r, n)| a.get(Key::new(STRUCTURE, r, n)).is_some())
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn base(n: NodeId) -> Memory { let mut m = Memory::new(); for i in 1..=n { m.touch(i); } m }
+
+    #[test]
+    fn adj_slices_and_promotes() {
+        let mut a = Adj::default();
+        for i in 0..20u32 { a.entry(Key::new(PROFIL, 5, 100 - i)).count = i; }
+        assert!(matches!(a, Adj::Large(_)));
+        assert_eq!(a.get(Key::new(PROFIL, 5, 95)).map(|e| e.count), Some(5));
+        assert_eq!(a.slice(Key::famrole(PROFIL, 5)).count(), 20);
+        assert_eq!(a.slice(Key::famrole(PROFIL, 6)).count(), 0);
+        a.entry(Key::new(NATURE, EST, 22));
+        assert_eq!(a.family(NATURE).count(), 1);
+        a.freeze();
+        assert!(matches!(a, Adj::Small(_)));
+        let nodes: Vec<u32> = a.slice(Key::famrole(PROFIL, 5)).map(|(k, _)| k.node).collect();
+        assert!(nodes.windows(2).all(|w| w[0] < w[1]));
+    }
+
+    #[test]
+    fn set_writes_both_directions_and_validates() {
+        let mut m = base(40);
+        assert_eq!(m.set(35, ASSOC, 35, 1), Err(MemoryError::Reflexive));
+        assert_eq!(m.set(35, ASSOC, 999, 1), Err(MemoryError::NENode));
+        m.set(35, ASSOC, 36, 2).unwrap();
+        m.set(35, ASSOC, 36, 5).unwrap();
+        assert_eq!(m.weight(35, ASSOC, 36), Some(5));
+        assert_eq!(m.r#in(36).unwrap().get(Key::new(PROFIL, ASSOC, 35)).map(|e| e.count), Some(5)); // miroir
+    }
+
+    #[test]
+    fn accumulate_adds_up_and_roles_are_slices() {
+        let mut m = base(40);
+        m.accumulate(35, 31, 34, 1).unwrap();     // 31 = agent
+        m.accumulate(35, 32, 34, 2).unwrap();     // 32 = patient
+        assert_eq!(m.weight(35, 31, 34), Some(1));
+        assert_eq!(m.weight_all(35, 34), Some(3));
+        assert_eq!(m.weight(34, 31, 35), None);   // dirigé
+        assert_eq!(m.links(35, 31), vec![(34, 1)]);
+        assert_eq!(m.global_links_count(), 2);
+    }
+
+    #[test]
+    fn closest_is_harmonic() {
+        let mut m = base(40); // 35=math 36=science 37=calcul 38=physique
+        m.accumulate(35, ASSOC, 36, 2).unwrap();
+        m.accumulate(35, ASSOC, 37, 3).unwrap();
+        m.accumulate(38, ASSOC, 36, 4).unwrap();
+        m.accumulate(38, ASSOC, 37, 1).unwrap();
+        let close = m.closests(35, &[PROFIL]);
+        assert_eq!(close.len(), 1);
+        assert_eq!(close[0].0, 38);
+        assert!((close[0].1 - (4.0 / 3.0 + 0.75)).abs() < 1e-5);
+    }
+
+    #[test]
+    fn skeleton_is_order_independent() {
+        let a = Skeleton::canonical(34, &[(32, 36), (31, 35)]);
+        let b = Skeleton::canonical(34, &[(31, 35), (32, 36)]);
+        assert_eq!(a, b);
+        assert_eq!(a.fingerprint(), b.fingerprint());
+        assert_ne!(a.fingerprint(), Skeleton::canonical(34, &[(31, 36), (32, 35)]).fingerprint());
+        assert_eq!(a.0[0], Key::new(STRUCTURE, KIND, 34)); // kind = 1 : le plus petit rôle, donc premier
+    }
+
+    #[test]
+    fn compound_projects_on_head_chain() {
+        let mut m = base(41);   // 31=agent 32=patient 33=attribut 34=build 35=army 36=dam 37=united_states
+        m.declare(34, VERBE).unwrap(); m.declare(35, NOM).unwrap();
+        m.insert_compound(40, Skeleton::canonical(35, &[(33, 37)]), 1).unwrap();          // army{attribut: united_states}
+        m.insert_compound(41, Skeleton::canonical(34, &[(31, 40), (32, 36)]), 1).unwrap(); // build{agent: g, patient: dam}
+        assert_eq!(m.weight(40, 31, 34), Some(1));            // le groupe est agent de build
+        assert_eq!(m.weight(35, 31, 34), Some(1));            // ET army, sa tête
+        assert_eq!(m.weight(37, 31, 34), None);               // pas le modificateur
+        assert!(m.occurrences(36, 32).contains(&41));         // dam apparaît en patient dans 41
+        assert!(m.is(41, EVENEMENT));                         // déduit : tête déclarée verbe
+        assert!(m.is(40, GROUPE));
+        assert!(m.is(41, COMPOSE));
+        assert_eq!(m.compound_count(41), Some(1));
+        assert_eq!(m.find(&Skeleton::canonical(34, &[(32, 36), (31, 40)])), Some(41));
+        m.bump(41, 2).unwrap();
+        assert_eq!(m.compound_count(41), Some(3));
+        assert_eq!(m.weight(35, 31, 34), Some(3));
+        assert!(m.is_top_level(41) && !m.is_top_level(40));
+        assert_eq!(m.matching(&[(STRUCTURE, 31, 35)], &[]), vec![41]);   // « army agent » trouve 41 via le groupe
+    }
+}

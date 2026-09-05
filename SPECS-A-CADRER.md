@@ -846,11 +846,12 @@ demande ; PMI **par famille**.
 
 **Coût mesurable** : 16 octets par arête quelle que soit la famille ; `courir#1` ≈ 160 octets
 + ses miroirs ; ~18 Go à 100 M d'événements (+20 % sur les tables typées) — le prix d'une
-forme unique ; la forme archivée compacte. **Réservés** : rôles ids 1..=18 (`kind, assoc,
+forme unique ; la forme archivée compacte. **Réservés** (vérifiés par la référence du 05/09) : 19 rôles, ids 1..=19 (`kind, assoc,
 is_a, est, dénote, de, traduit, ≈, instance, exception, polarité, modalité, temps, aspect,
-quant, nombre, cmp, contexte, tête`), natures ids 19.. (`réservé, notion, composé,
-événement, groupe, quantité, nombre, rôle, individu, schéma, motif, langue`), posés dans
-cet ordre par `Takalaya::new()`. Détail : `REALISATION-FINALE.md` §1.2 ; résumé validé :
+quant, valeur, cmp, contexte, tête` — `valeur` et non `nombre` : une chaîne = une notion, et
+« nombre » est la nature), 15 natures, ids 20..=34 (`réservé, notion, composé, événement,
+groupe, quantité, nombre, rôle, individu, schéma, motif, langue, verbe, nom, unité`), posés
+dans cet ordre par `Takalaya::new()` ; `réservé` ne se déclare pas lui-même (réflexif). Détail : `REALISATION-FINALE.md` §1.2 ; résumé validé :
 `resume-in-out-bounds.md`.
 
 ## D52 — La disposition physique du nœud `✅` (5 septembre 2026, validé)

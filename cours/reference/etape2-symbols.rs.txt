@@ -1,0 +1,206 @@
+//! Les chaînes, par langue — et l'unique allocateur d'ids (D48, D52).
+use rkyv::with::{AtomicLoad, Relaxed};
+use rkyv::{Archive, Deserialize, Serialize};
+use rustc_hash::FxHashMap;
+use std::sync::atomic::{AtomicU32, Ordering};
+use thiserror::Error;
+
+use crate::{Count, NodeId};
+
+pub type LangId = u16;
+pub type LabelId = u32;
+
+/// L'unique allocateur d'ids — notions, composés, tous les calques. Part de 1 : l'id 0
+/// n'existe pas (D52.1 : les ids sont denses, la base est un Vec indexé par id).
+#[derive(Archive, Serialize, Deserialize)]
+pub struct IdSpace {
+    #[rkyv(with = AtomicLoad<Relaxed>)]
+    next: AtomicU32,
+}
+
+impl Default for IdSpace {
+    fn default() -> Self { IdSpace { next: AtomicU32::new(1) } }
+}
+
+impl IdSpace {
+    pub fn new() -> Self { IdSpace::default() }
+    /// Un id neuf ; `&self` — partageable entre fils (étape 8) sans y revenir.
+    pub fn next(&self) -> NodeId { self.next.fetch_add(1, Ordering::Relaxed) }
+    /// Le prochain id qui sera rendu (= 1 + le plus grand alloué).
+    pub fn allocated(&self) -> u32 { self.next.load(Ordering::Relaxed) }
+}
+
+/// Une étiquette : une chaîne dans une langue, et les notions qu'elle dénote.
+#[derive(Archive, Serialize, Deserialize)]
+pub struct Label {
+    pub lang: LangId,
+    pub text: Box<str>,
+    /// trié par compte décroissant : `denotes[0]` est la lecture par défaut
+    pub denotes: Vec<(NodeId, Count)>,
+}
+
+#[derive(Debug, Error, PartialEq)]
+pub enum SymbolError {
+    #[error("nom de notion vide")]
+    EmptyName,
+}
+
+#[derive(Archive, Serialize, Deserialize)]
+pub struct Symbols {
+    langs: Vec<String>,                              // "fr" = 0, posée dans new()
+    labels: Vec<Label>,                              // LabelId = l'index
+    by_string: FxHashMap<(LangId, Box<str>), LabelId>, // la porte : dédup PAR LA CHAÎNE
+    of_notion: FxHashMap<NodeId, Vec<LabelId>>,      // l'inverse : les étiquettes d'une notion
+}
+
+impl Default for Symbols {
+    fn default() -> Self {
+        Symbols { langs: vec!["fr".to_string()], labels: Vec::new(), by_string: FxHashMap::default(), of_notion: FxHashMap::default() }
+    }
+}
+
+impl Symbols {
+    pub fn new() -> Self { Symbols::default() }
+
+    /// Interner dans une langue : une étiquette connue rend la notion qu'elle dénote le
+    /// plus ; une étiquette neuve crée une notion neuve (1 : 1 à la création, D48).
+    pub fn intern_in(&mut self, ids: &IdSpace, lang: LangId, text: &str) -> Result<NodeId, SymbolError> {
+        if text.is_empty() {
+            return Err(SymbolError::EmptyName);
+        }
+        if let Some(&l) = self.by_string.get(&(lang, Box::from(text))) {
+            return Ok(self.labels[l as usize].denotes[0].0);
+        }
+        let id = ids.next();
+        let l = self.labels.len() as LabelId;
+        self.labels.push(Label { lang, text: Box::from(text), denotes: vec![(id, 1)] });
+        self.by_string.insert((lang, Box::from(text)), l);
+        self.of_notion.entry(id).or_default().push(l);
+        Ok(id)
+    }
+
+    /// L'API de l'étape 1 : la langue par défaut.
+    pub fn intern(&mut self, ids: &IdSpace, text: &str) -> Result<NodeId, SymbolError> {
+        self.intern_in(ids, 0, text)
+    }
+
+    // ── lectures : ne créent rien ──────────────────────────────────────────────
+    pub fn id_in(&self, lang: LangId, text: &str) -> Option<NodeId> {
+        self.candidates(lang, text).first().map(|&(id, _)| id)
+    }
+    pub fn id(&self, text: &str) -> Option<NodeId> { self.id_in(0, text) }
+
+    /// Les notions qu'une chaîne dénote, par compte décroissant (vide si inconnue).
+    pub fn candidates(&self, lang: LangId, text: &str) -> &[(NodeId, Count)] {
+        match self.by_string.get(&(lang, Box::from(text))) {
+            Some(&l) => &self.labels[l as usize].denotes,
+            None => &[],
+        }
+    }
+
+    /// Le nom d'une notion dans une langue : la première étiquette de cette langue.
+    pub fn name_in(&self, id: NodeId, lang: LangId) -> Option<&str> {
+        self.of_notion.get(&id)?.iter().map(|&l| &self.labels[l as usize]).find(|lb| lb.lang == lang).map(|lb| &*lb.text)
+    }
+    pub fn name(&self, id: NodeId) -> Option<&str> { self.name_in(id, 0) }
+
+    /// Les notions nommées, avec leur nom par défaut — pour `to_text` (un composé n'y est pas).
+    pub fn notions(&self) -> impl Iterator<Item = (NodeId, &str)> + '_ {
+        self.of_notion.keys().filter_map(|&id| self.name(id).map(|n| (id, n)))
+    }
+
+    /// Le nombre de notions nommées — un composé n'y est pas.
+    pub fn notion_count(&self) -> usize { self.of_notion.len() }
+    pub fn len(&self) -> usize { self.notion_count() }
+    pub fn is_empty(&self) -> bool { self.of_notion.is_empty() }
+
+    // ── l'écriture de la nuit (D49), prête mais inutilisée à l'étape 2 ─────────
+    /// Ajoute ou renforce « l'étiquette `l` dénote `notion` » ; garde `denotes` trié.
+    pub fn denote(&mut self, l: LabelId, notion: NodeId, count: Count) {
+        let d = &mut self.labels[l as usize].denotes;
+        match d.iter_mut().find(|(n, _)| *n == notion) {
+            Some(e) => e.1 += count,
+            None => { d.push((notion, count)); self.of_notion.entry(notion).or_default().push(l); }
+        }
+        d.sort_by(|a, b| b.1.cmp(&a.1));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fresh() -> (IdSpace, Symbols) { (IdSpace::new(), Symbols::new()) }
+
+    #[test]
+    fn same_string_returns_same_id() {
+        let (ids, mut s) = fresh();
+        let a = s.intern(&ids, "math").unwrap();
+        let b = s.intern(&ids, "math").unwrap();
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn different_strings_get_different_ids() {
+        let (ids, mut s) = fresh();
+        assert_ne!(s.intern(&ids, "math").unwrap(), s.intern(&ids, "science").unwrap());
+    }
+
+    #[test]
+    fn ids_are_contiguous_from_one() {
+        let (ids, mut s) = fresh();
+        assert_eq!(s.intern(&ids, "first").unwrap(), 1);   // l'id 0 n'existe pas (D52.1)
+        assert_eq!(s.intern(&ids, "second").unwrap(), 2);
+        assert_eq!(s.intern(&ids, "first").unwrap(), 1);
+        assert_eq!(ids.allocated(), 3);
+    }
+
+    #[test]
+    fn ten_thousand_distinct_symbols() {
+        let (ids, mut s) = fresh();
+        for i in 0..10_000u32 {
+            assert_eq!(s.intern(&ids, &format!("symbol_{i}")).unwrap(), i + 1);
+        }
+        assert_eq!(s.notion_count(), 10_000);
+    }
+
+    #[test]
+    fn read_name_back_from_id() {
+        let (ids, mut s) = fresh();
+        let id = s.intern(&ids, "guitar").unwrap();
+        assert_eq!(s.name(id), Some("guitar"));
+        assert_eq!(s.name(999), None);
+    }
+
+    #[test]
+    fn count_ignores_duplicates() {
+        let (ids, mut s) = fresh();
+        s.intern(&ids, "a").unwrap(); s.intern(&ids, "b").unwrap(); s.intern(&ids, "a").unwrap();
+        assert_eq!(s.len(), 2);
+    }
+
+    #[test]
+    fn empty_name_rejected() {
+        let (ids, mut s) = fresh();
+        assert_eq!(s.intern(&ids, ""), Err(SymbolError::EmptyName));
+        assert_eq!(s.len(), 0);
+        assert_eq!(s.id(""), None);
+        assert_eq!(ids.allocated(), 1);                   // rien n'a été alloué
+    }
+
+    #[test]
+    fn labels_are_not_nodes() {
+        let (ids, mut s) = fresh();
+        let a = s.intern(&ids, "chat").unwrap();
+        assert_eq!(s.candidates(0, "chat"), &[(a, 1)]);
+        let c = ids.next();                               // un composé : un id sans étiquette
+        assert_eq!(s.name(c), None);
+        assert_eq!(s.notion_count(), 1);
+        // deux langues, une notion (la nuit fera ça par `denote`) :
+        let cat = s.intern_in(&ids, 1, "cat").unwrap();
+        assert_ne!(cat, a);
+        s.denote(0, cat, 5);                              // l'étiquette 0 ("chat") dénote aussi `cat`, plus fort
+        assert_eq!(s.candidates(0, "chat")[0].0, cat);
+        assert_eq!(s.id("chat"), Some(cat));
+    }
+}

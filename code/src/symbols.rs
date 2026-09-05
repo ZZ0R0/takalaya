@@ -1,8 +1,36 @@
 use std::collections::HashMap;
 use rkyv::{Archive, Deserialize, Serialize};
+use std::sync::atomic::{AtomicU32, Ordering};
 use thiserror::Error;
 
-use crate::NodeId;
+use crate::{Count, NodeId};
+
+pub type LangId = u16;
+pub type LabelId = u32;
+
+#[derive(Default)]
+pub struct IdSpace {
+    next: AtomicU32 
+}
+
+impl IdSpace {
+    pub fn new() -> Self { IdSpace::default()}
+    
+    pub fn next(&self) -> NodeId { 
+        self.next.fetch_add(1, Ordering::Relaxed)
+    }
+
+    pub fn allocated(&self) -> u32 {
+        self.next.load(Ordering::Relaxed)
+    }
+}
+
+pub struct Label {
+    pub lang: LangId,
+    pub text: Box<str>,
+    pub denotes: Vec<(NodeId, Count)>
+}
+
 
 #[derive(Debug, Error, PartialEq)]
 pub enum SymbolError {

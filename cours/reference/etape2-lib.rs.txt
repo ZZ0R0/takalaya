@@ -1,0 +1,285 @@
+//! takalaya — la mémoire longue durée de Cortex. Étape 2 : une arête, deux tables, des tranches.
+pub mod memory;
+pub mod symbols;
+
+use rkyv::{Archive, Deserialize, Serialize, from_bytes, to_bytes};
+use std::fs::{read, write};
+use std::path::Path;
+
+use memory::{Memory, MemoryError, Skeleton, ASSOC, EST, KIND, NATURE, NOM, RESERVE, ROLE, STRUCTURE, VERBE, NOTION};
+use symbols::{IdSpace, SymbolError, Symbols};
+use thiserror::Error;
+
+pub type NodeId = u32;
+pub type Depth = u32;
+pub type Count = u32;
+pub type PMI = f32;
+
+pub const ALPHA: f64 = 0.75;
+
+/// Les réservés, internés EN PREMIER par `new()` : leurs ids sont 1..=34 par construction.
+pub const RESERVED: [&str; 34] = [
+    // rôles 1..=19
+    "kind", "assoc", "is_a", "est", "dénote", "de", "traduit", "≈", "instance", "exception",
+    "polarité", "modalité", "temps", "aspect", "quant", "valeur", "cmp", "contexte", "tête",
+    // natures 20..=34
+    "réservé", "notion", "composé", "événement", "groupe", "quantité", "nombre", "rôle", "individu",
+    "schéma", "motif", "langue", "verbe", "nom", "unité",
+];
+
+#[derive(Debug, Error, PartialEq)]
+pub enum TakalayaError {
+    #[error(transparent)]
+    Symbol(#[from] SymbolError),
+    #[error(transparent)]
+    Memory(#[from] MemoryError),
+    #[error("entrée/sortie : {0}")]
+    Io(String),
+    #[error("fichier illisible : {0}")]
+    Corrupt(String),
+}
+
+#[derive(Archive, Serialize, Deserialize)]
+pub struct Takalaya {
+    ids: IdSpace,
+    symbols: Symbols,
+    memory: Memory,
+}
+
+impl Default for Takalaya {
+    fn default() -> Self { Takalaya::new() }
+}
+
+impl Takalaya {
+    pub fn new() -> Takalaya {
+        let mut t = Takalaya { ids: IdSpace::new(), symbols: Symbols::new(), memory: Memory::new() };
+        for name in RESERVED {
+            let id = t.symbols.intern(&t.ids, name).unwrap();
+            t.memory.touch(id);
+        }
+        // les natures des réservés — après que tous existent (declare exige que EST et la cible existent)
+        for id in 1..=memory::RESERVED_COUNT {
+            // PIÈGE : `réservé` ne peut pas se déclarer lui-même (lien réflexif) — c'est
+            // la seule exception, et elle est bénigne : `is(réservé, réservé)` = `id <= 34`.
+            if id != RESERVE { t.memory.declare(id, RESERVE).unwrap(); }
+            if id <= memory::ROLE_COUNT { t.memory.declare(id, ROLE).unwrap(); }
+        }
+        t
+    }
+
+    /// Interner une notion : crée le nœud s'il est neuf et le déclare `notion`.
+    fn notion(&mut self, text: &str) -> Result<NodeId, TakalayaError> {
+        let before = self.ids.allocated();
+        let id = self.symbols.intern(&self.ids, text)?;
+        if self.ids.allocated() != before {
+            self.memory.touch(id);
+            self.memory.declare(id, NOTION)?;
+        }
+        Ok(id)
+    }
+    /// Interner un rôle : une notion, déclarée `rôle` à sa première utilisation.
+    fn role(&mut self, text: &str) -> Result<NodeId, TakalayaError> {
+        let id = self.notion(text)?;
+        if !self.memory.is(id, ROLE) { self.memory.declare(id, ROLE)?; }
+        Ok(id)
+    }
+
+    // ── l'étape 1 : la famille PROFIL, rôle assoc ──────────────────────────────────
+    pub fn accumulate(&mut self, s: &str, t: &str, count: Count) -> Result<(), TakalayaError> {
+        self.accumulate_role(s, "assoc", t, count)
+    }
+    pub fn replace(&mut self, s: &str, t: &str, count: Count) -> Result<(), TakalayaError> {
+        self.replace_role(s, "assoc", t, count)
+    }
+    pub fn weight(&self, s: &str, t: &str) -> Option<Count> {
+        self.memory.weight_all(self.symbols.id(s)?, self.symbols.id(t)?)
+    }
+    pub fn pmi(&self, s: &str, t: &str) -> Option<PMI> {
+        self.memory.pmi(self.symbols.id(s)?, ASSOC, self.symbols.id(t)?)
+    }
+    pub fn links(&self, s: &str) -> Vec<(&str, Count)> {
+        let Some(id) = self.symbols.id(s) else { return Vec::new() };
+        let mut r: Vec<(&str, Count)> = self.memory.links_all(id).into_iter().map(|(t, c)| (self.symbols.name(t).unwrap(), c)).collect();
+        r.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+        r
+    }
+    pub fn closests(&self, s: &str) -> Vec<(&str, f32)> {
+        let Some(id) = self.symbols.id(s) else { return Vec::new() };
+        let mut r: Vec<(&str, f32)> = self.memory.closests(id, &[memory::PROFIL]).into_iter()
+            .filter_map(|(u, sc)| self.symbols.name(u).map(|n| (n, sc))).collect();
+        r.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+        r
+    }
+    pub fn notion_count(&self) -> usize { self.symbols.notion_count() - RESERVED.len() }
+    pub fn global_links_count(&self) -> usize { self.memory.global_links_count() }
+
+    // ── le profil par rôle ─────────────────────────────────────────────────────────
+    pub fn accumulate_role(&mut self, s: &str, role: &str, t: &str, count: Count) -> Result<(), TakalayaError> {
+        let (si, ri, ti) = (self.notion(s)?, self.role(role)?, self.notion(t)?);
+        self.memory.accumulate(si, ri, ti, count)?;
+        Ok(())
+    }
+    pub fn replace_role(&mut self, s: &str, role: &str, t: &str, count: Count) -> Result<(), TakalayaError> {
+        let (si, ri, ti) = (self.notion(s)?, self.role(role)?, self.notion(t)?);
+        self.memory.set(si, ri, ti, count)?;
+        Ok(())
+    }
+    pub fn weight_role(&self, s: &str, role: &str, t: &str) -> Option<Count> {
+        self.memory.weight(self.symbols.id(s)?, self.symbols.id(role)?, self.symbols.id(t)?)
+    }
+    pub fn links_role(&self, s: &str, role: &str) -> Vec<(&str, Count)> {
+        let (Some(si), Some(ri)) = (self.symbols.id(s), self.symbols.id(role)) else { return Vec::new() };
+        let mut r: Vec<(&str, Count)> = self.memory.links(si, ri).into_iter().map(|(t, c)| (self.symbols.name(t).unwrap(), c)).collect();
+        r.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+        r
+    }
+    pub fn role_count(&self) -> usize { self.memory.members(ROLE).len() }
+    pub fn weight_role_id(&self, s: NodeId, role: &str, t: &str) -> Option<Count> {
+        self.memory.weight(s, self.symbols.id(role)?, self.symbols.id(t)?)
+    }
+    pub fn pmi_role(&self, s: &str, role: &str, t: &str) -> Option<PMI> {
+        self.memory.pmi(self.symbols.id(s)?, self.symbols.id(role)?, self.symbols.id(t)?)
+    }
+    pub fn pmi_role_id(&self, s: NodeId, role: &str, t: &str) -> Option<PMI> {
+        self.memory.pmi(s, self.symbols.id(role)?, self.symbols.id(t)?)
+    }
+    /// Le « sommeil » de l'étape 10, disponible dès maintenant : recalcule tous les PMI.
+    pub fn sleep(&mut self) { self.memory.global_pmi_update() }
+    /// L'id d'une notion nommée (ne crée rien).
+    pub fn find_id(&self, text: &str) -> Option<NodeId> { self.symbols.id(text) }
+
+    // ── la nature ──────────────────────────────────────────────────────────────────
+    pub fn is(&self, x: &str, nature: &str) -> bool {
+        match (self.symbols.id(x), self.symbols.id(nature)) { (Some(a), Some(n)) => self.memory.is(a, n), _ => false }
+    }
+    pub fn is_id(&self, x: NodeId, nature: &str) -> bool {
+        self.symbols.id(nature).map(|n| self.memory.is(x, n)).unwrap_or(false)
+    }
+    pub fn members(&self, nature: &str) -> Vec<&str> {
+        let Some(n) = self.symbols.id(nature) else { return Vec::new() };
+        let mut r: Vec<&str> = self.memory.members(n).into_iter().filter_map(|id| self.symbols.name(id)).collect();
+        r.sort();
+        r
+    }
+
+    // ── le composé ─────────────────────────────────────────────────────────────────
+    pub fn compound(&mut self, head: &str, parts: &[(&str, &str)], count: Count) -> Result<(NodeId, bool), TakalayaError> {
+        let h = self.notion(head)?;
+        let mut ps = Vec::with_capacity(parts.len());
+        for (role, part) in parts { ps.push((self.role(role)?, self.notion(part)?)); }
+        self.compound_ids(h, ps, count)
+    }
+    pub fn compound_ids(&mut self, head: NodeId, parts: Vec<(NodeId, NodeId)>, count: Count) -> Result<(NodeId, bool), TakalayaError> {
+        let sk = Skeleton::canonical(head, &parts);
+        if let Some(id) = self.memory.find(&sk) {
+            self.memory.bump(id, count)?;
+            return Ok((id, false));
+        }
+        // vérifier AVANT d'allouer : une partie inconnue ne consomme pas d'id
+        for k in &sk.0 { if !self.memory.exists(k.node) || !self.memory.exists(k.role()) { return Err(MemoryError::NENode.into()); } }
+        let id = self.ids.next();
+        self.memory.touch(id);
+        self.memory.insert_compound(id, sk, count)?;
+        Ok((id, true))
+    }
+    pub fn event(&mut self, verb: &str, participants: &[(&str, &str)]) -> Result<NodeId, TakalayaError> {
+        let v = self.notion(verb)?;
+        if !self.memory.is(v, VERBE) { self.memory.declare(v, VERBE)?; }   // la nature va sur la TÊTE (D52.3)
+        self.compound(verb, participants, 1).map(|(id, _)| id)
+    }
+    /// Un événement dont des participants sont des ids (des composés : réification, étape 3).
+    pub fn event_ids(&mut self, verb: &str, participants: &[(&str, NodeId)]) -> Result<NodeId, TakalayaError> {
+        let v = self.notion(verb)?;
+        if !self.memory.is(v, VERBE) { self.memory.declare(v, VERBE)?; }
+        let mut ps = Vec::with_capacity(participants.len());
+        for (role, part) in participants { ps.push((self.role(role)?, *part)); }
+        self.compound_ids(v, ps, 1).map(|(id, _)| id)
+    }
+    pub fn group(&mut self, noun: &str, modifiers: &[(&str, &str)]) -> Result<NodeId, TakalayaError> {
+        let n = self.notion(noun)?;
+        if !self.memory.is(n, NOM) { self.memory.declare(n, NOM)?; }
+        self.compound(noun, modifiers, 1).map(|(id, _)| id)
+    }
+    pub fn compound_count(&self, id: NodeId) -> Option<Count> { self.memory.compound_count(id) }
+    pub fn is_compound(&self, id: NodeId) -> bool { self.memory.is_compound(id) }
+    pub fn skeleton_of(&self, id: NodeId) -> Option<Skeleton> { self.memory.skeleton_of(id) }
+    pub fn find(&self, head: &str, parts: &[(&str, &str)]) -> Option<NodeId> {
+        let h = self.symbols.id(head)?;
+        let mut ps = Vec::with_capacity(parts.len());
+        for (role, part) in parts { ps.push((self.symbols.id(role)?, self.symbols.id(part)?)); }
+        self.memory.find(&Skeleton::canonical(h, &ps))
+    }
+    /// Le nom d'une notion, ou le squelette rendu d'un composé : `tête{rôle: rendu, …}`.
+    pub fn render(&self, id: NodeId) -> String {
+        if let Some(n) = self.symbols.name(id) { return n.to_string(); }
+        match self.memory.head(id) {
+            None => format!("#{id}"),
+            Some(h) => {
+                let parts: Vec<String> = self.memory.parts(id).into_iter()
+                    .map(|(r, p)| format!("{}: {}", self.symbols.name(r).unwrap_or("?"), self.render(p))).collect();
+                format!("{}{{{}}}", self.render(h), parts.join(", "))
+            }
+        }
+    }
+    pub fn participants(&self, id: NodeId) -> Vec<(&str, String)> {
+        self.memory.parts(id).into_iter().map(|(r, p)| (self.symbols.name(r).unwrap_or("?"), self.render(p))).collect()
+    }
+    pub fn occurrences_of(&self, notion: &str, role: &str) -> Vec<NodeId> {
+        match (self.symbols.id(notion), self.symbols.id(role)) { (Some(n), Some(r)) => self.memory.occurrences(n, r), _ => Vec::new() }
+    }
+    pub fn is_top_level(&self, id: NodeId) -> bool { self.memory.is_top_level(id) }
+
+    /// La subsomption (D47) : `head` optionnel, des parties, des parties interdites, des natures.
+    pub fn matching(&self, head: Option<&str>, parts: &[(&str, &str)], forbidden: &[(&str, &str)], natures: &[&str]) -> Vec<NodeId> {
+        let mut cs: Vec<(u8, NodeId, NodeId)> = Vec::new();
+        if let Some(h) = head { let Some(hi) = self.symbols.id(h) else { return Vec::new() }; cs.push((STRUCTURE, KIND, hi)); }
+        for (role, part) in parts {
+            let (Some(r), Some(p)) = (self.symbols.id(role), self.symbols.id(part)) else { return Vec::new() };
+            cs.push((STRUCTURE, r, p));
+        }
+        for n in natures { let Some(ni) = self.symbols.id(n) else { return Vec::new() }; cs.push((NATURE, EST, ni)); }
+        let mut fb: Vec<(NodeId, NodeId)> = Vec::new();
+        for (role, part) in forbidden {
+            if let (Some(r), Some(p)) = (self.symbols.id(role), self.symbols.id(part)) { fb.push((r, p)); }
+        }
+        let mut r = self.memory.matching(&cs, &fb);
+        r.sort_by_key(|&id| std::cmp::Reverse(self.memory.compound_count(id).unwrap_or(0)));
+        r
+    }
+
+    // ── la forme lisible ───────────────────────────────────────────────────────────
+    pub fn to_text(&self) -> String {
+        let mut names: Vec<(NodeId, &str)> = self.symbols.notions().filter(|&(id, _)| id > memory::RESERVED_COUNT).collect();
+        names.sort_by_key(|&(_, n)| n);
+        let mut out = String::new();
+        for (id, name) in names {
+            out.push_str(name); out.push('\n');
+            let mut links: Vec<(&str, &str, Count)> = self.memory.out(id).unwrap().family(memory::PROFIL)
+                .map(|(k, e)| (self.symbols.name(k.role()).unwrap_or("?"), self.render(k.node), e.count))
+                .map(|(r, t, c)| (r, Box::leak(t.into_boxed_str()) as &str, c)).collect();
+            links.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.1.cmp(b.1)));
+            for (r, t, c) in links {
+                if r == "assoc" { out.push_str(&format!("  {t} {c}\n")); } else { out.push_str(&format!("  --{r}--> {t} {c}\n")); }
+            }
+        }
+        let mut comps: Vec<NodeId> = self.memory_compounds();
+        comps.sort();
+        for id in comps { out.push_str(&format!("#{id} = {} {}\n", self.render(id), self.memory.compound_count(id).unwrap_or(0))); }
+        out
+    }
+    fn memory_compounds(&self) -> Vec<NodeId> {
+        (1..self.ids.allocated()).filter(|&id| self.memory.is_compound(id)).collect()
+    }
+
+    // ── le disque ──────────────────────────────────────────────────────────────────
+    pub fn save(&self, path: &Path) -> Result<(), TakalayaError> {
+        let bytes = to_bytes::<rkyv::rancor::Error>(self).map_err(|e| TakalayaError::Corrupt(e.to_string()))?;
+        write(path, &bytes).map_err(|e| TakalayaError::Io(e.to_string()))
+    }
+    pub fn load(path: &Path) -> Result<Takalaya, TakalayaError> {
+        let raw = read(path).map_err(|e| TakalayaError::Io(e.to_string()))?;
+        let mut aligned = rkyv::util::AlignedVec::<16>::new();
+        aligned.extend_from_slice(&raw);
+        from_bytes::<Takalaya, rkyv::rancor::Error>(&aligned).map_err(|e| TakalayaError::Corrupt(e.to_string()))
+    }
+}
