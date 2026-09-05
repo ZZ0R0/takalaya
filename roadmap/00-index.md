@@ -46,7 +46,7 @@ l'utilisateur (`Edge`, `Node`, `Memory`) sont conservés (D22) ; quantités (D23
 surface (D25) remontent à l'étape 4 ; l'étape 5 devient les primitives de 3.5.11 avec la
 table des motifs stockée dans takalaya (D24) ; l'étape 6 est supprimée (D26).
 
-**Révision du 5 septembre 2026 (D51)** : un nœud = deux tables d'arêtes uniformes
+**Révision du 5 septembre 2026 (D51, D52)** : un nœud = deux tables d'arêtes uniformes
 `(famille ‖ rôle, cible) → {count, pmi}` ; les familles (structure, profil, nature, dérivé)
 sont des tranches ; ni flag ni type ; `resume-in-out-bounds.md` est le résumé validé.
 

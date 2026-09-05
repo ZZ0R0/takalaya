@@ -1,6 +1,11 @@
 # Résumé — tout est une arête ; un nœud, c'est deux tables ; une famille, c'est une tranche
 
-> **Statut : VALIDÉ et consigné le 5 septembre 2026 (D51).** Version 3 — v2 corrigée sur un
+> **Statut : VALIDÉ et consigné le 5 septembre 2026 (D51), puis D52 (six corrections
+> physiques, même jour) : base dense `Vec<Node>` / calques creux ; `Small = Vec` ; la nature
+> d'un composé se déduit de sa tête (jamais déclarée) ; le compte d'un composé vit sur
+> `kind` ; empreinte 64 bits vérifiée ; le miroir `in` garde son `Edge`. Les exemples
+> ci-dessous qui montrent `NATURE est composé/événement` sur un composé sont donc
+> antérieurs à D52.3 — lire « déduit de la tête ».** Version 3 — v2 corrigée sur un
 > point : `Large` est un `BTreeMap`, pas une `HashMap` (une table de hachage ne rend pas de
 > plage). Version 2, du 5 septembre 2026,
 > après ta remarque : *« toutes les familles doivent être composées de la même chose — une

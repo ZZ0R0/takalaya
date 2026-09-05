@@ -74,7 +74,7 @@ impl Key {
 }
 pub struct Edge { pub count: Count, pub pmi: PMI }            // la même valeur pour toutes les familles
 
-pub enum Adj { Small(Box<[(Key, Edge)]>), Large(BTreeMap<Key, Edge>) }   // trié / ordonné ; promotion à 8 ; freeze() → Small
+pub enum Adj { Small(Vec<(Key, Edge)>), Large(BTreeMap<Key, Edge>) }     // trié / ordonné ; promotion à 8 ; freeze() → Small + shrink (D52.2)
 impl Adj {
     pub fn slice(&self, famrole: u32) -> impl Iterator<Item = (&Key, &Edge)>   // Small : deux partition_point ; Large : range()
     pub fn family(&self, f: u8) -> impl Iterator<…>                           // la plage f<<24 ..< (f+1)<<24
@@ -85,10 +85,12 @@ impl Adj {
 
 pub struct Node { pub(crate) out: Adj, pub(crate) r#in: Adj }               // C'EST TOUT
 
+pub enum NodeStore { Dense(Vec<Node>), Sparse(FxHashMap<NodeId, Node>) }   // base dense (ids denses, sauvegarde déterministe) ; calque creux (D52.1)
 pub struct Memory {
-    nodes:     FxHashMap<NodeId, Node>,
-    skeletons: FxHashMap<u128, Vec<NodeId>>,      // empreinte de la tranche STRUCTURE → ids
-    numbers:   FxHashMap<NodeId, f64>,            // colonnes de VALEURS (étape 4 : + surface, seen, provenance, confidence)
+    nodes:      NodeStore,
+    skeletons:  FxHashMap<u64, NodeId>,           // empreinte 64 bits de la tranche STRUCTURE → id, VÉRIFIÉE (D52.5)
+    collisions: FxHashMap<u64, Vec<NodeId>>,      // les rares empreintes partagées
+    numbers:    FxHashMap<NodeId, f64>,           // colonnes de VALEURS (étape 4 : + surface, seen, provenance, confidence)
 }
 
 pub const STRUCTURE: u8 = 0;  pub const PROFIL: u8 = 1;  pub const NATURE: u8 = 2;  pub const DERIVE: u8 = 3;
@@ -108,9 +110,12 @@ pub const KIND: NodeId = 1;   pub const ASSOC: NodeId = 2;   pub const IS_A: Nod
 ```
 
 Ce que les anciens champs deviennent : `head` = l'arête `(STRUCTURE, kind, tête)` ;
-`count` du composé = son compte ; `parts` = `out.family(STRUCTURE)` ; `occurrences` =
-`in.family(STRUCTURE)` ; `outbound`/`inbound` = la famille `PROFIL` ; `natures`/`members` =
-la famille `NATURE` ; les marges = la somme d'une tranche, à la demande.
+`count` du composé = **le compte de cette arête `kind` seule** (les parties portent `1`,
+D52.4) ; `parts` = `out.family(STRUCTURE)` ; `occurrences` = `in.family(STRUCTURE)` ;
+`outbound`/`inbound` = la famille `PROFIL` ; `natures`/`members` = la famille `NATURE` —
+**jamais sur un composé : sa nature se déduit de sa tête** (`kind → verbe` = événement,
+`kind → nom` = groupe, `kind → unité` = quantité, D52.3) ; les marges = la somme d'une
+tranche, à la demande.
 
 **Une seule écriture bas niveau** : `link(src, famille, rôle, dst, +n)` — `out[src]` et
 `in[dst]`, miroir (`Reflexive`, `NENode`). `set`/`accumulate` (profil), `declare`
@@ -155,16 +160,18 @@ marginal voulu (« combien de fois `chat`, groupé ou non, est agent de `courir`
 pub struct Skeleton(Vec<Key>);          // la tranche STRUCTURE sortante, triée — (kind, tête) compris
 impl Skeleton {
     pub fn canonical(head: NodeId, parts: Vec<(NodeId, NodeId)>) -> Skeleton   // pousse (kind, head) + (rôle, partie), trie
-    pub fn fingerprint(&self) -> u128                                          // hachage 128 bits des clés triées
+    pub fn fingerprint(&self) -> u64                                           // hachage 64 bits des clés triées — VÉRIFIÉ ensuite (D52.5)
 }
 ```
 
-- `find(&sk) -> Option<NodeId>` : `fp = sk.fingerprint()` ; pour chaque `id` de
-  `skeletons[fp]` : comparer `out[id].family(STRUCTURE)` (déjà triée) à `sk` **clé à clé** ;
-  égal → `Some(id)`. La comparaison rend l'index exact malgré une collision (2⁻⁶⁴).
-- `insert_compound(id, sk, count)` : `link(id, STRUCTURE, rôle, partie, count)` pour chaque
-  clé du squelette (miroirs = les occurrences), `declare(id, composé)` + la nature donnée
-  par la façade, la projection (§1.3), `skeletons[fp] += id`. L'`id` vient de `IdSpace` (§3.1), alloué par la
+- `find(&sk) -> Option<NodeId>` : `fp = sk.fingerprint()` ; le candidat `skeletons[fp]`
+  puis ceux de `collisions[fp]` : comparer `out[id].family(STRUCTURE)` (déjà triée) à `sk`
+  **clé à clé** ; égal → `Some(id)`. La comparaison rend l'index exact malgré une
+  collision — c'est pourquoi 64 bits suffisent (D52.5).
+- `insert_compound(id, sk, count)` : `link(id, STRUCTURE, kind, tête, count)` puis
+  `link(id, STRUCTURE, rôle, partie, 1)` pour chaque partie (miroirs = les occurrences ;
+  **aucune nature déclarée sur le composé**, D52.3), la projection (§1.3),
+  `skeletons[fp] = id` (ou `collisions`). L'`id` vient de `IdSpace` (§3.1), alloué par la
   façade : `compound(sk, count)` = `find` → `bump(id, count)` (count + profil) ou
   `insert_compound(ids.next(), sk, count)`. Rend `(id, créé: bool)`.
 
@@ -386,7 +393,8 @@ Pour chaque tête `v`, en parallèle :
    Les deux sont gardés : deux affirmations.
 5. Écrire : `compound(S, num[S])` dans le calque — **le hash-consing dédoublonne** les
    candidats venus d'instances différentes — ; `confidence[S] = cov` ; `S →instance→ c`
-   (famille `DERIVE`) pour les 8 instances les plus fortes ; `declare(S, schéma)`.
+   (famille `DERIVE`) pour les 8 instances les plus fortes. Sa nature « schéma » est son
+   **calque** (D52.3 : on ne déclare rien sur un composé) ; `motif{…}` de même.
 6. **Niveau** : jamais stocké ; Σ des pas `is_a` depuis les instances.
 
 Complexité : 10⁸ × 16 ≈ 1,6·10⁹ opérations de table — l'heure sur un cœur, des minutes sur

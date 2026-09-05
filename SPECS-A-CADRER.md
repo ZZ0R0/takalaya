@@ -827,7 +827,7 @@ pub struct Node { out: Adj, r#in: Adj }
 |---|---|---|---|---|
 | `STRUCTURE = 0` | « je contiens X en rôle r » ; `kind` = ma tête | les occurrences du composé | immuable ; miroir exact | `compound()` seul |
 | `PROFIL = 1` | « X a été r de moi n fois » | co-occurrences | miroir (D11) ; PMI | `accumulate`/`set`, projection D44 |
-| `NATURE = 2` | « je suis un X » (rôle `est`) | déclarations | monotone | `new()`, `event()`, `group()`, `number()`, l'extracteur |
+| `NATURE = 2` | « je suis un X » (rôle `est`) | déclarations | monotone | `new()`, `number()`, l'extracteur (`verbe`, `nom`…) — **jamais sur un composé** (D52.3) |
 | `DERIVE = 3` | « la nuit a établi X » : `≈`, `instance`, `exception`, `alias` ; les hypothèses d'une question | ⌊1000·confiance⌋ | jetable (calque) | la nuit, le raisonneur |
 
 **Ce qui disparaît** : `head`, `parts`, `count`, `occurrences`, `outbound`, `inbound`, les
@@ -852,3 +852,36 @@ quant, nombre, cmp, contexte, tête`), natures ids 19.. (`réservé, notion, com
 événement, groupe, quantité, nombre, rôle, individu, schéma, motif, langue`), posés dans
 cet ordre par `Takalaya::new()`. Détail : `REALISATION-FINALE.md` §1.2 ; résumé validé :
 `resume-in-out-bounds.md`.
+
+## D52 — La disposition physique du nœud `✅` (5 septembre 2026, validé)
+
+Six corrections trouvées en descendant D51 au niveau du pas 2 ; aucune ne change la
+forme (une arête, deux tables, des tranches), toutes changent des octets et des écritures.
+
+1. **Base dense, calques creux.** Les ids sont denses (`IdSpace` : 1, 2, 3…) → la base
+   range ses nœuds dans un **`Vec<Node>`** indexé par id (pas de hachage, pas d'en-tête,
+   et **la sauvegarde redevient déterministe** — D18 retrouvée) ; un calque (étape 8), qui
+   touche 1 000 nœuds sur 10⁸, garde une `FxHashMap`. `enum NodeStore { Dense(Vec<Node>),
+   Sparse(FxHashMap<NodeId, Node>) }`, dès l'étape 2.
+2. **`Adj::Small` est un `Vec`**, pas un `Box<[…]>` (qui réalloue à chaque insertion — 8
+   allocations par composé, l'ingestion dominée par l'allocateur). Gel = `shrink_to_fit`.
+3. **La nature d'un composé n'est jamais déclarée : elle se déduit de sa tête.**
+   `is(x, événement)` = `x` a une arête `kind` vers un nœud déclaré `verbe` ; groupe ↔
+   tête `nom` ; quantité ↔ tête `unité`. Économie : 2 arêtes + 2 miroirs par composé
+   (6,4 Go à 10⁸) et la table `in[événement]` à 10⁸ entrées, que personne ne lit d'un
+   bloc (la nuit travaille par tête). `event()` déclare le **verbe** `verbe` (monotone),
+   `group()` déclare le nom `nom` ; `composé` reste une nature réservée pour les cas où
+   la tête ne dit rien.
+4. **Le compte d'un composé vit sur son arête `kind` seule** ; les arêtes de parties
+   portent `1` (présence). `bump` = 2 écritures au lieu de 2k. `closests` sur STRUCTURE
+   pondère par la présence — ce qu'on veut.
+5. **Empreinte 64 bits, vérifiée.** Le squelette est toujours comparé après l'empreinte
+   (D42) ; une collision coûte une comparaison, pas une erreur. `skeletons:
+   FxHashMap<u64, NodeId>` + `collisions: FxHashMap<u64, Vec<NodeId>>` pour les rares
+   doublons : 12 octets par composé au lieu de ~50 (1,5 Go au lieu de 5 à 10⁸).
+6. **Le miroir `in` garde son `Edge`** (uniformité, mélange des familles, `closests` lit
+   le compte côté `in` sans second accès) — noté : ~30 % des octets d'arêtes ; la forme
+   archivée (étape 8) peut le compacter sans changer le modèle.
+
+Résultat pour un événement à 5 parties : ~150 octets + 12 d'index (contre ~220 + 50) ;
+~12 Go à 10⁸ événements au lieu de ~18. (REALISATION §1.2, roadmap 02 pas 2/4/6.)

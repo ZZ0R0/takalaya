@@ -56,14 +56,14 @@ la brique **B2** accumule.
 nodes[courir#1].out  (trié par (famille ‖ rôle, cible))
   STRUCTURE kind    courir        1     ← QUE CONTIENT-IL ? sa tête et ses parties : l'identité, immuable
   STRUCTURE agent   chat{bleu}    1
-  STRUCTURE après   souris{verte} 1
-  NATURE    est     composé       1     ← QU'A-T-ON DÉCLARÉ ? sans compte de corpus, monotone
-  NATURE    est     événement     1
+  STRUCTURE après   souris{verte} 1     (les parties portent 1 ; le compte du composé est sur `kind`, D52.4)
+  (pas de NATURE : « événement » se DÉDUIT — sa tête `courir` est déclarée `verbe`, D52.3)
 nodes[courir#1].in
   (vide : premier plan)                 ← OÙ EST-IL CONTENU ? / QUI L'A COMPTÉ ? — rien
 nodes[chat].out
   PROFIL    is_a    félin       900     ← QU'A-T-ON COMPTÉ ? l'évidence de corpus : comptes, PMI, closests
   PROFIL    agent   courir      340     ← la projection : chaque occurrence nourrit la chaîne des têtes
+  NATURE    est     nom           4 120  ← QU'A-T-ON DÉCLARÉ ? sans compte de corpus, monotone
   DERIVE    ≈       lynx        710     ← QU'A ÉTABLI LA NUIT ? jetable, dans un calque
 ```
 
