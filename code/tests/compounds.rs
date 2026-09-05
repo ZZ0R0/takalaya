@@ -55,8 +55,8 @@ fn t2_11_render_and_text() {
     let _ = g;
     let e2 = t.event("eat", &[("agent", "cat"), ("patient", "mouse")]).unwrap();
     assert_ne!(e, e2);
-    // eat, cat, mouse, blue, "blue mouse" + les rôles agent, patient, attribut (des notions aussi)
-    assert_eq!(t.notion_count(), 8);
+    // eat, cat, mouse, blue, "blue mouse" + les rôles agent, patient (des notions aussi ; attribut est réservé)
+    assert_eq!(t.notion_count(), 7);
     let text = t.to_text();
     assert!(text.contains("cat\n  --agent--> eat 2\n"), "{text}");
     assert!(text.contains("= eat{agent: cat, patient: mouse} 1"), "{text}");

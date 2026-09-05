@@ -12,10 +12,14 @@ fn t2_01_reserved_ids_by_construction() {
     assert_eq!(t.find_id("is_a"), Some(3));
     assert_eq!(t.find_id("est"), Some(4));
     assert_eq!(t.find_id("tête"), Some(19));
-    assert_eq!(t.find_id("réservé"), Some(20));
-    assert_eq!(t.find_id("verbe"), Some(32));
-    assert_eq!(t.find_id("unité"), Some(34));
-    assert_eq!(RESERVED.len(), 34);
+    assert_eq!(t.find_id("attribut"), Some(20));
+    assert_eq!(t.find_id("réservé"), Some(21));
+    assert_eq!(t.find_id("verbe"), Some(33));
+    assert_eq!(t.find_id("unité"), Some(35));
+    assert_eq!(t.find_id("non"), Some(36));
+    assert_eq!(t.find_id("<="), Some(52));
+    assert_eq!(t.find_id("axe"), Some(55));
+    assert_eq!(RESERVED.len(), 55);
     assert!(t.is("kind", "réservé") && t.is("kind", "rôle"));
     assert!(t.is("verbe", "réservé") && !t.is("verbe", "rôle"));
     assert_eq!(t.notion_count(), 0);            // les réservés ne comptent pas comme notions de l'utilisateur
@@ -79,7 +83,7 @@ fn t2_06_nature_is_read() {
     assert!(t.is("army", "notion") && t.is("build", "notion"));
     assert!(t.is("agent", "rôle") && t.is("agent", "notion"));
     assert!(!t.is("army", "rôle"));
-    assert_eq!(t.role_count(), 19 + 1);                       // les réservés + agent
+    assert_eq!(t.role_count(), 23 + 1);                       // les 23 rôles réservés + agent
     assert!(t.members("rôle").contains(&"agent"));
     assert!(!t.is("army", "zzz"));                             // nature inconnue : faux, rien créé
     let n = t.notion_count();

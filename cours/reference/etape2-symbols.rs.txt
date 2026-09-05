@@ -114,6 +114,11 @@ impl Symbols {
     pub fn len(&self) -> usize { self.notion_count() }
     pub fn is_empty(&self) -> bool { self.of_notion.is_empty() }
 
+    pub fn lang_id(&self, name: &str) -> Option<LangId> { self.langs.iter().position(|l| l == name).map(|i| i as LangId) }
+    pub fn lang_id_or_create(&mut self, name: &str) -> LangId {
+        match self.lang_id(name) { Some(l) => l, None => { self.langs.push(name.to_string()); (self.langs.len() - 1) as LangId } }
+    }
+
     // ── l'écriture de la nuit (D49), prête mais inutilisée à l'étape 2 ─────────
     /// Ajoute ou renforce « l'étiquette `l` dénote `notion` » ; garde `denotes` trié.
     pub fn denote(&mut self, l: LabelId, notion: NodeId, count: Count) {

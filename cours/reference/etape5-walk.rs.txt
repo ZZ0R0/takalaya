@@ -1,0 +1,286 @@
+//! Le parcours : les primitives du raisonneur (étape 5, SPEC 3.5.11). Ne fait que LIRE `Memory`.
+use crate::memory::{Memory, Skeleton, STRUCTURE, PROFIL, KIND, IS_A, SIMILAIRE, EXCEPTION, POLARITE, NON, VALEUR, SUPERIEUR, INFERIEUR, AXE, Key};
+use crate::{Count, Depth, NodeId};
+use rustc_hash::{FxHashMap, FxHashSet};
+
+pub type Score = f32;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Partial { pub node: NodeId, pub depth: Depth, pub score: Score, pub motif: Vec<NodeId> }
+
+#[derive(Clone, Debug, Default)]
+pub struct Frontier { pub partials: Vec<Partial>, pub parent: FxHashMap<NodeId, NodeId> }
+
+impl Frontier {
+    /// Le départ : un seul partiel, de score infini (le premier pas rendra le poids du lien).
+    pub fn start(node: NodeId) -> Frontier {
+        Frontier { partials: vec![Partial { node, depth: 0, score: Score::INFINITY, motif: Vec::new() }], parent: FxHashMap::default() }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum Operation { Follow(Option<NodeId>), Closest(usize), Diffuse, Compare(NodeId) }
+
+#[derive(Clone, Copy, Debug)]
+pub struct Cursors { pub width: usize, pub max_depth: Depth, pub threshold: Score }
+
+/// Série (harmonique) : 1/(1/a + 1/w). a = ∞ au départ → w.
+pub fn series(a: Score, w: Score) -> Score { 1.0 / (1.0 / a + 1.0 / w) }
+
+/// Un pas de recherche : ne décide RIEN — allonge les partiels selon l'opération, agrège, tronque.
+pub fn step(m: &Memory, f: &Frontier, op: &Operation, c: &Cursors) -> Frontier {
+    let mut acc: FxHashMap<NodeId, Partial> = FxHashMap::default();
+    let mut push = |node: NodeId, depth: Depth, score: Score, motif: Vec<NodeId>| {
+        let score = score * m.motif_confidence(&motif, None);
+        match acc.get_mut(&node) {
+            Some(p) => { if score > p.score { p.motif = motif; } p.score += score; p.depth = p.depth.min(depth); }   // parallèle : somme
+            None => { acc.insert(node, Partial { node, depth, score, motif }); }
+        }
+    };
+    for p in &f.partials {
+        if p.depth >= c.max_depth { continue; }
+        match op {
+            Operation::Follow(role) => {
+                for (r, t, count) in m.links_typed(p.node) {
+                    if count == 0 || role.map(|x| x != r).unwrap_or(false) { continue; }
+                    let mut motif = p.motif.clone(); motif.push(r);
+                    push(t, p.depth + 1, series(p.score, count as Score), motif);
+                }
+            }
+            Operation::Diffuse => {
+                let total = m.out_count(p.node) as Score;
+                for (r, t, count) in m.links_typed(p.node) {
+                    if count == 0 { continue; }
+                    let mut motif = p.motif.clone(); motif.push(r);
+                    push(t, p.depth + 1, series(p.score, count as Score) / total.max(1.0), motif);
+                }
+            }
+            Operation::Closest(k) => {
+                let mut cs = m.closests(p.node, &[PROFIL]);
+                cs.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+                for (u, s) in cs.into_iter().take(*k) {                            // c'est ICI qu'on tronque (D20)
+                    let mut motif = p.motif.clone(); motif.push(SIMILAIRE);
+                    push(u, p.depth + 1, series(p.score, s), motif);
+                }
+            }
+            Operation::Compare(_) => {}                                            // voir `compare`
+        }
+    }
+    let mut partials: Vec<Partial> = acc.into_values().filter(|p| p.score >= c.threshold).collect();
+    partials.sort_by(|a, b| b.score.total_cmp(&a.score).then(a.node.cmp(&b.node)));
+    partials.truncate(c.width);
+    let mut parent = f.parent.clone();
+    for np in &partials {
+        // le premier chemin qui atteint un nœud est le plus court : ne jamais écraser
+        if parent.contains_key(&np.node) { continue; }
+        let from = f.partials.iter().find(|p| reaches(m, p.node, np.node)).map(|p| p.node).unwrap_or(f.partials[0].node);
+        parent.insert(np.node, from);
+    }
+    Frontier { partials, parent }
+}
+
+fn reaches(m: &Memory, a: NodeId, b: NodeId) -> bool {
+    m.links_typed(a).iter().any(|&(_, t, _)| t == b) || m.closests(a, &[PROFIL]).iter().any(|&(u, _)| u == b)
+}
+
+/// Remonter les parents jusqu'au départ.
+pub fn trace(f: &Frontier, node: NodeId) -> Vec<NodeId> {
+    let mut out = vec![node];
+    let mut cur = node;
+    let mut guard = 0;
+    while let Some(&p) = f.parent.get(&cur) { out.push(p); cur = p; guard += 1; if guard > 10_000 { break; } }
+    out.reverse();
+    out
+}
+
+/// La trace avec le rôle de chaque pas, relu dans le profil (≈ si le pas venait de `Closest`).
+pub fn trace_roles(m: &Memory, f: &Frontier, node: NodeId) -> Vec<(NodeId, NodeId, NodeId)> {
+    let t = trace(f, node);
+    t.windows(2).map(|w| {
+        let role = m.links_typed(w[0]).into_iter().find(|&(_, x, _)| x == w[1]).map(|(r, _, _)| r).unwrap_or(SIMILAIRE);
+        (w[0], role, w[1])
+    }).collect()
+}
+
+/// La proximité d'un nœud à une région : la somme des scores `closests` vers ses membres.
+pub fn proximity(m: &Memory, a: NodeId, region: &[NodeId]) -> Score {
+    let cs = m.closests(a, &[PROFIL]);
+    region.iter().map(|r| cs.iter().find(|(u, _)| u == r).map(|(_, s)| *s).unwrap_or(0.0)
+        + m.links_typed(a).iter().filter(|&&(_, t, _)| t == *r).map(|&(_, _, c)| c as Score).sum::<Score>()).sum()
+}
+
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum Ordering3 { Greater, Less, Equal, Unknown }
+
+/// Les quantités atteintes par `a →dim→ ·` : (valeur, unité, compte).
+fn quantities(m: &Memory, a: NodeId, dim: NodeId) -> Vec<(f64, NodeId, Count)> {
+    m.links(a, dim).into_iter().filter_map(|(q, c)| {
+        let unit = m.head(q)?;
+        let v = m.numeric(m.part(q, VALEUR)?)?;
+        Some((v, unit, c))
+    }).collect()
+}
+
+/// Comparer a et b sur une dimension : les quantités (même unité), sinon un composé de
+/// comparaison atteignable via `is_a` (≤ max_depth), sinon Unknown.
+pub fn compare(m: &Memory, a: NodeId, b: NodeId, dim: NodeId, max_depth: Depth) -> Ordering3 {
+    let (qa, qb) = (quantities(m, a, dim), quantities(m, b, dim));
+    if let (Some(x), Some(y)) = (qa.first(), qb.first()) {
+        if x.1 != y.1 { return Ordering3::Unknown; }           // unités différentes : la conversion est Cortex
+        return if x.0 > y.0 { Ordering3::Greater } else if x.0 < y.0 { Ordering3::Less } else { Ordering3::Equal };
+    }
+    // les ancêtres is_a (et ≈ dérivés) de chaque côté, jusqu'à max_depth
+    let up = |x: NodeId| -> Vec<NodeId> {
+        let mut seen = vec![x]; let mut frontier = vec![x];
+        for _ in 0..max_depth {
+            let mut next = Vec::new();
+            for &n in &frontier {
+                for (t, _) in m.links(n, IS_A) { if !seen.contains(&t) { seen.push(t); next.push(t); } }
+                for (t, _) in m.derived(n, SIMILAIRE) { if !seen.contains(&t) { seen.push(t); next.push(t); } }
+            }
+            frontier = next;
+        }
+        seen
+    };
+    let (ua, ub) = (up(a), up(b));
+    for &x in &ua {
+        for e in m.occurrences(x, SUPERIEUR) {
+            if m.part(e, AXE) != Some(dim) { continue; }
+            if let Some(l) = m.part(e, INFERIEUR) { if ub.contains(&l) { return Ordering3::Greater; } }
+        }
+        for e in m.occurrences(x, INFERIEUR) {
+            if m.part(e, AXE) != Some(dim) { continue; }
+            if let Some(g) = m.part(e, SUPERIEUR) { if ub.contains(&g) { return Ordering3::Less; } }
+        }
+    }
+    Ordering3::Unknown
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Tree { pub node: NodeId, pub children: Vec<Tree> }
+
+/// Le plan en arbre (forme « procédure ») : suivre les rôles donnés en profondeur, enfants par
+/// compte décroissant ; feuille = sans sous-étape ; un cycle ne boucle pas (visités).
+pub fn plan(m: &Memory, goal: NodeId, roles: &[NodeId], max_depth: Depth) -> Tree {
+    fn go(m: &Memory, n: NodeId, roles: &[NodeId], depth: Depth, max: Depth, visited: &mut FxHashSet<NodeId>) -> Tree {
+        let mut children = Vec::new();
+        if depth < max && visited.insert(n) {
+            let mut subs: Vec<(NodeId, NodeId, Count)> = m.links_typed(n).into_iter().filter(|(r, _, _)| roles.contains(r)).collect();
+            subs.sort_by(|a, b| b.2.cmp(&a.2).then(a.1.cmp(&b.1)));
+            for (_, t, _) in subs { if !visited.contains(&t) { children.push(go(m, t, roles, depth + 1, max, visited)); } }
+        }
+        Tree { node: n, children }
+    }
+    let mut visited = FxHashSet::default();
+    go(m, goal, roles, 0, max_depth, &mut visited)
+}
+
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum Verdict { Yes, No, Unknown }
+
+#[derive(Debug)]
+pub struct Path { pub edges: Vec<(NodeId, NodeId, NodeId)>, pub score: Score, pub polarity: bool }
+
+#[derive(Debug)]
+pub struct Answer { pub verdict: Verdict, pub paths: Vec<Path>, pub yes: Score, pub no: Score }
+
+fn constraints_of(sk: &Skeleton) -> Vec<(u8, NodeId, NodeId)> { sk.0.iter().map(|k| (STRUCTURE, k.role(), k.node)).collect() }
+
+/// Les parents d'une notion : ses `is_a` de profil, les 3 plus comptés (le PMI filtre à l'étape 8).
+fn parents(m: &Memory, x: NodeId) -> Vec<(NodeId, Count)> {
+    let mut v = m.links(x, IS_A);
+    v.sort_by(|a, b| b.1.cmp(&a.1));
+    v.truncate(3);
+    v
+}
+
+/// Combler un trou (REALISATION §5) : lecture exacte, latéral (≈ dérivé ou closests), montée
+/// (is_a, schémas), coupures (exceptions, négatif direct), agrégation série/parallèle.
+pub fn fill(m: &Memory, question: &Skeleton, c: &Cursors) -> Answer {
+    let head = question.head().unwrap_or(0);
+    let forbidden_neg = [(POLARITE, NON)];
+    let mut paths: Vec<Path> = Vec::new();
+    let hit_score = |ids: &[NodeId]| -> Score { ids.iter().map(|&e| m.compound_count(e).unwrap_or(0) as Score).sum() };
+    // 1. lecture exacte (les composés niés exclus) et le négatif direct
+    let exact = m.matching(&constraints_of(question), &forbidden_neg);
+    if !exact.is_empty() {
+        paths.push(Path { edges: exact.iter().map(|&e| (e, KIND, head)).collect(), score: hit_score(&exact), polarity: true });
+    }
+    let mut neg_q = question.0.clone(); neg_q.push(Key::new(STRUCTURE, POLARITE, NON)); neg_q.sort_unstable();
+    let negated = m.matching(&constraints_of(&Skeleton(neg_q)), &[]);
+    if !negated.is_empty() {
+        paths.push(Path { edges: negated.iter().map(|&e| (e, POLARITE, NON)).collect(), score: hit_score(&negated), polarity: false });
+    }
+    // 2. latéral et montée, pour chaque partie (hors kind)
+    let parts: Vec<(NodeId, NodeId)> = question.0.iter().filter(|k| k.role() != KIND).map(|k| (k.role(), k.node)).collect();
+    for (i, &(role, p)) in parts.iter().enumerate() {
+        let substitute = |q: NodeId| -> Skeleton {
+            let mut ps = parts.clone(); ps[i] = (role, q);
+            Skeleton::canonical(head, &ps)
+        };
+        // latéral : ≈ dérivé (la nuit) ou closests à la volée, tronqué au curseur
+        let mut lateral: Vec<(NodeId, Score)> = m.derived(p, SIMILAIRE).into_iter().map(|(u, c)| (u, c as Score / 1000.0)).collect();
+        if lateral.is_empty() {
+            let mut cs = m.closests(p, &[PROFIL]);
+            cs.sort_by(|a, b| b.1.total_cmp(&a.1));
+            let max = cs.first().map(|x| x.1).unwrap_or(1.0).max(1e-9);
+            lateral = cs.into_iter().map(|(u, s)| (u, s / max)).collect();
+        }
+        for (q, s) in lateral.into_iter().take(c.width) {
+            let sk = substitute(q);
+            let hits = m.matching(&constraints_of(&sk), &forbidden_neg);
+            if hits.is_empty() { continue; }
+            let motif = vec![SIMILAIRE, role];
+            let score = series(s * 1000.0, hit_score(&hits)) * m.motif_confidence(&motif, Some(head));
+            paths.push(Path { edges: vec![(p, SIMILAIRE, q), (hits[0], KIND, head)], score, polarity: true });
+        }
+    }
+    // 3. montée : pour chaque partie, sa chaîne d'ancêtres (elle-même au niveau 0, puis is_a ≤ 3) ;
+    //    les candidats = le produit des chaînes (borné), sauf « tout au niveau 0 » (déjà lu).
+    let chains: Vec<Vec<(NodeId, Score, Vec<(NodeId, NodeId, NodeId)>)>> = parts.iter().map(|&(_, p)| {
+        let mut chain = vec![(p, Score::INFINITY, Vec::new())];
+        let mut frontier = vec![(p, Score::INFINITY, Vec::<(NodeId, NodeId, NodeId)>::new())];
+        for _ in 0..3 {
+            let mut next = Vec::new();
+            for (x, sc, edges) in &frontier {
+                for (a, cnt) in parents(m, *x) {
+                    if chain.iter().any(|(y, _, _)| *y == a) { continue; }
+                    let mut e = edges.clone(); e.push((*x, IS_A, a));
+                    next.push((a, series(*sc, cnt as Score), e));
+                }
+            }
+            if next.is_empty() { break; }
+            chain.extend(next.iter().cloned());
+            frontier = next;
+        }
+        chain
+    }).collect();
+    let mut combos: Vec<Vec<usize>> = vec![Vec::new()];
+    for ch in &chains {
+        let mut nc = Vec::new();
+        for c in &combos { for i in 0..ch.len() { let mut v = c.clone(); v.push(i); nc.push(v); } }
+        combos = nc;
+        if combos.len() > 256 { combos.truncate(256); }
+    }
+    for combo in combos.into_iter().filter(|c| c.iter().any(|&i| i > 0)) {
+        let ps: Vec<(NodeId, NodeId)> = parts.iter().enumerate().map(|(i, &(r, _))| (r, chains[i][combo[i]].0)).collect();
+        let sk = Skeleton::canonical(head, &ps);
+        let hits = m.matching(&constraints_of(&sk), &forbidden_neg);
+        if hits.is_empty() { continue; }
+        // une exception plus proche coupe : une partie →exception→ le schéma trouvé
+        let cut = parts.iter().any(|&(_, p)| m.derived(p, EXCEPTION).iter().any(|&(s, _)| hits.contains(&s)));
+        if cut { continue; }
+        let mut edges: Vec<(NodeId, NodeId, NodeId)> = Vec::new();
+        let mut sc = Score::INFINITY;
+        for (i, &ci) in combo.iter().enumerate() { edges.extend(chains[i][ci].2.iter().cloned()); if ci > 0 { sc = series(sc, chains[i][ci].1); } }
+        edges.push((hits[0], KIND, head));
+        let motif = vec![IS_A, KIND];
+        paths.push(Path { edges, score: series(sc, hit_score(&hits)) * m.motif_confidence(&motif, Some(head)), polarity: true });
+    }
+    let yes: Score = paths.iter().filter(|p| p.polarity).map(|p| p.score).sum();
+    let no: Score = paths.iter().filter(|p| !p.polarity).map(|p| p.score).sum();
+    paths.sort_by(|a, b| b.score.total_cmp(&a.score));
+    // le rapport et le seuil (1,5) sont des premières valeurs : l'étape 8 les calibre par prédiction masquée
+    let verdict = if yes == 0.0 && no == 0.0 { Verdict::Unknown } else if yes >= no * 1.5 { Verdict::Yes } else if no >= yes * 1.5 { Verdict::No } else { Verdict::Unknown };
+    Answer { verdict, paths, yes, no }
+}
