@@ -48,8 +48,18 @@ symbols.of_notion : 4711 → [(0, 0), (1, 0)]                                ←
   **`denote(&mut self, lang_name: &str, text: &str, node_id: NodeId, count: Count) -> Result<(), TakalayaError>`** : l'étiquette
   dénote aussi `node_id` (créée si absente : `notion_in` puis `label_of(lang_id, text)`) — puis
   `symbols.denote(lang_id, label_id, node_id, count)` ; c'est ce que l'alignement de nuit écrira.
-- `to_text_in(&self, lang_name: &str) -> String` : les notions rendues dans la langue, `[sans nom en L]` quand l'étiquette
-  manque (SPEC 3.6.6).
+- `to_text_in(&self, lang_name: &str) -> String` : `lang_id = self.symbols.lang_id(lang_name)` sinon `String::new()` ;
+  `node_ids` = `self.symbols.notions()` hors réservés (`node_id > RESERVED_COUNT`), triés ; une ligne par notion :
+  `self.symbols.name_in(node_id, lang_id)` ou `format!("[sans nom en {lang_name}]")` (SPEC 3.6.6).
+
+**Ce que chaque fonction de la façade réalise :**
+
+- `lang` → `self.symbols.lang_id_or_create(lang_name)`.
+- `intern_in` → `lang_id = self.symbols.lang_id_or_create(lang_name)` ; `self.notion_in(lang_id, text)`.
+- `name_in` → `self.symbols.name_in(node_id, self.symbols.lang_id(lang_name)?)`.
+- `candidates` → `self.symbols.lang_id(lang_name)` : `Some(lang_id)` → `self.symbols.candidates(lang_id, text)` ; `None` → `&[]` (rien créé).
+- `denote` → `lang_id = lang_id_or_create(lang_name)` ; `label_id = self.symbols.label_of(lang_id, text)` sinon
+  `self.notion_in(lang_id, text)?` puis `label_of(…).unwrap()` ; `self.symbols.denote(lang_id, label_id, node_id, count)`.
 
 **Vert quand :** `t7_01` (`chat` et `cat` : deux notions ; `name_in(chat, "en") == None` ;
 `denote("en","cat", chat, 10)` → `candidates("en","cat")[0] == chat`, `name_in(chat,"en") ==
@@ -88,7 +98,9 @@ pub fn form_of(&self, lang_id: LangId, lemma_label_id: LabelId, traits: &[(u8, u
 ```
 
 `add_form` : `self.langs[lang_id as usize].forms.entry(Box::from(text)).or_default().push(Form { lemma_label_id, traits })`.
-`form_of` : parcourir `langs[lang_id].forms`, rendre la chaîne dont une `Form` a ce lemme ET ces traits.
+`lemma_of` : `self.langs.get(lang_id as usize).and_then(|language| language.forms.get(text))` → `forms.iter().collect()`, ou vide.
+`form_of` : `self.langs[lang_id as usize].forms.iter().find(|(_, forms)| forms.iter().any(|form| form.lemma_label_id == lemma_label_id && form.traits == traits)).map(|(text, _)| &**text)`
+— un parcours linéaire des formes de la langue (accepté : la génération est rare).
 Façade : `add_form(&mut self, lang_name: &str, text: &str, lemma_text: &str, traits: &[(u8, u8)]) -> Result<(), TakalayaError>`
 (interne le lemme s'il manque, par `notion_in`, puis `label_of(lang_id, lemma_text)`),
 `lemma_of(&self, lang_name: &str, text: &str) -> Vec<(&str, Vec<(u8, u8)>)>` (chaque `Form` → `(label_text(lang_id, form.lemma_label_id), form.traits)`),

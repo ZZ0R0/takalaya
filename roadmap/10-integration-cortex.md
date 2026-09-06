@@ -57,6 +57,17 @@ branche le **vivant** :
 - `z_alpha(&self) -> f64` et `z_alpha_recount(&self) -> f64` pour vérifier l'entretien par différence ;
   façade : `enable_live_pmi(&mut self)`, `z_alpha(&self) -> (f64, f64)` (entretenu, recompté).
 
+**Ce que chaque fonction réalise :**
+
+- `Memory::enable_live_pmi` → `self.live_pmi = true; self.z_alpha = self.z_alpha_recount(); self.global_pmi_update();`.
+- `Memory::z_alpha_recount` → `self.nodes.ids().map(|node_id| (self.margin(node_id, PROFIL) as f64).powf(ALPHA)).sum()`. `z_alpha` → `self.z_alpha`.
+- `link` / `set_count` → `let live = self.live_pmi && family == PROFIL;` `let (m_source_old, m_target_old) = if live { (margin(source, PROFIL), margin(target, PROFIL)) } else { (0, 0) };`
+  … l'écriture … `if live { self.refresh_live_pmi(source_node_id, role_node_id, target_node_id, m_source_old, m_target_old); }`.
+- `refresh_live_pmi` → `(m_source, m_target)` = les marges **après** ; `self.z_alpha += m_source^α − m_source_old^α + m_target^α − m_target_old^α` ;
+  `let z_alpha = self.z_alpha;` (copier avant l'emprunt mutable) ; `if let Some(edge) = out[source].get_mut(Key::new(PROFIL, role, target)) { edge.pmi = Self::pmi_value(edge.count, m_source, m_target, z_alpha) }`.
+- `global_pmi_update` pose aussi `self.z_alpha = z_alpha` (le recomptage complet devient la valeur entretenue).
+- Façade : `enable_live_pmi` délégué ; `z_alpha` → `(self.memory.z_alpha(), self.memory.z_alpha_recount())` ; `sleep` → `global_pmi_update`.
+
 La **dérive** de D38.5 : une arête écrite avant que les marges bougent garde un PMI périmé ;
 `sleep()` (= `global_pmi_update`) la remet à zéro chaque nuit (B8.4 #2).
 
@@ -86,6 +97,25 @@ vivant : référence **0,46 s** ; 1 000 lectures `pmi` < 1 ms).
   `#[pyo3(name = "has_nature")]`.
 - Sans maturin : `cargo build --release --features python`, copier `libtakalaya.so` en
   `takalaya.so` à côté du test, `sys.path.insert`.
+
+**Ce que le pont réalise** — chaque méthode `#[pymethods]` traduit les types Python et délègue à `self.0` (la façade) ;
+une aide `as_str_pairs(pairs: &[(String, String)]) -> Vec<(&str, &str)>` transforme les listes de couples venues de Python :
+
+| méthode Python | délégation |
+|---|---|
+| `Takalaya()` (`#[new] fn new() -> Self`) | `PyTakalaya(Takalaya::new())` |
+| `accumulate(source_symbol, target_symbol, count)`, `replace(…)` | `Ok(self.0.accumulate(…)?)` — le `?` convertit `TakalayaError` en `TakalayaException` |
+| `weight`, `pmi`, `notion_count`, `global_links_count`, `to_text`, `weight_role`, `render(node_id)`, `resolve(node_id)` | délégation directe |
+| `links(source_symbol) -> Vec<(String, u32)>`, `closests -> Vec<(String, f32)>` | `.map(\|(name, count)\| (name.to_string(), count))` — Python veut des `String` |
+| `save(path)`, `load(path)` (`#[staticmethod]`) | `std::path::Path::new(path)` ; `load` rend `PyTakalaya(Takalaya::load(…)?)` |
+| `accumulate_role(source_symbol, role_symbol, target_symbol, count)` | délégation |
+| `event(verb_symbol, participants: Vec<(String, String)>) -> u32`, `group(noun_symbol, modifiers)` | `self.0.event(verb_symbol, &as_str_pairs(&participants))?` |
+| `matching(head_symbol: Option<&str>, parts, forbidden, natures: Vec<String>) -> Vec<u32>` | `as_str_pairs` sur `parts` et `forbidden` ; `natures` en `Vec<&str>` |
+| `candidates(lang_name, text) -> Vec<(u32, u32)>` | `self.0.candidates(lang_name, text).to_vec()` |
+| `has_nature(symbol, nature_symbol)` (`#[pyo3(name = "has_nature")] fn is`) | `self.0.is(symbol, nature_symbol)` |
+| `night() -> str` | `format!("{:?}", self.0.night())` — le `NightReport` en texte |
+
+`#[pymodule] fn takalaya(module: &Bound<'_, PyModule>)` → `module.add_class::<PyTakalaya>()?; module.add("TakalayaError", module.py().get_type::<TakalayaException>())?`.
 
 **Vert quand :** `t10_01` (depuis Python : `accumulate` ×2 → `weight == 5`), `t10_02`
 (`accumulate("", "x", 1)` et le réflexif lèvent `TakalayaError`), `t10_03` (`closests`, les

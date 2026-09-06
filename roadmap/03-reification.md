@@ -62,7 +62,13 @@ pub fn has_part(&self, compound_node_id: NodeId, role_node_id: NodeId, part_node
 pub fn part(&self, compound_node_id: NodeId, role_node_id: NodeId) -> Option<NodeId>   // la première partie d'un rôle
 ```
 
-`is_top_level` existe depuis l'étape 2 (`in[x].family(STRUCTURE)` vide).
+**Ce que chaque fonction réalise** (`depth` : le corps ci-dessus) :
+
+- `detours` → `self.parts(compound_node_id).into_iter().filter(|(role_node_id, _)| qualifier_role_node_ids.contains(role_node_id)).collect()`.
+- `has_part` → `self.out(compound_node_id).map(|adjacency| adjacency.get(Key::new(STRUCTURE, role_node_id, part_node_id)).is_some()).unwrap_or(false)`.
+- `part` → `self.out(compound_node_id)?.slice(Key::famrole(STRUCTURE, role_node_id)).next().map(|(key, _)| key.node)` — la première partie de ce rôle.
+
+`is_top_level` existe depuis l'étape 2 (`in[compound_node_id].family(STRUCTURE)` vide).
 
 **Vert quand :** `cargo test --lib` → 15 (14 + le mini-test ci-dessous, dans `memory/tests.rs`) :
 
@@ -81,11 +87,13 @@ pub fn part(&self, compound_node_id: NodeId, role_node_id: NodeId) -> Option<Nod
 
 ## Pas 2 — `lib.rs` : `top_level`, `depth`, `detours`, et la question qui teste l'absence
 
-- `top_level(&self, verb_symbol: &str) -> Vec<NodeId>` : `occurrences(verb_node_id, KIND)` filtré
-  par `is_top_level`, trié par compte décroissant.
-- `depth(&self, compound_node_id: NodeId) -> Option<usize>` délégué ; `detours(&self, compound_node_id:
-  NodeId) -> Vec<(&str, String)>` avec l'ensemble
-  **`QUALIFIERS`** = `[ATTRIBUT, QUANT, VALEUR, CMP, CONTEXTE]` (des réservés : `attribut`
+- `top_level(&self, verb_symbol: &str) -> Vec<NodeId>` : `verb_node_id = self.symbols.id(verb_symbol)` sinon vide ;
+  `results = self.memory.occurrences(verb_node_id, KIND)` filtré par `self.memory.is_top_level(compound_node_id)` ;
+  `results.sort_by_key(|&compound_node_id| std::cmp::Reverse(self.memory.compound_count(compound_node_id).unwrap_or(0)))`.
+- `depth(&self, compound_node_id: NodeId) -> Option<usize>` → `self.memory.depth(compound_node_id)` ;
+  `detours(&self, compound_node_id: NodeId) -> Vec<(&str, String)>` → `self.memory.detours(compound_node_id, &QUALIFIERS)` traduit en
+  `(self.role_name(role_node_id), self.render(part_node_id))`, avec la constante de `lib.rs`
+  **`pub const QUALIFIERS: [NodeId; 5] = [ATTRIBUT, QUANT, VALEUR, CMP, CONTEXTE]`** (des réservés : `attribut`
   est le rôle 20 depuis l'étape 2).
 - La question « la terre se réchauffe-t-elle ? » n'est pas une fonction de plus :
   `matching(Some("warm"), &[("agent","earth")], &[], &[])` **filtré** par `is_top_level`.

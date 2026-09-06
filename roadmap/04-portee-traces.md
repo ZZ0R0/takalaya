@@ -68,6 +68,11 @@ pub fn aspect(&self, compound_node_id: NodeId) -> Option<&str>      // ASPECT
 pub fn quantifier(&self, group_node_id: NodeId) -> Option<&str>     // QUANT
 ```
 
+**Ce que chaque fonction réalise :** une aide privée
+`part_name(&self, compound_node_id: NodeId, role_node_id: NodeId) -> Option<&str>` = `self.symbols.name(self.memory.part(compound_node_id, role_node_id)?)` ;
+`modality` = `part_name(compound_node_id, MODALITE)`, `tense` = `… TEMPS`, `aspect` = `… ASPECT`, `quantifier` = `part_name(group_node_id, QUANT)` ;
+`is_negated` = `self.memory.has_part(compound_node_id, POLARITE, NON)`. Rien n'est stocké : la portée **se lit** dans les parties.
+
 **Vert quand :** `cargo test --test scope t4_01 t4_02 t4_03 t4_04 t4_05` — T4.1 (*No dog can
 fly* : `is_negated`, `modality == Some("possible")`, `quantifier(g) == Some("aucun")`,
 `tense == None` ; `matching(Some("fly"), [("agent","dog")], forbidden = [("polarité","non")])`
@@ -89,11 +94,16 @@ parties) ; T4.5 (persistance : rien à faire).
   déclaré `UNITE` ; `let number_node_id = self.number(value_text)?` ;
   `compound_ids(unit_node_id, vec![(VALEUR, number_node_id), (CMP, cmp_node_id)?], 1)`.
 - `accumulate_quantity(&mut self, source_symbol: &str, role_symbol: &str, quantity_node_id: NodeId, count: Count) -> Result<(), TakalayaError>` :
-  un lien de profil **vers le composé-quantité**.
-- `quantities_of(&self, source_symbol: &str, role_symbol: &str) -> Vec<(f64, &str, Option<&str>, Count)>` : les cibles
-  `quantity_node_id` de `links(source_node_id, role_node_id)` qui ont une tête (`unit_name`) et une partie `VALEUR` numérique.
-- `mean_quantity(&self, source_symbol: &str, role_symbol: &str) -> Option<(f64, &str)>` : la moyenne pondérée par les comptes,
-  sur la première unité rencontrée (D23 : une **lecture**).
+  `source_node_id = self.notion(source_symbol)?`, `role_node_id = self.role(role_symbol)?`,
+  `self.memory.accumulate(source_node_id, role_node_id, quantity_node_id, count)?` — un lien de profil **vers le composé-quantité**.
+- `numeric(&self, text: &str) -> Option<f64>` : `self.memory.numeric(self.symbols.id(text)?)`.
+- `quantities_of(&self, source_symbol: &str, role_symbol: &str) -> Vec<(f64, &str, Option<&str>, Count)>` : pour chaque
+  `(quantity_node_id, count)` de `self.memory.links(source_node_id, role_node_id)`, un `filter_map` :
+  `unit_name = self.symbols.name(self.memory.head(quantity_node_id)?)?` ; `value = self.memory.numeric(self.memory.part(quantity_node_id, VALEUR)?)?` ;
+  `cmp_name = self.memory.part(quantity_node_id, CMP).and_then(|cmp_node_id| self.symbols.name(cmp_node_id))` ; `Some((value, unit_name, cmp_name, count))`.
+- `mean_quantity(&self, source_symbol: &str, role_symbol: &str) -> Option<(f64, &str)>` : `quantities = self.quantities_of(…)` ;
+  `unit_name = quantities.first()?.1` ; sur les quantités de cette unité, `fold` de `(weighted_sum += value × count, total_count += count)` ;
+  `total_count == 0` → `None`, sinon `Some((weighted_sum / total_count as f64, unit_name))` (D23 : une **lecture**, rien n'est stocké).
 - Les comparatifs (C7) : un composé `compare{supérieur: dog, inférieur: cat, axe: speed}` —
   rôles réservés `supérieur` (53), `inférieur` (54), `axe` (55). Rien de neuf.
 
@@ -109,8 +119,9 @@ parties) ; T4.5 (persistance : rien à faire).
 ## Pas 3 — `memory/columns.rs` : les traits de surface, par langue (D4)
 
 `traits: FxHashMap<(NodeId, u16, u8), FxHashMap<u8, Count>>` ; `add_trait(&mut self, node_id: NodeId, lang_id: u16,
-trait_id: u8, category: u8)` (+1) ; `traits(&self, node_id: NodeId, lang_id: u16, trait_id: u8) -> Option<&FxHashMap<u8, Count>>`. La langue est `0`
-ici ; l'étape 7 en ajoute sans toucher à la clé.
+trait_id: u8, category: u8)` → `*self.traits.entry((node_id, lang_id, trait_id)).or_default().entry(category).or_insert(0) += 1` ;
+`traits(&self, node_id: NodeId, lang_id: u16, trait_id: u8) -> Option<&FxHashMap<u8, Count>>` → `self.traits.get(&(node_id, lang_id, trait_id))`.
+Façade : les deux mêmes signatures, déléguées. La langue est `0` ici ; l'étape 7 en ajoute sans toucher à la clé.
 
 **Vert quand :** `t4_10` (10× pluriel, 3× singulier → `{1: 10, 0: 3}` ; un composé neutre → `None`).
 
@@ -118,13 +129,19 @@ ici ; l'étape 7 en ajoute sans toucher à la clé.
 
 ## Pas 4 — `memory/columns.rs` : le timecode et la provenance, par composé (D28, D29)
 
-`seen: FxHashMap<NodeId, (u32, u32)>` ; `mark_seen(&mut self, compound_node_id: NodeId, day: u32)` (min/max) ;
-`seen(&self, compound_node_id: NodeId) -> Option<(u32, u32)>`.
+`seen: FxHashMap<NodeId, (u32, u32)>` ; `mark_seen(&mut self, compound_node_id: NodeId, day: u32)` →
+`let seen_entry = self.seen.entry(compound_node_id).or_insert((day, day)); seen_entry.0 = seen_entry.0.min(day); seen_entry.1 = seen_entry.1.max(day)` ;
+`seen(&self, compound_node_id: NodeId) -> Option<(u32, u32)>` → `self.seen.get(&compound_node_id).copied()`.
 `provenance: FxHashMap<NodeId, Vec<u32>>` bornée à 8 (`Memory::add_provenance(&mut self, compound_node_id: NodeId, doc_node_id: u32)`) ;
 **un document est une notion** (son chemin est son étiquette) : façade
-`add_provenance(&mut self, compound_node_id: NodeId, doc_path: &str) -> Result<(), TakalayaError>` interne (`notion(doc_path)`) et pousse ; `provenance(&self, compound_node_id: NodeId) -> Vec<&str>`.
-`weight_recent(&self, compound_node_id: NodeId, now_day: u32, half_life_days: u32) -> Option<f32>` =
-`count × 2^(−(now − dernier)/demi-vie)`. **Jamais d'horloge** dans le stockage.
+`add_provenance(&mut self, compound_node_id: NodeId, doc_path: &str) -> Result<(), TakalayaError>` : `doc_node_id = self.notion(doc_path)?` puis
+`self.memory.add_provenance(compound_node_id, doc_node_id)` — côté `Memory` : `let doc_node_ids = self.provenance.entry(compound_node_id).or_default();
+if doc_node_ids.len() < 8 && !doc_node_ids.contains(&doc_node_id) { doc_node_ids.push(doc_node_id) }` ;
+`Memory::provenance(&self, compound_node_id: NodeId) -> &[u32]` → la tranche ou `&[]` ; façade `provenance(&self, compound_node_id: NodeId) -> Vec<&str>` →
+`filter_map(symbols.name)`.
+`weight_recent(&self, compound_node_id: NodeId, now_day: u32, half_life_days: u32) -> Option<f32>` → `count = self.compound_count(compound_node_id)? as f32` ;
+`(_, last_day) = self.seen(compound_node_id)?` ; `Some(count * 2f32.powf(-((now_day.saturating_sub(last_day)) as f32) / half_life_days as f32))`.
+**Jamais d'horloge** dans le stockage.
 
 **Vert quand :** `t4_11` (*pluto is_a planet* ×50 000 au jour 1000 ; le **nié** ×200 au
 jour 9000 — deux composés ; `weight_recent` au jour 9100, demi-vie 365 : le nié gagne ;
@@ -134,8 +151,9 @@ jour 9000 — deux composés ; `weight_recent` au jour 9100, demi-vie 365 : le n
 
 ## Pas 5 — `memory/columns.rs` + `symbols.rs` : la surface, par langue (D25)
 
-`surface: FxHashMap<(NodeId, u16), Box<str>>` ; `set_surface(&mut self, compound_node_id: NodeId, lang_id: u16, text: &str)` ne
-remplace **pas** (la première gagne) ; `surface(&self, compound_node_id: NodeId, lang_id: u16) -> Option<&str>`. Côté façade la
+`surface: FxHashMap<(NodeId, u16), Box<str>>` ; `set_surface(&mut self, compound_node_id: NodeId, lang_id: u16, text: &str)` →
+`self.surface.entry((compound_node_id, lang_id)).or_insert_with(|| Box::from(text))` — ne remplace **pas** (la première gagne) ;
+`surface(&self, compound_node_id: NodeId, lang_id: u16) -> Option<&str>` → `self.surface.get(&(compound_node_id, lang_id)).map(|text| &**text)`. Côté façade la
 langue est une chaîne (`set_surface(&mut self, compound_node_id: NodeId, lang_name: &str, text: &str)`,
 `surface(&self, compound_node_id: NodeId, lang_name: &str) -> Option<&str>`) via
 `Symbols::lang_id_or_create(&mut self, lang_name: &str) -> LangId` / `lang_id(&self, lang_name: &str) -> Option<LangId>`

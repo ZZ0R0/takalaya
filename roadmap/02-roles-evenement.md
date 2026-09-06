@@ -281,6 +281,25 @@ impl Symbols {
 }
 ```
 
+**Ce que chaque fonction réalise** (`bind`, `denote`, `name_in`, `notions` : ci-dessous) :
+
+- `new` → `Symbols::default()` : `langs = vec![Language { name: "fr", ..Default::default() }]`, `of_notion` vide.
+- `lang_id` → `self.langs.iter().position(|language| language.name == lang_name)`, converti en `LangId`.
+- `lang_id_or_create` → `lang_id(lang_name)` ; sinon `self.langs.push(Language { name: lang_name.to_string(), ..Default::default() })`
+  et rendre `(self.langs.len() - 1) as LangId`.
+- `lang_name` → `&self.langs[lang_id as usize].name`.
+- `lang_of` → `self.of_notion.get(&node_id)?.first()` → sa langue (`.0`). Sert à la nuit (étape 8 : deux notions
+  ne fusionnent que si leurs premières étiquettes sont dans la même langue).
+- `label_of` → `self.langs.get(lang_id as usize)?.by_string.get(text).copied()` — `get` (pas `[]`) : une langue
+  inconnue rend `None`, elle ne panique pas.
+- `label_text` → `&self.langs[lang_id as usize].labels[label_id as usize].text`.
+- `denotes_of` → `&self.langs[lang_id as usize].labels[label_id as usize].denotes`.
+- `candidates` → `label_of(lang_id, text)` ; `Some(label_id)` → `denotes_of(lang_id, label_id)` ; `None` → `&[]`.
+- `id_in` → `candidates(lang_id, text).first()` → son `.0` (la notion la plus comptée, `denotes` étant trié).
+- `id` → `id_in(0, text)`. `name` → `name_in(node_id, 0)`.
+- `labels_of` → `self.of_notion.get(&node_id)` en tranche, ou `&[]`.
+- `notion_count` → `self.of_notion.len()`. `len` → `notion_count()`. `is_empty` → `self.of_notion.is_empty()`.
+
 **L'algorithme de `bind`** :
 1. `text.is_empty()` → `Err(SymbolError::EmptyName)`.
 2. `self.langs[lang_id as usize].by_string.get(text)` — connue → `let label_id = *…` ;
@@ -458,6 +477,17 @@ impl Adj {
 }
 ```
 
+**Ce que chaque fonction réalise** (`entry`, `slice`, `family` : ci-dessous) :
+
+- `get` → `Small(entries)` : `entries.binary_search_by_key(&key, |(entry_key, _)| *entry_key).ok().map(|index| &entries[index].1)` ;
+  `Large(map)` : `map.get(&key)`.
+- `get_mut` → pareil, `Ok(index) => Some(&mut entries[index].1)`, `Err(_) => None` ; `map.get_mut(&key)`.
+- `remove` → `Small` : `binary_search_by_key(…).ok().map(|index| entries.remove(index).1)` ; `Large` : `map.remove(&key)`.
+- `iter` → `Small` : `entries.iter().map(|(entry_key, edge)| (entry_key, edge))` ; `Large` : `map.iter()` — chacun dans un `Box::new(…)`.
+- `len` → `entries.len()` ou `map.len()`. `is_empty` → `self.len() == 0`.
+- `freeze` → si `Large(map)` : `let entries: Vec<(Key, Edge)> = std::mem::take(map).into_iter().collect(); *self = Adj::Small(entries)`
+  (un `BTreeMap` itère trié : le Vec l'est déjà) ; puis si `Small(entries)` : `entries.shrink_to_fit()`.
+
 - `slice`/`family`/`iter` rendent **`Box<dyn Iterator>`** : les deux variantes produisent deux
   types d'itérateurs, une boîte les unifie. `Small` : `let lo = entries.partition_point(|(key, _)|
   key.famrole < famrole); let hi = entries.partition_point(|(key, _)| key.famrole <= famrole);
@@ -499,6 +529,15 @@ impl NodeStore {
     pub fn ids(&self) -> Box<dyn Iterator<Item = NodeId> + '_>;       // Dense : 1..len — jamais 0
 }
 ```
+
+**Ce que chaque fonction réalise :**
+
+- `get` → `if node_id == 0 { return None; }` puis `Dense(nodes) => nodes.get(node_id as usize)`, `Sparse(nodes) => nodes.get(&node_id)`.
+- `get_mut` → la même chose avec `get_mut`.
+- `contains` → `self.get(node_id).is_some()`.
+- `touch` → `Dense(nodes)` : `if nodes.len() <= node_id as usize { nodes.resize_with(node_id as usize + 1, Node::default) }` ;
+  `Sparse(nodes)` : `nodes.entry(node_id).or_default();`. Un nœud déjà là n'est pas touché.
+- `ids` → `Dense(nodes)` : `Box::new(1..nodes.len() as NodeId)` ; `Sparse(nodes)` : `Box::new(nodes.keys().copied())`.
 
 ### 2.4 — `memory/mod.rs` : la struct
 
@@ -584,6 +623,17 @@ impl Memory {
 }
 ```
 
+**Ce que chaque fonction réalise :**
+
+- `new` → `Memory::default()` (le `#[derive(Default)]` suffit : `NodeStore::Dense(vec![])`, tables vides, compteurs à 0).
+- `touch` → `self.nodes.touch(node_id)`. `exists` → `self.nodes.contains(node_id)`.
+- `out` → `self.nodes.get(node_id).map(|node| &node.out)` ; `r#in` → `… &node.r#in`.
+- `validate_source_target` → `source_node_id == target_node_id` → `Err(Reflexive)` ; un des trois `!exists` → `Err(NENode)` ; sinon `Ok(())`.
+- `link` → le corps ci-dessus : valider, `out[source].entry(Key::new(family, role, target)).count += delta`,
+  `in[target].entry(Key::new(family, role, source)).count += delta`, `total_count += delta`, `update_count += 1`.
+- `set_count` → valider ; `out[source].entry(…).count = count` et `in[target].entry(…).count = count` (le `=` remplace : un
+  `replace` peut baisser) ; `update_count += 1` ; **pas** `total_count` (on ne sait pas de combien il a bougé — accepté).
+
 ### 3.2 — `profile.rs` : la famille PROFIL
 
 ```rust
@@ -601,6 +651,23 @@ impl Memory {
 }
 ```
 
+**Ce que chaque fonction réalise :**
+
+- `set` → `self.set_count(source_node_id, PROFIL, role_node_id, target_node_id, count)`.
+- `accumulate` → `self.link(source_node_id, PROFIL, role_node_id, target_node_id, count)`.
+- `weight` → `self.out(source_node_id)?.get(Key::new(PROFIL, role_node_id, target_node_id)).map(|edge| edge.count)`.
+- `weight_all` → parcourir `self.out(source_node_id)?.family(PROFIL)` ; pour chaque `(key, edge)` avec `key.node == target_node_id` :
+  `sum += edge.count`, `found = true` ; rendre `Some(sum)` si `found`, sinon `None` (aucun lien ≠ un lien à 0).
+- `pmi` → comme `weight`, avec `.map(|edge| edge.pmi)`.
+- `links` → `self.out(source_node_id)` : `Some(adjacency)` → `adjacency.slice(Key::famrole(PROFIL, role_node_id)).map(|(key, edge)| (key.node, edge.count)).collect()` ;
+  `None` → `Vec::new()`. Pas de tri ici (la façade trie, D19).
+- `links_all` → une `sums: FxHashMap<NodeId, Count>` ; pour chaque `(key, edge)` de `family(PROFIL)` : `*sums.entry(key.node).or_insert(0) += edge.count` ;
+  `sums.into_iter().collect()`.
+- `links_typed` → `family(PROFIL).map(|(key, edge)| (key.role(), key.node, edge.count)).collect()`.
+- `out_count` → `self.out(source_node_id).map(|adjacency| adjacency.family(PROFIL).map(|(_, edge)| edge.count).sum()).unwrap_or(0)`.
+- `derived` (étape 5, même fichier) → comme `links` avec `Key::famrole(DERIVE, role_node_id)`.
+- `global_links_count` → `self.nodes.ids().filter_map(|node_id| self.out(node_id)).map(|adjacency| adjacency.family(PROFIL).count()).sum()`.
+
 ### 3.3 — `pmi.rs` : marges CALCULÉES, `closests` par rôle
 
 ```rust
@@ -613,6 +680,21 @@ impl Memory {
     pub fn closests(&self, source_node_id: NodeId, families: &[u8]) -> Vec<(NodeId, f32)>;
 }
 ```
+
+**Ce que chaque fonction réalise :**
+
+- `margin` → `let node = self.nodes.get(node_id).unwrap()` ; `node.out.family(family).map(|(_, edge)| edge.count as u64).sum::<u64>()`
+  `+ node.r#in.family(family).map(…).sum::<u64>()`. Plus de `outbound_count`/`inbound_count` stockés : la marge se **calcule** (D51).
+- `pmi_value` → inchangée depuis l'étape 1 : `0.0` si un des quatre est nul ; sinon
+  `(count.ln() + z_alpha.ln() − m_source.ln() − ALPHA · m_target.ln()).max(0.0) as PMI`.
+- `update_pmi` → `let count = self.weight(source_node_id, role_node_id, target_node_id).ok_or(NENode)?` ;
+  `m_source`, `m_target` par `margin(…, PROFIL)` ; `let z_alpha = self.z_alpha_recount()` (étape 10 : la somme des `margin^ALPHA` sur `nodes.ids()`) ;
+  `pmi = Self::pmi_value(count, m_source, m_target, z_alpha)` ; l'écrire dans `out[source].get_mut(Key::new(PROFIL, role, target)).ok_or(NENode)?.pmi`.
+- `global_pmi_update` → (1) `node_ids: Vec<NodeId> = self.nodes.ids().collect()` ; `margins: FxHashMap<NodeId, u64>` = chaque id → `margin(id, PROFIL)` ;
+  `z_alpha = Σ margin^ALPHA` (et `self.z_alpha = z_alpha`, étape 10) ; (2) pour chaque `source_node_id` : `m_source = margins[&source_node_id]`,
+  `s_node = self.nodes.get_mut(source_node_id).unwrap()`, `keys: Vec<Key> = s_node.out.family(PROFIL).map(|(key, _)| *key).collect()`
+  (copier les clés d'abord : on ne peut pas itérer `out` et le modifier) ; pour chaque `key` : `edge = s_node.out.get_mut(key).unwrap()`,
+  `edge.pmi = pmi_value(edge.count, m_source, margins[&key.node], z_alpha)`.
 
 `closests` : `let Some(s_node) = self.nodes.get(source_node_id) else { return Vec::new() }` ; pour chaque
 `(key_sv, edge_sv)` de `s_node.out.family(family)` avec `edge_sv.count > 0`, les candidats sont
@@ -646,6 +728,30 @@ impl Takalaya {
     pub fn allocated(&self) -> u32;                                                                                      // = ids.allocated — pour les tests
 }
 ```
+
+**Ce que chaque fonction réalise :**
+
+- `role` → `let node_id = self.notion(text)?` ; `if !self.memory.is(node_id, ROLE) { self.memory.declare(node_id, ROLE)?; }` (pas 4) ; `Ok(node_id)`.
+- `role_name(&self, role_node_id: NodeId) -> &str` (privée) → `self.symbols.name(role_node_id).unwrap_or("?")` — pour `render`, `to_text`.
+- `accumulate` → `self.accumulate_role(source_symbol, "assoc", target_symbol, count)`. `replace` → `replace_role(…, "assoc", …)`.
+- `weight` → `self.memory.weight_all(self.symbols.id(source_symbol)?, self.symbols.id(target_symbol)?)` — `id()` : une lecture ne crée rien.
+- `pmi` → `self.memory.pmi(self.symbols.id(source_symbol)?, ASSOC, self.symbols.id(target_symbol)?)`.
+- `links` → `source_node_id = self.symbols.id(source_symbol)` sinon `Vec::new()` ; `results = self.memory.links_all(source_node_id)` traduit
+  `(target_node_id, count)` → `(self.symbols.name(target_node_id).unwrap(), count)` ; tri D19 :
+  `results.sort_by(|left, right| right.1.cmp(&left.1).then_with(|| left.0.cmp(right.0)))`.
+- `closests` → `self.memory.closests(source_node_id, &[PROFIL])`, `filter_map` sur `symbols.name` (un composé n'a pas de nom : ignoré),
+  tri par `right.1.total_cmp(&left.1)` puis nom.
+- `notion_count` → `self.symbols.notion_count() - RESERVED.len()`. `global_links_count` → délégué.
+- `accumulate_role` → `source_node_id = self.notion(source_symbol)?`, `role_node_id = self.role(role_symbol)?`, `target_node_id = self.notion(target_symbol)?` ;
+  `self.memory.accumulate(source_node_id, role_node_id, target_node_id, count)?`. (**D37** : les trois internements précèdent le refus réflexif — `x` reste interné.)
+- `replace_role` → pareil avec `self.memory.set(…)`.
+- `weight_role` → `self.memory.weight(self.symbols.id(source_symbol)?, self.symbols.id(role_symbol)?, self.symbols.id(target_symbol)?)`.
+- `weight_role_id(&self, source_node_id: NodeId, role_symbol: &str, target_symbol: &str) -> Option<Count>` → pareil, la source déjà en id (un composé).
+- `pmi_role(&self, source_symbol: &str, role_symbol: &str, target_symbol: &str) -> Option<PMI>` et
+  `pmi_role_id(&self, source_node_id: NodeId, role_symbol: &str, target_symbol: &str) -> Option<PMI>` → `self.memory.pmi(…)`.
+- `links_role` → `self.memory.links(source_node_id, role_node_id)` traduit en noms, tri D19.
+- `find_id` → `self.symbols.id(text)`. `allocated` → `self.ids.allocated()`.
+- `memory(&self) -> &Memory` → `&self.memory` (les tests d'intégration lisent la couche du dessous par ce chemin).
 
 `closests` : un candidat composé n'a pas de nom → `filter_map(|(candidate_node_id, score)|
 self.symbols.name(candidate_node_id).map(|name| (name, score)))`.
@@ -682,6 +788,13 @@ impl Memory {
 }
 ```
 
+**Ce que chaque fonction réalise :**
+
+- `declare` → `self.link(node_id, NATURE, EST, nature_node_id, 1)` — le compte monte à chaque déclaration, on ne s'en sert pas.
+- `is` → `let Some(node) = self.nodes.get(node_id) else { return false }` ; `node.out.get(Key::new(NATURE, EST, nature_node_id)).is_some()` → `true` ;
+  sinon la déduction par la tête, décrite ci-dessous.
+- `members` → `self.r#in(nature_node_id)` : `Some(adjacency)` → `adjacency.slice(Key::famrole(NATURE, EST)).map(|(key, _)| key.node).collect()` ; `None` → vide.
+
 `is` : l'arête `(NATURE, est, nature)` de `node_id` ; sinon
 `let head_nature_node_id = match nature_node_id { EVENEMENT => VERBE, GROUPE => NOM, QUANTITE => UNITE, COMPOSE => 0, _ => return false };`
 puis `match self.head(node_id) { Some(head_node_id) => nature_node_id == COMPOSE || self.is(head_node_id, head_nature_node_id), None => false }`
@@ -710,6 +823,17 @@ impl Takalaya {
     pub fn role_count(&self) -> usize;                             // members(ROLE).len()
 }
 ```
+
+**Ce que chaque fonction de la façade réalise :**
+
+- `new` → `let mut takalaya = Takalaya { ids: IdSpace::new(), symbols: Symbols::new(), memory: Memory::new() }` ; pour chaque `reserved_name` de `RESERVED` :
+  `let node_id = takalaya.ids.next(); takalaya.memory.touch(node_id); takalaya.symbols.bind(0, reserved_name, node_id).unwrap();` ;
+  **puis** (tous doivent exister avant `declare`) pour `node_id in 1..=RESERVED_COUNT` : `if node_id != RESERVE { declare(node_id, RESERVE) }` ;
+  `if is_reserved_role(node_id) { declare(node_id, ROLE) }`.
+- `is` → `(self.symbols.id(symbol), self.symbols.id(nature_symbol))` ; les deux `Some` → `self.memory.is(node_id, nature_node_id)` ; sinon `false`.
+- `is_id` → `self.symbols.id(nature_symbol).map(|nature_node_id| self.memory.is(node_id, nature_node_id)).unwrap_or(false)`.
+- `members` → `self.memory.members(nature_node_id)`, `filter_map(symbols.name)`, `results.sort()`.
+- `role_count` → `self.memory.members(ROLE).len()`.
 
 Et `notion_in` gagne sa dernière ligne : `self.memory.declare(node_id, NOTION)?;` ; `role` :
 `if !self.memory.is(node_id, ROLE) { self.memory.declare(node_id, ROLE)?; }`. **Deux pièges** : le
@@ -758,6 +882,23 @@ impl Memory {
 }
 ```
 
+**Ce que chaque fonction réalise :**
+
+- `Skeleton::fingerprint` → `let mut hasher = rustc_hash::FxHasher::default()` ; pour chaque `key` de `self.0` : `key.famrole.hash(&mut hasher); key.node.hash(&mut hasher)` ;
+  `hasher.finish()`.
+- `Skeleton::head` → `self.0.iter().find(|key| key.famrole == Key::famrole(STRUCTURE, KIND)).map(|key| key.node)`.
+- `head` → `self.out(compound_node_id)?.slice(Key::famrole(STRUCTURE, KIND)).next().map(|(key, _)| key.node)`.
+- `is_compound` → `self.head(node_id).is_some()`.
+- `compound_count` → la même tranche, `.map(|(_, edge)| edge.count)`.
+- `parts` → `self.out(compound_node_id)` : `family(STRUCTURE).filter(|(key, _)| key.role() != KIND).map(|(key, _)| (key.role(), key.node)).collect()` ; sinon vide.
+- `skeleton_of` → `keys: Vec<Key> = self.out(compound_node_id)?.family(STRUCTURE).map(|(key, _)| *key).collect()` ; vide → `None`, sinon `Some(Skeleton(keys))`.
+- `occurrences` → `self.r#in(part_node_id)` : `slice(Key::famrole(STRUCTURE, role_node_id)).map(|(key, _)| key.node).collect()` ; sinon vide.
+- `is_top_level` → `self.is_compound(compound_node_id) && self.r#in(compound_node_id).map(|adjacency| adjacency.family(STRUCTURE).next().is_none()).unwrap_or(true)`.
+- `skeleton_matches` → `self.out(compound_node_id)` : `adjacency.family(STRUCTURE).map(|(key, _)| *key).eq(skeleton.0.iter().copied())` (les deux sont triés : une
+  comparaison clé à clé) ; `None` → `false`.
+- `find` → `fingerprint = skeleton.fingerprint()` ; `if let Some(&compound_node_id) = self.skeletons.get(&fingerprint)` et `skeleton_matches` → `Some` ;
+  sinon `self.collisions.get(&fingerprint)?.iter().copied().find(|&compound_node_id| self.skeleton_matches(compound_node_id, skeleton))`.
+
 **Piège :** trier **avant** d'empreindre ; comparer **après** — `kind = 1` est le plus petit
 rôle : l'arête de tête est toujours **la première** de la plage.
 
@@ -802,7 +943,11 @@ impl Memory {
    libre, sinon `collisions.entry(fingerprint).or_default().push(compound_node_id)`.
 5. `self.project(compound_node_id, count)`.
 
-**`project`** : `let head_node_id = self.head(compound_node_id)…` ; pour chaque `(role_node_id,
+**`bump`** : `let head_node_id = self.head(compound_node_id).ok_or(MemoryError::NENode)?` ;
+`self.link(compound_node_id, STRUCTURE, KIND, head_node_id, count)?` (le compte du composé, D52.4, et son miroir dans `in[head]`) ;
+`self.project(compound_node_id, count)`.
+
+**`project`** : `let head_node_id = self.head(compound_node_id).ok_or(MemoryError::NENode)?` ; pour chaque `(role_node_id,
 part_node_id)` de `self.parts(compound_node_id)` :
 ```
 let mut current_node_id = part_node_id;
@@ -865,6 +1010,23 @@ impl Takalaya {
 }
 ```
 
+**Ce que chaque fonction réalise** (`compound_ids` : ci-dessous) :
+
+- `compound` → `head_node_id = self.notion(head_symbol)?` ; `part_node_ids: Vec<(NodeId, NodeId)>` = pour chaque `(role_symbol, part_symbol)` :
+  `(self.role(role_symbol)?, self.notion(part_symbol)?)` ; `self.compound_ids(head_node_id, part_node_ids, count)`.
+- `event` → `verb_node_id = self.notion(verb_symbol)?` ; `if !self.memory.is(verb_node_id, VERBE) { declare(verb_node_id, VERBE)? }` (la nature va sur la **tête**, D52.3) ;
+  `self.compound(verb_symbol, participants, 1).map(|(compound_node_id, _)| compound_node_id)`.
+- `event_ids` → pareil, mais les parties sont `(self.role(role_symbol)?, *part_node_id)` puis `compound_ids(verb_node_id, part_node_ids, 1)`.
+- `group` → comme `event` avec `NOM` sur `noun_node_id`.
+- `find` → `head_node_id = self.symbols.id(head_symbol)?` ; chaque partie par `symbols.id` (un nom inconnu → `None`, rien créé) ;
+  `self.memory.find(&Skeleton::canonical(head_node_id, &part_node_ids))`.
+- `compound_count`, `is_compound`, `skeleton_of`, `is_top_level` → délégués à `Memory`, même nom.
+- `render` → `if let Some(name) = self.symbols.name(node_id) { return name.to_string() }` ; sinon `self.memory.head(node_id)` : `None` → `format!("#{node_id}")` ;
+  `Some(head_node_id)` → `rendered_parts: Vec<String>` = pour chaque `(role_node_id, part_node_id)` de `parts(node_id)` :
+  `format!("{}: {}", self.role_name(role_node_id), self.render(part_node_id))` (récursif) ; `format!("{}{{{}}}", self.render(head_node_id), rendered_parts.join(", "))`.
+- `participants` → `self.memory.parts(compound_node_id)` → `(self.role_name(role_node_id), self.render(part_node_id))`.
+- `occurrences_of` → `(symbols.id(symbol), symbols.id(role_symbol))` les deux `Some` → `self.memory.occurrences(node_id, role_node_id)` ; sinon vide.
+
 **`compound_ids`** : `let skeleton = Skeleton::canonical(head_node_id, &parts);` ; `find` →
 `bump(found_node_id, count)`, `Ok((found_node_id, false))` ; sinon **vérifier les parties avant
 d'allouer** (`exists(key.node)`, `exists(key.role())` → `NENode`) ; `let compound_node_id =
@@ -918,7 +1080,11 @@ release `t2_19`.
 ## Pas 9 — La persistance et la performance
 
 `save`/`load` ne changent pas (D18 bis) ; les derives posés aux pas 1 et 2 suffisent ; `IdSpace`
-est restauré (T2.7), `skeletons` aussi (T2.12). `Takalaya` n'a plus `#[derive(Default)]` :
+est restauré (T2.7), `skeletons` aussi (T2.12). Pour mémoire :
+`save(&self, path: &Path) -> Result<(), TakalayaError>` → `let bytes = rkyv::to_bytes::<rkyv::rancor::Error>(self)` (erreur → `Corrupt`) ;
+`std::fs::write(path, &bytes)` (erreur → `Io`). `load(path: &Path) -> Result<Takalaya, TakalayaError>` → `raw_bytes = std::fs::read(path)` ;
+`let mut aligned_bytes = rkyv::util::AlignedVec::<16>::new(); aligned_bytes.extend_from_slice(&raw_bytes)` (rkyv exige 16 octets d'alignement) ;
+`rkyv::from_bytes::<Takalaya, rkyv::rancor::Error>(&aligned_bytes)` (erreur → `Corrupt`). `Takalaya` n'a plus `#[derive(Default)]` :
 `impl Default { fn default() -> Self { Takalaya::new() } }`.
 
 **Vert quand :** `cargo test` complet — `--lib` 14, `takalaya` 20, `roles` 7, `compounds` 11 —

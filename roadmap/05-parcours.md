@@ -68,7 +68,32 @@ parent   : { cat → lynx, wolf → lynx }
 ## Pas 1 — `layer.rs` : le trait `Read`, puis `walk.rs` : `step`
 
 1. Dans un nouveau `src/layer.rs` (qui grandira à l'étape 8) : `pub trait Read { … }` avec
-   les méthodes ci-dessus, et `impl Read for Memory` par délégation (mécanique).
+   les méthodes ci-dessus, et `impl Read for Memory` par délégation (mécanique). Le trait, complet :
+
+   ```rust
+   pub trait Read {
+       fn links_typed(&self, source_node_id: NodeId) -> Vec<(NodeId, NodeId, Count)>;
+       fn links(&self, source_node_id: NodeId, role_node_id: NodeId) -> Vec<(NodeId, Count)>;   // défaut : links_typed filtré sur le rôle
+       fn out_count(&self, source_node_id: NodeId) -> Count;                                     // défaut : Σ des comptes de links_typed
+       fn closests(&self, source_node_id: NodeId, families: &[u8]) -> Vec<(NodeId, f32)>;
+       fn motif_confidence(&self, role_node_ids: &[NodeId], head_node_id: Option<NodeId>) -> f32;
+       fn head(&self, compound_node_id: NodeId) -> Option<NodeId>;
+       fn parts(&self, compound_node_id: NodeId) -> Vec<(NodeId, NodeId)>;
+       fn part(&self, compound_node_id: NodeId, role_node_id: NodeId) -> Option<NodeId>;         // défaut : parts(…).find(rôle)
+       fn compound_count(&self, compound_node_id: NodeId) -> Option<Count>;
+       fn numeric(&self, node_id: NodeId) -> Option<f64>;
+       fn derived(&self, source_node_id: NodeId, role_node_id: NodeId) -> Vec<(NodeId, Count)>;
+       fn occurrences(&self, part_node_id: NodeId, role_node_id: NodeId) -> Vec<NodeId>;
+       fn matching(&self, constraints: &[(u8, NodeId, NodeId)], forbidden: &[(NodeId, NodeId)]) -> Vec<NodeId>;
+       fn is_compound(&self, node_id: NodeId) -> bool;                                          // défaut : head(node_id).is_some()
+   }
+   ```
+
+   Les quatre méthodes « défaut » ont un corps dans le trait (`links` =
+   `self.links_typed(source_node_id).into_iter().filter(|&(link_role_node_id, _, _)| link_role_node_id == role_node_id).map(|(_, target_node_id, count)| (target_node_id, count)).collect()` ;
+   `out_count` = `self.links_typed(source_node_id).iter().map(|&(_, _, count)| count).sum()` ; `part` = `self.parts(compound_node_id).into_iter().find(|&(part_role_node_id, _)| part_role_node_id == role_node_id).map(|(_, part_node_id)| part_node_id)`) ;
+   `impl Read for Memory` les redéfinit toutes par `Memory::links_typed(self, source_node_id)` etc. — les versions directes de `Memory` sont plus rapides
+   (une tranche au lieu d'un filtre).
 2. `step<R: Read + ?Sized>(memory: &R, frontier: &Frontier, operation: &Operation, cursors: &Cursors) -> Frontier` :
    - un accumulateur `reached: FxHashMap<NodeId, Partial>` et une fermeture `push(node_id, depth,
      score, motif)` qui **multiplie par `memory.motif_confidence(&motif, None)`**, puis *somme* si
@@ -95,12 +120,15 @@ motif `[assoc]`), `t5_02` (série : `c` à 1,333, profondeur 2), `t5_03` (parall
 
 ## Pas 2 — `walk.rs` : `trace`, `trace_roles`, `proximity`
 
-- `trace(frontier: &Frontier, node_id: NodeId) -> Vec<NodeId>` : suivre `parent` jusqu'au départ, inverser (garde anti-boucle).
+- `trace(frontier: &Frontier, node_id: NodeId) -> Vec<NodeId>` : `path = vec![node_id]`, `current_node_id = node_id` ;
+  `while let Some(&parent_node_id) = frontier.parent.get(&current_node_id)` : `path.push(parent_node_id)`, avancer, `guard += 1` (arrêt à 10 000) ;
+  `path.reverse()`.
 - `trace_roles<R: Read + ?Sized>(memory: &R, frontier: &Frontier, node_id: NodeId) -> Vec<(NodeId, NodeId, NodeId)>` : pour
   chaque pas `(from_node_id, to_node_id)` (`path.windows(2)`), le rôle relu dans `links_typed(from_node_id)`,
   sinon `SIMILAIRE` (le pas venait de `Closest`).
-- `proximity<R: Read + ?Sized>(memory: &R, node_id: NodeId, region: &[NodeId]) -> Score` = Σ sur la région des scores
-  `closests` + des comptes directs.
+- `proximity<R: Read + ?Sized>(memory: &R, node_id: NodeId, region: &[NodeId]) -> Score` : `candidates = memory.closests(node_id, &[PROFIL])`,
+  `links = memory.links_typed(node_id)` ; pour chaque `member_node_id` de `region` : le score `closests` vers lui (0 s'il n'y est pas)
+  + la somme des `count` des liens directs `(_, target_node_id, count)` avec `target_node_id == member_node_id` ; la somme sur la région.
 
 **Vert quand :** `t5_08` (`trace(hunt) == [lynx, cat, hunt]` ; `trace_roles` = `(lynx, ≈,
 cat), (cat, agent, hunt)`), `t5_09` (`proximity(paris, [capital, france]) > proximity(paris,
@@ -121,6 +149,17 @@ pub fn set_motif(&mut self, role_symbols: &[&str], confidence: f32) -> Result<()
 pub fn set_motif_for(&mut self, role_symbols: &[&str], head_symbol: &str, confidence: f32) -> Result<(), TakalayaError>
 pub fn motifs(&self) -> Vec<(Vec<&str>, Option<&str>, f32)>                                                            // trié par rôles
 ```
+
+**Ce que chaque fonction réalise :**
+
+- `Memory::set_motif` → `if (confidence - 1.0).abs() < 1e-9 { self.motifs.remove(&(role_node_ids, head_node_id)) } else { self.motifs.insert((role_node_ids, head_node_id), confidence) }`
+  — le défaut 1,0 n'est jamais stocké.
+- `Memory::motif_confidence` → `self.motifs.get(&(role_node_ids.to_vec(), head_node_id))` ; sinon, si `head_node_id.is_some()`, la même clé avec `None` ; sinon `1.0`.
+- `Memory::motifs` → `self.motifs.iter().map(|((role_node_ids, head_node_id), &confidence)| (role_node_ids.clone(), *head_node_id, confidence)).collect()`.
+- `Takalaya::set_motif` → `role_node_ids` = `self.role(role_symbol)?` pour chaque nom ; `self.memory.set_motif(role_node_ids, None, confidence)`.
+- `Takalaya::set_motif_for` → pareil avec `head_node_id = self.notion(head_symbol)?` et `Some(head_node_id)`.
+- `Takalaya::motifs` → chaque `(role_node_ids, head_node_id, confidence)` traduit en `(role_name…, head_node_id.and_then(symbols.name), confidence)`,
+  `results.sort_by(|left, right| left.0.cmp(&right.0))`.
 
 `to_text` gagne une section finale `motifs:` — une ligne par motif : `≈ agent 0.8`,
 `is_a kind [manger] 0.9`. rkyv archive `FxHashMap<(Vec<u32>, Option<u32>), f32>` tel quel.
@@ -143,9 +182,11 @@ chaque pas sur le motif *courant*, donc `[assoc]` et `[assoc, assoc]` valent 1,0
   et un composé `compare{supérieur: …, inférieur: …, axe: axis}` (rôles 53–55) reliant les
   deux ensembles (`occurrences(left_ancestor_node_id, SUPERIEUR)`, `part(compare_node_id, AXE) == Some(axis_role_node_id)`) ; (3) sinon `Unknown`.
 - `plan<R: Read + ?Sized>(memory: &R, goal_node_id: NodeId, role_node_ids: &[NodeId], max_depth: Depth) -> Tree { node: NodeId,
-  children: Vec<Tree> }` : DFS sur `links_typed`
-  filtré par les rôles, enfants par compte décroissant, visités dans un `FxHashSet` (le
-  profil peut avoir des cycles).
+  children: Vec<Tree> }` : une fonction interne récursive
+  `go(memory, node_id, role_node_ids, depth, max_depth, visited: &mut FxHashSet<NodeId>) -> Tree` : si `depth < max_depth && visited.insert(node_id)` :
+  `sub_steps = memory.links_typed(node_id)` filtré sur `role_node_ids.contains(role_node_id)`, trié par `count` décroissant puis cible ;
+  pour chaque `(_, target_node_id, _)` non visité : `children.push(go(memory, target_node_id, …, depth + 1, …))` ; rendre `Tree { node: node_id, children }`
+  (le profil peut avoir des cycles : `visited` les coupe).
 
 **Vert quand :** `t5_13` (`kg{20}` < `kg{50}` → `Less`, et l'inverse), `t5_14` (`gun`/`claw`
 sans quantité, `claw is_a blade`, `blade ≈ knife` **dérivé** (`link_derived`), puis le
@@ -176,9 +217,20 @@ lui → `Unknown`), `t5_15` (le plan « moyenne CSV » : 3 enfants par compte d�
 4. **agréger** : série dans un chemin, somme entre chemins ; verdict par rapport à **1,5**
    (première valeur : l'étape 8 calibre).
 
-Le squelette d'une question : `Takalaya::question(&self, head_symbol: &str, parts: &[(&str, &str)]) -> Option<Skeleton>`
-(sans créer). `Takalaya::link_derived(&mut self, source_symbol: &str, role_symbol: &str, target_symbol: &str, confidence: f32)
--> Result<(), TakalayaError>` écrit un `≈` dérivé à la main (ce que la nuit fera) — compte = ⌊1000·confidence⌋.
+Les fonctions de la façade autour de `fill` :
+
+- `question(&self, head_symbol: &str, parts: &[(&str, &str)]) -> Option<Skeleton>` : `head_node_id = self.symbols.id(head_symbol)?`, chaque partie par
+  `symbols.id` ; `Some(Skeleton::canonical(head_node_id, &part_node_ids))` — sans rien créer (un nom inconnu → `None`).
+- `link_derived(&mut self, source_symbol: &str, role_symbol: &str, target_symbol: &str, confidence: f32) -> Result<(), TakalayaError>` : les trois
+  internés (`notion`, `role`, `notion`) ; `self.memory.link(source_node_id, DERIVE, role_node_id, target_node_id, (confidence * 1000.0) as Count)?` —
+  une arête DÉRIVÉE écrite à la main (ce que la nuit fera) ; compte = ⌊1000·confidence⌋.
+- `link_derived_ids(&mut self, source_node_id: NodeId, role_symbol: &str, target_node_id: NodeId, confidence: f32) -> Result<(), TakalayaError>` : pareil, ids donnés
+  (pour lier des composés : `x →exception→ schéma`).
+- `derived(&self, source_symbol: &str, role_symbol: &str) -> Vec<(String, f32)>` : `self.memory.derived(source_node_id, role_node_id)` → `(self.render(target_node_id), count as f32 / 1000.0)`,
+  trié par confiance décroissante (`total_cmp`).
+- `derived_ids(&self, source_node_id: NodeId, role_symbol: &str) -> Vec<(NodeId, f32)>` : la même chose, sans rendu.
+- `confidence(&self, node_id: NodeId) -> Option<f32>` : `self.memory.confidence(node_id)` — la colonne `confidence` de `Memory`
+  (`set_confidence(&mut self, node_id: NodeId, confidence: f32)` / `confidence(&self, node_id: NodeId) -> Option<f32>`, dans `columns.rs`) que la nuit remplira (étape 8).
 
 **Vert quand :** `t5_16` (la base de REALISATION §2.8.5 — `manger{chat, souris}` ×340,
 `manger{renard, lapin}` ×80, « les carnivores mangent des rongeurs » ×25, les `is_a`, et un

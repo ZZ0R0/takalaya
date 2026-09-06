@@ -30,8 +30,13 @@ parle en **noms** : un composé est rendu par `render(id)`.
 ## Pas 1 — `export.rs` : le voisinage et son JSON
 
 `neighborhood(&self, symbol: &str, hops: usize, max_nodes: usize) -> Subgraph { nodes: Vec<(NodeId, String)>, edges:
-Vec<(NodeId, String, NodeId, Count)> }` — BFS sur `links_typed`, borné par `hops` **et** `max_nodes` (arrêt strict) ;
-`to_json(&self, subgraph: &Subgraph) -> String` :
+Vec<(NodeId, String, NodeId, Count)> }` — un BFS : `start_node_id = self.find_id(symbol)` sinon un `Subgraph` vide ;
+`visited: FxHashSet<NodeId>`, `frontier = vec![start_node_id]`, `nodes.push((start_node_id, self.render(start_node_id)))` ; `hops` fois :
+pour chaque `node_id` de `frontier`, pour chaque `(role_node_id, target_node_id, count)` de `self.memory.links_typed(node_id)` : si la cible est neuve
+et `nodes.len() < max_nodes` → l'ajouter à `visited`, `nodes`, `next_frontier` ; si elle est visitée → `edges.push((node_id, self.render(role_node_id), target_node_id, count))` ;
+arrêt **strict** dès que `nodes.len() >= max_nodes` (un hub ferait exploser l'export).
+`json_string(text: &str) -> String` (privée) : entre guillemets, avec `\`, `"` et le saut de ligne échappés.
+`to_json(&self, subgraph: &Subgraph) -> String` : `format!` à la main —
 `{"nodes":[{"id":…,"name":"…"}],"edges":[{"source":…,"role":"…","target":…,"count":…}]}`.
 
 **Vert quand :** `t9_01` (5 000 notions × 20 liens : `neighborhood("n42", 2, 500)` ≤ 500
@@ -42,8 +47,10 @@ nœud, aucune arête ; notion inconnue → vide).
 
 ## Pas 2 — `export.rs` : la trace
 
-`trace_to_json(&self, frontier: &Frontier, node_id: NodeId) -> String` : `trace_roles` de l'étape 5 avec
-`"order": n`, les `edges` `{from, role, to}`, le `"motif"` et le `"score"` du partiel.
+`trace_to_json(&self, frontier: &Frontier, node_id: NodeId) -> String` : `steps = walk::trace_roles(&self.memory, frontier, node_id)`,
+`path = walk::trace(frontier, node_id)`, `partial = frontier.partials.iter().find(|partial| partial.node == node_id)` ; puis trois listes :
+`"steps"` = chaque nœud de `path` avec `"order": index + 1`, `"id"`, `"name": render` ; `"edges"` = chaque `(from_node_id, role_node_id, to_node_id)` de `steps`
+en `{from, role: render(role), to}` ; `"motif"` = les rôles du partiel rendus ; `"score"` = `partial.score` (0 s'il n'y a pas de partiel).
 
 **Vert quand :** `t9_03` (le déroulé lynx : `order 1` lynx, cat, hunt ; `"motif":["≈","agent"]` ;
 `"score"` présent).
@@ -67,8 +74,15 @@ pub struct Snapshot {
 }
 ```
 
-Tout **trié** ; ni `pmi`, ni `confidence`, ni miroirs. `snapshot(&self) -> Snapshot`, `export_snapshot(&self, path: &Path) ->
-Result<(), TakalayaError>`, `import_snapshot(path: &Path) -> Result<Takalaya, TakalayaError>` — l'import **rejoue par l'API**
+Tout **trié** ; ni `pmi`, ni `confidence`, ni miroirs.
+
+- `snapshot(&self) -> Snapshot` : `labels` = pour chaque `(lang_index, language)` de `self.symbols.langs.iter().enumerate()`, pour chaque `label` :
+  `(lang_index as u16, label.text.to_string(), label.denotes.clone())`, puis `labels.sort()` ; pour chaque `node_id` de `self.memory.ids()`, pour chaque
+  `(key, edge)` de `out(node_id).iter()` : `(STRUCTURE, KIND)` → `heads.push((node_id, key.node, edge.count))` ; `(STRUCTURE, role_node_id)` →
+  `parts.push((node_id, role_node_id, key.node))` ; famille `PROFIL`/`NATURE`/`DERIVE` → `edges.push((family, node_id, role_node_id, key.node, edge.count))` ;
+  `heads.sort(); parts.sort(); edges.sort()` ; `numbers` = les `(node_id, numeric)` présents, triés par id ; `langs` = les `language.name`.
+- `export_snapshot(&self, path: &Path) -> Result<(), TakalayaError>` : `rkyv::to_bytes(&self.snapshot())` puis `std::fs::write`.
+- `import_snapshot(path: &Path) -> Result<Takalaya, TakalayaError>` — lit, désérialise (`AlignedVec`, comme `load`), puis **rejoue par l'API**
 (le tampon `ids.next()` + `touch` + `bind`, `compound_ids`, `link`, `declare`) : les ids sont
 recréés dans l'ordre des étiquettes puis des composés (une table `id_map : ancien → nouveau`) ;
 une étiquette qui dénote un id déjà recréé passe par `denote(lang_id, label_id, new_node_id, count)`
