@@ -96,10 +96,8 @@ impl Takalaya {
         for (lang, text, denotes) in &s.labels {
             let l = t.symbols.lang_id_or_create(&s.langs[*lang as usize]);
             for (old, count) in denotes {
-                if map.contains_key(old) { let lb = t.symbols.label_of(l, text); match lb { Some(lb) => t.symbols.denote(lb, map[old], *count), None => { let id = map[old]; t.symbols.intern_in(&t.ids, l, text)?; let lb = t.symbols.label_of(l, text).unwrap(); if t.symbols.candidates(l, text)[0].0 != id { t.symbols.denote(lb, id, *count); } } } continue; }
-                let before = t.ids.allocated();
-                let id = t.symbols.intern_in(&t.ids, l, text)?;
-                if t.ids.allocated() != before { t.memory.touch(id); t.memory.declare(id, crate::memory::NOTION)?; }
+                if map.contains_key(old) { let lb = t.symbols.label_of(l, text); match lb { Some(lb) => t.symbols.denote(lb, map[old], *count), None => { t.symbols.bind(l, text, map[old])?; } } continue; }
+                let id = match t.symbols.id_in(l, text) { Some(id) => id, None => { let id = t.ids.next(); t.memory.touch(id); t.symbols.bind(l, text, id)?; t.memory.declare(id, crate::memory::NOTION)?; id } };
                 map.insert(*old, id);
                 if let Some(lb) = t.symbols.label_of(l, text) { if t.symbols.candidates(l, text)[0].0 != id { t.symbols.denote(lb, id, *count); } }
             }

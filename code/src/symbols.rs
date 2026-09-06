@@ -1,5 +1,6 @@
-use std::collections::HashMap;
+use rustc_hash::FxHashMap;
 use rkyv::{Archive, Deserialize, Serialize};
+use rkyv::with::{AtomicLoad, Relaxed};
 use std::sync::atomic::{AtomicU32, Ordering};
 use thiserror::Error;
 
@@ -8,8 +9,9 @@ use crate::{Count, NodeId};
 pub type LangId = u16;
 pub type LabelId = u32;
 
-#[derive(Default)]
+#[derive(Default, Archive, Serialize, Deserialize)]
 pub struct IdSpace {
+    #[rkyv(with = AtomicLoad<Relaxed>)]
     next: AtomicU32 
 }
 
@@ -25,12 +27,12 @@ impl IdSpace {
     }
 }
 
+#[derive(Archive, Serialize, Deserialize)]
 pub struct Label {
     pub lang: LangId,
     pub text: Box<str>,
     pub denotes: Vec<(NodeId, Count)>
 }
-
 
 #[derive(Debug, Error, PartialEq)]
 pub enum SymbolError {
@@ -38,44 +40,33 @@ pub enum SymbolError {
     EmptyName,
 }
 
-#[derive(Default, Archive, Serialize, Deserialize)]
+#[derive(Archive, Serialize, Deserialize)]
 pub struct Symbols {
-    to_id: HashMap<String, NodeId>,
-    to_name: Vec<String>,           
+    langs: Vec<String>,
+    labels: Vec<Label>,
+    by_string: FxHashMap<(LangId, Box<str>), LabelId>, 
+    of_notion: FxHashMap<NodeId, Vec<LabelId>>,      
 }
+
+impl Default for Symbols {
+    fn default() -> Self {
+        Symbols {
+            langs: vec!["fr".into()],
+            labels: Vec::new(),
+            by_string: FxHashMap::default(),
+            of_notion: FxHashMap::default(),
+        }
+    }
+}
+
 
 impl Symbols {
     pub fn new() -> Self {
         Symbols::default()
     }
-
-    pub fn intern(&mut self, name: &str) -> Result<NodeId, SymbolError> {
-        if name.is_empty() {
-            return Err(SymbolError::EmptyName);
-        }
-        if let Some(&id) = self.to_id.get(name) {
-            return Ok(id);
-        }
-        let id = self.to_name.len() as NodeId;
-        self.to_id.insert(name.to_string(), id);
-        self.to_name.push(name.to_string());
-        Ok(id)
-    }
-
-    pub fn id(&self, name: &str) -> Option<NodeId> {
-        self.to_id.get(name).copied()
-    }
-
-    pub fn name(&self, id: u32) -> Option<&str> {
-        self.to_name.get(id as usize).map(|s| s.as_str())
-    }
-
-    pub fn len(&self) -> usize {
-        self.to_name.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.to_name.is_empty()
+     
+    pub fn intern_in(&mut self, ids: &IdSpace, lang: LangId, text: String) -> Result<NodeId, SymbolError> {
+        
     }
 }
 

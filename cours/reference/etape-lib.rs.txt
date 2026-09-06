@@ -79,8 +79,9 @@ impl Takalaya {
     pub fn new() -> Takalaya {
         let mut t = Takalaya { ids: IdSpace::new(), symbols: Symbols::new(), memory: Memory::new(), alias: Default::default() };
         for name in RESERVED {
-            let id = t.symbols.intern(&t.ids, name).unwrap();
+            let id = t.ids.next();
             t.memory.touch(id);
+            t.symbols.bind(0, name, id).unwrap();
         }
         // les natures des réservés — après que tous existent (declare exige que EST et la cible existent)
         for id in 1..=memory::RESERVED_COUNT {
@@ -92,16 +93,18 @@ impl Takalaya {
         t
     }
 
-    /// Interner une notion : crée le nœud s'il est neuf et le déclare `notion`.
-    fn notion(&mut self, text: &str) -> Result<NodeId, TakalayaError> {
-        let before = self.ids.allocated();
-        let id = self.symbols.intern(&self.ids, text)?;
-        if self.ids.allocated() != before {
-            self.memory.touch(id);
-            self.memory.declare(id, NOTION)?;
-        }
+    /// LE TAMPON D'UNIFICATION : une chaîne connue → son id ; inconnue → un id neuf (IdSpace),
+    /// injecté dans Memory (touch + declare notion), relié dans Symbols (bind). Symbols n'attribue rien.
+    fn notion_in(&mut self, lang: u16, text: &str) -> Result<NodeId, TakalayaError> {
+        if text.is_empty() { return Err(SymbolError::EmptyName.into()); }
+        if let Some(id) = self.symbols.id_in(lang, text) { return Ok(id); }
+        let id = self.ids.next();
+        self.memory.touch(id);
+        self.symbols.bind(lang, text, id)?;
+        self.memory.declare(id, NOTION)?;
         Ok(id)
     }
+    fn notion(&mut self, text: &str) -> Result<NodeId, TakalayaError> { self.notion_in(0, text) }
     /// Interner un rôle : une notion, déclarée `rôle` à sa première utilisation.
     fn role(&mut self, text: &str) -> Result<NodeId, TakalayaError> {
         let id = self.notion(text)?;
@@ -403,10 +406,7 @@ impl Takalaya {
     /// Interner dans une langue : une notion neuve si l'étiquette est neuve (la nuit fusionnera).
     pub fn intern_in(&mut self, lang: &str, text: &str) -> Result<NodeId, TakalayaError> {
         let l = self.symbols.lang_id_or_create(lang);
-        let before = self.ids.allocated();
-        let id = self.symbols.intern_in(&self.ids, l, text)?;
-        if self.ids.allocated() != before { self.memory.touch(id); self.memory.declare(id, NOTION)?; }
-        Ok(id)
+        self.notion_in(l, text)
     }
     pub fn name_in(&self, id: NodeId, lang: &str) -> Option<&str> { self.symbols.name_in(id, self.symbols.lang_id(lang)?) }
     pub fn candidates(&self, lang: &str, text: &str) -> &[(NodeId, Count)] {
@@ -415,7 +415,7 @@ impl Takalaya {
     /// « L'étiquette `text` (langue) dénote aussi `notion` » — ce que fait l'alignement de nuit.
     pub fn denote(&mut self, lang: &str, text: &str, notion: NodeId, count: Count) -> Result<(), TakalayaError> {
         let l = self.symbols.lang_id_or_create(lang);
-        let label = match self.symbols.label_of(l, text) { Some(x) => x, None => { self.symbols.intern_in(&self.ids, l, text)?; let lb = self.symbols.label_of(l, text).unwrap(); self.memory.touch(self.symbols.candidates(l, text)[0].0); lb } };
+        let label = match self.symbols.label_of(l, text) { Some(x) => x, None => { self.notion_in(l, text)?; self.symbols.label_of(l, text).unwrap() } };
         self.symbols.denote(label, notion, count);
         Ok(())
     }
@@ -425,7 +425,7 @@ impl Takalaya {
     }
     pub fn add_form(&mut self, lang: &str, text: &str, lemma: &str, traits: &[(u8, u8)]) -> Result<(), TakalayaError> {
         let l = self.symbols.lang_id_or_create(lang);
-        let lemma_label = match self.symbols.label_of(l, lemma) { Some(x) => x, None => { self.intern_in(lang, lemma)?; self.symbols.label_of(l, lemma).unwrap() } };
+        let lemma_label = match self.symbols.label_of(l, lemma) { Some(x) => x, None => { self.notion_in(l, lemma)?; self.symbols.label_of(l, lemma).unwrap() } };
         self.symbols.add_form(l, text, lemma_label, traits.to_vec());
         Ok(())
     }

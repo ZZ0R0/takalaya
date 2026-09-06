@@ -115,12 +115,34 @@ memory.nodes     : Vec<Node>, index = id — la base est DENSE (D52.1)
 
 ---
 
-## Pas 1 — `symbols.rs` : les étiquettes, par langue, et l'allocateur
+## Pas 1 — `symbols.rs` : les étiquettes, par langue — et le tampon d'unification
 
-La refonte de `Symbols`, faite une fois, dans sa forme finale (D48). Indépendante de D51.
+> **Le principe (validé le 6 septembre 2026) : `Symbols` n'attribue jamais de numéro.**
+> Elle ne connaît pas le compteur. Un nœud reçoit son id d'un seul endroit — **le tampon
+> d'unification** : `IdSpace` (le compteur) manié par la façade (`Takalaya::notion_in`),
+> qui *injecte* l'id dans `Memory` (`touch`) et le *relie* à sa chaîne dans `Symbols`
+> (`bind`). Un composé passe par le même tampon, sans jamais toucher `Symbols`.
 
-1. Les types. **Tout ce qui est dans `Takalaya` doit dériver rkyv** — y compris
-   l'atomique, par un `with` :
+**Pourquoi un compteur à part.** À l'étape 1, l'id d'une notion neuve était
+`to_name.len()` — ça marchait parce que chaque chose neuve avait un nom. Un composé n'a pas
+de nom : `to_name.len()` ne bouge pas, et « valley » prendrait le numéro du composé.
+`IdSpace` est cette variable « prochain numéro libre », sortie du Vec des noms, pour
+qu'elle avance même quand la chose neuve n'a pas de nom — et **une seule** pour plusieurs
+`Memory` (les calques de l'étape 8 sont des `Memory`) : d'où hors de `Memory` aussi.
+
+```
+                        ┌──── le tampon d'unification : Takalaya::notion_in + IdSpace ────┐
+« army » ─────────────► │ symbols.id_in(fr, "army") ?  Some(id) → id                      │
+                        │                              None → id = ids.next()             │
+                        │                                     memory.touch(id)      ← injecté
+                        │                                     symbols.bind(fr, "army", id) ← relié
+                        │                                     memory.declare(id, notion)  │
+un composé (sans nom) ─►│ id = ids.next() ; memory.touch(id) ; memory.insert_compound(…)  │   (Symbols n'est pas appelé)
+                        └──────────────────────────────────────────────────────────────────┘
+```
+
+1. Les types. **Tout ce qui est dans `Takalaya` doit dériver rkyv** — y compris l'atomique,
+   par un `with` :
    ```rust
    use rkyv::with::{AtomicLoad, Relaxed};
    use rkyv::{Archive, Deserialize, Serialize};
@@ -130,18 +152,20 @@ La refonte de `Symbols`, faite une fois, dans sa forme finale (D48). Indépendan
    pub type LangId  = u16;
    pub type LabelId = u32;
 
+   /// LE COMPTEUR : « le prochain numéro libre ». C'est tout. Il vit dans Takalaya.
    #[derive(Archive, Serialize, Deserialize)]
    pub struct IdSpace {
        #[rkyv(with = AtomicLoad<Relaxed>)]        // rkyv archive un AtomicU32 en u32, et le restaure
-       next: AtomicU32,
+       next: AtomicU32,                           // atomique = `next()` en &self ; lis-le comme `next += 1`
    }
-   impl Default for IdSpace { fn default() -> Self { IdSpace { next: AtomicU32::new(1) } } }   // PART DE 1 (D52.1)
+   impl Default for IdSpace { fn default() -> Self { IdSpace { next: AtomicU32::new(1) } } }   // PART DE 1 : l'id 0 n'existe pas
    impl IdSpace {
        pub fn new() -> Self { IdSpace::default() }
-       pub fn next(&self) -> NodeId { self.next.fetch_add(1, Ordering::Relaxed) }   // &self : partageable (étape 8)
-       pub fn allocated(&self) -> u32 { self.next.load(Ordering::Relaxed) }        // = 1 + le plus grand alloué
+       pub fn next(&self) -> NodeId { self.next.fetch_add(1, Ordering::Relaxed) }
+       pub fn allocated(&self) -> u32 { self.next.load(Ordering::Relaxed) }        // = le prochain qui sera rendu
    }
 
+   /// Une étiquette : une chaîne, dans une langue, et les notions qu'elle désigne (avec un compte).
    #[derive(Archive, Serialize, Deserialize)]
    pub struct Label { pub lang: LangId, pub text: Box<str>, pub denotes: Vec<(NodeId, Count)> }
 
@@ -149,40 +173,52 @@ La refonte de `Symbols`, faite une fois, dans sa forme finale (D48). Indépendan
    pub struct Symbols {
        langs:     Vec<String>,                              // "fr" = 0, posée dans new()
        labels:    Vec<Label>,                               // LabelId = l'index
-       by_string: FxHashMap<(LangId, Box<str>), LabelId>,   // la porte : dédup PAR LA CHAÎNE
-       of_notion: FxHashMap<NodeId, Vec<LabelId>>,          // l'inverse
+       by_string: FxHashMap<(LangId, Box<str>), LabelId>,   // LA PORTE : (langue, chaîne) → étiquette — l'ancien to_id
+       of_notion: FxHashMap<NodeId, Vec<LabelId>>,          // L'INVERSE : notion → ses étiquettes — l'ancien to_name, par recherche
    }
    impl Default for Symbols { fn default() -> Self { Symbols { langs: vec!["fr".into()], … } } }
    ```
-2. `intern_in(&mut self, ids: &IdSpace, lang, text) -> Result<NodeId, SymbolError>` : vide →
-   `EmptyName` ; `by_string` connaît `(lang, text)` → `labels[l].denotes[0].0` ; sinon
-   `id = ids.next()`, pousser le `Label { denotes: vec![(id, 1)] }`, indexer `by_string` et
-   `of_notion`. *Idiome de la clé :* `self.by_string.get(&(lang, Box::from(text)))` — une
-   allocation par lecture ; accepté (note pour l'étape 8).
-3. `intern(&mut self, ids, text)` = `intern_in(ids, 0, text)` — **l'API de l'étape 1**.
-4. Lectures sans création : `id_in(lang, text)`, `id(text)`, `candidates(lang, text) ->
-   &[(NodeId, Count)]` (vide si inconnue), `name_in(id, lang)`, `name(id)`,
-   **`notions() -> impl Iterator<Item = (NodeId, &str)>`** (les notions nommées — pour
-   `to_text`), `notion_count() = of_notion.len()`, `len()`, `is_empty()`.
-5. `denote(&mut self, l: LabelId, notion, count)` — l'écriture de la nuit, prête maintenant.
-6. `lib.rs` : `Takalaya { ids: IdSpace, symbols: Symbols, memory: Memory }` ; chaque
-   `self.symbols.intern(x)` devient `self.symbols.intern(&self.ids, x)` (deux champs
-   distincts : l'emprunt passe). **Et `to_text` change dès ce pas** : les ids ne sont plus
-   `0..len` — itérer `self.symbols.notions()`, trier par nom.
-7. Les 7 tests unitaires : `intern` prend `&IdSpace` ; **les ids partent de 1**
-   (`ids_are_contiguous_from_one` : 1, 2, 1 ; `ten_thousand` : `i + 1`) ; `empty_name_rejected`
-   vérifie aussi `ids.allocated() == 1` (rien alloué). Le 8ᵉ :
+2. **`bind(&mut self, lang, text, id) -> Result<LabelId, SymbolError>`** — l'unique écriture :
+   vide → `EmptyName` ; la chaîne existe déjà (`by_string`) → `denote(l, id, 1)` (l'id devient
+   une dénotation de plus — la nuit s'en servira) ; sinon pousser `Label { lang, text, denotes:
+   vec![(id, 1)] }`, indexer `by_string` et `of_notion`. **Aucun `ids.next()` ici.**
+3. Lectures sans création : `id_in(lang, text) -> Option<NodeId>` (la notion la plus comptée),
+   `id(text)` (langue 0), `candidates(lang, text) -> &[(NodeId, Count)]`, `name_in(id, lang)`,
+   `name(id)`, **`notions() -> impl Iterator<Item = (NodeId, &str)>`** (pour `to_text`),
+   `notion_count() = of_notion.len()`, `len()`, `is_empty()`. *Idiome de la clé :*
+   `self.by_string.get(&(lang, Box::from(text)))` — une allocation par lecture, acceptée.
+4. `denote(&mut self, l: LabelId, notion, count)` — ajoute ou renforce, garde `denotes` trié
+   par compte décroissant.
+5. `lib.rs` : `Takalaya { ids: IdSpace, symbols: Symbols, memory: Memory }` et **le tampon** :
+   ```rust
+   fn notion_in(&mut self, lang: u16, text: &str) -> Result<NodeId, TakalayaError> {
+       if text.is_empty() { return Err(SymbolError::EmptyName.into()); }
+       if let Some(id) = self.symbols.id_in(lang, text) { return Ok(id); }     // connue : son id, rien consommé
+       let id = self.ids.next();                                                // neuve : un numéro…
+       self.memory.touch(id);                                                   // …injecté dans Memory…
+       self.symbols.bind(lang, text, id)?;                                      // …relié à sa chaîne…
+       self.memory.declare(id, NOTION)?;                                        // …déclaré notion (pas 4)
+       Ok(id)
+   }
+   fn notion(&mut self, text: &str) -> Result<NodeId, TakalayaError> { self.notion_in(0, text) }
+   ```
+   (`declare` arrive au pas 4 : d'ici là, la ligne est absente.) `accumulate` et `replace`
+   de l'étape 1 appellent `notion` pour la source et la cible. **Et `to_text` change dès ce
+   pas** : les ids ne sont plus `0..len` — itérer `symbols.notions()`, trier par nom.
+6. Les 7 tests unitaires : une aide de test `intern(ids, &mut s, text)` qui rejoue le tampon
+   en miniature (connu → `id` ; sinon `ids.next()` + `bind`) ; **les ids partent de 1** ;
+   `empty_name_rejected` vérifie `bind(0, "", 7)` → `Err` et `ids.allocated() == 1`. Le 8ᵉ :
 
 ```rust
     #[test]
     fn labels_are_not_nodes() {
         let (ids, mut s) = (IdSpace::new(), Symbols::new());
-        let a = s.intern(&ids, "chat").unwrap();
+        let a = intern(&ids, &mut s, "chat").unwrap();
         assert_eq!(s.candidates(0, "chat"), &[(a, 1)]);
-        let c = ids.next();                                   // un composé : un id sans étiquette
+        let c = ids.next();                                   // un composé : un id sans étiquette — Symbols n'en saura rien
         assert_eq!(s.name(c), None);
         assert_eq!(s.notion_count(), 1);
-        let cat = s.intern_in(&ids, 1, "cat").unwrap();       // deux langues, deux notions…
+        let cat = ids.next(); s.bind(1, "cat", cat).unwrap();  // deux langues, deux notions…
         s.denote(0, cat, 5);                                  // …jusqu'à ce que la nuit fasse dénoter "chat" → cat, plus fort
         assert_eq!(s.id("chat"), Some(cat));
     }
@@ -332,16 +368,9 @@ Plus `touch(id)`, `exists(id)`, `out(id) -> Option<&Adj>`, `r#in(id)`, et `set_c
   candidats sont **`in[k.node].slice(k.famrole)`** — voisins communs dans le même
   (famille, rôle) ; l'harmonique de l'étape 1 ; `closests(a)` de l'étape 1 = `closests(a, &[PROFIL])`.
 
-Côté `lib.rs`, deux aides que **tout** appelle — c'est là que « la façade crée les nœuds » :
+Côté `lib.rs`, le tampon du pas 1 (`notion`) et une aide de plus :
 
 ```rust
-/// Interner une notion : si elle est neuve (ids.allocated() a bougé), touch + declare(notion).
-fn notion(&mut self, text: &str) -> Result<NodeId, TakalayaError> {
-    let before = self.ids.allocated();
-    let id = self.symbols.intern(&self.ids, text)?;
-    if self.ids.allocated() != before { self.memory.touch(id); self.memory.declare(id, NOTION)?; }
-    Ok(id)
-}
 /// Un rôle : une notion, déclarée `rôle` à sa première utilisation.
 fn role(&mut self, text: &str) -> Result<NodeId, TakalayaError> {
     let id = self.notion(text)?;
@@ -389,7 +418,7 @@ RESERVED.len()`** (les réservés sont internés mais ne sont pas des notions de
   match self.head(x) { Some(h) => nature == COMPOSE || self.is(h, head_nature), None => false }
   ```
 - `members(&self, nature) -> Vec<NodeId>` = `in[nature].slice(Key::famrole(NATURE, EST))`.
-- `Takalaya::new()` : une constante **`RESERVED: [&str; 34]`** — les 19 rôles `kind, assoc,
+- `Takalaya::new()` : une constante **`RESERVED: [&str; 55]`** (voir « L'objet en mémoire ») — les 19 rôles `kind, assoc,
   is_a, est, dénote, de, traduit, ≈, instance, exception, polarité, modalité, temps, aspect,
   quant, valeur, cmp, contexte, tête` puis les 15 natures `réservé, notion, composé,
   événement, groupe, quantité, nombre, rôle, individu, schéma, motif, langue, verbe, nom,

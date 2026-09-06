@@ -763,6 +763,11 @@ souris ? » sur un événement à cinq parties. (REALISATION §2)
 
 ## D48 — Les symboles : dédup par la chaîne, `IdSpace` unique, rôles = notions `✅`
 
+> **Précisée le 6 septembre** : **`Symbols` n'attribue jamais de numéro** — elle `bind` une
+> chaîne à un id que le **tampon d'unification** (`Takalaya::notion_in` + `IdSpace`) a créé et
+> injecté dans `Memory` (`touch`). Un composé passe par le même tampon sans toucher `Symbols`.
+> Vérifié sur la référence (117 tests).
+>
 > **⚠️ Amendée le 4 septembre au soir** (en écrivant la roadmap 02 en pas) : **une
 > étiquette n'est pas un nœud de `Memory`**. Des arêtes `dénote` dans le graphe auraient
 > compté dans `global_links_count`/`links` (les 24 tests de l'étape 1 cassaient — une
