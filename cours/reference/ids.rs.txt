@@ -1,0 +1,27 @@
+//! Le compteur : « le prochain numéro libre » — un seul pour toutes les couches et tous les calques (D48, D52).
+use crate::NodeId;
+use rkyv::with::{AtomicLoad, Relaxed};
+use rkyv::{Archive, Deserialize, Serialize};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+/// L'unique allocateur d'ids — notions, composés, tous les calques. Part de 1 : l'id 0
+/// n'existe pas (D52.1 : les ids sont denses, la base est un Vec indexé par id).
+#[derive(Archive, Serialize, Deserialize)]
+pub struct IdSpace {
+    #[rkyv(with = AtomicLoad<Relaxed>)]
+    next: AtomicU32,
+}
+
+impl Default for IdSpace {
+    fn default() -> Self { IdSpace { next: AtomicU32::new(1) } }
+}
+
+impl IdSpace {
+    pub fn new() -> Self { IdSpace::default() }
+    pub fn starting_at(next: u32) -> Self { IdSpace { next: AtomicU32::new(next) } }
+    /// Un id neuf ; `&self` — partageable entre fils (étape 8) sans y revenir.
+    pub fn next(&self) -> NodeId { self.next.fetch_add(1, Ordering::Relaxed) }
+    /// Le prochain id qui sera rendu (= 1 + le plus grand alloué).
+    pub fn allocated(&self) -> u32 { self.next.load(Ordering::Relaxed) }
+}
+

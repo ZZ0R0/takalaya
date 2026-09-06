@@ -1,0 +1,132 @@
+//! Une arête : `Key` (famille ‖ rôle, cible) → `Edge` ; une seule forme d'adjacence, `Adj` (D51).
+use crate::{Count, NodeId, PMI};
+use rkyv::{Archive, Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Archive, Serialize, Deserialize)]
+#[rkyv(derive(PartialEq, Eq, PartialOrd, Ord, Hash))]
+pub struct Key {
+    pub famrole: u32,
+    pub node: NodeId,
+}
+
+impl Key {
+    pub fn new(family: u8, role: NodeId, node: NodeId) -> Key {
+        Key { famrole: Key::famrole(family, role), node }
+    }
+    pub fn famrole(family: u8, role: NodeId) -> u32 {
+        debug_assert!(role < 1 << 24);
+        (family as u32) << 24 | role
+    }
+    pub fn family(&self) -> u8 { (self.famrole >> 24) as u8 }
+    pub fn role(&self) -> NodeId { self.famrole & 0x00FF_FFFF }
+}
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Archive, Serialize, Deserialize)]
+pub struct Edge {
+    pub count: Count,
+    pub pmi: PMI,
+}
+
+pub const PROMOTE_AT: usize = 8;
+
+/// Une seule forme d'adjacence, deux dispositions : petit = tableau trié, grand = arbre
+/// ordonné (les plages marchent dans les deux). Jamais une table de hachage : elle ne
+/// sait pas rendre une plage.
+#[derive(Archive, Serialize, Deserialize)]
+pub enum Adj {
+    Small(Vec<(Key, Edge)>),
+    Large(BTreeMap<Key, Edge>),
+}
+
+impl Default for Adj {
+    fn default() -> Self { Adj::Small(Vec::new()) }
+}
+
+impl Adj {
+    pub fn get(&self, key: Key) -> Option<&Edge> {
+        match self {
+            Adj::Small(v) => v.binary_search_by_key(&key, |(k, _)| *k).ok().map(|i| &v[i].1),
+            Adj::Large(m) => m.get(&key),
+        }
+    }
+    pub fn get_mut(&mut self, key: Key) -> Option<&mut Edge> {
+        match self {
+            Adj::Small(v) => match v.binary_search_by_key(&key, |(k, _)| *k) {
+                Ok(i) => Some(&mut v[i].1),
+                Err(_) => None,
+            },
+            Adj::Large(m) => m.get_mut(&key),
+        }
+    }
+    /// L'arête, créée à sa place si absente ; promotion en `Large` au-delà de PROMOTE_AT.
+    pub fn entry(&mut self, key: Key) -> &mut Edge {
+        // PIÈGE d'emprunt : on ne peut pas remplacer `*self` pendant qu'on tient `v` — on
+        // décide d'abord (un booléen), on promeut ensuite (mem::take), on insère enfin.
+        let promote = matches!(self, Adj::Small(v)
+            if v.len() >= PROMOTE_AT && v.binary_search_by_key(&key, |(k, _)| *k).is_err());
+        if promote {
+            let v = match std::mem::take(self) { Adj::Small(v) => v, Adj::Large(_) => unreachable!() };
+            *self = Adj::Large(v.into_iter().collect());
+        }
+        match self {
+            Adj::Small(v) => match v.binary_search_by_key(&key, |(k, _)| *k) {
+                Ok(i) => &mut v[i].1,
+                Err(i) => { v.insert(i, (key, Edge::default())); &mut v[i].1 }
+            },
+            Adj::Large(m) => m.entry(key).or_default(),
+        }
+    }
+    /// La tranche d'un (famille, rôle) : une plage contiguë.
+    pub fn slice(&self, famrole: u32) -> Box<dyn Iterator<Item = (&Key, &Edge)> + '_> {
+        match self {
+            Adj::Small(v) => {
+                let lo = v.partition_point(|(k, _)| k.famrole < famrole);
+                let hi = v.partition_point(|(k, _)| k.famrole <= famrole);
+                Box::new(v[lo..hi].iter().map(|(k, e)| (k, e)))
+            }
+            Adj::Large(m) => Box::new(
+                m.range(Key { famrole, node: 0 }..=Key { famrole, node: u32::MAX }),
+            ),
+        }
+    }
+    /// La plage d'une famille entière.
+    pub fn family(&self, f: u8) -> Box<dyn Iterator<Item = (&Key, &Edge)> + '_> {
+        let lo_fr = (f as u32) << 24;
+        let hi_fr = lo_fr | 0x00FF_FFFF;
+        match self {
+            Adj::Small(v) => {
+                let lo = v.partition_point(|(k, _)| k.famrole < lo_fr);
+                let hi = v.partition_point(|(k, _)| k.famrole <= hi_fr);
+                Box::new(v[lo..hi].iter().map(|(k, e)| (k, e)))
+            }
+            Adj::Large(m) => Box::new(
+                m.range(Key { famrole: lo_fr, node: 0 }..=Key { famrole: hi_fr, node: u32::MAX }),
+            ),
+        }
+    }
+    pub fn iter(&self) -> Box<dyn Iterator<Item = (&Key, &Edge)> + '_> {
+        match self {
+            Adj::Small(v) => Box::new(v.iter().map(|(k, e)| (k, e))),
+            Adj::Large(m) => Box::new(m.iter()),
+        }
+    }
+    pub fn len(&self) -> usize {
+        match self { Adj::Small(v) => v.len(), Adj::Large(m) => m.len() }
+    }
+    pub fn is_empty(&self) -> bool { self.len() == 0 }
+    pub fn remove(&mut self, key: Key) -> Option<Edge> {
+        match self {
+            Adj::Small(v) => v.binary_search_by_key(&key, |(k, _)| *k).ok().map(|i| v.remove(i).1),
+            Adj::Large(m) => m.remove(&key),
+        }
+    }
+    /// Large → Small (déjà ordonné : un collect) + shrink. Le gel de l'étape 8.
+    pub fn freeze(&mut self) {
+        if let Adj::Large(m) = self {
+            let v: Vec<(Key, Edge)> = std::mem::take(m).into_iter().collect();
+            *self = Adj::Small(v);
+        }
+        if let Adj::Small(v) = self { v.shrink_to_fit(); }
+    }
+}

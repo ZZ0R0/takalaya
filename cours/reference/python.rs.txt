@@ -56,7 +56,7 @@ impl PyTakalaya {
 }
 
 #[pymodule]
-fn takalaya_e2(m: &Bound<'_, PyModule>) -> PyResult<()> {
+fn takalaya(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyTakalaya>()?;
     m.add("TakalayaError", m.py().get_type::<TakalayaException>())?;
     Ok(())

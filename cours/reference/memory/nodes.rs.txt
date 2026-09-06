@@ -1,0 +1,51 @@
+//! Un nœud = deux tables ; la base est dense, un calque est creux (D52.1).
+use super::adj::Adj;
+use crate::NodeId;
+use rkyv::{Archive, Deserialize, Serialize};
+use rustc_hash::FxHashMap;
+
+#[derive(Default, Archive, Serialize, Deserialize)]
+pub struct Node {
+    pub(crate) out: Adj,
+    pub(crate) r#in: Adj,
+}
+
+/// La base est DENSE (ids 1, 2, 3… → un Vec indexé par id) ; un calque (étape 8) est CREUX.
+#[derive(Archive, Serialize, Deserialize)]
+pub enum NodeStore {
+    Dense(Vec<Node>),
+    Sparse(FxHashMap<NodeId, Node>),
+}
+
+impl Default for NodeStore {
+    fn default() -> Self { NodeStore::Dense(Vec::new()) }
+}
+
+impl NodeStore {
+    /// PIÈGE : l'id 0 n'existe pas — la case 0 du Vec est un trou, pas un nœud.
+    pub fn get(&self, id: NodeId) -> Option<&Node> {
+        if id == 0 { return None; }
+        match self { NodeStore::Dense(v) => v.get(id as usize), NodeStore::Sparse(m) => m.get(&id) }
+    }
+    pub fn get_mut(&mut self, id: NodeId) -> Option<&mut Node> {
+        if id == 0 { return None; }
+        match self { NodeStore::Dense(v) => v.get_mut(id as usize), NodeStore::Sparse(m) => m.get_mut(&id) }
+    }
+    pub fn contains(&self, id: NodeId) -> bool { self.get(id).is_some() }
+    /// Crée le nœud (vide) s'il n'existe pas.
+    pub fn touch(&mut self, id: NodeId) {
+        match self {
+            NodeStore::Dense(v) => {
+                if v.len() <= id as usize { v.resize_with(id as usize + 1, Node::default) }
+            }
+            NodeStore::Sparse(m) => { m.entry(id).or_default(); }
+        }
+    }
+    /// Les ids existants (Dense : 1..len ; l'id 0 n'existe jamais).
+    pub fn ids(&self) -> Box<dyn Iterator<Item = NodeId> + '_> {
+        match self {
+            NodeStore::Dense(v) => Box::new(1..v.len() as NodeId),
+            NodeStore::Sparse(m) => Box::new(m.keys().copied()),
+        }
+    }
+}

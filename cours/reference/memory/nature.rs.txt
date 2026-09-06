@@ -1,0 +1,27 @@
+//! La famille NATURE : déclaré, monotone ; la nature d'un composé se déduit de sa tête (D52.3).
+use super::*;
+
+impl Memory {
+    // ── la famille NATURE ──────────────────────────────────────────────────────────
+    /// « x est un `nature` » — monotone : rien ne retire une nature.
+    pub fn declare(&mut self, x: NodeId, nature: NodeId) -> Result<(), MemoryError> {
+        self.link(x, NATURE, EST, nature, 1)
+    }
+    /// Directement, ou — pour un composé — déduit de sa tête (D52.3).
+    pub fn is(&self, x: NodeId, nature: NodeId) -> bool {
+        let Some(n) = self.nodes.get(x) else { return false };
+        if n.out.get(Key::new(NATURE, EST, nature)).is_some() { return true; }
+        let head_nature = match nature { EVENEMENT => VERBE, GROUPE => NOM, QUANTITE => UNITE, COMPOSE => 0, _ => return false };
+        match self.head(x) {
+            Some(h) => nature == COMPOSE || self.is(h, head_nature),
+            None => false,
+        }
+    }
+    pub fn members(&self, nature: NodeId) -> Vec<NodeId> {
+        match self.r#in(nature) {
+            Some(a) => a.slice(Key::famrole(NATURE, EST)).map(|(k, _)| k.node).collect(),
+            None => Vec::new(),
+        }
+    }
+
+}

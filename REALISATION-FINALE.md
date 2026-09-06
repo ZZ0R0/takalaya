@@ -300,8 +300,14 @@ pub struct Symbols {
     of_notion: FxHashMap<NodeId, Vec<LabelId>>,          // l'inverse : les étiquettes d'une notion
     forms:     FxHashMap<(LangId, Box<str>), Form>,      // étape 7 : Form { lemma: LabelId, traits }
 }
-pub struct IdSpace { next: AtomicU32 }    // L'UNIQUE allocateur : notions, composés, tous les calques
+pub struct IdSpace { next: AtomicU32 }    // L'UNIQUE allocateur : notions, composés, tous les calques — dans ids.rs
 ```
+
+**Le tampon d'unification (6 septembre 2026).** `Symbols` n'attribue jamais de numéro : elle
+`bind(lang, texte, id)` une chaîne à un id **déjà créé**. L'attribution est une seule fonction
+de la façade, `Takalaya::notion_in` : connue → son id ; inconnue → `ids.next()`,
+`memory.touch(id)`, `symbols.bind(…)`, `memory.declare(id, notion)`. Un composé passe par le
+même tampon (`ids.next()`, `touch`, `insert_compound`) sans toucher `Symbols`.
 
 - **Deux index, deux couches** : `Symbols` déduplique par la chaîne ; `Memory` par le
   squelette. Une étiquette n'a pas de squelette ; un composé n'a pas de chaîne.

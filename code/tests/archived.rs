@@ -1,6 +1,6 @@
 //! Étape 8, T8.12–T8.13 : la forme archivée, ouverte par mmap, lue en place.
 use std::time::Instant;
-use takalaya::store::ArchivedView;
+use takalaya::archive::ArchivedView;
 use takalaya::Takalaya;
 
 /// T8.12 — ouverture < 10 ms ; lectures identiques à la base vivante (par id ET par nom).

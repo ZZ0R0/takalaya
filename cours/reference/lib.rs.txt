@@ -1,11 +1,12 @@
 //! takalaya — la mémoire longue durée de Cortex. Étape 2 : une arête, deux tables, des tranches.
 pub mod layer;
 pub mod memory;
+pub mod archive;
 pub mod export;
+pub mod ids;
 pub mod night;
 #[cfg(feature = "python")]
 pub mod python;
-pub mod store;
 
 pub mod symbols;
 pub mod walk;
@@ -15,7 +16,8 @@ use std::fs::{read, write};
 use std::path::Path;
 
 use memory::{Memory, MemoryError, Skeleton, ASSOC, EST, KIND, NATURE, NOM, RESERVE, ROLE, STRUCTURE, VERBE, NOTION, UNITE, NOMBRE, VALEUR, CMP, POLARITE, MODALITE, TEMPS, ASPECT, QUANT, NON};
-use symbols::{IdSpace, SymbolError, Symbols};
+use ids::IdSpace;
+use symbols::{SymbolError, Symbols};
 use thiserror::Error;
 
 pub type NodeId = u32;

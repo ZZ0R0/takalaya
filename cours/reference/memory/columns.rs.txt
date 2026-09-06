@@ -1,0 +1,52 @@
+//! Les colonnes de valeurs (étape 4) et la table des motifs (étape 5) : à côté du graphe, le défaut jamais stocké.
+use super::*;
+
+impl Memory {
+    // ── étape 5 : la table des motifs ─────────────────────────────────────────────
+    pub fn set_motif(&mut self, roles: Vec<NodeId>, head: Option<NodeId>, confidence: f32) {
+        if (confidence - 1.0).abs() < 1e-9 { self.motifs.remove(&(roles, head)); } else { self.motifs.insert((roles, head), confidence); }
+    }
+    /// La confiance d'un motif pour une tête, sinon pour toute tête, sinon 1,0.
+    pub fn motif_confidence(&self, roles: &[NodeId], head: Option<NodeId>) -> f32 {
+        let key = (roles.to_vec(), head);
+        if let Some(&c) = self.motifs.get(&key) { return c; }
+        if head.is_some() { if let Some(&c) = self.motifs.get(&(roles.to_vec(), None)) { return c; } }
+        1.0
+    }
+    pub fn motifs(&self) -> Vec<(Vec<NodeId>, Option<NodeId>, f32)> {
+        self.motifs.iter().map(|((r, h), &c)| (r.clone(), *h, c)).collect()
+    }
+
+    // ── étape 4 : les colonnes de valeurs ────────────────────────────────────────
+    pub fn set_confidence(&mut self, id: NodeId, c: f32) { self.confidence.insert(id, c); }
+    pub fn confidence(&self, id: NodeId) -> Option<f32> { self.confidence.get(&id).copied() }
+    pub fn set_numeric(&mut self, id: NodeId, v: f64) { self.numbers.insert(id, v); }
+    pub fn numeric(&self, id: NodeId) -> Option<f64> { self.numbers.get(&id).copied() }
+    pub fn mark_seen(&mut self, id: NodeId, day: u32) {
+        let e = self.seen.entry(id).or_insert((day, day));
+        e.0 = e.0.min(day); e.1 = e.1.max(day);
+    }
+    pub fn seen(&self, id: NodeId) -> Option<(u32, u32)> { self.seen.get(&id).copied() }
+    pub fn add_provenance(&mut self, id: NodeId, doc: u32) {
+        let v = self.provenance.entry(id).or_default();
+        if v.len() < 8 && !v.contains(&doc) { v.push(doc); }
+    }
+    pub fn provenance(&self, id: NodeId) -> &[u32] { self.provenance.get(&id).map(|v| v.as_slice()).unwrap_or(&[]) }
+    /// La PREMIÈRE surface gagne (D25) ; la provenance garde les autres documents.
+    pub fn set_surface(&mut self, id: NodeId, lang: u16, text: &str) {
+        self.surface.entry((id, lang)).or_insert_with(|| Box::from(text));
+    }
+    pub fn surface(&self, id: NodeId, lang: u16) -> Option<&str> { self.surface.get(&(id, lang)).map(|s| &**s) }
+    pub fn add_trait(&mut self, id: NodeId, lang: u16, t: u8, category: u8) {
+        *self.traits.entry((id, lang, t)).or_default().entry(category).or_insert(0) += 1;
+    }
+    pub fn traits(&self, id: NodeId, lang: u16, t: u8) -> Option<&FxHashMap<u8, Count>> { self.traits.get(&(id, lang, t)) }
+    pub fn traits_len(&self) -> usize { self.traits.len() }
+    /// compte × 2^(−(now − dernier)/demi-vie) — un score calculé, le compte reste entier.
+    pub fn weight_recent(&self, id: NodeId, now: u32, half_life_days: u32) -> Option<f32> {
+        let c = self.compound_count(id)? as f32;
+        let (_, last) = self.seen(id)?;
+        Some(c * 2f32.powf(-((now.saturating_sub(last)) as f32) / half_life_days as f32))
+    }
+
+}

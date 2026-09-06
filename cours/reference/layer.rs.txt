@@ -1,7 +1,7 @@
 //! Les calques (étape 8, D39/D40) : un calque = deux `Memory` de deltas ; une vue = la pile
 //! qu'un contexte lit ; la lecture est un pli, du haut vers le bas.
 use crate::memory::{Key, Memory, Skeleton, KIND, PROFIL, STRUCTURE, DERIVE};
-use crate::symbols::IdSpace;
+use crate::ids::IdSpace;
 use crate::{Count, NodeId};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::sync::Arc;

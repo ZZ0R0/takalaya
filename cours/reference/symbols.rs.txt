@@ -1,8 +1,6 @@
 //! Les chaînes, par langue — et l'unique allocateur d'ids (D48, D52).
-use rkyv::with::{AtomicLoad, Relaxed};
 use rkyv::{Archive, Deserialize, Serialize};
 use rustc_hash::FxHashMap;
-use std::sync::atomic::{AtomicU32, Ordering};
 use thiserror::Error;
 
 use crate::{Count, NodeId};
@@ -10,26 +8,7 @@ use crate::{Count, NodeId};
 pub type LangId = u16;
 pub type LabelId = u32;
 
-/// L'unique allocateur d'ids — notions, composés, tous les calques. Part de 1 : l'id 0
-/// n'existe pas (D52.1 : les ids sont denses, la base est un Vec indexé par id).
-#[derive(Archive, Serialize, Deserialize)]
-pub struct IdSpace {
-    #[rkyv(with = AtomicLoad<Relaxed>)]
-    next: AtomicU32,
-}
-
-impl Default for IdSpace {
-    fn default() -> Self { IdSpace { next: AtomicU32::new(1) } }
-}
-
-impl IdSpace {
-    pub fn new() -> Self { IdSpace::default() }
-    pub fn starting_at(next: u32) -> Self { IdSpace { next: AtomicU32::new(next) } }
-    /// Un id neuf ; `&self` — partageable entre fils (étape 8) sans y revenir.
-    pub fn next(&self) -> NodeId { self.next.fetch_add(1, Ordering::Relaxed) }
-    /// Le prochain id qui sera rendu (= 1 + le plus grand alloué).
-    pub fn allocated(&self) -> u32 { self.next.load(Ordering::Relaxed) }
-}
+pub use crate::ids::IdSpace;
 
 /// Une étiquette : une chaîne dans une langue, et les notions qu'elle dénote.
 #[derive(Archive, Serialize, Deserialize)]

@@ -1,0 +1,162 @@
+//! La famille STRUCTURE : le composé — squelette, empreinte, hash-consing, projection, subsomption (D42–D47).
+use super::*;
+use std::hash::{Hash, Hasher};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Skeleton(pub Vec<Key>);
+
+impl Skeleton {
+    pub fn canonical(head: NodeId, parts: &[(NodeId, NodeId)]) -> Skeleton {
+        let mut v: Vec<Key> = parts.iter().map(|&(r, p)| Key::new(STRUCTURE, r, p)).collect();
+        v.push(Key::new(STRUCTURE, KIND, head));
+        v.sort_unstable(); // les doublons RESTENT (« chat et chien » = deux (agent, ·))
+        Skeleton(v)
+    }
+    /// 64 bits suffisent : le squelette est toujours VÉRIFIÉ après (D52.5).
+    pub fn fingerprint(&self) -> u64 {
+        let mut h = rustc_hash::FxHasher::default();
+        for k in &self.0 { k.famrole.hash(&mut h); k.node.hash(&mut h); }
+        h.finish()
+    }
+    pub fn head(&self) -> Option<NodeId> {
+        self.0.iter().find(|k| k.famrole == Key::famrole(STRUCTURE, KIND)).map(|k| k.node)
+    }
+}
+
+impl Memory {
+    // ── la famille STRUCTURE : le composé ──────────────────────────────────────────
+    pub fn head(&self, x: NodeId) -> Option<NodeId> {
+        self.out(x)?.slice(Key::famrole(STRUCTURE, KIND)).next().map(|(k, _)| k.node)
+    }
+    pub fn is_compound(&self, x: NodeId) -> bool { self.head(x).is_some() }
+    /// Le compte du composé : sur son arête `kind` (D52.4).
+    pub fn compound_count(&self, x: NodeId) -> Option<Count> {
+        self.out(x)?.slice(Key::famrole(STRUCTURE, KIND)).next().map(|(_, e)| e.count)
+    }
+    /// Les parties (rôle, partie), sans la tête, dans l'ordre trié.
+    pub fn parts(&self, x: NodeId) -> Vec<(NodeId, NodeId)> {
+        match self.out(x) {
+            Some(a) => a.family(STRUCTURE).filter(|(k, _)| k.role() != KIND).map(|(k, _)| (k.role(), k.node)).collect(),
+            None => Vec::new(),
+        }
+    }
+    pub fn skeleton_of(&self, x: NodeId) -> Option<Skeleton> {
+        let a = self.out(x)?;
+        let v: Vec<Key> = a.family(STRUCTURE).map(|(k, _)| *k).collect();
+        if v.is_empty() { None } else { Some(Skeleton(v)) }
+    }
+    /// Les composés où `p` est une partie en rôle `r` (la tranche STRUCTURE entrante).
+    pub fn occurrences(&self, p: NodeId, r: NodeId) -> Vec<NodeId> {
+        match self.r#in(p) {
+            Some(a) => a.slice(Key::famrole(STRUCTURE, r)).map(|(k, _)| k.node).collect(),
+            None => Vec::new(),
+        }
+    }
+    pub fn is_top_level(&self, x: NodeId) -> bool {
+        self.is_compound(x) && self.r#in(x).map(|a| a.family(STRUCTURE).next().is_none()).unwrap_or(true)
+    }
+    /// Étape 3 : 0 = premier plan ; sinon 1 + le minimum sur les contenants. Termine toujours :
+    /// un contenant a un id plus grand (créé après ses parties, I2).
+    pub fn depth(&self, x: NodeId) -> Option<usize> {
+        if !self.is_compound(x) { return None; }
+        let containers: Vec<NodeId> = self.r#in(x)?.family(STRUCTURE).map(|(k, _)| k.node).collect();
+        if containers.is_empty() { return Some(0); }
+        containers.iter().filter_map(|&c| self.depth(c)).min().map(|d| d + 1)
+    }
+    /// Étape 3 : les parties dont le rôle est dans l'ensemble donné (les « détours »).
+    pub fn detours(&self, x: NodeId, roles: &[NodeId]) -> Vec<(NodeId, NodeId)> {
+        self.parts(x).into_iter().filter(|(r, _)| roles.contains(r)).collect()
+    }
+    /// Une partie précise est-elle présente ?
+    pub fn has_part(&self, x: NodeId, role: NodeId, part: NodeId) -> bool {
+        self.out(x).map(|a| a.get(Key::new(STRUCTURE, role, part)).is_some()).unwrap_or(false)
+    }
+    /// La partie d'un rôle donné (la première s'il y en a plusieurs).
+    pub fn part(&self, x: NodeId, role: NodeId) -> Option<NodeId> {
+        self.out(x)?.slice(Key::famrole(STRUCTURE, role)).next().map(|(k, _)| k.node)
+    }
+
+    fn skeleton_matches(&self, id: NodeId, sk: &Skeleton) -> bool {
+        match self.out(id) {
+            Some(a) => a.family(STRUCTURE).map(|(k, _)| *k).eq(sk.0.iter().copied()),
+            None => false,
+        }
+    }
+    /// L'empreinte, puis la VÉRIFICATION clé à clé.
+    pub fn find(&self, sk: &Skeleton) -> Option<NodeId> {
+        let fp = sk.fingerprint();
+        if let Some(&id) = self.skeletons.get(&fp) {
+            if self.skeleton_matches(id, sk) { return Some(id); }
+        }
+        self.collisions.get(&fp)?.iter().copied().find(|&id| self.skeleton_matches(id, sk))
+    }
+
+    /// Pose un composé neuf : structure (le compte sur `kind`, 1 sur les parties),
+    /// empreinte, projection sur la chaîne des têtes. Aucune nature (D52.3).
+    pub fn insert_compound(&mut self, id: NodeId, sk: Skeleton, count: Count) -> Result<(), MemoryError> {
+        let head = sk.head().ok_or(MemoryError::NENode)?;
+        // 1. vérifier AVANT d'écrire
+        if !self.exists(id) { return Err(MemoryError::NENode); }
+        for k in &sk.0 {
+            if !self.exists(k.node) || !self.exists(k.role()) { return Err(MemoryError::NENode); }
+        }
+        if self.is_compound(id) || !self.out(id).unwrap().is_empty() { return Err(MemoryError::AlreadyCompound); }
+        // 2. la structure
+        self.link(id, STRUCTURE, KIND, head, count)?;
+        for k in &sk.0 {
+            if k.role() != KIND { self.link(id, STRUCTURE, k.role(), k.node, 1)?; }
+        }
+        // 3. l'empreinte
+        let fp = sk.fingerprint();
+        match self.skeletons.get(&fp) {
+            None => { self.skeletons.insert(fp, id); }
+            Some(_) => self.collisions.entry(fp).or_default().push(id),
+        }
+        // 4. la projection (D44)
+        self.project(id, count)
+    }
+    /// Une occurrence de plus : le compte sur `kind` (deux écritures), puis la projection.
+    pub fn bump(&mut self, id: NodeId, count: Count) -> Result<(), MemoryError> {
+        let head = self.head(id).ok_or(MemoryError::NENode)?;
+        self.link(id, STRUCTURE, KIND, head, count)?;
+        self.project(id, count)
+    }
+    /// Chaque partie, et chaque tête de sa chaîne, reçoit `x →rôle→ tête` dans le profil.
+    fn project(&mut self, id: NodeId, count: Count) -> Result<(), MemoryError> {
+        let head = self.head(id).ok_or(MemoryError::NENode)?;
+        for (role, part) in self.parts(id) {
+            let mut x = part;
+            loop {
+                if x != head { self.link(x, PROFIL, role, head, count)?; }
+                match self.head(x) { Some(h) => x = h, None => break }
+            }
+        }
+        Ok(())
+    }
+
+    /// La subsomption : intersection des tranches `in` des contraintes (et des groupes de
+    /// tête, un niveau) ; une nature est une contrainte comme une autre ; `forbidden`
+    /// exclut les composés dont la structure contient une (rôle, nœud) interdite.
+    pub fn matching(&self, constraints: &[(u8, NodeId, NodeId)], forbidden: &[(NodeId, NodeId)]) -> Vec<NodeId> {
+        if constraints.is_empty() { return Vec::new(); }
+        let mut sets: Vec<Vec<NodeId>> = constraints.iter().map(|&(f, r, p)| {
+            let fr = Key::famrole(f, r);
+            let mut s: Vec<NodeId> = match self.r#in(p) { Some(a) => a.slice(fr).map(|(k, _)| k.node).collect(), None => Vec::new() };
+            if f == STRUCTURE {
+                for g in self.occurrences(p, KIND) {           // les groupes dont p est la tête
+                    if let Some(a) = self.r#in(g) { s.extend(a.slice(fr).map(|(k, _)| k.node)); }
+                }
+            }
+            s.sort_unstable(); s.dedup(); s
+        }).collect();
+        sets.sort_by_key(|s| s.len());
+        let (first, rest) = sets.split_first().unwrap();
+        first.iter().copied()
+            .filter(|id| rest.iter().all(|s| s.binary_search(id).is_ok()))
+            .filter(|&id| {
+                let a = self.out(id).unwrap();
+                !forbidden.iter().any(|&(r, n)| a.get(Key::new(STRUCTURE, r, n)).is_some())
+            })
+            .collect()
+    }
+}

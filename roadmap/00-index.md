@@ -21,23 +21,38 @@
 ```
 takalaya/
 ├── code/
-│   ├── Cargo.toml            ← deux dépendances : rkyv (persistance), thiserror (erreurs)
+│   ├── Cargo.toml            ← rkyv, rustc-hash, thiserror ; puis rayon + memmap2 (étape 8), pyo3 optionnel (étape 10)
 │   ├── src/
-│   │   ├── lib.rs            ← la struct `Takalaya` (fusion symbols + memory, MINCE :
-│   │   │                        traduit, délègue, présente — zéro validation). À ÉCRIRE
-│   │   ├── symbols.rs        ← B1 : chaîne ↔ entier ; refuse le nom vide (SymbolError).
-│   │   │                        FAIT, à retoucher au pas 1 de 01-noyau.md
-│   │   └── memory.rs         ← le graphe en ENTIERS, gardien de ses invariants
-│   │                            (MemoryError). À ÉCRIRE (01-noyau.md)
-│   └── tests/
-│       └── takalaya.rs       ← les 24 tests du contrat (T1.1–T1.21), sur la façade. ÉCRITS
+│   │   ├── lib.rs            ← la FAÇADE `Takalaya` : le tampon d'unification (notion_in), traduit, délègue, présente
+│   │   ├── ids.rs            ← `IdSpace` : le compteur « prochain numéro libre », un seul pour tout
+│   │   ├── symbols.rs        ← les chaînes, par langue : Label, bind, candidates, formes, Levenshtein
+│   │   ├── memory/           ← le graphe en ENTIERS, découpé par famille (étape 2) :
+│   │   │   ├── mod.rs        ←   `Memory`, `MemoryError`, `link` (l'unique écriture), le PMI vivant
+│   │   │   ├── adj.rs        ←   `Key`, `Edge`, `Adj` — la forme unique de l'arête, les tranches
+│   │   │   ├── nodes.rs      ←   `Node` (out, in), `NodeStore` (dense / creux)
+│   │   │   ├── reserved.rs   ←   les familles et les 55 réservés, ids par construction
+│   │   │   ├── profile.rs    ←   la famille PROFIL : set, accumulate, weight, links
+│   │   │   ├── pmi.rs        ←   marges, update_pmi, global_pmi_update, closests
+│   │   │   ├── nature.rs     ←   declare, is (déduit pour un composé), members
+│   │   │   ├── compound.rs   ←   Skeleton, find, insert_compound, projection, matching, depth
+│   │   │   ├── columns.rs    ←   numbers, seen, provenance, surface, traits, motifs, confidence
+│   │   │   └── tests.rs      ←   les tests unitaires de Memory
+│   │   ├── walk.rs           ← étape 5 : step, trace, compare, plan, fill (générique sur `Read`)
+│   │   ├── layer.rs          ← étape 8 : le trait `Read`, Layer, View, le pli, la consolidation
+│   │   ├── night.rs          ← étape 8 : alias, similaires, schémas, exceptions, motifs
+│   │   ├── archive.rs        ← étape 8 : la forme archivée, mmap, lue en place
+│   │   ├── export.rs         ← étape 9 : JSON, Snapshot déterministe
+│   │   └── python.rs         ← étape 10 : le pont PyO3 (feature `python`)
+│   └── tests/                ← le contrat : takalaya.rs (étape 1), roles/compounds (2), reification (3),
+│                                scope (4), walk (5), languages (7), layers/night/archived (8), export (9),
+│                                pmi + python/ (10) — tous écrits et vérifiés sur la référence
 ├── roadmap/                  ← ce dossier
-├── MODELE.md                 ← la forme des objets (duet / triplet / nœud-événement)
-├── SPECS-GLOBALES.md         ← ce qu'il faut stocker (objets §2, catalogue §3, opérations §4)
 ├── REALISATION-FINALE.md     ← LA RÉFÉRENCE de la forme finale (04/09) : structures, algorithmes, mesures
-├── SPECS-A-CADRER.md         ← les décisions D1–D50
+├── MODELE.md                 ← la forme des objets
+├── SPECS-GLOBALES.md         ← ce qu'il faut stocker (objets §2, catalogue §3, opérations §4)
+├── SPECS-A-CADRER.md         ← les décisions D1–D52
 ├── tests/SPECS-TESTS.md      ← la sémantique des tests, en prose
-└── cours/                    ← les techniques (graphe, vecteurs creux, persistance, Rust)
+└── cours/                    ← les techniques ; cours/reference/ = l'implémentation de référence, en texte
 ```
 
 **Révision du 30 août 2026** (après le cadrage Cortex de la réflexion, `SPEC-ARCHITECTURE.md`
@@ -72,7 +87,13 @@ façade sont celles du disque (`Io`, `Corrupt`). **Règle des couches pour toute
 un nom dans `Symbols` ; l'enveloppe en chaînes dans `Takalaya`. Les tests du contrat
 visent toujours la façade.
 
-**Pourquoi trois fichiers et pas huit.** L'ancien `src/` était un banc d'essai
+**Le découpage (6 septembre 2026).** `memory/` est découpé par famille — une famille, un
+fichier, un `impl Memory` — parce que les sous-modules voient les champs privés de
+`Memory` (définie dans `mod.rs`) : aucun `pub(crate)` à ajouter pour ça, et `mod.rs`
+ré-exporte (`pub use adj::Key`…) pour que `takalaya::memory::Key` reste le chemin public.
+`IdSpace` a son fichier parce qu'il n'appartient à aucune couche.
+
+**Pourquoi trois fichiers et pas huit, à l'étape 1.** L'ancien `src/` était un banc d'essai
 (`generator`, `perfmeter`, `main` de mesure) plus deux briques couplées (`ingestor`
 avec un `role` en avance, `database` en CSR non trié) plus deux fichiers morts
 (`explorer`, `storage`). Tout ce qui n'était pas une brique de l'étape 1 a été

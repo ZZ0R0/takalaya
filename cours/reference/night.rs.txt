@@ -2,7 +2,7 @@
 //! alias → pmi → similaires → schémas → exceptions → motifs.
 use crate::layer::{Layer, Read};
 use crate::memory::{Key, Memory, Skeleton, DERIVE, EXCEPTION, INSTANCE, IS_A, KIND, PROFIL, POLARITE, NON, SIMILAIRE, STRUCTURE};
-use crate::symbols::IdSpace;
+use crate::ids::IdSpace;
 use crate::{Count, NodeId};
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
