@@ -115,7 +115,7 @@ memory.nodes     : Vec<Node>, index = id — la base est DENSE (D52.1)
 
 ---
 
-## Pas 1 — `symbols.rs` : les étiquettes, par langue — et le tampon d'unification
+## Pas 1 — `ids.rs` + `symbols.rs` : le compteur, les étiquettes par langue, le tampon d'unification
 
 > **Le principe (validé le 6 septembre 2026) : `Symbols` n'attribue jamais de numéro.**
 > Elle ne connaît pas le compteur. Un nœud reçoit son id d'un seul endroit — **le tampon
@@ -141,18 +141,19 @@ un composé (sans nom) ─►│ id = ids.next() ; memory.touch(id) ; memory.ins
                         └──────────────────────────────────────────────────────────────────┘
 ```
 
-1. Les types. **Tout ce qui est dans `Takalaya` doit dériver rkyv** — y compris l'atomique,
-   par un `with` :
+**Le découpage en fichiers, en deux temps** : `src/ids.rs` naît **ici** (le compteur n'appartient
+à aucune couche) ; `memory.rs` devient le dossier `memory/` **au pas 2**, quand tu remplaces
+les types. Après le pas 2, l'arborescence est celle de `00-index.md` §1.
+
+1. **`src/ids.rs`** (nouveau, `pub mod ids;` dans `lib.rs`). **Tout ce qui est dans `Takalaya`
+   doit dériver rkyv** — y compris l'atomique, par un `with` :
    ```rust
    use rkyv::with::{AtomicLoad, Relaxed};
    use rkyv::{Archive, Deserialize, Serialize};
-   use rustc_hash::FxHashMap;
    use std::sync::atomic::{AtomicU32, Ordering};
+   use crate::NodeId;
 
-   pub type LangId  = u16;
-   pub type LabelId = u32;
-
-   /// LE COMPTEUR : « le prochain numéro libre ». C'est tout. Il vit dans Takalaya.
+   /// LE COMPTEUR : « le prochain numéro libre ». C'est tout. Il vit dans Takalaya, personne ne le possède.
    #[derive(Archive, Serialize, Deserialize)]
    pub struct IdSpace {
        #[rkyv(with = AtomicLoad<Relaxed>)]        // rkyv archive un AtomicU32 en u32, et le restaure
@@ -164,6 +165,17 @@ un composé (sans nom) ─►│ id = ids.next() ; memory.touch(id) ; memory.ins
        pub fn next(&self) -> NodeId { self.next.fetch_add(1, Ordering::Relaxed) }
        pub fn allocated(&self) -> u32 { self.next.load(Ordering::Relaxed) }        // = le prochain qui sera rendu
    }
+   ```
+   `symbols.rs` ne l'importe **pas** : elle ne connaît pas le compteur.
+
+   **`src/symbols.rs`** :
+   ```rust
+   use rkyv::{Archive, Deserialize, Serialize};
+   use rustc_hash::FxHashMap;
+   use crate::{Count, NodeId};
+
+   pub type LangId  = u16;
+   pub type LabelId = u32;
 
    /// Une étiquette : une chaîne, dans une langue, et les notions qu'elle désigne (avec un compte).
    #[derive(Archive, Serialize, Deserialize)]
