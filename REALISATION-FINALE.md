@@ -7,7 +7,7 @@
 > raison, et la roadmap se corrige.
 >
 > **Réalisé et vérifié de bout en bout le 5 septembre 2026** : une implémentation de
-> référence (`cours/reference/`) a passé 117 tests + 7 perfs sur les étapes 2 à 10 ; les
+> référence (`cours/reference/`) a passé 118 tests + 9 perfs sur les étapes 2 à 10 ; les
 > corrections qu'elle a imposées sont dans `SPECS-A-CADRER.md` partie 9 et dans chaque
 > roadmap. Ce document reste la référence de la forme ; la roadmap dit comment la coder.
 >
@@ -289,16 +289,21 @@ d'intervalle (« entre 10 et 20 kg ») demandent un index ordonné sur `numeric`
 ### 3.1 — Les structures
 
 ```rust
-pub type LangId = u16;   pub type LabelId = u32;
+pub type LangId = u16;   pub type LabelId = u32;      // un LabelId est un index DANS SA LANGUE
 
-pub struct Label { pub lang: LangId, pub text: Box<str>, pub denotes: Vec<(NodeId, Count)> }   // trié par compte
+pub struct Label { pub text: Box<str>, pub denotes: Vec<(NodeId, Count)> }      // trié par compte ; la langue est le conteneur
+pub struct Form  { pub lemma_label_id: LabelId, pub traits: Vec<(u8, u8)> }     // étape 7
 
-pub struct Symbols {
-    langs:     Vec<String>,                              // "fr" = 0 ; "en", "ja", "rust", "phon"…
+pub struct Language {                                    // UNE TABLE PAR LANGUE (structure de l'utilisateur, 6 septembre)
+    name:      String,                                   // "fr", "en", "ja", "rust", "phon"…
     labels:    Vec<Label>,                               // LabelId = l'index
-    by_string: FxHashMap<(LangId, Box<str>), LabelId>,   // la porte : dédup PAR LA CHAÎNE
-    of_notion: FxHashMap<NodeId, Vec<LabelId>>,          // l'inverse : les étiquettes d'une notion
-    forms:     FxHashMap<(LangId, Box<str>), Form>,      // étape 7 : Form { lemma: LabelId, traits }
+    by_string: FxHashMap<Box<str>, LabelId>,             // la porte : dédup PAR LA CHAÎNE, lue avec un &str (sans allouer)
+    by_len:    FxHashMap<usize, Vec<LabelId>>,           // l'index par longueur (mots inconnus)
+    forms:     FxHashMap<Box<str>, Vec<Form>>,           // étape 7 : les formes fléchies
+}
+pub struct Symbols {
+    langs:     Vec<Language>,                            // LangId = l'index ; "fr" = 0
+    of_notion: FxHashMap<NodeId, Vec<(LangId, LabelId)>>, // l'inverse, global : les étiquettes d'une notion, toutes langues
 }
 pub struct IdSpace { next: AtomicU32 }    // L'UNIQUE allocateur : notions, composés, tous les calques — dans ids.rs
 ```
@@ -314,27 +319,29 @@ même tampon (`ids.next()`, `touch`, `insert_compound`) sans toucher `Symbols`.
 - **`IdSpace`** est partagé par toutes les couches et tous les calques — avec `Symbols`,
   « le seul point d'écriture partagé » de D40 ; `fetch_add` rend l'allocation atomique.
 - **Les rôles sont des notions, sans table** (D51) : `RoleId = NodeId`. Réservés, internés
-  en premier dans `new()` donc ids `1..=18` par construction : `kind, assoc, is_a, dénote,
-  de, traduit, ≈, instance, exception, polarité, modalité, temps, aspect, quant, nombre,
-  cmp, contexte, tête`.
+  en premier dans `new()` donc ids `1..=55` par construction (D52, roadmap 02) : rôles
+  `1..=20` (`kind, assoc, is_a, est, dénote, de, traduit, ≈, instance, exception, polarité,
+  modalité, temps, aspect, quant, valeur, cmp, contexte, tête, attribut`), natures `21..=35`,
+  portée `36..=46`, comparateurs `47..=52`, `supérieur, inférieur, axe` `53..=55`.
 
 ### 3.2 — Lire et écrire
 
 ```
-(fr,"chat")   → denotes [(4711, 12 400)]         (en,"cat")  → [(4711, 9 800)]   ← traduction = PARTAGE d'une notion
-(en,"chat")   → [(9034, 7 200)]                                                  ← homonymie inter-langues : autre clé
-(fr,"bagnole")→ [(4802, 310)]  + trait registre                                   ← synonymie = même notion, autre étiquette
-(fr,"souris") → [(5120, 900), (5121, 140)]                                        ← polysémie (2.5 amendé) : deux notions
-forms (fr,"chats") → Form { lemma: (fr,"chat"), traits [(Number, plural)] }         ← étape 7
+langs[fr].labels["chat"]   → denotes [(4711, 12 400)]     langs[en].labels["cat"] → [(4711, 9 800)]   ← traduction = PARTAGE d'une notion
+langs[en].labels["chat"]   → [(9034, 7 200)]                                                          ← homonymie inter-langues : autre langue, autre étiquette
+langs[fr].labels["bagnole"]→ [(4802, 310)]  + trait registre                                           ← synonymie = même notion, autre étiquette
+langs[fr].labels["souris"] → [(5120, 900), (5121, 140)]                                                ← polysémie (2.5 amendé) : deux notions
+langs[fr].forms["chats"]   → [Form { lemma_label_id: id de "chat" dans fr, traits [(Number, plural)] }]  ← étape 7
+of_notion[4711]            → [(fr, "chat"), (en, "cat")]                                               ← l'inverse, toutes langues
 ```
 
-**Lire** `"chats"` : `forms` → lemme + traits → `labels[lemme].denotes` → candidats →
-`candidates(lang, texte) -> &[(NodeId, Count)]` est l'API ; Cortex désambiguïse par le
-contexte (conductance, étape 5). Chaîne inconnue : Levenshtein de chaînes sur `by_string`
-de la même langue, distance ≤ 2, index par longueur.
+**Lire** `"chats"` en langue L : `langs[L].forms` → lemme + traits → `langs[L].labels[lemma_label_id].denotes`
+→ candidats → `candidates(lang_id, texte) -> &[(NodeId, Count)]` est l'API ; Cortex désambiguïse
+par le contexte (conductance, étape 5). Chaîne inconnue : Levenshtein sur `langs[L].by_len`
+(longueurs voisines), distance ≤ 2.
 
-**Écrire** une notion en langue L : `of_notion[id]` filtré par `lang == L`, compte
-maximal ; fléchir = `form_of(lemme, traits)`. Sinon : SPEC 3.6.6.
+**Écrire** une notion en langue L : `of_notion[id]` filtré par `lang_id == L`, compte
+maximal ; fléchir = `form_of(L, lemma_label_id, traits)`. Sinon : SPEC 3.6.6.
 
 **L'étape 1 est le cas particulier** : une langue (`fr`), `intern("math")` = étiquette +
 notion neuve (1 : 1 à la création) ; `notion_count` = `of_notion.len()` — un composé n'y

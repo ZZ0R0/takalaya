@@ -38,7 +38,7 @@ pub enum MemoryError {
 #[derive(Default, Archive, Serialize, Deserialize)]
 pub struct Memory {
     pub(crate) nodes: NodeStore,
-    skeletons: FxHashMap<u64, NodeId>,      // empreinte → id, VÉRIFIÉE
+    skeletons: FxHashMap<u64, NodeId>,       // empreinte → id, VÉRIFIÉE
     collisions: FxHashMap<u64, Vec<NodeId>>, // les rares empreintes partagées
     total_count: Count,
     update_count: Count,
@@ -50,116 +50,201 @@ pub struct Memory {
     live_pmi: bool,
     z_alpha: f64,
     // ── colonnes de VALEURS (étape 4) : le défaut n'est jamais stocké ──────────────
-    numbers: FxHashMap<NodeId, f64>,                         // la valeur d'une notion-nombre
-    seen: FxHashMap<NodeId, (u32, u32)>,                     // premier / dernier jour, par composé
-    provenance: FxHashMap<NodeId, Vec<u32>>,                 // ids de documents, par composé, bornée à 8
-    surface: FxHashMap<(NodeId, u16), Box<str>>,             // le texte, par (composé, langue)
+    numbers: FxHashMap<NodeId, f64>,                            // la valeur d'une notion-nombre
+    seen: FxHashMap<NodeId, (u32, u32)>,                        // premier / dernier jour, par composé
+    provenance: FxHashMap<NodeId, Vec<u32>>,                    // ids de documents, par composé, bornée à 8
+    surface: FxHashMap<(NodeId, u16), Box<str>>,                // le texte, par (composé, langue)
     traits: FxHashMap<(NodeId, u16, u8), FxHashMap<u8, Count>>, // histogrammes, par (cible, langue, trait)
 }
 
 impl Memory {
-    pub fn new() -> Memory { Memory::default() }
+    pub fn new() -> Memory {
+        Memory::default()
+    }
     /// Une mémoire CREUSE — pour un calque (étape 8, D52.1).
-    pub fn sparse() -> Memory { Memory { nodes: NodeStore::Sparse(FxHashMap::default()), ..Memory::default() } }
-    pub fn ids(&self) -> Vec<NodeId> { self.nodes.ids().collect() }
-    pub fn edge_count(&self) -> usize { self.nodes.ids().filter_map(|id| self.out(id)).map(|a| a.len()).sum() }
-    pub(crate) fn out_mut(&mut self, id: NodeId) -> Option<&mut Adj> { self.nodes.get_mut(id).map(|n| &mut n.out) }
-    pub(crate) fn in_mut(&mut self, id: NodeId) -> Option<&mut Adj> { self.nodes.get_mut(id).map(|n| &mut n.r#in) }
+    pub fn sparse() -> Memory {
+        Memory { nodes: NodeStore::Sparse(FxHashMap::default()), ..Memory::default() }
+    }
+    pub fn ids(&self) -> Vec<NodeId> {
+        self.nodes.ids().collect()
+    }
+    /// Le nombre d'arêtes SORTANTES (les miroirs ne comptent pas).
+    pub fn edge_count(&self) -> usize {
+        self.nodes.ids().filter_map(|node_id| self.out(node_id)).map(|adjacency| adjacency.len()).sum()
+    }
+    pub(crate) fn out_mut(&mut self, node_id: NodeId) -> Option<&mut Adj> {
+        self.nodes.get_mut(node_id).map(|node| &mut node.out)
+    }
+    pub(crate) fn in_mut(&mut self, node_id: NodeId) -> Option<&mut Adj> {
+        self.nodes.get_mut(node_id).map(|node| &mut node.r#in)
+    }
     /// Une copie complète (la base neuve de la consolidation).
     pub fn clone_all(&self) -> Memory {
-        let mut m = if matches!(self.nodes, NodeStore::Dense(_)) { Memory::new() } else { Memory::sparse() };
-        for id in self.nodes.ids() {
-            m.touch(id);
-            for (k, e) in self.out(id).unwrap().iter() { m.touch(k.node); *m.nodes.get_mut(id).unwrap().out.entry(*k) = *e; }
-            for (k, e) in self.r#in(id).unwrap().iter() { m.touch(k.node); *m.nodes.get_mut(id).unwrap().r#in.entry(*k) = *e; }
+        let mut copy = if matches!(self.nodes, NodeStore::Dense(_)) { Memory::new() } else { Memory::sparse() };
+        for node_id in self.nodes.ids() {
+            copy.touch(node_id);
+            for (key, edge) in self.out(node_id).unwrap().iter() {
+                copy.touch(key.node);
+                *copy.nodes.get_mut(node_id).unwrap().out.entry(*key) = *edge;
+            }
+            for (key, edge) in self.r#in(node_id).unwrap().iter() {
+                copy.touch(key.node);
+                *copy.nodes.get_mut(node_id).unwrap().r#in.entry(*key) = *edge;
+            }
         }
-        m.skeletons = self.skeletons.clone(); m.collisions = self.collisions.clone();
-        m.motifs = self.motifs.clone(); m.numbers = self.numbers.clone(); m.seen = self.seen.clone();
-        m.provenance = self.provenance.clone(); m.surface = self.surface.clone(); m.traits = self.traits.clone();
-        m.confidence = self.confidence.clone();
-        m
+        copy.skeletons = self.skeletons.clone();
+        copy.collisions = self.collisions.clone();
+        copy.motifs = self.motifs.clone();
+        copy.numbers = self.numbers.clone();
+        copy.seen = self.seen.clone();
+        copy.provenance = self.provenance.clone();
+        copy.surface = self.surface.clone();
+        copy.traits = self.traits.clone();
+        copy.confidence = self.confidence.clone();
+        copy
     }
     /// Copier les colonnes de valeurs d'une autre mémoire, ids traduits (la fusion des alias).
-    pub(crate) fn copy_columns_from(&mut self, src: &Memory, map: &dyn Fn(NodeId) -> NodeId) {
-        for (&id, &v) in &src.numbers { self.numbers.insert(map(id), v); }
-        for (&id, &v) in &src.seen { let e = self.seen.entry(map(id)).or_insert(v); e.0 = e.0.min(v.0); e.1 = e.1.max(v.1); }
-        for (&id, v) in &src.provenance { let e = self.provenance.entry(map(id)).or_default(); for d in v { if e.len() < 8 && !e.contains(d) { e.push(*d); } } }
-        for (&(id, l), v) in &src.surface { self.surface.entry((map(id), l)).or_insert_with(|| v.clone()); }
-        for (&(id, l, t), h) in &src.traits { let e = self.traits.entry((map(id), l, t)).or_default(); for (&c, &n) in h { *e.entry(c).or_insert(0) += n; } }
-        for (&id, &c) in &src.confidence { self.confidence.insert(map(id), c); }
-        self.motifs = src.motifs.clone();
+    pub(crate) fn copy_columns_from(&mut self, source: &Memory, translate: &dyn Fn(NodeId) -> NodeId) {
+        for (&node_id, &value) in &source.numbers {
+            self.numbers.insert(translate(node_id), value);
+        }
+        for (&node_id, &(first_day, last_day)) in &source.seen {
+            let seen_entry = self.seen.entry(translate(node_id)).or_insert((first_day, last_day));
+            seen_entry.0 = seen_entry.0.min(first_day);
+            seen_entry.1 = seen_entry.1.max(last_day);
+        }
+        for (&node_id, doc_node_ids) in &source.provenance {
+            let provenance_entry = self.provenance.entry(translate(node_id)).or_default();
+            for doc_node_id in doc_node_ids {
+                if provenance_entry.len() < 8 && !provenance_entry.contains(doc_node_id) {
+                    provenance_entry.push(*doc_node_id);
+                }
+            }
+        }
+        for (&(node_id, lang_id), text) in &source.surface {
+            self.surface.entry((translate(node_id), lang_id)).or_insert_with(|| text.clone());
+        }
+        for (&(node_id, lang_id, trait_id), histogram) in &source.traits {
+            let traits_entry = self.traits.entry((translate(node_id), lang_id, trait_id)).or_default();
+            for (&category, &count) in histogram {
+                *traits_entry.entry(category).or_insert(0) += count;
+            }
+        }
+        for (&node_id, &confidence) in &source.confidence {
+            self.confidence.insert(translate(node_id), confidence);
+        }
+        self.motifs = source.motifs.clone();
     }
     /// Écritures « brutes » à clé complète (famille comprise) — pour le rejeu des calques.
-    pub(crate) fn link_raw(&mut self, src: NodeId, key: Key, delta: Count) -> Result<(), MemoryError> {
-        self.link(src, key.family(), key.role(), key.node, delta)
+    pub(crate) fn link_raw(&mut self, source_node_id: NodeId, key: Key, delta: Count) -> Result<(), MemoryError> {
+        self.link(source_node_id, key.family(), key.role(), key.node, delta)
     }
-    pub(crate) fn set_raw(&mut self, src: NodeId, key: Key, count: Count) -> Result<(), MemoryError> {
-        self.set_count(src, key.family(), key.role(), key.node, count)
+    pub(crate) fn set_raw(&mut self, source_node_id: NodeId, key: Key, count: Count) -> Result<(), MemoryError> {
+        self.set_count(source_node_id, key.family(), key.role(), key.node, count)
     }
     /// Un composé SANS projection (les têtes peuvent vivre dans une autre couche).
-    pub(crate) fn insert_compound_raw(&mut self, id: NodeId, sk: &Skeleton, count: Count) -> Result<(), MemoryError> {
-        let head = sk.head().ok_or(MemoryError::NENode)?;
-        if !self.exists(id) { return Err(MemoryError::NENode); }
-        if self.is_compound(id) { return Err(MemoryError::AlreadyCompound); }
-        self.link(id, STRUCTURE, KIND, head, count)?;
-        for k in &sk.0 { if k.role() != KIND { self.link(id, STRUCTURE, k.role(), k.node, 1)?; } }
-        let fp = sk.fingerprint();
-        match self.skeletons.get(&fp) { None => { self.skeletons.insert(fp, id); } Some(_) => self.collisions.entry(fp).or_default().push(id) }
+    pub(crate) fn insert_compound_raw(&mut self, compound_node_id: NodeId, skeleton: &Skeleton, count: Count) -> Result<(), MemoryError> {
+        let head_node_id = skeleton.head().ok_or(MemoryError::NENode)?;
+        if !self.exists(compound_node_id) {
+            return Err(MemoryError::NENode);
+        }
+        if self.is_compound(compound_node_id) {
+            return Err(MemoryError::AlreadyCompound);
+        }
+        self.link(compound_node_id, STRUCTURE, KIND, head_node_id, count)?;
+        for key in &skeleton.0 {
+            if key.role() != KIND {
+                self.link(compound_node_id, STRUCTURE, key.role(), key.node, 1)?;
+            }
+        }
+        let fingerprint = skeleton.fingerprint();
+        match self.skeletons.get(&fingerprint) {
+            None => {
+                self.skeletons.insert(fingerprint, compound_node_id);
+            }
+            Some(_) => self.collisions.entry(fingerprint).or_default().push(compound_node_id),
+        }
         Ok(())
     }
     /// +count sur kind, SANS projection.
-    pub(crate) fn bump_raw(&mut self, id: NodeId, count: Count) -> Result<(), MemoryError> {
-        let head = self.head(id).ok_or(MemoryError::NENode)?;
-        self.link(id, STRUCTURE, KIND, head, count)
+    pub(crate) fn bump_raw(&mut self, compound_node_id: NodeId, count: Count) -> Result<(), MemoryError> {
+        let head_node_id = self.head(compound_node_id).ok_or(MemoryError::NENode)?;
+        self.link(compound_node_id, STRUCTURE, KIND, head_node_id, count)
     }
 
     /// Crée le nœud (vide). La façade l'appelle après chaque `ids.next()`.
-    pub fn touch(&mut self, id: NodeId) { self.nodes.touch(id) }
-    pub fn exists(&self, id: NodeId) -> bool { self.nodes.contains(id) }
-    pub fn out(&self, id: NodeId) -> Option<&Adj> { self.nodes.get(id).map(|n| &n.out) }
-    pub fn r#in(&self, id: NodeId) -> Option<&Adj> { self.nodes.get(id).map(|n| &n.r#in) }
+    pub fn touch(&mut self, node_id: NodeId) {
+        self.nodes.touch(node_id)
+    }
+    pub fn exists(&self, node_id: NodeId) -> bool {
+        self.nodes.contains(node_id)
+    }
+    pub fn out(&self, node_id: NodeId) -> Option<&Adj> {
+        self.nodes.get(node_id).map(|node| &node.out)
+    }
+    pub fn r#in(&self, node_id: NodeId) -> Option<&Adj> {
+        self.nodes.get(node_id).map(|node| &node.r#in)
+    }
 
     // ── l'unique écriture bas niveau ───────────────────────────────────────────────
-    /// `out[src]` et `in[dst]`, miroir. Le rôle est un nœud : il doit exister.
-    pub fn link(&mut self, src: NodeId, family: u8, role: NodeId, dst: NodeId, delta: Count) -> Result<(), MemoryError> {
-        if src == dst { return Err(MemoryError::Reflexive); }
-        if !self.exists(src) || !self.exists(dst) || !self.exists(role) { return Err(MemoryError::NENode); }
+    /// `out[source]` et `in[target]`, miroir. Le rôle est un nœud : il doit exister.
+    pub fn link(&mut self, source_node_id: NodeId, family: u8, role_node_id: NodeId, target_node_id: NodeId, delta: Count) -> Result<(), MemoryError> {
+        self.validate_source_target(source_node_id, role_node_id, target_node_id)?;
         let live = self.live_pmi && family == PROFIL;
-        let (ms_old, mt_old) = if live { (self.margin(src, PROFIL), self.margin(dst, PROFIL)) } else { (0, 0) };
-        self.nodes.get_mut(src).unwrap().out.entry(Key::new(family, role, dst)).count += delta;
-        self.nodes.get_mut(dst).unwrap().r#in.entry(Key::new(family, role, src)).count += delta;
+        let (m_source_old, m_target_old) = if live { (self.margin(source_node_id, PROFIL), self.margin(target_node_id, PROFIL)) } else { (0, 0) };
+        self.nodes.get_mut(source_node_id).unwrap().out.entry(Key::new(family, role_node_id, target_node_id)).count += delta;
+        self.nodes.get_mut(target_node_id).unwrap().r#in.entry(Key::new(family, role_node_id, source_node_id)).count += delta;
         self.total_count += delta;
         self.update_count += 1;
-        if live { self.refresh_live_pmi(src, role, dst, ms_old, mt_old); }
+        if live {
+            self.refresh_live_pmi(source_node_id, role_node_id, target_node_id, m_source_old, m_target_old);
+        }
+        Ok(())
+    }
+    /// Les rejets (D12, D13) : réflexif, ou un des trois nœuds inexistant.
+    fn validate_source_target(&self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId) -> Result<(), MemoryError> {
+        if source_node_id == target_node_id {
+            return Err(MemoryError::Reflexive);
+        }
+        if !self.exists(source_node_id) || !self.exists(target_node_id) || !self.exists(role_node_id) {
+            return Err(MemoryError::NENode);
+        }
         Ok(())
     }
     /// Étape 10 (D38.5) : z_alpha ajusté PAR DIFFÉRENCE (m_new^α − m_old^α, pour les deux nœuds), puis
     /// le PMI de l'arête écrite, depuis les marges vivantes — trois logarithmes, pas une passe globale.
-    fn refresh_live_pmi(&mut self, src: NodeId, role: NodeId, dst: NodeId, ms_old: u64, mt_old: u64) {
-        let (ms, mt) = (self.margin(src, PROFIL), self.margin(dst, PROFIL));
-        self.z_alpha += (ms as f64).powf(ALPHA) - (ms_old as f64).powf(ALPHA) + (mt as f64).powf(ALPHA) - (mt_old as f64).powf(ALPHA);
-        let z = self.z_alpha;
-        if let Some(e) = self.nodes.get_mut(src).unwrap().out.get_mut(Key::new(PROFIL, role, dst)) { e.pmi = Self::pmi_value(e.count, ms, mt, z); }
+    fn refresh_live_pmi(&mut self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId, m_source_old: u64, m_target_old: u64) {
+        let (m_source, m_target) = (self.margin(source_node_id, PROFIL), self.margin(target_node_id, PROFIL));
+        self.z_alpha += (m_source as f64).powf(ALPHA) - (m_source_old as f64).powf(ALPHA) + (m_target as f64).powf(ALPHA) - (m_target_old as f64).powf(ALPHA);
+        let z_alpha = self.z_alpha;
+        if let Some(edge) = self.nodes.get_mut(source_node_id).unwrap().out.get_mut(Key::new(PROFIL, role_node_id, target_node_id)) {
+            edge.pmi = Self::pmi_value(edge.count, m_source, m_target, z_alpha);
+        }
     }
     /// Activer le PMI vivant : un recomptage complet de z_alpha (une fois), puis chaque écriture l'entretient.
     pub fn enable_live_pmi(&mut self) {
         self.live_pmi = true;
-        self.z_alpha = self.nodes.ids().map(|id| (self.margin(id, PROFIL) as f64).powf(ALPHA)).sum();
+        self.z_alpha = self.z_alpha_recount();
         self.global_pmi_update();
     }
-    pub fn z_alpha(&self) -> f64 { self.z_alpha }
+    pub fn z_alpha(&self) -> f64 {
+        self.z_alpha
+    }
     /// Le z_alpha recompté depuis zéro — pour vérifier l'entretien par différence.
-    pub fn z_alpha_recount(&self) -> f64 { self.nodes.ids().map(|id| (self.margin(id, PROFIL) as f64).powf(ALPHA)).sum() }
+    pub fn z_alpha_recount(&self) -> f64 {
+        self.nodes.ids().map(|node_id| (self.margin(node_id, PROFIL) as f64).powf(ALPHA)).sum()
+    }
     /// Poser un compte exact (un `replace`) : des deux côtés.
-    fn set_count(&mut self, src: NodeId, family: u8, role: NodeId, dst: NodeId, count: Count) -> Result<(), MemoryError> {
-        if src == dst { return Err(MemoryError::Reflexive); }
-        if !self.exists(src) || !self.exists(dst) || !self.exists(role) { return Err(MemoryError::NENode); }
+    fn set_count(&mut self, source_node_id: NodeId, family: u8, role_node_id: NodeId, target_node_id: NodeId, count: Count) -> Result<(), MemoryError> {
+        self.validate_source_target(source_node_id, role_node_id, target_node_id)?;
         let live = self.live_pmi && family == PROFIL;
-        let (ms_old, mt_old) = if live { (self.margin(src, PROFIL), self.margin(dst, PROFIL)) } else { (0, 0) };
-        self.nodes.get_mut(src).unwrap().out.entry(Key::new(family, role, dst)).count = count;   // un replace peut BAISSER
-        self.nodes.get_mut(dst).unwrap().r#in.entry(Key::new(family, role, src)).count = count;
+        let (m_source_old, m_target_old) = if live { (self.margin(source_node_id, PROFIL), self.margin(target_node_id, PROFIL)) } else { (0, 0) };
+        self.nodes.get_mut(source_node_id).unwrap().out.entry(Key::new(family, role_node_id, target_node_id)).count = count; // un replace peut BAISSER
+        self.nodes.get_mut(target_node_id).unwrap().r#in.entry(Key::new(family, role_node_id, source_node_id)).count = count;
         self.update_count += 1;
-        if live { self.refresh_live_pmi(src, role, dst, ms_old, mt_old); }
+        if live {
+            self.refresh_live_pmi(source_node_id, role_node_id, target_node_id, m_source_old, m_target_old);
+        }
         Ok(())
     }
 }

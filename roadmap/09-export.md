@@ -53,10 +53,13 @@ nœud, aucune arête ; notion inconnue → vide).
 ## Pas 3 — `export.rs` : la Snapshot déterministe, et son import
 
 ```rust
+/// Une étiquette exportée : (langue, chaîne, ce qu'elle dénote : (id, compte)…).
+pub type SnapshotLabel = (u16, String, Vec<(u32, u32)>);
+
 #[derive(Archive, Serialize, Deserialize)]
 pub struct Snapshot {
-    pub langs: Vec<String>,
-    pub labels: Vec<(u16, String, Vec<(u32, u32)>)>,      // (langue, chaîne, dénote) — triées
+    pub langs: Vec<String>,                                // les noms : langs[lang_index].name
+    pub labels: Vec<SnapshotLabel>,                        // construites en parcourant chaque Language — triées
     pub heads: Vec<(u32, u32, u32)>,                       // (composé, tête, compte) — par composé
     pub parts: Vec<(u32, u32, u32)>,                       // (composé, rôle, partie) — triées
     pub edges: Vec<(u8, u32, u32, u32, u32)>,              // (famille, source, rôle, cible, compte) — hors structure, triées
@@ -66,9 +69,11 @@ pub struct Snapshot {
 
 Tout **trié** ; ni `pmi`, ni `confidence`, ni miroirs. `snapshot(&self) -> Snapshot`, `export_snapshot(&self, path: &Path) ->
 Result<(), TakalayaError>`, `import_snapshot(path: &Path) -> Result<Takalaya, TakalayaError>` — l'import **rejoue par l'API**
-(`intern_in`, `compound_ids`, `link`, `declare`) : les ids sont recréés dans l'ordre des
-étiquettes puis des composés (une table `ancien → nouveau`) ; le profil déjà écrit par la
-projection n'est complété que de ce qui manque.
+(le tampon `ids.next()` + `touch` + `bind`, `compound_ids`, `link`, `declare`) : les ids sont
+recréés dans l'ordre des étiquettes puis des composés (une table `id_map : ancien → nouveau`) ;
+une étiquette qui dénote un id déjà recréé passe par `denote(lang_id, label_id, new_node_id, count)`
+(ou `bind` si la chaîne est neuve dans cette langue) ; le profil déjà écrit par la projection n'est
+complété que de ce qui manque.
 
 **PIÈGE :** avec `nodes: Vec<Node>` (D52.1) et des tranches triées, `save` **est déjà**
 déterministe dans un processus ; la Snapshot ajoute le déterminisme **entre** processus

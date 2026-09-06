@@ -4,7 +4,7 @@
 > et du retour), et les noms suivent **ta convention de `memory.rs`** — `source_node_id`,
 > `target_node_id`, `role_node_id`, `previous_count`, `label_id`, `lang_id` : un nom dit ce
 > qu'est la chose. Tout a été compilé et testé sur l'implémentation de référence
-> (`cours/reference/`, 117 tests). D51, D52 ; résumé validé : `../resume-in-out-bounds.md`.
+> (`cours/reference/`, 118 tests). D51, D52 ; résumé validé : `../resume-in-out-bounds.md`.
 > C'est **la** refonte de la roadmap — la seule.
 
 **Objectif :** tout ce qu'on sait d'un nœud devient **une arête** `(famille, rôle, cible) →
@@ -33,7 +33,7 @@ pub type Count  = u32;      // un compte stocké (D38)
 pub type PMI    = f32;      // le cache PMI (D38.5)
 pub type Depth  = u32;
 pub type LangId  = u16;     // (symbols.rs) l'index d'une langue dans Symbols.langs
-pub type LabelId = u32;     // (symbols.rs) l'index d'une étiquette dans Symbols.labels
+pub type LabelId = u32;     // (symbols.rs) l'index d'une étiquette DANS SA LANGUE (Language.labels)
 pub type RoleId  = NodeId;  // (memory) un rôle EST un nœud (D51)
 ```
 
@@ -170,10 +170,27 @@ impl IdSpace {
     pub fn new() -> Self { IdSpace::default() }
     pub fn next(&self) -> NodeId { self.next.fetch_add(1, Ordering::Relaxed) }
     pub fn allocated(&self) -> u32 { self.next.load(Ordering::Relaxed) }        // = le prochain qui sera rendu
+    pub fn starting_at(next: u32) -> Self { IdSpace { next: AtomicU32::new(next) } }   // étape 8 : une copie qui continue au même point (Takalaya::ids_clone)
 }
 ```
 
-### 1.2 — `src/symbols.rs` : les types
+### 1.2 — `src/symbols.rs` : les types — une table par langue
+
+**Le mécanisme (ta structure, 6 septembre).** Une langue est une struct `Language` : ses
+étiquettes, sa porte `by_string`, et (étape 7) son index par longueur et ses formes. `Symbols`
+regroupe les langues dans un `Vec<Language>` (`LangId` = l'index, `"fr"` = 0) et garde **un**
+index inverse global, `of_notion` : notion → `[(langue, étiquette)]`. Un `LabelId` est l'index
+d'une étiquette **dans sa langue** : `(lang_id, label_id)` désigne une étiquette ; `label_id`
+seul ne veut rien dire.
+
+Ce qu'on a en mémoire après `intern("chat")` (id 56), `intern_in("en", "cat")` (id 57), puis
+la nuit qui fait dénoter `(en, "cat")` → 56 avec un compte de 10 :
+
+```
+langs[0] = Language { name: "fr", labels: [ L0 { "chat", denotes [(56, 1)] } ],           by_string: {"chat" → 0}, by_len: {4 → [0]} }
+langs[1] = Language { name: "en", labels: [ L0 { "cat",  denotes [(56, 10), (57, 1)] } ], by_string: {"cat" → 0},  by_len: {3 → [0]} }
+of_notion = { 56 → [(0, 0), (1, 0)],  57 → [(1, 0)] }      ← la MÊME notion 56 a deux étiquettes, dans deux langues
+```
 
 ```rust
 use rkyv::{Archive, Deserialize, Serialize};
@@ -181,8 +198,8 @@ use rustc_hash::FxHashMap;
 use thiserror::Error;
 use crate::{Count, NodeId};
 
-pub type LangId  = u16;
-pub type LabelId = u32;
+pub type LangId  = u16;     // l'index d'une langue dans Symbols.langs
+pub type LabelId = u32;     // l'index d'une étiquette DANS SA LANGUE (Language.labels)
 
 #[derive(Debug, Error, PartialEq)]
 pub enum SymbolError {
@@ -190,28 +207,44 @@ pub enum SymbolError {
     EmptyName,
 }
 
-/// Une étiquette : une chaîne, dans une langue, et les notions qu'elle désigne — avec un compte.
+/// Une étiquette : une chaîne, et les notions qu'elle désigne — avec un compte. La langue est le conteneur.
 #[derive(Archive, Serialize, Deserialize)]
 pub struct Label {
-    pub lang: LangId,
     pub text: Box<str>,
     pub denotes: Vec<(NodeId, Count)>,     // trié par compte décroissant : denotes[0] est la lecture par défaut
 }
 
-#[derive(Archive, Serialize, Deserialize)]      // PAS de Default dérivé : langs doit contenir "fr"
+/// Une forme fléchie (étape 7) : son lemme (une étiquette de la même langue) et ses traits (trait, catégorie).
+#[derive(Archive, Serialize, Deserialize, Clone)]
+pub struct Form { pub lemma_label_id: LabelId, pub traits: Vec<(u8, u8)> }   // déclarée ici, remplie à l'étape 7
+
+/// Une langue : ses étiquettes, sa porte, et (étape 7) son index par longueur et ses formes.
+#[derive(Archive, Serialize, Deserialize, Default)]
+pub struct Language {
+    pub(crate) name: String,                                 // "fr", "en", "ja", "rust", "phon"
+    pub(crate) labels: Vec<Label>,                           // LabelId = l'index
+    pub(crate) by_string: FxHashMap<Box<str>, LabelId>,      // LA PORTE : chaîne → étiquette — se lit avec un &str, SANS allouer
+    pub(crate) by_len: FxHashMap<usize, Vec<LabelId>>,       // l'index par longueur — posé par bind dès maintenant, lu à l'étape 7
+    pub(crate) forms: FxHashMap<Box<str>, Vec<Form>>,        // les formes fléchies — vide jusqu'à l'étape 7
+}
+
+#[derive(Archive, Serialize, Deserialize)]                   // PAS de Default dérivé : langs doit contenir "fr"
 pub struct Symbols {
-    langs: Vec<String>,                                  // "fr" = LangId 0, posée dans new()
-    labels: Vec<Label>,                                  // LabelId = l'index
-    by_string: FxHashMap<(LangId, Box<str>), LabelId>,   // LA PORTE : (langue, chaîne) → étiquette — l'ancien to_id
-    of_notion: FxHashMap<NodeId, Vec<LabelId>>,          // L'INVERSE : notion → ses étiquettes — l'ancien to_name, par recherche
+    pub(crate) langs: Vec<Language>,                                 // LangId = l'index ; "fr" = 0
+    pub(crate) of_notion: FxHashMap<NodeId, Vec<(LangId, LabelId)>>, // L'INVERSE, global : notion → ses étiquettes, toutes langues
 }
 
 impl Default for Symbols {
     fn default() -> Self {
-        Symbols { langs: vec!["fr".to_string()], labels: Vec::new(), by_string: FxHashMap::default(), of_notion: FxHashMap::default() }
+        Symbols { langs: vec![Language { name: "fr".to_string(), ..Language::default() }], of_notion: FxHashMap::default() }
     }
 }
 ```
+
+`pub(crate)` sur les champs : `export.rs` (étape 9) et `archive.rs` (étape 8) les lisent ;
+personne d'autre. **Pourquoi `Box<str>` en clé et non `(LangId, Box<str>)`** : avec la table par
+langue, la porte se lit avec un `&str` nu (`by_string.get(text)`, par `Borrow<str>`) — zéro
+allocation par lecture ; l'ancienne clé composée en imposait une à chaque `id()`.
 
 ### 1.3 — `src/symbols.rs` : les fonctions (signatures complètes)
 
@@ -219,38 +252,54 @@ impl Default for Symbols {
 impl Symbols {
     pub fn new() -> Self;
 
+    // ── les langues ──
+    pub fn lang_id(&self, lang_name: &str) -> Option<LangId>;                    // la position dans langs
+    pub fn lang_id_or_create(&mut self, lang_name: &str) -> LangId;             // pousse une Language neuve si absente
+    pub fn lang_name(&self, lang_id: LangId) -> &str;
+    pub fn lang_of(&self, node_id: NodeId) -> Option<LangId>;                   // la langue de la première étiquette
+
     /// L'UNIQUE écriture : relier une chaîne (dans une langue) à un id DÉJÀ créé par le tampon.
     /// Rend l'étiquette. Chaîne connue → l'id devient une dénotation de plus (compte 1).
     pub fn bind(&mut self, lang_id: LangId, text: &str, node_id: NodeId) -> Result<LabelId, SymbolError>;
+    /// « L'étiquette (lang_id, label_id) dénote aussi node_id » — ajoute ou renforce ; garde denotes trié. (la nuit, D49)
+    pub fn denote(&mut self, lang_id: LangId, label_id: LabelId, node_id: NodeId, count: Count);
 
     // ── lectures : ne créent rien ──
-    pub fn id_in(&self, lang_id: LangId, text: &str) -> Option<NodeId>;          // la notion la plus comptée
-    pub fn id(&self, text: &str) -> Option<NodeId>;                              // = id_in(0, text)
+    pub fn label_of(&self, lang_id: LangId, text: &str) -> Option<LabelId>;      // la porte
+    pub fn label_text(&self, lang_id: LangId, label_id: LabelId) -> &str;
+    pub fn denotes_of(&self, lang_id: LangId, label_id: LabelId) -> &[(NodeId, Count)];
     pub fn candidates(&self, lang_id: LangId, text: &str) -> &[(NodeId, Count)];  // vide si inconnue
+    pub fn id_in(&self, lang_id: LangId, text: &str) -> Option<NodeId>;          // candidates(…)[0] : la plus comptée
+    pub fn id(&self, text: &str) -> Option<NodeId>;                              // = id_in(0, text)
     pub fn name_in(&self, node_id: NodeId, lang_id: LangId) -> Option<&str>;      // la première étiquette de cette langue
     pub fn name(&self, node_id: NodeId) -> Option<&str>;                         // = name_in(node_id, 0)
+    pub fn labels_of(&self, node_id: NodeId) -> &[(LangId, LabelId)];            // toutes langues
     pub fn notions(&self) -> impl Iterator<Item = (NodeId, &str)> + '_;          // les notions NOMMÉES — pour to_text
     pub fn notion_count(&self) -> usize;                                         // = of_notion.len() — un composé n'y est pas
     pub fn len(&self) -> usize;                                                  // alias de notion_count (l'étape 1)
     pub fn is_empty(&self) -> bool;
-
-    // ── l'écriture de la nuit (D49), prête maintenant ──
-    pub fn denote(&mut self, label_id: LabelId, node_id: NodeId, count: Count); // ajoute ou renforce ; garde denotes trié
 }
 ```
 
 **L'algorithme de `bind`** :
 1. `text.is_empty()` → `Err(SymbolError::EmptyName)`.
-2. `self.by_string.get(&(lang_id, Box::from(text)))` — *idiome* : la clé est `(LangId, Box<str>)`,
-   il faut la fabriquer pour chercher (une petite allocation par lecture, acceptée) ; connue →
-   `let label_id = *…` ; `self.denote(label_id, node_id, 1)` ; `Ok(label_id)`.
-3. Inconnue : `let label_id = self.labels.len() as LabelId` ; pousser
-   `Label { lang: lang_id, text: Box::from(text), denotes: vec![(node_id, 1)] }` ;
-   `self.by_string.insert((lang_id, Box::from(text)), label_id)` ;
-   `self.of_notion.entry(node_id).or_default().push(label_id)` ; `Ok(label_id)`.
+2. `self.langs[lang_id as usize].by_string.get(text)` — connue → `let label_id = *…` ;
+   `self.denote(lang_id, label_id, node_id, 1)` ; `Ok(label_id)`.
+3. Inconnue : `let language = &mut self.langs[lang_id as usize]` ;
+   `let label_id = language.labels.len() as LabelId` ;
+   `language.labels.push(Label { text: Box::from(text), denotes: vec![(node_id, 1)] })` ;
+   `language.by_string.insert(Box::from(text), label_id)` ;
+   `language.by_len.entry(text.chars().count()).or_default().push(label_id)` ;
+   `self.of_notion.entry(node_id).or_default().push((lang_id, label_id))` ; `Ok(label_id)`.
+   *Idiome d'emprunt* : `language` emprunte `self.langs` en `&mut` ; `self.of_notion` est un
+   **autre champ** — accepté (emprunts disjoints), tant que tu n'appelles pas une méthode de `self` entre les deux.
 
-**`name_in`** : `self.of_notion.get(&node_id)?` → itérer ses `label_id`, prendre
-`&self.labels[label_id as usize]` dont `lang == lang_id`, rendre `&*label.text`.
+**`denote`** : `let denotes = &mut self.langs[lang_id as usize].labels[label_id as usize].denotes` ;
+`node_id` déjà présent → `+= count` ; sinon `push((node_id, count))` **et**
+`self.of_notion.entry(node_id).or_default().push((lang_id, label_id))` ; puis
+`denotes.sort_by_key(|denote| std::cmp::Reverse(denote.1))`.
+**`name_in`** : `self.of_notion.get(&node_id)?` → la première paire dont `.0 == lang_id`,
+rendre `self.label_text(lang_id, label_id)`.
 **`notions`** : `self.of_notion.keys()` → `(node_id, self.name(node_id)?)`.
 
 ### 1.4 — `src/lib.rs` : la façade et le tampon
@@ -317,10 +366,13 @@ miniature (la façade n'est pas visible depuis `symbols.rs`) :
         let compound_node_id = ids.next();                          // un composé : un id sans étiquette — Symbols n'en saura rien
         assert_eq!(symbols.name(compound_node_id), None);
         assert_eq!(symbols.notion_count(), 1);
-        let cat_node_id = ids.next(); symbols.bind(1, "cat", cat_node_id).unwrap();   // deux langues, deux notions…
+        let en_lang_id = symbols.lang_id_or_create("en");
+        let cat_node_id = ids.next();
+        symbols.bind(en_lang_id, "cat", cat_node_id).unwrap();      // deux langues, deux notions…
         assert_ne!(cat_node_id, chat_node_id);
-        symbols.denote(0, cat_node_id, 5);                          // …jusqu'à ce que la nuit fasse dénoter "chat" → cat, plus fort
+        symbols.denote(0, 0, cat_node_id, 5);                       // …jusqu'à ce que la nuit fasse dénoter (fr, "chat") → cat, plus fort
         assert_eq!(symbols.id("chat"), Some(cat_node_id));
+        assert_eq!(symbols.name_in(cat_node_id, en_lang_id), Some("cat"));
     }
 ```
 
@@ -413,10 +465,10 @@ impl Adj {
   `family(family)` : entre `(family as u32) << 24` et `… | 0x00FF_FFFF`.
 - **`entry` — LE piège d'emprunt de l'étape (E0506)** : on ne peut pas remplacer `*self` en
   tenant `entries`. Trois temps : *décider* — `let must_promote = matches!(self, Adj::Small(entries)
-  if entries.len() >= PROMOTE_AT && entries.binary_search_by_key(&key, |(k, _)| *k).is_err());` ;
-  *promouvoir* — `let entries = match std::mem::take(self) { Adj::Small(v) => v, Adj::Large(_) =>
+  if entries.len() >= PROMOTE_AT && entries.binary_search_by_key(&key, |(entry_key, _)| *entry_key).is_err());` ;
+  *promouvoir* — `let entries = match std::mem::take(self) { Adj::Small(entries) => entries, Adj::Large(_) =>
   unreachable!() }; *self = Adj::Large(entries.into_iter().collect());` ; *insérer* — `match self
-  { Adj::Small(entries) => …binary_search → Ok(i) => &mut entries[i].1 / Err(i) => entries.insert(i,
+  { Adj::Small(entries) => …binary_search → Ok(index) => &mut entries[index].1 / Err(index) => entries.insert(index,
   (key, Edge::default())) … ; Adj::Large(map) => map.entry(key).or_default() }`.
   `mem::take` exige `Default` — d'où l'`impl`.
 - **Pourquoi `BTreeMap` et pas `FxHashMap`** : une table de hachage ne rend pas de plage ; un hub
@@ -487,17 +539,17 @@ et dans `memory/tests.rs` :
 ```rust
     #[test]
     fn adj_slices_and_promotes() {
-        let mut adj = Adj::default();
-        for i in 0..20u32 { adj.entry(Key::new(PROFIL, 5, 100 - i)).count = i; }   // rôle 5, cibles décroissantes
-        assert!(matches!(adj, Adj::Large(_)));                                      // promu après 8
-        assert_eq!(adj.get(Key::new(PROFIL, 5, 95)).map(|edge| edge.count), Some(5));
-        assert_eq!(adj.slice(Key::famrole(PROFIL, 5)).count(), 20);
-        assert_eq!(adj.slice(Key::famrole(PROFIL, 6)).count(), 0);
-        adj.entry(Key::new(NATURE, EST, 22));
-        assert_eq!(adj.family(NATURE).count(), 1);
-        adj.freeze();
-        assert!(matches!(adj, Adj::Small(_)));
-        let target_node_ids: Vec<NodeId> = adj.slice(Key::famrole(PROFIL, 5)).map(|(key, _)| key.node).collect();
+        let mut adjacency = Adj::default();
+        for index in 0..20u32 { adjacency.entry(Key::new(PROFIL, 5, 100 - index)).count = index; }   // rôle 5, cibles décroissantes
+        assert!(matches!(adjacency, Adj::Large(_)));                                // promu après 8
+        assert_eq!(adjacency.get(Key::new(PROFIL, 5, 95)).map(|edge| edge.count), Some(5));
+        assert_eq!(adjacency.slice(Key::famrole(PROFIL, 5)).count(), 20);
+        assert_eq!(adjacency.slice(Key::famrole(PROFIL, 6)).count(), 0);
+        adjacency.entry(Key::new(NATURE, EST, 22));
+        assert_eq!(adjacency.family(NATURE).count(), 1);
+        adjacency.freeze();
+        assert!(matches!(adjacency, Adj::Small(_)));
+        let target_node_ids: Vec<NodeId> = adjacency.slice(Key::famrole(PROFIL, 5)).map(|(key, _)| key.node).collect();
         assert!(target_node_ids.windows(2).all(|pair| pair[0] < pair[1]));          // triés par cible
     }
 ```

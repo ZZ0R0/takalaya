@@ -1,123 +1,190 @@
 //! L'export (étape 9) : un sous-graphe et une trace en JSON pour un outil externe ; la Snapshot
 //! plate, triée, DÉTERMINISTE, pour le diff et l'archivage (D18 bis A : `save` reste le fichier de travail).
-use crate::memory::{Skeleton, KIND, PROFIL, STRUCTURE, NATURE, DERIVE};
+use crate::memory::{Skeleton, DERIVE, KIND, NATURE, PROFIL, STRUCTURE};
 use crate::walk::Frontier;
 use crate::{Count, NodeId, Takalaya, TakalayaError};
 use rkyv::{Archive, Deserialize, Serialize};
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::path::Path;
 
-pub struct Subgraph { pub nodes: Vec<(NodeId, String)>, pub edges: Vec<(NodeId, String, NodeId, Count)> }
+pub struct Subgraph {
+    pub nodes: Vec<(NodeId, String)>,
+    pub edges: Vec<(NodeId, String, NodeId, Count)>,
+}
 
-fn json_str(s: &str) -> String { format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n")) }
+fn json_string(text: &str) -> String {
+    format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n"))
+}
 
 impl Takalaya {
-    /// Le voisinage à k sauts, borné par max_nodes (arrêt strict : un hub ferait exploser l'export).
-    pub fn neighborhood(&self, notion: &str, k: usize, max_nodes: usize) -> Subgraph {
+    /// Le voisinage à `hops` sauts, borné par `max_nodes` (arrêt strict : un hub ferait exploser l'export).
+    pub fn neighborhood(&self, symbol: &str, hops: usize, max_nodes: usize) -> Subgraph {
         let mut nodes: Vec<(NodeId, String)> = Vec::new();
-        let mut seen: FxHashSet<NodeId> = FxHashSet::default();
+        let mut visited: FxHashSet<NodeId> = FxHashSet::default();
         let mut edges = Vec::new();
-        let Some(start) = self.find_id(notion) else { return Subgraph { nodes, edges } };
-        let mut frontier = vec![start]; seen.insert(start); nodes.push((start, self.render(start)));
-        for _ in 0..k {
-            let mut next = Vec::new();
-            for &n in &frontier {
-                for (r, t, c) in self.memory.links_typed(n) {
-                    if !seen.contains(&t) { if nodes.len() >= max_nodes { break; } seen.insert(t); nodes.push((t, self.render(t))); next.push(t); }
-                    if seen.contains(&t) { edges.push((n, self.render(r), t, c)); }
+        let Some(start_node_id) = self.find_id(symbol) else { return Subgraph { nodes, edges } };
+        let mut frontier = vec![start_node_id];
+        visited.insert(start_node_id);
+        nodes.push((start_node_id, self.render(start_node_id)));
+        for _ in 0..hops {
+            let mut next_frontier = Vec::new();
+            for &node_id in &frontier {
+                for (role_node_id, target_node_id, count) in self.memory.links_typed(node_id) {
+                    if !visited.contains(&target_node_id) {
+                        if nodes.len() >= max_nodes {
+                            break;
+                        }
+                        visited.insert(target_node_id);
+                        nodes.push((target_node_id, self.render(target_node_id)));
+                        next_frontier.push(target_node_id);
+                    }
+                    if visited.contains(&target_node_id) {
+                        edges.push((node_id, self.render(role_node_id), target_node_id, count));
+                    }
                 }
             }
-            frontier = next;
-            if nodes.len() >= max_nodes { break; }
+            frontier = next_frontier;
+            if nodes.len() >= max_nodes {
+                break;
+            }
         }
         Subgraph { nodes, edges }
     }
-    pub fn to_json(&self, g: &Subgraph) -> String {
-        let ns: Vec<String> = g.nodes.iter().map(|(id, n)| format!("{{\"id\":{id},\"name\":{}}}", json_str(n))).collect();
-        let es: Vec<String> = g.edges.iter().map(|(s, r, t, c)| format!("{{\"source\":{s},\"role\":{},\"target\":{t},\"count\":{c}}}", json_str(r))).collect();
-        format!("{{\"nodes\":[{}],\"edges\":[{}]}}", ns.join(","), es.join(","))
+    pub fn to_json(&self, subgraph: &Subgraph) -> String {
+        let node_entries: Vec<String> = subgraph.nodes.iter().map(|(node_id, name)| format!("{{\"id\":{node_id},\"name\":{}}}", json_string(name))).collect();
+        let edge_entries: Vec<String> = subgraph.edges.iter()
+            .map(|(source_node_id, role_name, target_node_id, count)| format!("{{\"source\":{source_node_id},\"role\":{},\"target\":{target_node_id},\"count\":{count}}}", json_string(role_name))).collect();
+        format!("{{\"nodes\":[{}],\"edges\":[{}]}}", node_entries.join(","), edge_entries.join(","))
     }
     /// La trace d'un parcours : les pas ordonnés, le motif, le score — le raisonnement, pas un sous-graphe.
-    pub fn trace_to_json(&self, f: &Frontier, node: NodeId) -> String {
-        let steps = crate::walk::trace_roles(&self.memory, f, node);
-        let path = crate::walk::trace(f, node);
-        let partial = f.partials.iter().find(|p| p.node == node);
-        let ss: Vec<String> = path.iter().enumerate().map(|(i, n)| format!("{{\"order\":{},\"id\":{n},\"name\":{}}}", i + 1, json_str(&self.render(*n)))).collect();
-        let es: Vec<String> = steps.iter().map(|(a, r, b)| format!("{{\"from\":{a},\"role\":{},\"to\":{b}}}", json_str(&self.render(*r)))).collect();
-        let motif: Vec<String> = partial.map(|p| p.motif.iter().map(|r| json_str(&self.render(*r))).collect()).unwrap_or_default();
-        format!("{{\"steps\":[{}],\"edges\":[{}],\"motif\":[{}],\"score\":{}}}", ss.join(","), es.join(","), motif.join(","), partial.map(|p| p.score).unwrap_or(0.0))
+    pub fn trace_to_json(&self, frontier: &Frontier, node_id: NodeId) -> String {
+        let steps = crate::walk::trace_roles(&self.memory, frontier, node_id);
+        let path = crate::walk::trace(frontier, node_id);
+        let partial = frontier.partials.iter().find(|partial| partial.node == node_id);
+        let step_entries: Vec<String> = path.iter().enumerate()
+            .map(|(index, &step_node_id)| format!("{{\"order\":{},\"id\":{step_node_id},\"name\":{}}}", index + 1, json_string(&self.render(step_node_id)))).collect();
+        let edge_entries: Vec<String> = steps.iter()
+            .map(|(from_node_id, role_node_id, to_node_id)| format!("{{\"from\":{from_node_id},\"role\":{},\"to\":{to_node_id}}}", json_string(&self.render(*role_node_id)))).collect();
+        let motif_entries: Vec<String> = partial.map(|partial| partial.motif.iter().map(|&role_node_id| json_string(&self.render(role_node_id))).collect()).unwrap_or_default();
+        format!("{{\"steps\":[{}],\"edges\":[{}],\"motif\":[{}],\"score\":{}}}", step_entries.join(","), edge_entries.join(","), motif_entries.join(","), partial.map(|partial| partial.score).unwrap_or(0.0))
     }
 }
+
+/// Une étiquette exportée : (langue, chaîne, ce qu'elle dénote : (id, compte)…).
+pub type SnapshotLabel = (u16, String, Vec<(u32, u32)>);
 
 /// La Snapshot : plate, triée, sans pmi/confiance/miroirs — deux exports = les mêmes octets.
 #[derive(Archive, Serialize, Deserialize)]
 pub struct Snapshot {
     pub langs: Vec<String>,
-    pub labels: Vec<(u16, String, Vec<(u32, u32)>)>,       // (langue, chaîne, dénote) — triées par (langue, chaîne)
-    pub heads: Vec<(u32, u32, u32)>,                        // (composé, tête, compte) — par composé croissant
-    pub parts: Vec<(u32, u32, u32)>,                        // (composé, rôle, partie) — triées
-    pub edges: Vec<(u8, u32, u32, u32, u32)>,               // (famille, source, rôle, cible, compte) — hors structure, triées
+    pub labels: Vec<SnapshotLabel>, // triées par (langue, chaîne)
+    pub heads: Vec<(u32, u32, u32)>,                  // (composé, tête, compte) — par composé croissant
+    pub parts: Vec<(u32, u32, u32)>,                  // (composé, rôle, partie) — triées
+    pub edges: Vec<(u8, u32, u32, u32, u32)>,         // (famille, source, rôle, cible, compte) — hors structure, triées
     pub numbers: Vec<(u32, f64)>,
 }
 
 impl Takalaya {
     pub fn snapshot(&self) -> Snapshot {
-        let mut labels: Vec<(u16, String, Vec<(u32, u32)>)> = self.symbols.labels.iter().map(|l| (l.lang, l.text.to_string(), l.denotes.clone())).collect();
+        let mut labels: Vec<SnapshotLabel> = Vec::new();
+        for (lang_index, language) in self.symbols.langs.iter().enumerate() {
+            for label in &language.labels {
+                labels.push((lang_index as u16, label.text.to_string(), label.denotes.clone()));
+            }
+        }
         labels.sort();
-        let mut heads = Vec::new(); let mut parts = Vec::new(); let mut edges = Vec::new();
-        for id in self.memory.ids() {
-            for (k, e) in self.memory.out(id).unwrap().iter() {
-                match (k.family(), k.role()) {
-                    (STRUCTURE, KIND) => heads.push((id, k.node, e.count)),
-                    (STRUCTURE, r) => parts.push((id, r, k.node)),
-                    (f, r) if f == PROFIL || f == NATURE || f == DERIVE => edges.push((f, id, r, k.node, e.count)),
+        let mut heads = Vec::new();
+        let mut parts = Vec::new();
+        let mut edges = Vec::new();
+        for node_id in self.memory.ids() {
+            for (key, edge) in self.memory.out(node_id).unwrap().iter() {
+                match (key.family(), key.role()) {
+                    (STRUCTURE, KIND) => heads.push((node_id, key.node, edge.count)),
+                    (STRUCTURE, role_node_id) => parts.push((node_id, role_node_id, key.node)),
+                    (family, role_node_id) if family == PROFIL || family == NATURE || family == DERIVE => edges.push((family, node_id, role_node_id, key.node, edge.count)),
                     _ => {}
                 }
             }
         }
-        heads.sort(); parts.sort(); edges.sort();
-        let mut numbers: Vec<(u32, f64)> = self.memory.ids().into_iter().filter_map(|id| self.memory.numeric(id).map(|v| (id, v))).collect();
-        numbers.sort_by(|a, b| a.0.cmp(&b.0));
-        Snapshot { langs: self.symbols.langs.clone(), labels, heads, parts, edges, numbers }
+        heads.sort();
+        parts.sort();
+        edges.sort();
+        let mut numbers: Vec<(u32, f64)> = self.memory.ids().into_iter().filter_map(|node_id| self.memory.numeric(node_id).map(|value| (node_id, value))).collect();
+        numbers.sort_by_key(|left| left.0);
+        Snapshot { langs: self.symbols.langs.iter().map(|language| language.name.clone()).collect(), labels, heads, parts, edges, numbers }
     }
     pub fn export_snapshot(&self, path: &Path) -> Result<(), TakalayaError> {
-        let bytes = rkyv::to_bytes::<rkyv::rancor::Error>(&self.snapshot()).map_err(|e| TakalayaError::Corrupt(e.to_string()))?;
-        std::fs::write(path, &bytes).map_err(|e| TakalayaError::Io(e.to_string()))
+        let bytes = rkyv::to_bytes::<rkyv::rancor::Error>(&self.snapshot()).map_err(|error| TakalayaError::Corrupt(error.to_string()))?;
+        std::fs::write(path, &bytes).map_err(|error| TakalayaError::Io(error.to_string()))
     }
     /// Rejouer une Snapshot par l'API : les couches revalident ; les ids sont RECRÉÉS (pas conservés).
     pub fn import_snapshot(path: &Path) -> Result<Takalaya, TakalayaError> {
-        let raw = std::fs::read(path).map_err(|e| TakalayaError::Io(e.to_string()))?;
-        let mut aligned = rkyv::util::AlignedVec::<16>::new(); aligned.extend_from_slice(&raw);
-        let s = rkyv::from_bytes::<Snapshot, rkyv::rancor::Error>(&aligned).map_err(|e| TakalayaError::Corrupt(e.to_string()))?;
-        let mut t = Takalaya::new();
-        let mut map: rustc_hash::FxHashMap<u32, u32> = rustc_hash::FxHashMap::default();      // ancien id → nouvel id
-        for i in 1..=crate::memory::RESERVED_COUNT { map.insert(i, i); }
+        let raw_bytes = std::fs::read(path).map_err(|error| TakalayaError::Io(error.to_string()))?;
+        let mut aligned_bytes = rkyv::util::AlignedVec::<16>::new();
+        aligned_bytes.extend_from_slice(&raw_bytes);
+        let snapshot = rkyv::from_bytes::<Snapshot, rkyv::rancor::Error>(&aligned_bytes).map_err(|error| TakalayaError::Corrupt(error.to_string()))?;
+        let mut takalaya = Takalaya::new();
+        let mut id_map: FxHashMap<u32, u32> = FxHashMap::default(); // ancien id → nouvel id
+        for reserved_node_id in 1..=crate::memory::RESERVED_COUNT {
+            id_map.insert(reserved_node_id, reserved_node_id);
+        }
         // 1. les notions atomiques : par leur première étiquette
-        for (lang, text, denotes) in &s.labels {
-            let l = t.symbols.lang_id_or_create(&s.langs[*lang as usize]);
-            for (old, count) in denotes {
-                if map.contains_key(old) { let lb = t.symbols.label_of(l, text); match lb { Some(lb) => t.symbols.denote(lb, map[old], *count), None => { t.symbols.bind(l, text, map[old])?; } } continue; }
-                let id = match t.symbols.id_in(l, text) { Some(id) => id, None => { let id = t.ids.next(); t.memory.touch(id); t.symbols.bind(l, text, id)?; t.memory.declare(id, crate::memory::NOTION)?; id } };
-                map.insert(*old, id);
-                if let Some(lb) = t.symbols.label_of(l, text) { if t.symbols.candidates(l, text)[0].0 != id { t.symbols.denote(lb, id, *count); } }
+        for (lang_index, text, denotes) in &snapshot.labels {
+            let lang_id = takalaya.symbols.lang_id_or_create(&snapshot.langs[*lang_index as usize]);
+            for (old_node_id, count) in denotes {
+                if let Some(&new_node_id) = id_map.get(old_node_id) {
+                    match takalaya.symbols.label_of(lang_id, text) {
+                        Some(label_id) => takalaya.symbols.denote(lang_id, label_id, new_node_id, *count),
+                        None => { takalaya.symbols.bind(lang_id, text, new_node_id)?; }
+                    }
+                    continue;
+                }
+                let new_node_id = match takalaya.symbols.id_in(lang_id, text) {
+                    Some(existing_node_id) => existing_node_id,
+                    None => {
+                        let new_node_id = takalaya.ids.next();
+                        takalaya.memory.touch(new_node_id);
+                        takalaya.symbols.bind(lang_id, text, new_node_id)?;
+                        takalaya.memory.declare(new_node_id, crate::memory::NOTION)?;
+                        new_node_id
+                    }
+                };
+                id_map.insert(*old_node_id, new_node_id);
             }
         }
-        for (old, v) in &s.numbers { if let Some(&id) = map.get(old) { t.memory.set_numeric(id, *v); } }
+        for (old_node_id, value) in &snapshot.numbers {
+            if let Some(&new_node_id) = id_map.get(old_node_id) {
+                takalaya.memory.set_numeric(new_node_id, *value);
+            }
+        }
         // 2. les composés, par id croissant (les parties avant les contenants)
-        for (comp, head, count) in &s.heads {
-            let ps: Vec<(u32, u32)> = s.parts.iter().filter(|(c, _, _)| c == comp).map(|(_, r, p)| (map[r], map[p])).collect();
-            let sk = Skeleton::canonical(map[head], &ps);
-            let (id, _) = t.compound_ids(map[head], ps, *count)?;
-            let _ = sk;
-            map.insert(*comp, id);
+        for (old_compound_node_id, old_head_node_id, count) in &snapshot.heads {
+            let part_node_ids: Vec<(u32, u32)> = snapshot.parts.iter()
+                .filter(|(compound_node_id, _, _)| compound_node_id == old_compound_node_id)
+                .map(|(_, role_node_id, part_node_id)| (id_map[role_node_id], id_map[part_node_id])).collect();
+            let (new_compound_node_id, _) = takalaya.compound_ids(id_map[old_head_node_id], part_node_ids, *count)?;
+            id_map.insert(*old_compound_node_id, new_compound_node_id);
         }
         // 3. les autres arêtes (la projection a déjà écrit le profil des composés : on n'écrit que ce qui manque)
-        for (f, src, role, dst, count) in &s.edges {
-            let (s2, r2, d2) = (map[src], map[role], map[dst]);
-            if *f == PROFIL { let have = t.memory.weight(s2, r2, d2).unwrap_or(0); if have < *count { t.memory.link(s2, PROFIL, r2, d2, count - have)?; } }
-            else if *f == NATURE { if !t.memory.is(s2, d2) { t.memory.declare(s2, d2)?; } }
-            else { let have = t.memory.derived(s2, r2).into_iter().find(|(x, _)| *x == d2).map(|(_, c)| c).unwrap_or(0); if have < *count { t.memory.link(s2, DERIVE, r2, d2, count - have)?; } }
+        for (family, old_source_node_id, old_role_node_id, old_target_node_id, count) in &snapshot.edges {
+            let (source_node_id, role_node_id, target_node_id) = (id_map[old_source_node_id], id_map[old_role_node_id], id_map[old_target_node_id]);
+            if *family == PROFIL {
+                let existing_count = takalaya.memory.weight(source_node_id, role_node_id, target_node_id).unwrap_or(0);
+                if existing_count < *count {
+                    takalaya.memory.link(source_node_id, PROFIL, role_node_id, target_node_id, count - existing_count)?;
+                }
+            } else if *family == NATURE {
+                if !takalaya.memory.is(source_node_id, target_node_id) {
+                    takalaya.memory.declare(source_node_id, target_node_id)?;
+                }
+            } else {
+                let existing_count = takalaya.memory.derived(source_node_id, role_node_id).into_iter().find(|(node_id, _)| *node_id == target_node_id).map(|(_, count)| count).unwrap_or(0);
+                if existing_count < *count {
+                    takalaya.memory.link(source_node_id, DERIVE, role_node_id, target_node_id, count - existing_count)?;
+                }
+            }
         }
-        Ok(t)
+        let _ = Skeleton::canonical(1, &[]);
+        Ok(takalaya)
     }
 }

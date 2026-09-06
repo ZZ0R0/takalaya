@@ -25,7 +25,7 @@ takalaya/
 │   ├── src/
 │   │   ├── lib.rs            ← la FAÇADE `Takalaya` : le tampon d'unification (notion_in), traduit, délègue, présente
 │   │   ├── ids.rs            ← `IdSpace` : le compteur « prochain numéro libre », un seul pour tout
-│   │   ├── symbols.rs        ← les chaînes, par langue : Label, bind, candidates, formes, Levenshtein
+│   │   ├── symbols.rs        ← les chaînes : une `Language` par langue (labels, by_string, by_len, forms), `Symbols` = langs + of_notion ; bind, denote, candidates, nearest
 │   │   ├── memory/           ← le graphe en ENTIERS, découpé par famille (étape 2) :
 │   │   │   ├── mod.rs        ←   `Memory`, `MemoryError`, `link` (l'unique écriture), le PMI vivant
 │   │   │   ├── adj.rs        ←   `Key`, `Edge`, `Adj` — la forme unique de l'arête, les tranches
@@ -62,7 +62,7 @@ surface (D25) remontent à l'étape 4 ; l'étape 5 devient les primitives de 3.5
 table des motifs stockée dans takalaya (D24) ; l'étape 6 est supprimée (D26).
 
 **Vérification du 5 septembre 2026** : les roadmaps **02 à 10 ont été réalisées dans une
-copie du crate**, chaque étape testée (117 tests + 7 perfs, `cours/reference/`), puis
+copie du crate**, chaque étape testée (118 tests + 9 perfs, `cours/reference/`), puis
 réécrites sur ce qui a compilé — derives, signatures, pièges. Les 55 réservés sont posés
 dès l'étape 2. Les tests de chaque étape sont installés dans `code/tests/`.
 

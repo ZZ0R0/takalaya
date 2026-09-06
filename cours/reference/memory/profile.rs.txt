@@ -2,53 +2,65 @@
 use super::*;
 
 impl Memory {
-    // ── la famille PROFIL : l'étape 1, avec un rôle ────────────────────────────────
-    pub fn set(&mut self, s: NodeId, r: NodeId, t: NodeId, count: Count) -> Result<(), MemoryError> {
-        self.set_count(s, PROFIL, r, t, count)
+    pub fn set(&mut self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId, count: Count) -> Result<(), MemoryError> {
+        self.set_count(source_node_id, PROFIL, role_node_id, target_node_id, count)
     }
-    pub fn accumulate(&mut self, s: NodeId, r: NodeId, t: NodeId, count: Count) -> Result<(), MemoryError> {
-        self.link(s, PROFIL, r, t, count)
+    pub fn accumulate(&mut self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId, count: Count) -> Result<(), MemoryError> {
+        self.link(source_node_id, PROFIL, role_node_id, target_node_id, count)
     }
-    pub fn weight(&self, s: NodeId, r: NodeId, t: NodeId) -> Option<Count> {
-        self.out(s)?.get(Key::new(PROFIL, r, t)).map(|e| e.count)
+    pub fn weight(&self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId) -> Option<Count> {
+        self.out(source_node_id)?.get(Key::new(PROFIL, role_node_id, target_node_id)).map(|edge| edge.count)
     }
     /// La somme sur les rôles (`None` si aucun lien).
-    pub fn weight_all(&self, s: NodeId, t: NodeId) -> Option<Count> {
-        let sum: Count = self.out(s)?.family(PROFIL).filter(|(k, _)| k.node == t).map(|(_, e)| e.count).sum();
-        let any = self.out(s)?.family(PROFIL).any(|(k, _)| k.node == t);
-        if any { Some(sum) } else { None }
+    pub fn weight_all(&self, source_node_id: NodeId, target_node_id: NodeId) -> Option<Count> {
+        let mut sum: Count = 0;
+        let mut found = false;
+        for (key, edge) in self.out(source_node_id)?.family(PROFIL) {
+            if key.node == target_node_id {
+                sum += edge.count;
+                found = true;
+            }
+        }
+        if found { Some(sum) } else { None }
     }
-    pub fn pmi(&self, s: NodeId, r: NodeId, t: NodeId) -> Option<PMI> {
-        self.out(s)?.get(Key::new(PROFIL, r, t)).map(|e| e.pmi)
+    pub fn pmi(&self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId) -> Option<PMI> {
+        self.out(source_node_id)?.get(Key::new(PROFIL, role_node_id, target_node_id)).map(|edge| edge.pmi)
     }
     /// La tranche : les cibles d'un rôle, non triées par compte (le tri lisible est à la façade).
-    pub fn links(&self, s: NodeId, r: NodeId) -> Vec<(NodeId, Count)> {
-        match self.out(s) {
-            Some(a) => a.slice(Key::famrole(PROFIL, r)).map(|(k, e)| (k.node, e.count)).collect(),
+    pub fn links(&self, source_node_id: NodeId, role_node_id: NodeId) -> Vec<(NodeId, Count)> {
+        match self.out(source_node_id) {
+            Some(adjacency) => adjacency.slice(Key::famrole(PROFIL, role_node_id)).map(|(key, edge)| (key.node, edge.count)).collect(),
             None => Vec::new(),
         }
     }
     /// Tous les rôles, fusionnés par cible.
-    pub fn links_all(&self, s: NodeId) -> Vec<(NodeId, Count)> {
-        let Some(a) = self.out(s) else { return Vec::new() };
-        let mut acc: FxHashMap<NodeId, Count> = FxHashMap::default();
-        for (k, e) in a.family(PROFIL) { *acc.entry(k.node).or_insert(0) += e.count; }
-        acc.into_iter().collect()
+    pub fn links_all(&self, source_node_id: NodeId) -> Vec<(NodeId, Count)> {
+        let Some(adjacency) = self.out(source_node_id) else { return Vec::new() };
+        let mut sums: FxHashMap<NodeId, Count> = FxHashMap::default();
+        for (key, edge) in adjacency.family(PROFIL) {
+            *sums.entry(key.node).or_insert(0) += edge.count;
+        }
+        sums.into_iter().collect()
     }
     /// Le profil typé d'un nœud : (rôle, cible, compte).
-    pub fn links_typed(&self, s: NodeId) -> Vec<(NodeId, NodeId, Count)> {
-        match self.out(s) { Some(a) => a.family(PROFIL).map(|(k, e)| (k.role(), k.node, e.count)).collect(), None => Vec::new() }
+    pub fn links_typed(&self, source_node_id: NodeId) -> Vec<(NodeId, NodeId, Count)> {
+        match self.out(source_node_id) {
+            Some(adjacency) => adjacency.family(PROFIL).map(|(key, edge)| (key.role(), key.node, edge.count)).collect(),
+            None => Vec::new(),
+        }
     }
     /// La somme des comptes sortants du profil (pour `Diffuse`).
-    pub fn out_count(&self, s: NodeId) -> Count {
-        self.out(s).map(|a| a.family(PROFIL).map(|(_, e)| e.count).sum()).unwrap_or(0)
+    pub fn out_count(&self, source_node_id: NodeId) -> Count {
+        self.out(source_node_id).map(|adjacency| adjacency.family(PROFIL).map(|(_, edge)| edge.count).sum()).unwrap_or(0)
     }
     /// Les arêtes DÉRIVÉES d'un rôle (≈, instance, exception…), avec leur compte (confiance × 1000).
-    pub fn derived(&self, s: NodeId, role: NodeId) -> Vec<(NodeId, Count)> {
-        match self.out(s) { Some(a) => a.slice(Key::famrole(DERIVE, role)).map(|(k, e)| (k.node, e.count)).collect(), None => Vec::new() }
+    pub fn derived(&self, source_node_id: NodeId, role_node_id: NodeId) -> Vec<(NodeId, Count)> {
+        match self.out(source_node_id) {
+            Some(adjacency) => adjacency.slice(Key::famrole(DERIVE, role_node_id)).map(|(key, edge)| (key.node, edge.count)).collect(),
+            None => Vec::new(),
+        }
     }
     pub fn global_links_count(&self) -> usize {
-        self.nodes.ids().filter_map(|id| self.out(id)).map(|a| a.family(PROFIL).count()).sum()
+        self.nodes.ids().filter_map(|node_id| self.out(node_id)).map(|adjacency| adjacency.family(PROFIL).count()).sum()
     }
-
 }

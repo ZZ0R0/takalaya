@@ -1,7 +1,6 @@
 //! Étape 2, T2.8–T2.19 : le composé (hash-consing), la projection, les occurrences, matching.
 use std::time::Instant;
 use takalaya::{Takalaya, TakalayaError};
-use takalaya::memory::MemoryError;
 
 /// T2.8 — même structure, participants dans l'ordre inverse → même id, compte 2.
 #[test]

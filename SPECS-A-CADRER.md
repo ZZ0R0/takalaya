@@ -766,7 +766,11 @@ souris ? » sur un événement à cinq parties. (REALISATION §2)
 > **Précisée le 6 septembre** : **`Symbols` n'attribue jamais de numéro** — elle `bind` une
 > chaîne à un id que le **tampon d'unification** (`Takalaya::notion_in` + `IdSpace`) a créé et
 > injecté dans `Memory` (`touch`). Un composé passe par le même tampon sans toucher `Symbols`.
-> Vérifié sur la référence (117 tests).
+> **Structure par langue** (proposée par l'utilisateur, adoptée le même jour) :
+> `Symbols { langs: Vec<Language>, of_notion: NodeId → [(LangId, LabelId)] }` où
+> `Language { name, labels: Vec<Label { text, denotes }>, by_string: chaîne → LabelId, by_len, forms }` —
+> un `LabelId` est un index **dans sa langue** ; `denote(lang_id, label_id, node_id, count)`.
+> Vérifié sur la référence (118 tests, `cours/reference/symbols.rs.txt`).
 >
 > **⚠️ Amendée le 4 septembre au soir** (en écrivant la roadmap 02 en pas) : **une
 > étiquette n'est pas un nœud de `Memory`**. Des arêtes `dénote` dans le graphe auraient
@@ -898,7 +902,7 @@ Résultat pour un événement à 5 parties : ~150 octets + 12 d'index (contre ~2
 # 9. Ce que la référence compilée a corrigé (5 septembre 2026, étapes 2 → 10)
 
 > Toute la roadmap 02–10 a été réalisée dans une copie du crate, chaque étape testée
-> (117 tests + 7 perfs, `cours/reference/`). Les décisions amendées par ce que le
+> (118 tests + 9 perfs, `cours/reference/`). Les décisions amendées par ce que le
 > compilateur et les tests ont montré :
 
 - **D51/D52 — les réservés sont 55** : 20 rôles (1..=20, `attribut` compris), 15 natures

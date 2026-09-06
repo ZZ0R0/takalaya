@@ -1,23 +1,16 @@
-//! Les chaînes, par langue — et l'unique allocateur d'ids (D48, D52).
+//! Les chaînes : une table PAR LANGUE, regroupées (D48, structure de l'utilisateur, 6 septembre 2026).
+//! `Symbols` n'attribue jamais de numéro : elle RELIE une chaîne à un id que le tampon d'unification
+//! (la façade + `IdSpace`) a créé. Un composé n'a pas de chaîne : `Symbols` ne le connaît pas.
 use rkyv::{Archive, Deserialize, Serialize};
 use rustc_hash::FxHashMap;
 use thiserror::Error;
 
 use crate::{Count, NodeId};
 
-pub type LangId = u16;
-pub type LabelId = u32;
-
 pub use crate::ids::IdSpace;
 
-/// Une étiquette : une chaîne dans une langue, et les notions qu'elle dénote.
-#[derive(Archive, Serialize, Deserialize)]
-pub struct Label {
-    pub lang: LangId,
-    pub text: Box<str>,
-    /// trié par compte décroissant : `denotes[0]` est la lecture par défaut
-    pub denotes: Vec<(NodeId, Count)>,
-}
+pub type LangId = u16;
+pub type LabelId = u32; // l'index d'une étiquette DANS sa langue
 
 #[derive(Debug, Error, PartialEq)]
 pub enum SymbolError {
@@ -25,155 +18,231 @@ pub enum SymbolError {
     EmptyName,
 }
 
-/// Une forme fléchie : son lemme (une étiquette) et ses traits (trait, catégorie).
+/// Une étiquette : une chaîne, et les notions qu'elle désigne — avec un compte. La langue est le conteneur.
+#[derive(Archive, Serialize, Deserialize)]
+pub struct Label {
+    pub text: Box<str>,
+    pub denotes: Vec<(NodeId, Count)>, // trié par compte décroissant : denotes[0] est la lecture par défaut
+}
+
+/// Une forme fléchie (étape 7) : son lemme (une étiquette de la même langue) et ses traits (trait, catégorie).
 #[derive(Archive, Serialize, Deserialize, Clone)]
-pub struct Form { pub lemma: LabelId, pub traits: Vec<(u8, u8)> }
+pub struct Form {
+    pub lemma_label_id: LabelId,
+    pub traits: Vec<(u8, u8)>,
+}
+
+/// Une langue : ses étiquettes, sa porte, et (étape 7) son index par longueur et ses formes.
+#[derive(Archive, Serialize, Deserialize, Default)]
+pub struct Language {
+    pub(crate) name: String,                                 // "fr", "en", "ja", "rust", "phon"
+    pub(crate) labels: Vec<Label>,                           // LabelId = l'index
+    pub(crate) by_string: FxHashMap<Box<str>, LabelId>,      // LA PORTE : chaîne → étiquette — se lit avec un &str, sans allouer
+    pub(crate) by_len: FxHashMap<usize, Vec<LabelId>>,       // l'index par longueur (mots inconnus, étape 7)
+    pub(crate) forms: FxHashMap<Box<str>, Vec<Form>>,        // les formes fléchies : une chaîne peut avoir plusieurs analyses
+}
 
 #[derive(Archive, Serialize, Deserialize)]
 pub struct Symbols {
-    pub(crate) langs: Vec<String>,                              // "fr" = 0, posée dans new()
-    pub(crate) labels: Vec<Label>,                              // LabelId = l'index
-    pub(crate) by_string: FxHashMap<(LangId, Box<str>), LabelId>, // la porte : dédup PAR LA CHAÎNE
-    pub(crate) of_notion: FxHashMap<NodeId, Vec<LabelId>>,      // l'inverse : les étiquettes d'une notion
-    by_len: FxHashMap<(LangId, usize), Vec<LabelId>>, // étape 7 : index par longueur (mots inconnus)
-    forms: FxHashMap<(LangId, Box<str>), Vec<Form>>,  // étape 7 : les formes fléchies (une chaîne peut avoir plusieurs analyses)
+    pub(crate) langs: Vec<Language>,                                // LangId = l'index ; "fr" = 0
+    pub(crate) of_notion: FxHashMap<NodeId, Vec<(LangId, LabelId)>>, // L'INVERSE, global : notion → ses étiquettes, toutes langues
 }
 
 impl Default for Symbols {
     fn default() -> Self {
-        Symbols { langs: vec!["fr".to_string()], labels: Vec::new(), by_string: FxHashMap::default(), of_notion: FxHashMap::default(),
-                  by_len: FxHashMap::default(), forms: FxHashMap::default() }
+        Symbols { langs: vec![Language { name: "fr".to_string(), ..Language::default() }], of_notion: FxHashMap::default() }
     }
 }
 
-/// La distance d'édition (Levenshtein) sur les caractères, en deux lignes de programmation dynamique.
-pub fn levenshtein(a: &str, b: &str) -> usize {
-    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
-    let mut prev: Vec<usize> = (0..=b.len()).collect();
-    for (i, ca) in a.iter().enumerate() {
-        let mut cur = vec![i + 1];
-        for (j, cb) in b.iter().enumerate() {
-            let cost = if ca == cb { 0 } else { 1 };
-            cur.push((prev[j] + cost).min(prev[j + 1] + 1).min(cur[j] + 1));
+/// La distance d'édition (Levenshtein) sur les caractères — deux lignes de programmation dynamique.
+pub fn levenshtein(left: &str, right: &str) -> usize {
+    let (left_chars, right_chars): (Vec<char>, Vec<char>) = (left.chars().collect(), right.chars().collect());
+    let mut previous_row: Vec<usize> = (0..=right_chars.len()).collect();
+    for (left_index, left_char) in left_chars.iter().enumerate() {
+        let mut current_row = vec![left_index + 1];
+        for (right_index, right_char) in right_chars.iter().enumerate() {
+            let substitution_cost = if left_char == right_char { 0 } else { 1 };
+            current_row.push((previous_row[right_index] + substitution_cost).min(previous_row[right_index + 1] + 1).min(current_row[right_index] + 1));
         }
-        prev = cur;
+        previous_row = current_row;
     }
-    prev[b.len()]
+    previous_row[right_chars.len()]
 }
 
 impl Symbols {
-    pub fn new() -> Self { Symbols::default() }
+    pub fn new() -> Self {
+        Symbols::default()
+    }
 
-    /// RELIER une chaîne (dans une langue) à un id DÉJÀ créé par le tampon d'unification (la façade).
-    /// `Symbols` n'attribue jamais de numéro : elle ne connaît pas le compteur.
-    /// Rend l'étiquette ; si la chaîne existait déjà, l'id devient une dénotation de plus (compte 1).
-    pub fn bind(&mut self, lang: LangId, text: &str, id: NodeId) -> Result<LabelId, SymbolError> {
+    // ── les langues ────────────────────────────────────────────────────────────────
+    pub fn lang_id(&self, lang_name: &str) -> Option<LangId> {
+        self.langs.iter().position(|language| language.name == lang_name).map(|index| index as LangId)
+    }
+    pub fn lang_id_or_create(&mut self, lang_name: &str) -> LangId {
+        match self.lang_id(lang_name) {
+            Some(lang_id) => lang_id,
+            None => {
+                self.langs.push(Language { name: lang_name.to_string(), ..Language::default() });
+                (self.langs.len() - 1) as LangId
+            }
+        }
+    }
+    pub fn lang_name(&self, lang_id: LangId) -> &str {
+        &self.langs[lang_id as usize].name
+    }
+    /// La langue de la première étiquette d'une notion.
+    pub fn lang_of(&self, node_id: NodeId) -> Option<LangId> {
+        self.of_notion.get(&node_id)?.first().map(|&(lang_id, _)| lang_id)
+    }
+
+    // ── L'UNIQUE écriture : relier une chaîne à un id DÉJÀ créé ──────────────────
+    /// Chaîne connue → l'id devient une dénotation de plus (compte 1). Inconnue → une étiquette neuve.
+    /// Aucun `ids.next()` ici : Symbols ne connaît pas le compteur.
+    pub fn bind(&mut self, lang_id: LangId, text: &str, node_id: NodeId) -> Result<LabelId, SymbolError> {
         if text.is_empty() {
             return Err(SymbolError::EmptyName);
         }
-        if let Some(&l) = self.by_string.get(&(lang, Box::from(text))) {
-            self.denote(l, id, 1);
-            return Ok(l);
+        if let Some(&label_id) = self.langs[lang_id as usize].by_string.get(text) {
+            self.denote(lang_id, label_id, node_id, 1);
+            return Ok(label_id);
         }
-        let l = self.labels.len() as LabelId;
-        self.labels.push(Label { lang, text: Box::from(text), denotes: vec![(id, 1)] });
-        self.by_string.insert((lang, Box::from(text)), l);
-        self.of_notion.entry(id).or_default().push(l);
-        self.by_len.entry((lang, text.chars().count())).or_default().push(l);
-        Ok(l)
+        let language = &mut self.langs[lang_id as usize];
+        let label_id = language.labels.len() as LabelId;
+        language.labels.push(Label { text: Box::from(text), denotes: vec![(node_id, 1)] });
+        language.by_string.insert(Box::from(text), label_id);
+        language.by_len.entry(text.chars().count()).or_default().push(label_id);
+        self.of_notion.entry(node_id).or_default().push((lang_id, label_id));
+        Ok(label_id)
     }
 
-    // ── lectures : ne créent rien ──────────────────────────────────────────────
-    pub fn id_in(&self, lang: LangId, text: &str) -> Option<NodeId> {
-        self.candidates(lang, text).first().map(|&(id, _)| id)
+    /// « L'étiquette (lang, label) dénote aussi `node_id` » — ajoute ou renforce ; garde `denotes` trié.
+    pub fn denote(&mut self, lang_id: LangId, label_id: LabelId, node_id: NodeId, count: Count) {
+        let denotes = &mut self.langs[lang_id as usize].labels[label_id as usize].denotes;
+        match denotes.iter_mut().find(|(denoted_node_id, _)| *denoted_node_id == node_id) {
+            Some(entry) => entry.1 += count,
+            None => {
+                denotes.push((node_id, count));
+                self.of_notion.entry(node_id).or_default().push((lang_id, label_id));
+            }
+        }
+        denotes.sort_by_key(|denote| std::cmp::Reverse(denote.1));
     }
-    pub fn id(&self, text: &str) -> Option<NodeId> { self.id_in(0, text) }
 
+    // ── lectures : ne créent rien ──────────────────────────────────────────────────
+    pub fn label_of(&self, lang_id: LangId, text: &str) -> Option<LabelId> {
+        self.langs.get(lang_id as usize)?.by_string.get(text).copied()
+    }
+    pub fn label_text(&self, lang_id: LangId, label_id: LabelId) -> &str {
+        &self.langs[lang_id as usize].labels[label_id as usize].text
+    }
+    pub fn denotes_of(&self, lang_id: LangId, label_id: LabelId) -> &[(NodeId, Count)] {
+        &self.langs[lang_id as usize].labels[label_id as usize].denotes
+    }
     /// Les notions qu'une chaîne dénote, par compte décroissant (vide si inconnue).
-    pub fn candidates(&self, lang: LangId, text: &str) -> &[(NodeId, Count)] {
-        match self.by_string.get(&(lang, Box::from(text))) {
-            Some(&l) => &self.labels[l as usize].denotes,
+    pub fn candidates(&self, lang_id: LangId, text: &str) -> &[(NodeId, Count)] {
+        match self.label_of(lang_id, text) {
+            Some(label_id) => self.denotes_of(lang_id, label_id),
             None => &[],
         }
     }
-
-    /// Le nom d'une notion dans une langue : la première étiquette de cette langue.
-    pub fn name_in(&self, id: NodeId, lang: LangId) -> Option<&str> {
-        self.of_notion.get(&id)?.iter().map(|&l| &self.labels[l as usize]).find(|lb| lb.lang == lang).map(|lb| &*lb.text)
+    pub fn id_in(&self, lang_id: LangId, text: &str) -> Option<NodeId> {
+        self.candidates(lang_id, text).first().map(|&(node_id, _)| node_id)
     }
-    pub fn name(&self, id: NodeId) -> Option<&str> { self.name_in(id, 0) }
-
+    pub fn id(&self, text: &str) -> Option<NodeId> {
+        self.id_in(0, text)
+    }
+    /// Le nom d'une notion dans une langue : sa première étiquette de cette langue.
+    pub fn name_in(&self, node_id: NodeId, lang_id: LangId) -> Option<&str> {
+        self.of_notion.get(&node_id)?.iter().find(|&&(label_lang_id, _)| label_lang_id == lang_id).map(|&(_, label_id)| self.label_text(lang_id, label_id))
+    }
+    pub fn name(&self, node_id: NodeId) -> Option<&str> {
+        self.name_in(node_id, 0)
+    }
+    /// Les étiquettes d'une notion, toutes langues.
+    pub fn labels_of(&self, node_id: NodeId) -> &[(LangId, LabelId)] {
+        self.of_notion.get(&node_id).map(|labels| labels.as_slice()).unwrap_or(&[])
+    }
     /// Les notions nommées, avec leur nom par défaut — pour `to_text` (un composé n'y est pas).
     pub fn notions(&self) -> impl Iterator<Item = (NodeId, &str)> + '_ {
-        self.of_notion.keys().filter_map(|&id| self.name(id).map(|n| (id, n)))
+        self.of_notion.keys().filter_map(|&node_id| self.name(node_id).map(|name| (node_id, name)))
+    }
+    pub fn notion_count(&self) -> usize {
+        self.of_notion.len()
+    }
+    pub fn len(&self) -> usize {
+        self.notion_count()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.of_notion.is_empty()
     }
 
-    /// Le nombre de notions nommées — un composé n'y est pas.
-    pub fn notion_count(&self) -> usize { self.of_notion.len() }
-    pub fn len(&self) -> usize { self.notion_count() }
-    pub fn is_empty(&self) -> bool { self.of_notion.is_empty() }
-
-    /// Étape 7 : les étiquettes de cette langue à distance ≤ max_dist d'une chaîne inconnue
-    /// (index par longueur : on ne compare qu'aux chaînes de longueur voisine).
-    pub fn nearest(&self, lang: LangId, text: &str, max_dist: usize) -> Vec<(LabelId, usize)> {
-        let n = text.chars().count();
-        let mut out = Vec::new();
-        for len in n.saturating_sub(max_dist)..=n + max_dist {
-            if let Some(ls) = self.by_len.get(&(lang, len)) {
-                for &l in ls {
-                    let d = levenshtein(text, &self.labels[l as usize].text);
-                    if d <= max_dist { out.push((l, d)); }
+    // ── étape 7 : les mots inconnus et les formes ──────────────────────────────────
+    /// Les étiquettes de cette langue à distance ≤ max_distance (index par longueur : longueurs voisines seulement).
+    pub fn nearest(&self, lang_id: LangId, text: &str, max_distance: usize) -> Vec<(LabelId, usize)> {
+        let Some(language) = self.langs.get(lang_id as usize) else { return Vec::new() };
+        let text_len = text.chars().count();
+        let mut results = Vec::new();
+        for candidate_len in text_len.saturating_sub(max_distance)..=text_len + max_distance {
+            if let Some(label_ids) = language.by_len.get(&candidate_len) {
+                for &label_id in label_ids {
+                    let distance = levenshtein(text, &language.labels[label_id as usize].text);
+                    if distance <= max_distance {
+                        results.push((label_id, distance));
+                    }
                 }
             }
         }
-        out.sort_by_key(|&(l, d)| (d, l));
-        out
+        results.sort_by_key(|&(label_id, distance)| (distance, label_id));
+        results
     }
-    pub fn label_text(&self, l: LabelId) -> &str { &self.labels[l as usize].text }
-    pub fn label_lang(&self, l: LabelId) -> LangId { self.labels[l as usize].lang }
-    pub fn denotes_of(&self, l: LabelId) -> &[(NodeId, Count)] { &self.labels[l as usize].denotes }
-    pub fn labels_of(&self, id: NodeId) -> Vec<LabelId> { self.of_notion.get(&id).cloned().unwrap_or_default() }
-    pub fn label_of(&self, lang: LangId, text: &str) -> Option<LabelId> { self.by_string.get(&(lang, Box::from(text))).copied() }
-    /// Étape 7 : une forme fléchie → son lemme et ses traits (plusieurs analyses possibles : « court »).
-    pub fn add_form(&mut self, lang: LangId, text: &str, lemma: LabelId, traits: Vec<(u8, u8)>) {
-        self.forms.entry((lang, Box::from(text))).or_default().push(Form { lemma, traits });
+    pub fn add_form(&mut self, lang_id: LangId, text: &str, lemma_label_id: LabelId, traits: Vec<(u8, u8)>) {
+        self.langs[lang_id as usize].forms.entry(Box::from(text)).or_default().push(Form { lemma_label_id, traits });
     }
-    pub fn lemma_of(&self, lang: LangId, text: &str) -> Vec<&Form> {
-        self.forms.get(&(lang, Box::from(text))).map(|v| v.iter().collect()).unwrap_or_default()
+    pub fn lemma_of(&self, lang_id: LangId, text: &str) -> Vec<&Form> {
+        self.langs.get(lang_id as usize).and_then(|language| language.forms.get(text)).map(|forms| forms.iter().collect()).unwrap_or_default()
     }
     /// La génération (3.6.5) : le lemme + les traits demandés → la forme.
-    pub fn form_of(&self, lemma: LabelId, traits: &[(u8, u8)]) -> Option<&str> {
-        self.forms.iter().find(|((lang, _), fs)| *lang == self.labels[lemma as usize].lang && fs.iter().any(|f| f.lemma == lemma && f.traits == traits))
-            .map(|((_, t), _)| &**t)
-    }
-    /// La fusion des alias (D49) : chaque étiquette dénote l'id survivant ; `of_notion` réuni.
-    pub fn redirect(&mut self, alias: &FxHashMap<NodeId, NodeId>) {
-        let resolve = |x: NodeId| -> NodeId { let mut y = x; let mut g = 0; while let Some(&z) = alias.get(&y) { y = z; g += 1; if g > 64 { break; } } y };
-        for lb in &mut self.labels {
-            let mut merged: Vec<(NodeId, Count)> = Vec::new();
-            for &(n, c) in &lb.denotes { let r = resolve(n); match merged.iter_mut().find(|(x, _)| *x == r) { Some(e) => e.1 += c, None => merged.push((r, c)) } }
-            merged.sort_by(|a, b| b.1.cmp(&a.1));
-            lb.denotes = merged;
-        }
-        let mut of: FxHashMap<NodeId, Vec<LabelId>> = FxHashMap::default();
-        for (&n, ls) in &self.of_notion { let e = of.entry(resolve(n)).or_default(); for &l in ls { if !e.contains(&l) { e.push(l); } } }
-        self.of_notion = of;
-    }
-    pub fn lang_of(&self, id: NodeId) -> Option<LangId> { self.of_notion.get(&id)?.first().map(|&l| self.labels[l as usize].lang) }
-    pub fn lang_id(&self, name: &str) -> Option<LangId> { self.langs.iter().position(|l| l == name).map(|i| i as LangId) }
-    pub fn lang_id_or_create(&mut self, name: &str) -> LangId {
-        match self.lang_id(name) { Some(l) => l, None => { self.langs.push(name.to_string()); (self.langs.len() - 1) as LangId } }
+    pub fn form_of(&self, lang_id: LangId, lemma_label_id: LabelId, traits: &[(u8, u8)]) -> Option<&str> {
+        self.langs[lang_id as usize].forms.iter()
+            .find(|(_, forms)| forms.iter().any(|form| form.lemma_label_id == lemma_label_id && form.traits == traits))
+            .map(|(text, _)| &**text)
     }
 
-    // ── l'écriture de la nuit (D49), prête mais inutilisée à l'étape 2 ─────────
-    /// Ajoute ou renforce « l'étiquette `l` dénote `notion` » ; garde `denotes` trié.
-    pub fn denote(&mut self, l: LabelId, notion: NodeId, count: Count) {
-        let d = &mut self.labels[l as usize].denotes;
-        match d.iter_mut().find(|(n, _)| *n == notion) {
-            Some(e) => e.1 += count,
-            None => { d.push((notion, count)); self.of_notion.entry(notion).or_default().push(l); }
+    // ── étape 8 : la fusion des alias (D49) ───────────────────────────────────────
+    /// Chaque étiquette dénote l'id survivant ; `of_notion` réuni.
+    pub fn redirect(&mut self, alias: &FxHashMap<NodeId, NodeId>) {
+        let resolve = |node_id: NodeId| -> NodeId {
+            let mut current_node_id = node_id;
+            let mut guard = 0;
+            while let Some(&next_node_id) = alias.get(&current_node_id) {
+                current_node_id = next_node_id;
+                guard += 1;
+                if guard > 64 { break; }
+            }
+            current_node_id
+        };
+        for language in &mut self.langs {
+            for label in &mut language.labels {
+                let mut merged: Vec<(NodeId, Count)> = Vec::new();
+                for &(node_id, count) in &label.denotes {
+                    let resolved_node_id = resolve(node_id);
+                    match merged.iter_mut().find(|(merged_node_id, _)| *merged_node_id == resolved_node_id) {
+                        Some(entry) => entry.1 += count,
+                        None => merged.push((resolved_node_id, count)),
+                    }
+                }
+                merged.sort_by_key(|denote| std::cmp::Reverse(denote.1));
+                label.denotes = merged;
+            }
         }
-        d.sort_by(|a, b| b.1.cmp(&a.1));
+        let mut of_notion: FxHashMap<NodeId, Vec<(LangId, LabelId)>> = FxHashMap::default();
+        for (&node_id, labels) in &self.of_notion {
+            let entry = of_notion.entry(resolve(node_id)).or_default();
+            for &label in labels {
+                if !entry.contains(&label) { entry.push(label); }
+            }
+        }
+        self.of_notion = of_notion;
     }
 }
 
@@ -181,86 +250,95 @@ impl Symbols {
 mod tests {
     use super::*;
 
-    fn fresh() -> (IdSpace, Symbols) { (IdSpace::new(), Symbols::new()) }
-    /// Le tampon d'unification, en miniature (ce que fait Takalaya::notion) : connu → son id ; sinon un id neuf, relié.
-    fn intern(ids: &IdSpace, s: &mut Symbols, text: &str) -> Result<NodeId, SymbolError> {
-        if text.is_empty() { return Err(SymbolError::EmptyName); }
-        if let Some(id) = s.id(text) { return Ok(id); }
-        let id = ids.next();
-        s.bind(0, text, id)?;
-        Ok(id)
+    fn fresh() -> (IdSpace, Symbols) {
+        (IdSpace::new(), Symbols::new())
+    }
+    /// Le tampon d'unification, en miniature (ce que fait Takalaya::notion_in) : connu → son id ; sinon un id neuf, relié.
+    fn intern(ids: &IdSpace, symbols: &mut Symbols, text: &str) -> Result<NodeId, SymbolError> {
+        if text.is_empty() {
+            return Err(SymbolError::EmptyName);
+        }
+        if let Some(node_id) = symbols.id(text) {
+            return Ok(node_id);
+        }
+        let node_id = ids.next();
+        symbols.bind(0, text, node_id)?;
+        Ok(node_id)
     }
 
     #[test]
     fn same_string_returns_same_id() {
-        let (ids, mut s) = fresh();
-        let a = intern(&ids, &mut s, "math").unwrap();
-        let b = intern(&ids, &mut s, "math").unwrap();
-        assert_eq!(a, b);
+        let (ids, mut symbols) = fresh();
+        let first_node_id = intern(&ids, &mut symbols, "math").unwrap();
+        let second_node_id = intern(&ids, &mut symbols, "math").unwrap();
+        assert_eq!(first_node_id, second_node_id);
     }
 
     #[test]
     fn different_strings_get_different_ids() {
-        let (ids, mut s) = fresh();
-        assert_ne!(intern(&ids, &mut s, "math").unwrap(), intern(&ids, &mut s, "science").unwrap());
+        let (ids, mut symbols) = fresh();
+        assert_ne!(intern(&ids, &mut symbols, "math").unwrap(), intern(&ids, &mut symbols, "science").unwrap());
     }
 
     #[test]
     fn ids_are_contiguous_from_one() {
-        let (ids, mut s) = fresh();
-        assert_eq!(intern(&ids, &mut s, "first").unwrap(), 1);   // l'id 0 n'existe pas (D52.1)
-        assert_eq!(intern(&ids, &mut s, "second").unwrap(), 2);
-        assert_eq!(intern(&ids, &mut s, "first").unwrap(), 1);
+        let (ids, mut symbols) = fresh();
+        assert_eq!(intern(&ids, &mut symbols, "first").unwrap(), 1); // l'id 0 n'existe pas (D52.1)
+        assert_eq!(intern(&ids, &mut symbols, "second").unwrap(), 2);
+        assert_eq!(intern(&ids, &mut symbols, "first").unwrap(), 1);
         assert_eq!(ids.allocated(), 3);
     }
 
     #[test]
     fn ten_thousand_distinct_symbols() {
-        let (ids, mut s) = fresh();
-        for i in 0..10_000u32 {
-            assert_eq!(intern(&ids, &mut s, &format!("symbol_{i}")).unwrap(), i + 1);
+        let (ids, mut symbols) = fresh();
+        for index in 0..10_000u32 {
+            assert_eq!(intern(&ids, &mut symbols, &format!("symbol_{index}")).unwrap(), index + 1);
         }
-        assert_eq!(s.notion_count(), 10_000);
+        assert_eq!(symbols.notion_count(), 10_000);
     }
 
     #[test]
     fn read_name_back_from_id() {
-        let (ids, mut s) = fresh();
-        let id = intern(&ids, &mut s, "guitar").unwrap();
-        assert_eq!(s.name(id), Some("guitar"));
-        assert_eq!(s.name(999), None);
+        let (ids, mut symbols) = fresh();
+        let node_id = intern(&ids, &mut symbols, "guitar").unwrap();
+        assert_eq!(symbols.name(node_id), Some("guitar"));
+        assert_eq!(symbols.name(999), None);
     }
 
     #[test]
     fn count_ignores_duplicates() {
-        let (ids, mut s) = fresh();
-        intern(&ids, &mut s, "a").unwrap(); intern(&ids, &mut s, "b").unwrap(); intern(&ids, &mut s, "a").unwrap();
-        assert_eq!(s.len(), 2);
+        let (ids, mut symbols) = fresh();
+        intern(&ids, &mut symbols, "a").unwrap();
+        intern(&ids, &mut symbols, "b").unwrap();
+        intern(&ids, &mut symbols, "a").unwrap();
+        assert_eq!(symbols.len(), 2);
     }
 
     #[test]
     fn empty_name_rejected() {
-        let (ids, mut s) = fresh();
-        assert_eq!(intern(&ids, &mut s, ""), Err(SymbolError::EmptyName));
-        assert_eq!(s.bind(0, "", 7), Err(SymbolError::EmptyName));
-        assert_eq!(s.len(), 0);
-        assert_eq!(s.id(""), None);
-        assert_eq!(ids.allocated(), 1);                   // rien n'a été alloué
+        let (ids, mut symbols) = fresh();
+        assert_eq!(intern(&ids, &mut symbols, ""), Err(SymbolError::EmptyName));
+        assert_eq!(symbols.bind(0, "", 7), Err(SymbolError::EmptyName));
+        assert_eq!(symbols.len(), 0);
+        assert_eq!(symbols.id(""), None);
+        assert_eq!(ids.allocated(), 1); // rien n'a été alloué
     }
 
     #[test]
     fn labels_are_not_nodes() {
-        let (ids, mut s) = fresh();
-        let a = intern(&ids, &mut s, "chat").unwrap();
-        assert_eq!(s.candidates(0, "chat"), &[(a, 1)]);
-        let c = ids.next();                               // un composé : un id sans étiquette
-        assert_eq!(s.name(c), None);
-        assert_eq!(s.notion_count(), 1);
-        // deux langues, une notion (la nuit fera ça par `denote`) :
-        let cat = ids.next(); s.bind(1, "cat", cat).unwrap();
-        assert_ne!(cat, a);
-        s.denote(0, cat, 5);                              // l'étiquette 0 ("chat") dénote aussi `cat`, plus fort
-        assert_eq!(s.candidates(0, "chat")[0].0, cat);
-        assert_eq!(s.id("chat"), Some(cat));
+        let (ids, mut symbols) = fresh();
+        let chat_node_id = intern(&ids, &mut symbols, "chat").unwrap();
+        assert_eq!(symbols.candidates(0, "chat"), &[(chat_node_id, 1)]);
+        let compound_node_id = ids.next(); // un composé : un id sans étiquette — Symbols n'en saura rien
+        assert_eq!(symbols.name(compound_node_id), None);
+        assert_eq!(symbols.notion_count(), 1);
+        let en_lang_id = symbols.lang_id_or_create("en");
+        let cat_node_id = ids.next();
+        symbols.bind(en_lang_id, "cat", cat_node_id).unwrap(); // deux langues, deux notions…
+        assert_ne!(cat_node_id, chat_node_id);
+        symbols.denote(0, 0, cat_node_id, 5); // …jusqu'à ce que la nuit fasse dénoter "chat" → cat, plus fort
+        assert_eq!(symbols.id("chat"), Some(cat_node_id));
+        assert_eq!(symbols.name_in(cat_node_id, en_lang_id), Some("cat"));
     }
 }

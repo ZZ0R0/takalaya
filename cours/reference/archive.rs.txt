@@ -5,96 +5,132 @@ use rkyv::rend::u32_le;
 use std::path::Path;
 
 /// Une vue archivée : le fichier mappé, et l'accès rkyv dedans — rien n'est reconstruit.
-pub struct ArchivedView { _map: memmap2::Mmap, ptr: *const ArchivedTakalaya }
+pub struct ArchivedView {
+    _mapping: memmap2::Mmap,
+    root_ptr: *const ArchivedTakalaya,
+}
 
 impl ArchivedView {
-    /// mmap + `access_unchecked` (le fichier est le nôtre ; `check()` valide à la demande).
+    /// mmap + `access` (validé jusqu'à 64 Mio) ou `access_unchecked` au-delà ; `check()` valide à la demande.
     pub fn open(path: &Path) -> Result<ArchivedView, TakalayaError> {
-        let file = std::fs::File::open(path).map_err(|e| TakalayaError::Io(e.to_string()))?;
-        let map = unsafe { memmap2::Mmap::map(&file) }.map_err(|e| TakalayaError::Io(e.to_string()))?;
-        // PIÈGE : `access_unchecked` PANIQUE si le tampon est plus court que la racine — la garde est
-        // obligatoire. Et un fichier de moins de 64 Mio est VALIDÉ à l'ouverture (~0,3 ms/Mo) ;
-        // au-delà, on fait confiance au fichier (il est le nôtre) et `check()` reste disponible.
-        if map.len() < core::mem::size_of::<ArchivedTakalaya>() || (map.as_ptr() as usize) % 16 != 0 {
+        let file = std::fs::File::open(path).map_err(|error| TakalayaError::Io(error.to_string()))?;
+        let mapping = unsafe { memmap2::Mmap::map(&file) }.map_err(|error| TakalayaError::Io(error.to_string()))?;
+        // PIÈGE : `access_unchecked` PANIQUE si le tampon est plus court que la racine — la garde est obligatoire.
+        if mapping.len() < core::mem::size_of::<ArchivedTakalaya>() || !(mapping.as_ptr() as usize).is_multiple_of(16) {
             return Err(TakalayaError::Corrupt("fichier trop court ou non aligné".into()));
         }
         // PIÈGE de syntaxe : « unsafe { … } as T » ne se parse pas — on lie d'abord la référence.
-        let root: &ArchivedTakalaya = if map.len() <= 64 << 20 {
-            rkyv::access::<ArchivedTakalaya, rkyv::rancor::Error>(&map[..]).map_err(|e| TakalayaError::Corrupt(e.to_string()))?
+        let root: &ArchivedTakalaya = if mapping.len() <= 64 << 20 {
+            rkyv::access::<ArchivedTakalaya, rkyv::rancor::Error>(&mapping[..]).map_err(|error| TakalayaError::Corrupt(error.to_string()))?
         } else {
-            unsafe { rkyv::access_unchecked::<ArchivedTakalaya>(&map[..]) }
+            unsafe { rkyv::access_unchecked::<ArchivedTakalaya>(&mapping[..]) }
         };
-        let ptr = root as *const ArchivedTakalaya;
-        Ok(ArchivedView { _map: map, ptr })
+        let root_ptr = root as *const ArchivedTakalaya;
+        Ok(ArchivedView { _mapping: mapping, root_ptr })
     }
     /// La validation complète (bytecheck) — ~0,3 ms/Mo : une fois après un `save`, pas à chaque ouverture.
     pub fn check(path: &Path) -> Result<(), TakalayaError> {
-        let raw = std::fs::read(path).map_err(|e| TakalayaError::Io(e.to_string()))?;
-        let mut aligned = rkyv::util::AlignedVec::<16>::new(); aligned.extend_from_slice(&raw);
-        rkyv::access::<ArchivedTakalaya, rkyv::rancor::Error>(&aligned).map(|_| ()).map_err(|e| TakalayaError::Corrupt(e.to_string()))
+        let raw_bytes = std::fs::read(path).map_err(|error| TakalayaError::Io(error.to_string()))?;
+        let mut aligned_bytes = rkyv::util::AlignedVec::<16>::new();
+        aligned_bytes.extend_from_slice(&raw_bytes);
+        rkyv::access::<ArchivedTakalaya, rkyv::rancor::Error>(&aligned_bytes).map(|_| ()).map_err(|error| TakalayaError::Corrupt(error.to_string()))
     }
-    fn a(&self) -> &ArchivedTakalaya { unsafe { &*self.ptr } }
-    fn memory(&self) -> &ArchivedMemory { &self.a().memory }
-    fn node_out(&self, id: NodeId) -> Option<&ArchivedAdj> {
-        if id == 0 { return None; }
+    fn root(&self) -> &ArchivedTakalaya {
+        unsafe { &*self.root_ptr }
+    }
+    fn memory(&self) -> &ArchivedMemory {
+        &self.root().memory
+    }
+    fn node_out(&self, node_id: NodeId) -> Option<&ArchivedAdj> {
+        if node_id == 0 {
+            return None;
+        }
         match &self.memory().nodes {
-            ArchivedNodeStore::Dense(v) => v.get(id as usize).map(|n| &n.out),
-            ArchivedNodeStore::Sparse(m) => m.get(&u32_le::from_native(id)).map(|n| &n.out),
+            ArchivedNodeStore::Dense(nodes) => nodes.get(node_id as usize).map(|node| &node.out),
+            ArchivedNodeStore::Sparse(map) => map.get(&u32_le::from_native(node_id)).map(|node| &node.out),
         }
     }
     /// Une lecture ponctuelle dans l'archive : recherche binaire dans la tranche archivée.
-    fn get(&self, id: NodeId, key: Key) -> Option<Count> {
-        let adj = self.node_out(id)?;
-        match adj {
-            ArchivedAdj::Small(v) => v.binary_search_by(|t| (t.0.famrole.to_native(), t.0.node.to_native()).cmp(&(key.famrole, key.node))).ok().map(|i| v[i].1.count.to_native()),   // rkyv archive un tuple en ArchivedTuple2 : .0 / .1, pas de motif (a, b)
-            ArchivedAdj::Large(m) => m.iter().find(|(k, _)| k.famrole.to_native() == key.famrole && k.node.to_native() == key.node).map(|(_, e)| e.count.to_native()),
+    /// rkyv archive un tuple en `ArchivedTuple2` : `.0` / `.1`, pas de motif `(a, b)`.
+    fn get(&self, node_id: NodeId, key: Key) -> Option<Count> {
+        let adjacency = self.node_out(node_id)?;
+        match adjacency {
+            ArchivedAdj::Small(entries) => entries
+                .binary_search_by(|entry| (entry.0.famrole.to_native(), entry.0.node.to_native()).cmp(&(key.famrole, key.node)))
+                .ok()
+                .map(|index| entries[index].1.count.to_native()),
+            ArchivedAdj::Large(map) => map.iter().find(|(archived_key, _)| archived_key.famrole.to_native() == key.famrole && archived_key.node.to_native() == key.node).map(|(_, edge)| edge.count.to_native()),
         }
     }
-    pub fn weight(&self, s: NodeId, r: NodeId, t: NodeId) -> Option<Count> { self.get(s, Key::new(PROFIL, r, t)) }
-    pub fn weight_all(&self, s: NodeId, t: NodeId) -> Option<Count> {
-        let adj = self.node_out(s)?;
-        let mut sum = 0; let mut any = false;
-        for (k, e) in self.iter(adj) { if (k.famrole >> 24) as u8 == PROFIL && k.node == t { sum += e; any = true; } }
-        if any { Some(sum) } else { None }
-    }
-    fn iter<'a>(&'a self, adj: &'a ArchivedAdj) -> Box<dyn Iterator<Item = (Key, Count)> + 'a> {
-        match adj {
-            ArchivedAdj::Small(v) => Box::new(v.iter().map(|t| (Key { famrole: t.0.famrole.to_native(), node: t.0.node.to_native() }, t.1.count.to_native()))),
-            ArchivedAdj::Large(m) => Box::new(m.iter().map(|(k, e)| (Key { famrole: k.famrole.to_native(), node: k.node.to_native() }, e.count.to_native()))),
+    fn iter<'a>(&'a self, adjacency: &'a ArchivedAdj) -> Box<dyn Iterator<Item = (Key, Count)> + 'a> {
+        match adjacency {
+            ArchivedAdj::Small(entries) => Box::new(entries.iter().map(|entry| (Key { famrole: entry.0.famrole.to_native(), node: entry.0.node.to_native() }, entry.1.count.to_native()))),
+            ArchivedAdj::Large(map) => Box::new(map.iter().map(|(archived_key, edge)| (Key { famrole: archived_key.famrole.to_native(), node: archived_key.node.to_native() }, edge.count.to_native()))),
         }
     }
-    pub fn links_all(&self, s: NodeId) -> Vec<(NodeId, Count)> {
-        let Some(adj) = self.node_out(s) else { return Vec::new() };
-        let mut acc: rustc_hash::FxHashMap<NodeId, Count> = rustc_hash::FxHashMap::default();
-        for (k, c) in self.iter(adj) { if (k.famrole >> 24) as u8 == PROFIL { *acc.entry(k.node).or_insert(0) += c; } }
-        acc.into_iter().collect()
+    pub fn weight(&self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId) -> Option<Count> {
+        self.get(source_node_id, Key::new(PROFIL, role_node_id, target_node_id))
     }
-    pub fn compound_count(&self, id: NodeId) -> Option<Count> {
-        let adj = self.node_out(id)?;
-        self.iter(adj).find(|(k, _)| k.famrole == Key::famrole(STRUCTURE, KIND)).map(|(_, c)| c)
+    pub fn weight_all(&self, source_node_id: NodeId, target_node_id: NodeId) -> Option<Count> {
+        let adjacency = self.node_out(source_node_id)?;
+        let mut sum = 0;
+        let mut found = false;
+        for (key, count) in self.iter(adjacency) {
+            if key.family() == PROFIL && key.node == target_node_id {
+                sum += count;
+                found = true;
+            }
+        }
+        if found { Some(sum) } else { None }
+    }
+    pub fn links_all(&self, source_node_id: NodeId) -> Vec<(NodeId, Count)> {
+        let Some(adjacency) = self.node_out(source_node_id) else { return Vec::new() };
+        let mut sums: rustc_hash::FxHashMap<NodeId, Count> = rustc_hash::FxHashMap::default();
+        for (key, count) in self.iter(adjacency) {
+            if key.family() == PROFIL {
+                *sums.entry(key.node).or_insert(0) += count;
+            }
+        }
+        sums.into_iter().collect()
+    }
+    pub fn compound_count(&self, compound_node_id: NodeId) -> Option<Count> {
+        let adjacency = self.node_out(compound_node_id)?;
+        self.iter(adjacency).find(|(key, _)| key.famrole == Key::famrole(STRUCTURE, KIND)).map(|(_, count)| count)
     }
     /// Le nom d'une notion, lu dans les symboles archivés (langue 0).
-    pub fn name(&self, id: NodeId) -> Option<&str> {
-        let sy = &self.a().symbols;
-        let ls = sy.of_notion.get(&u32_le::from_native(id))?;
-        for l in ls.iter() { let lb = &sy.labels[l.to_native() as usize]; if lb.lang.to_native() == 0 { return Some(&lb.text); } }
+    pub fn name(&self, node_id: NodeId) -> Option<&str> {
+        let symbols = &self.root().symbols;
+        let labels = symbols.of_notion.get(&u32_le::from_native(node_id))?;
+        for label_ref in labels.iter() {
+            let (lang_id, label_id) = (label_ref.0.to_native(), label_ref.1.to_native());
+            if lang_id == 0 {
+                return Some(&symbols.langs[0].labels[label_id as usize].text);
+            }
+        }
         None
     }
-    /// L'id d'une chaîne (langue 0), par la table archivée — sans reconstruction.
+    /// L'id d'une chaîne (langue 0), par la porte archivée — sans reconstruction.
     pub fn id(&self, text: &str) -> Option<NodeId> {
-        let sy = &self.a().symbols;
-        let l = sy.by_string.get_with(&(0u16, text), |q, k| k.0.to_native() == q.0 && &*k.1 == q.1)?;
-        sy.labels[l.to_native() as usize].denotes.first().map(|t| t.0.to_native())
+        let symbols = &self.root().symbols;
+        let language = symbols.langs.first()?;
+        let label_id = language.by_string.get_with(text, |query, archived_key| &**archived_key == query)?;
+        language.labels[label_id.to_native() as usize].denotes.first().map(|entry| entry.0.to_native())
     }
-    pub fn weight_by_name(&self, s: &str, t: &str) -> Option<Count> { self.weight_all(self.id(s)?, self.id(t)?) }
+    pub fn weight_by_name(&self, source_symbol: &str, target_symbol: &str) -> Option<Count> {
+        self.weight_all(self.id(source_symbol)?, self.id(target_symbol)?)
+    }
 }
 
 impl Takalaya {
     /// Ouvrir le cache archivé, ou — absent / illisible — recharger le canonique et le réécrire.
     pub fn open_or_rebuild(path: &Path) -> Result<ArchivedView, TakalayaError> {
         match ArchivedView::open(path) {
-            Ok(v) => Ok(v),
-            Err(_) => { let t = Takalaya::load(path)?; t.save(path)?; ArchivedView::open(path) }
+            Ok(view) => Ok(view),
+            Err(_) => {
+                let takalaya = Takalaya::load(path)?;
+                takalaya.save(path)?;
+                ArchivedView::open(path)
+            }
         }
     }
 }

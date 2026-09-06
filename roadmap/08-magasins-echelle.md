@@ -186,7 +186,10 @@ vole pas » → `pingouin →exception→ S` ; puis `night()` entière : `schema
   (recherche binaire dans `ArchivedAdj::Small`
   — **rkyv archive un tuple en `ArchivedTuple2` : `.0`/`.1`, pas de motif `(a, b)`** ;
   `u32_le::to_native()`), `weight_all`, `links_all`, `compound_count`, `name(&self, node_id: NodeId) -> Option<&str>`
-  (`of_notion` archivée), **`id(&self, text: &str) -> Option<NodeId>`** par `by_string.get_with(&(0u16, text), |query, key| …)`.
+  (`of_notion` archivée : ses valeurs `(lang_id, label_id)` sont des `ArchivedTuple2` → `.0`/`.1` ; puis
+  `symbols.langs[0].labels[label_id].text`), **`id(&self, text: &str) -> Option<NodeId>`** par
+  `symbols.langs.first()?.by_string.get_with(text, |query, archived_key| &**archived_key == query)` puis
+  `labels[label_id].denotes.first()` (la porte de la langue 0, sans reconstruction).
 - `Takalaya::open_or_rebuild(path: &Path) -> Result<ArchivedView, TakalayaError>` : le cache, sinon `load` + `save`.
 
 **Vert quand :** `t8_12` (ouverture < 10 ms — référence < 1 ms ; lectures par id **et par

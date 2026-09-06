@@ -103,7 +103,7 @@ fn t8_18_alias_then_merge() {
 fn t8_19_perf_night() {
     let mut t = Takalaya::new();
     let names: Vec<String> = (0..20_000).map(|i| format!("n{i}")).collect();
-    for i in 0..20_000usize { t.accumulate_role(&names[i], "is_a", &format!("c{}", i % 200), 5).unwrap(); }
+    for (index, name) in names.iter().enumerate() { t.accumulate_role(name, "is_a", &format!("c{}", index % 200), 5).unwrap(); }
     let verbs = ["build", "eat", "see", "give", "take"];
     for i in 0..100_000usize {
         t.event(verbs[i % 5], &[("agent", &names[i % 20_000]), ("patient", &names[(i * 7 + 1) % 20_000])]).unwrap();

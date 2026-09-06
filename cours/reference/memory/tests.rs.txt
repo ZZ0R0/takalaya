@@ -1,22 +1,31 @@
 //! Les tests unitaires de Memory (le fichier EST le module `tests`, déclaré `#[cfg(test)]` dans mod.rs).
 use super::*;
 
-fn base(n: NodeId) -> Memory { let mut m = Memory::new(); for i in 1..=n { m.touch(i); } m }
+/// Une mémoire où les nœuds 1..=n existent (les 55 réservés compris : leurs ids sont des nœuds comme les autres).
+fn base(node_count: NodeId) -> Memory {
+    let mut m = Memory::new();
+    for node_id in 1..=node_count {
+        m.touch(node_id);
+    }
+    m
+}
 
 #[test]
 fn adj_slices_and_promotes() {
-    let mut a = Adj::default();
-    for i in 0..20u32 { a.entry(Key::new(PROFIL, 5, 100 - i)).count = i; }
-    assert!(matches!(a, Adj::Large(_)));
-    assert_eq!(a.get(Key::new(PROFIL, 5, 95)).map(|e| e.count), Some(5));
-    assert_eq!(a.slice(Key::famrole(PROFIL, 5)).count(), 20);
-    assert_eq!(a.slice(Key::famrole(PROFIL, 6)).count(), 0);
-    a.entry(Key::new(NATURE, EST, 22));
-    assert_eq!(a.family(NATURE).count(), 1);
-    a.freeze();
-    assert!(matches!(a, Adj::Small(_)));
-    let nodes: Vec<u32> = a.slice(Key::famrole(PROFIL, 5)).map(|(k, _)| k.node).collect();
-    assert!(nodes.windows(2).all(|w| w[0] < w[1]));
+    let mut adjacency = Adj::default();
+    for index in 0..20u32 {
+        adjacency.entry(Key::new(PROFIL, 5, 100 - index)).count = index;
+    }
+    assert!(matches!(adjacency, Adj::Large(_)));
+    assert_eq!(adjacency.get(Key::new(PROFIL, 5, 95)).map(|edge| edge.count), Some(5));
+    assert_eq!(adjacency.slice(Key::famrole(PROFIL, 5)).count(), 20);
+    assert_eq!(adjacency.slice(Key::famrole(PROFIL, 6)).count(), 0);
+    adjacency.entry(Key::new(NATURE, EST, 22));
+    assert_eq!(adjacency.family(NATURE).count(), 1);
+    adjacency.freeze();
+    assert!(matches!(adjacency, Adj::Small(_)));
+    let target_node_ids: Vec<u32> = adjacency.slice(Key::famrole(PROFIL, 5)).map(|(key, _)| key.node).collect();
+    assert!(target_node_ids.windows(2).all(|pair| pair[0] < pair[1]));
 }
 
 #[test]
@@ -27,17 +36,17 @@ fn set_writes_both_directions_and_validates() {
     m.set(35, ASSOC, 36, 2).unwrap();
     m.set(35, ASSOC, 36, 5).unwrap();
     assert_eq!(m.weight(35, ASSOC, 36), Some(5));
-    assert_eq!(m.r#in(36).unwrap().get(Key::new(PROFIL, ASSOC, 35)).map(|e| e.count), Some(5)); // miroir
+    assert_eq!(m.r#in(36).unwrap().get(Key::new(PROFIL, ASSOC, 35)).map(|edge| edge.count), Some(5)); // miroir
 }
 
 #[test]
 fn accumulate_adds_up_and_roles_are_slices() {
     let mut m = base(40);
-    m.accumulate(35, 31, 34, 1).unwrap();     // 31 = agent
-    m.accumulate(35, 32, 34, 2).unwrap();     // 32 = patient
+    m.accumulate(35, 31, 34, 1).unwrap(); // 31 = un rôle « agent » touché
+    m.accumulate(35, 32, 34, 2).unwrap(); // 32 = un rôle « patient » touché
     assert_eq!(m.weight(35, 31, 34), Some(1));
     assert_eq!(m.weight_all(35, 34), Some(3));
-    assert_eq!(m.weight(34, 31, 35), None);   // dirigé
+    assert_eq!(m.weight(34, 31, 35), None); // dirigé
     assert_eq!(m.links(35, 31), vec![(34, 1)]);
     assert_eq!(m.global_links_count(), 2);
 }
@@ -57,25 +66,26 @@ fn closest_is_harmonic() {
 
 #[test]
 fn skeleton_is_order_independent() {
-    let a = Skeleton::canonical(34, &[(32, 36), (31, 35)]);
-    let b = Skeleton::canonical(34, &[(31, 35), (32, 36)]);
-    assert_eq!(a, b);
-    assert_eq!(a.fingerprint(), b.fingerprint());
-    assert_ne!(a.fingerprint(), Skeleton::canonical(34, &[(31, 36), (32, 35)]).fingerprint());
-    assert_eq!(a.0[0], Key::new(STRUCTURE, KIND, 34)); // kind = 1 : le plus petit rôle, donc premier
+    let first_skeleton = Skeleton::canonical(34, &[(32, 36), (31, 35)]);
+    let second_skeleton = Skeleton::canonical(34, &[(31, 35), (32, 36)]);
+    assert_eq!(first_skeleton, second_skeleton);
+    assert_eq!(first_skeleton.fingerprint(), second_skeleton.fingerprint());
+    assert_ne!(first_skeleton.fingerprint(), Skeleton::canonical(34, &[(31, 36), (32, 35)]).fingerprint());
+    assert_eq!(first_skeleton.0[0], Key::new(STRUCTURE, KIND, 34)); // kind = 1 : le plus petit rôle, donc premier
 }
 
 #[test]
 fn compound_projects_on_head_chain() {
-    let mut m = base(41);   // 31=agent 32=patient 33=attribut 34=build 35=army 36=dam 37=united_states
-    m.declare(34, VERBE).unwrap(); m.declare(35, NOM).unwrap();
-    m.insert_compound(40, Skeleton::canonical(35, &[(33, 37)]), 1).unwrap();          // army{attribut: united_states}
-    m.insert_compound(41, Skeleton::canonical(34, &[(31, 40), (32, 36)]), 1).unwrap(); // build{agent: g, patient: dam}
-    assert_eq!(m.weight(40, 31, 34), Some(1));            // le groupe est agent de build
-    assert_eq!(m.weight(35, 31, 34), Some(1));            // ET army, sa tête
-    assert_eq!(m.weight(37, 31, 34), None);               // pas le modificateur
-    assert!(m.occurrences(36, 32).contains(&41));         // dam apparaît en patient dans 41
-    assert!(m.is(41, EVENEMENT));                         // déduit : tête déclarée verbe
+    let mut m = base(41); // 31=agent 32=patient 33=attribut 34=build 35=army 36=dam 37=united_states
+    m.declare(34, VERBE).unwrap();
+    m.declare(35, NOM).unwrap();
+    m.insert_compound(40, Skeleton::canonical(35, &[(33, 37)]), 1).unwrap(); // army{attribut: united_states}
+    m.insert_compound(41, Skeleton::canonical(34, &[(31, 40), (32, 36)]), 1).unwrap(); // build{agent: 40, patient: dam}
+    assert_eq!(m.weight(40, 31, 34), Some(1)); // le groupe est agent de build
+    assert_eq!(m.weight(35, 31, 34), Some(1)); // ET army, sa tête
+    assert_eq!(m.weight(37, 31, 34), None); // pas le modificateur
+    assert!(m.occurrences(36, 32).contains(&41)); // dam apparaît en patient dans 41
+    assert!(m.is(41, EVENEMENT)); // déduit : tête déclarée verbe
     assert!(m.is(40, GROUPE));
     assert!(m.is(41, COMPOSE));
     assert_eq!(m.compound_count(41), Some(1));
@@ -84,5 +94,14 @@ fn compound_projects_on_head_chain() {
     assert_eq!(m.compound_count(41), Some(3));
     assert_eq!(m.weight(35, 31, 34), Some(3));
     assert!(m.is_top_level(41) && !m.is_top_level(40));
-    assert_eq!(m.matching(&[(STRUCTURE, 31, 35)], &[]), vec![41]);   // « army agent » trouve 41 via le groupe
+    assert_eq!(m.matching(&[(STRUCTURE, 31, 35)], &[]), vec![41]); // « army agent » trouve 41 via le groupe
+}
+
+#[test]
+fn nesting_is_read_from_in_structure() {
+    let mut m = base(41); // 31=warm 32=earth 33=believe 34=scientists 36=agent 37=patient
+    m.insert_compound(40, Skeleton::canonical(31, &[(36, 32)]), 1).unwrap(); // warm{agent: earth}
+    m.insert_compound(41, Skeleton::canonical(33, &[(36, 34), (37, 40)]), 1).unwrap(); // believe{…, patient: warm{…}}
+    assert!(!m.is_top_level(40) && m.is_top_level(41));
+    assert_eq!((m.depth(40), m.depth(41), m.depth(32)), (Some(1), Some(0), None));
 }

@@ -4,60 +4,102 @@ use pyo3::create_exception;
 use pyo3::exceptions::PyException;
 use pyo3::prelude::*;
 
-create_exception!(takalaya, TakalayaException, PyException);      // PAS « MemoryError » : ce nom existe déjà en Python
+create_exception!(takalaya, TakalayaException, PyException); // PAS « MemoryError » : ce nom existe déjà en Python
 
 impl From<TakalayaError> for PyErr {
-    fn from(e: TakalayaError) -> PyErr { TakalayaException::new_err(e.to_string()) }
+    fn from(error: TakalayaError) -> PyErr {
+        TakalayaException::new_err(error.to_string())
+    }
 }
 
 #[pyclass(name = "Takalaya")]
 pub struct PyTakalaya(Takalaya);
 
+/// Des paires `(String, String)` venues de Python → des paires de `&str` pour la façade.
+fn as_str_pairs(pairs: &[(String, String)]) -> Vec<(&str, &str)> {
+    pairs.iter().map(|(role_symbol, part_symbol)| (role_symbol.as_str(), part_symbol.as_str())).collect()
+}
+
 #[pymethods]
 impl PyTakalaya {
     #[new]
-    fn new() -> Self { PyTakalaya(Takalaya::new()) }
-    fn accumulate(&mut self, s: &str, t: &str, count: u32) -> PyResult<()> { Ok(self.0.accumulate(s, t, count)?) }
-    fn replace(&mut self, s: &str, t: &str, count: u32) -> PyResult<()> { Ok(self.0.replace(s, t, count)?) }
-    fn weight(&self, s: &str, t: &str) -> Option<u32> { self.0.weight(s, t) }
-    fn pmi(&self, s: &str, t: &str) -> Option<f32> { self.0.pmi(s, t) }
-    fn links(&self, s: &str) -> Vec<(String, u32)> { self.0.links(s).into_iter().map(|(n, c)| (n.to_string(), c)).collect() }
-    fn closests(&self, s: &str) -> Vec<(String, f32)> { self.0.closests(s).into_iter().map(|(n, c)| (n.to_string(), c)).collect() }
-    fn notion_count(&self) -> usize { self.0.notion_count() }
-    fn global_links_count(&self) -> usize { self.0.global_links_count() }
-    fn to_text(&self) -> String { self.0.to_text() }
-    fn save(&self, path: &str) -> PyResult<()> { Ok(self.0.save(std::path::Path::new(path))?) }
+    fn new() -> Self {
+        PyTakalaya(Takalaya::new())
+    }
+    fn accumulate(&mut self, source_symbol: &str, target_symbol: &str, count: u32) -> PyResult<()> {
+        Ok(self.0.accumulate(source_symbol, target_symbol, count)?)
+    }
+    fn replace(&mut self, source_symbol: &str, target_symbol: &str, count: u32) -> PyResult<()> {
+        Ok(self.0.replace(source_symbol, target_symbol, count)?)
+    }
+    fn weight(&self, source_symbol: &str, target_symbol: &str) -> Option<u32> {
+        self.0.weight(source_symbol, target_symbol)
+    }
+    fn pmi(&self, source_symbol: &str, target_symbol: &str) -> Option<f32> {
+        self.0.pmi(source_symbol, target_symbol)
+    }
+    fn links(&self, source_symbol: &str) -> Vec<(String, u32)> {
+        self.0.links(source_symbol).into_iter().map(|(name, count)| (name.to_string(), count)).collect()
+    }
+    fn closests(&self, source_symbol: &str) -> Vec<(String, f32)> {
+        self.0.closests(source_symbol).into_iter().map(|(name, score)| (name.to_string(), score)).collect()
+    }
+    fn notion_count(&self) -> usize {
+        self.0.notion_count()
+    }
+    fn global_links_count(&self) -> usize {
+        self.0.global_links_count()
+    }
+    fn to_text(&self) -> String {
+        self.0.to_text()
+    }
+    fn save(&self, path: &str) -> PyResult<()> {
+        Ok(self.0.save(std::path::Path::new(path))?)
+    }
     #[staticmethod]
-    fn load(path: &str) -> PyResult<Self> { Ok(PyTakalaya(Takalaya::load(std::path::Path::new(path))?)) }
+    fn load(path: &str) -> PyResult<Self> {
+        Ok(PyTakalaya(Takalaya::load(std::path::Path::new(path))?))
+    }
     // ── la forme finale (SPEC 5.10.5) : les composés voyagent par leur id ─────────────
-    fn accumulate_role(&mut self, s: &str, role: &str, t: &str, count: u32) -> PyResult<()> { Ok(self.0.accumulate_role(s, role, t, count)?) }
-    fn weight_role(&self, s: &str, role: &str, t: &str) -> Option<u32> { self.0.weight_role(s, role, t) }
-    fn event(&mut self, verb: &str, participants: Vec<(String, String)>) -> PyResult<u32> {
-        let ps: Vec<(&str, &str)> = participants.iter().map(|(r, p)| (r.as_str(), p.as_str())).collect();
-        Ok(self.0.event(verb, &ps)?)
+    fn accumulate_role(&mut self, source_symbol: &str, role_symbol: &str, target_symbol: &str, count: u32) -> PyResult<()> {
+        Ok(self.0.accumulate_role(source_symbol, role_symbol, target_symbol, count)?)
     }
-    fn group(&mut self, noun: &str, modifiers: Vec<(String, String)>) -> PyResult<u32> {
-        let ps: Vec<(&str, &str)> = modifiers.iter().map(|(r, p)| (r.as_str(), p.as_str())).collect();
-        Ok(self.0.group(noun, &ps)?)
+    fn weight_role(&self, source_symbol: &str, role_symbol: &str, target_symbol: &str) -> Option<u32> {
+        self.0.weight_role(source_symbol, role_symbol, target_symbol)
     }
-    fn render(&self, id: u32) -> String { self.0.render(id) }
-    fn matching(&self, head: Option<&str>, parts: Vec<(String, String)>, forbidden: Vec<(String, String)>, natures: Vec<String>) -> Vec<u32> {
-        let ps: Vec<(&str, &str)> = parts.iter().map(|(r, p)| (r.as_str(), p.as_str())).collect();
-        let fb: Vec<(&str, &str)> = forbidden.iter().map(|(r, p)| (r.as_str(), p.as_str())).collect();
-        let ns: Vec<&str> = natures.iter().map(|s| s.as_str()).collect();
-        self.0.matching(head, &ps, &fb, &ns)
+    fn event(&mut self, verb_symbol: &str, participants: Vec<(String, String)>) -> PyResult<u32> {
+        Ok(self.0.event(verb_symbol, &as_str_pairs(&participants))?)
     }
-    fn candidates(&self, lang: &str, text: &str) -> Vec<(u32, u32)> { self.0.candidates(lang, text).to_vec() }
+    fn group(&mut self, noun_symbol: &str, modifiers: Vec<(String, String)>) -> PyResult<u32> {
+        Ok(self.0.group(noun_symbol, &as_str_pairs(&modifiers))?)
+    }
+    fn render(&self, node_id: u32) -> String {
+        self.0.render(node_id)
+    }
+    fn matching(&self, head_symbol: Option<&str>, parts: Vec<(String, String)>, forbidden: Vec<(String, String)>, natures: Vec<String>) -> Vec<u32> {
+        let nature_symbols: Vec<&str> = natures.iter().map(|nature_symbol| nature_symbol.as_str()).collect();
+        self.0.matching(head_symbol, &as_str_pairs(&parts), &as_str_pairs(&forbidden), &nature_symbols)
+    }
+    fn candidates(&self, lang_name: &str, text: &str) -> Vec<(u32, u32)> {
+        self.0.candidates(lang_name, text).to_vec()
+    }
     /// PIÈGE : `is` est un mot-clé Python — exposé sous `has_nature`.
     #[pyo3(name = "has_nature")]
-    fn is(&self, x: &str, nature: &str) -> bool { self.0.is(x, nature) }
-    fn resolve(&self, id: u32) -> u32 { self.0.resolve(id) }
-    fn night(&mut self) -> String { format!("{:?}", self.0.night()) }
+    fn is(&self, symbol: &str, nature_symbol: &str) -> bool {
+        self.0.is(symbol, nature_symbol)
+    }
+    fn resolve(&self, node_id: u32) -> u32 {
+        self.0.resolve(node_id)
+    }
+    fn night(&mut self) -> String {
+        format!("{:?}", self.0.night())
+    }
 }
 
+/// PIÈGE : le nom de cette fonction DOIT être le nom du module Python (= le nom de la crate).
 #[pymodule]
-fn takalaya(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add_class::<PyTakalaya>()?;
-    m.add("TakalayaError", m.py().get_type::<TakalayaException>())?;
+fn takalaya(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_class::<PyTakalaya>()?;
+    module.add("TakalayaError", module.py().get_type::<TakalayaException>())?;
     Ok(())
 }

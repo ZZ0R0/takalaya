@@ -11,24 +11,23 @@ miniature : *une phrase lue en anglais est interrogeable en français sans tradu
 `ver`, `verre`, `vert` se retrouvent par leur son.*
 
 **Le contrat, c'est les tests** : `code/tests/languages.rs` (T7.1–T7.6). **Aucune structure
-ne change** : `Symbols` est indexé par `(LangId, chaîne)` depuis l'étape 2 ; `traits` et
-`surface` par langue depuis l'étape 4.
+ne change** : `Symbols` est **une `Language` par langue** depuis l'étape 2 (`langs[lang_id]`,
+avec `by_len` et `forms` déjà déclarés) ; `traits` et `surface` par langue depuis l'étape 4.
 
 ---
 
 ## L'architecture — une langue est une table de plus, pas un type de plus
 
 ```
-symbols.langs     : ["fr", "en", "phon"]                       ← LangId 0, 1, 2 — créés à la demande (lang_id_or_create)
-symbols.by_string : (0,"chat") → L1   (1,"cat") → L2   (1,"chat") → L3   (2,"/vɛʁ/") → L9
-symbols.labels    : L1 { fr, "chat", denotes [(4711, 12 400)] }
-                    L2 { en, "cat",  denotes [(4711, 9 800)] }      ← la MÊME notion : traduction = partage
-                    L3 { en, "chat", denotes [(9034, 7 200)] }      ← homonymie inter-langues : autre clé
-                    L9 { phon, "/vɛʁ/", denotes [(verre, 5), (vert, 4), (ver, 3)] }   ← homophones
-symbols.of_notion : 4711 → [L1, L2]
-symbols.by_len    : (0, 4) → [L1, …]                                ← l'index par longueur (mots inconnus)
-symbols.forms     : (0,"chats") → [Form { lemma: L1, traits: [(Number, plural)] }]
+symbols.langs[0] = Language "fr"   : by_string {"chat" → 0, "chats" → 1}     labels [ L0 { "chat", denotes [(4711, 12 400)] }, L1 { "chats", … } ]
+                                     by_len {4 → [0], 5 → [1]}              ← l'index par longueur (mots inconnus, pas 2)
+                                     forms {"chats" → [Form { lemma_label_id: 0, traits: [(Number, plural)] }]}   ← pas 3
+symbols.langs[1] = Language "en"   : by_string {"cat" → 0, "chat" → 1}      labels [ L0 { "cat",  denotes [(4711, 9 800)] },   ← la MÊME notion : traduction = partage
+                                                                                     L1 { "chat", denotes [(9034, 7 200)] } ]  ← homonymie inter-langues : autre langue, autre étiquette
+symbols.langs[2] = Language "phon" : by_string {"/vɛʁ/" → 0}               labels [ L0 { "/vɛʁ/", denotes [(verre, 5), (vert, 4), (ver, 3)] } ]   ← homophones
+symbols.of_notion : 4711 → [(0, 0), (1, 0)]                                ← (langue, étiquette) : chat et cat
 ```
+`LangId` 0, 1, 2 : créés à la demande par `lang_id_or_create`. Un `LabelId` ne vaut que dans sa langue.
 
 - **Traduire = partager une notion** : pas d'arête `traduit`. Le partage vient de l'ingestion
   (un dictionnaire, un lien interlangue) ou de la nuit (l'alignement, D49) — par `denote`.
@@ -61,12 +60,16 @@ rien créer), `t7_03` (la polysémie : `souris` dénote deux notions, par compte
 ## Pas 2 — `symbols.rs` : `nearest`, le Levenshtein sur l'index par longueur
 
 ```rust
-pub fn levenshtein(a: &str, b: &str) -> usize        // deux lignes de programmation dynamique, sur les chars
-by_len: FxHashMap<(LangId, usize), Vec<LabelId>>     // posé à l'internement (chars().count())
-pub fn nearest(&self, lang_id: LangId, text: &str, max_distance: usize) -> Vec<(LabelId, usize)>   // longueurs n−d..=n+d, trié par (distance, id)
+pub fn levenshtein(left: &str, right: &str) -> usize   // deux lignes de programmation dynamique, sur les chars (previous_row / current_row)
+// Language.by_len: FxHashMap<usize, Vec<LabelId>>    — posé par `bind` depuis l'étape 2 (chars().count()) : rien à ajouter
+pub fn nearest(&self, lang_id: LangId, text: &str, max_distance: usize) -> Vec<(LabelId, usize)>   // longueurs n−d..=n+d, trié par (distance, label_id)
 ```
 
-Façade : `nearest(&self, lang: &str, text: &str, max_distance: usize) -> Vec<(&str, usize)>`.
+`nearest` : `let Some(language) = self.langs.get(lang_id as usize) else { return Vec::new() }` ;
+pour `candidate_len` dans `text_len.saturating_sub(max_distance)..=text_len + max_distance`,
+chaque `label_id` de `language.by_len[candidate_len]` dont `levenshtein(text, &language.labels[label_id].text) <= max_distance`.
+Façade : `nearest(&self, lang_name: &str, text: &str, max_distance: usize) -> Vec<(&str, usize)>` — les
+`label_id` deviennent des textes par `label_text(lang_id, label_id)`.
 
 **Vert quand :** `t7_04` (`chat, chats, chien, chatte, chapeau` ; `nearest("fr", "chattes", 2)` :
 `("chatte", 1)` en premier, `chats` à 2, pas `chien` ; en `en` → vide).
@@ -76,16 +79,19 @@ Façade : `nearest(&self, lang: &str, text: &str, max_distance: usize) -> Vec<(&
 ## Pas 3 — `symbols.rs` : les formes fléchies
 
 ```rust
-pub struct Form { pub lemma: LabelId, pub traits: Vec<(u8, u8)> }
-forms: FxHashMap<(LangId, Box<str>), Vec<Form>>      // une chaîne peut avoir PLUSIEURS analyses (« court »)
+pub struct Form { pub lemma_label_id: LabelId, pub traits: Vec<(u8, u8)> }   // déclarée à l'étape 2 ; le lemme est une étiquette de LA MÊME langue
+// Language.forms: FxHashMap<Box<str>, Vec<Form>>   — une chaîne peut avoir PLUSIEURS analyses (« court »)
 pub fn add_form(&mut self, lang_id: LangId, text: &str, lemma_label_id: LabelId, traits: Vec<(u8, u8)>)
 pub fn lemma_of(&self, lang_id: LangId, text: &str) -> Vec<&Form>
-pub fn form_of(&self, lemma_label_id: LabelId, traits: &[(u8, u8)]) -> Option<&str>   // la génération (3.6.5)
+pub fn form_of(&self, lang_id: LangId, lemma_label_id: LabelId, traits: &[(u8, u8)]) -> Option<&str>   // la génération (3.6.5)
 ```
 
-Façade : `add_form(&mut self, lang: &str, text: &str, lemma: &str, traits: &[(u8, u8)]) -> Result<(), TakalayaError>` (interne
-le lemme s'il manque), `lemma_of(&self, lang: &str, text: &str) -> Vec<(&str, Vec<(u8, u8)>)>`, `form_of(&self, lang: &str,
-lemma: &str, traits: &[(u8, u8)]) -> Option<&str>`. La morphologie est **par
+`add_form` : `self.langs[lang_id as usize].forms.entry(Box::from(text)).or_default().push(Form { lemma_label_id, traits })`.
+`form_of` : parcourir `langs[lang_id].forms`, rendre la chaîne dont une `Form` a ce lemme ET ces traits.
+Façade : `add_form(&mut self, lang_name: &str, text: &str, lemma_text: &str, traits: &[(u8, u8)]) -> Result<(), TakalayaError>`
+(interne le lemme s'il manque, par `notion_in`, puis `label_of(lang_id, lemma_text)`),
+`lemma_of(&self, lang_name: &str, text: &str) -> Vec<(&str, Vec<(u8, u8)>)>` (chaque `Form` → `(label_text(lang_id, form.lemma_label_id), form.traits)`),
+`form_of(&self, lang_name: &str, lemma_text: &str, traits: &[(u8, u8)]) -> Option<&str>`. La morphologie est **par
 langue et dans `Symbols`** — jamais dans `Memory` (D33).
 
 **Vert quand :** `t7_05` (`chats` → `chat` + `[(Number, plural)]` ; `form_of` l'inverse ;
@@ -96,8 +102,9 @@ langue et dans `Symbols`** — jamais dans `Memory` (D33).
 ## Pas 4 — Le son
 
 Rien à coder : `denote("phon", "/vɛʁ/", ver, 3)` etc. `sounds_like(&self, symbol: &str) -> Vec<&str>` =
-les autres notions dénotées par les étiquettes `phon` de cette notion (`labels_of`,
-`label_lang`, `denotes_of` dans `Symbols`).
+les autres notions dénotées par les étiquettes `phon` de cette notion : `labels_of(node_id)`
+filtré sur `lang_id == lang_id("phon")`, puis `denotes_of(lang_id, label_id)` sans `node_id`
+lui-même ; triées, dédoublonnées.
 
 **Vert quand :** `t7_06` (`sounds_like("ver") == ["verre", "vert"]` ; `closests("ver")` vide :
 rien à polluer). **L'étape 7 est finie.**

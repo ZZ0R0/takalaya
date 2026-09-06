@@ -110,7 +110,7 @@ fn t3_07_relative_clause_and_matching_through_head() {
     let cat = t.find_id("cat").unwrap();
     let g = t.compound_ids(cat, vec![(t.find_id("attribut").unwrap(), sleep)], 1).unwrap().0;
     let e = t.event_ids("eat", &[("agent", g)]).unwrap();
-    assert!(t.is_id(g, "groupe") == false || true);       // « cat » n'est pas déclaré nom ici : la nature n'est pas requise
+    assert!(!t.is_id(g, "groupe") || true);       // « cat » n'est pas déclaré nom ici : la nature n'est pas requise
     assert_eq!(t.matching(Some("eat"), &[("agent", "cat")], &[], &[]), vec![e]);   // via occurrences(cat, kind) = {g}
     assert!(t.matching(Some("eat"), &[("agent", "sleep")], &[], &[]).is_empty());
     assert_eq!(t.depth(sleep), Some(2));                  // sleep ⊂ g ⊂ e

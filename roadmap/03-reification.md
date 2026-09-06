@@ -51,11 +51,11 @@ out[warm] : PROFIL patient believe 1                     ← et sa tête aussi (
 
 ```rust
 /// 0 = premier plan ; sinon 1 + le minimum sur les contenants. Termine : un contenant a un id plus grand.
-pub fn depth(&self, x: NodeId) -> Option<usize> {
-    if !self.is_compound(x) { return None; }
-    let containers: Vec<NodeId> = self.r#in(x)?.family(STRUCTURE).map(|(k, _)| k.node).collect();
-    if containers.is_empty() { return Some(0); }
-    containers.iter().filter_map(|&c| self.depth(c)).min().map(|d| d + 1)
+pub fn depth(&self, compound_node_id: NodeId) -> Option<usize> {
+    if !self.is_compound(compound_node_id) { return None; }
+    let container_node_ids: Vec<NodeId> = self.r#in(compound_node_id)?.family(STRUCTURE).map(|(key, _)| key.node).collect();
+    if container_node_ids.is_empty() { return Some(0); }
+    container_node_ids.iter().filter_map(|&container_node_id| self.depth(container_node_id)).min().map(|depth| depth + 1)
 }
 pub fn detours(&self, compound_node_id: NodeId, qualifier_role_node_ids: &[NodeId]) -> Vec<(NodeId, NodeId)>   // les parties dont le rôle est dans l'ensemble
 pub fn has_part(&self, compound_node_id: NodeId, role_node_id: NodeId, part_node_id: NodeId) -> bool   // out.get(Key::new(STRUCTURE, role, part))
@@ -69,8 +69,8 @@ pub fn part(&self, compound_node_id: NodeId, role_node_id: NodeId) -> Option<Nod
 ```rust
     #[test]
     fn nesting_is_read_from_in_structure() {
-        let mut m = base(41);                                 // 31=warm 32=earth 33=believe 34=scientists (rôles 19=agent 20=patient : à toucher)
-        m.insert_compound(40, Skeleton::canonical(31, &[(36, 32)]), 1).unwrap();          // warm{agent: earth}   (36 = un rôle agent touché)
+        let mut m = base(41);                                 // 31=warm 32=earth 33=believe 34=scientists 36=agent 37=patient (des nœuds touchés)
+        m.insert_compound(40, Skeleton::canonical(31, &[(36, 32)]), 1).unwrap();          // warm{agent: earth}
         m.insert_compound(41, Skeleton::canonical(33, &[(36, 34), (37, 40)]), 1).unwrap(); // believe{…, patient: warm{…}}
         assert!(!m.is_top_level(40) && m.is_top_level(41));
         assert_eq!((m.depth(40), m.depth(41), m.depth(32)), (Some(1), Some(0), None));
