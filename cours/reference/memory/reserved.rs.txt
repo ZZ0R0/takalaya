@@ -70,4 +70,6 @@ pub const SUPERIEUR: NodeId = 53;
 pub const INFERIEUR: NodeId = 54;
 pub const AXE: NodeId = 55;
 pub const RESERVED_COUNT: NodeId = 55;
-pub fn is_reserved_role(id: NodeId) -> bool { (1..=ROLE_COUNT).contains(&id) || (SUPERIEUR..=AXE).contains(&id) }
+pub fn is_reserved_role(node_id: NodeId) -> bool {
+    (1..=ROLE_COUNT).contains(&node_id) || (SUPERIEUR..=AXE).contains(&node_id)
+}

@@ -47,7 +47,7 @@ out[warm] : PROFIL patient believe 1                     ← et sa tête aussi (
 
 ---
 
-## Pas 1 — `memory.rs` : `depth`, `detours`, `has_part`, `part`
+## Pas 1 — `memory/compound.rs` : `depth`, `detours`, `has_part`, `part`
 
 ```rust
 /// 0 = premier plan ; sinon 1 + le minimum sur les contenants. Termine : un contenant a un id plus grand.
@@ -64,7 +64,7 @@ pub fn part(&self, compound_node_id: NodeId, role_node_id: NodeId) -> Option<Nod
 
 `is_top_level` existe depuis l'étape 2 (`in[x].family(STRUCTURE)` vide).
 
-**Vert quand :** `cargo test --lib` inchangé, et le mini-test :
+**Vert quand :** `cargo test --lib` → 15 (14 + le mini-test ci-dessous, dans `memory/tests.rs`) :
 
 ```rust
     #[test]

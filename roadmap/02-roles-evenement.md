@@ -412,7 +412,7 @@ pub const VERBE: NodeId = 33;    pub const NOM: NodeId = 34;      pub const UNIT
 // comparateurs 47..=52 : EGAL, SUP, INF, ENVIRON, SUP_EGAL, INF_EGAL
 // rôles de comparaison 53..=55 : SUPERIEUR, INFERIEUR, AXE
 pub const RESERVED_COUNT: NodeId = 55;
-pub fn is_reserved_role(node_id: NodeId) -> bool { (1..=ROLE_COUNT).contains(&node_id) || (53..=55).contains(&node_id) }
+pub fn is_reserved_role(node_id: NodeId) -> bool { (1..=ROLE_COUNT).contains(&node_id) || (SUPERIEUR..=AXE).contains(&node_id) }
 ```
 
 ### 2.2 — `memory/adj.rs` : l'arête et sa table
@@ -492,7 +492,7 @@ pub enum NodeStore { Dense(Vec<Node>), Sparse(FxHashMap<NodeId, Node>) }
 impl Default for NodeStore { fn default() -> Self { NodeStore::Dense(Vec::new()) } }
 
 impl NodeStore {
-    pub fn get(&self, node_id: NodeId) -> Option<&Node>;              // PIÈGE : node_id == 0 → None (la case 0 est un trou)
+    pub fn get(&self, node_id: NodeId) -> Option<&Node>;              // PIÈGE : node_id == 0 → None (la case 0 est un trou) ; Dense(nodes) => nodes.get(node_id as usize)
     pub fn get_mut(&mut self, node_id: NodeId) -> Option<&mut Node>;
     pub fn contains(&self, node_id: NodeId) -> bool;
     pub fn touch(&mut self, node_id: NodeId);                         // Dense : resize_with(node_id + 1, Node::default) si besoin
@@ -570,14 +570,15 @@ impl Memory {
 
     /// L'UNIQUE écriture : out[source] et in[target], miroir. Les TROIS nœuds doivent exister.
     pub fn link(&mut self, source_node_id: NodeId, family: u8, role_node_id: NodeId, target_node_id: NodeId, delta: Count) -> Result<(), MemoryError> {
-        if source_node_id == target_node_id { return Err(MemoryError::Reflexive); }
-        if !self.exists(source_node_id) || !self.exists(target_node_id) || !self.exists(role_node_id) { return Err(MemoryError::NENode); }
+        self.validate_source_target(source_node_id, role_node_id, target_node_id)?;   // ta fonction de l'étape 1, avec le rôle en plus
         self.nodes.get_mut(source_node_id).unwrap().out.entry(Key::new(family, role_node_id, target_node_id)).count += delta;   // emprunt 1
         self.nodes.get_mut(target_node_id).unwrap().r#in.entry(Key::new(family, role_node_id, source_node_id)).count += delta;  // emprunt 2, après
         self.total_count += delta;
         self.update_count += 1;
         Ok(())
     }
+    /// Les rejets (D12, D13) : réflexif, ou un des TROIS nœuds inexistant (source, cible, rôle).
+    fn validate_source_target(&self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId) -> Result<(), MemoryError>;
     /// Poser un compte exact (un replace) : des deux côtés. Un replace peut BAISSER.
     fn set_count(&mut self, source_node_id: NodeId, family: u8, role_node_id: NodeId, target_node_id: NodeId, count: Count) -> Result<(), MemoryError>;
 }
@@ -613,10 +614,12 @@ impl Memory {
 }
 ```
 
-`closests` : pour chaque `(key, edge_sv)` de `out(source).family(family)` avec `edge_sv.count > 0`,
-les candidats sont **`in(key.node).slice(key.famrole)`** — le même (famille, rôle) ; pour chaque
-`(candidate_key, edge_cv)` avec `candidate_key.node != source_node_id` :
-`*scores.entry(candidate_key.node).or_insert(0.0) += 1.0 / (1.0 / edge_sv.count as f32 + 1.0 / edge_cv.count as f32)`.
+`closests` : `let Some(s_node) = self.nodes.get(source_node_id) else { return Vec::new() }` ; pour chaque
+`(key_sv, edge_sv)` de `s_node.out.family(family)` avec `edge_sv.count > 0`, les candidats sont
+**`v_node.r#in.slice(key_sv.famrole)`** (`v_node = self.nodes.get(key_sv.node)`) — le même (famille, rôle) ;
+pour chaque `(key_cv, edge_cv)` : `let candidate = key_cv.node` ; sauter si `candidate == source_node_id`
+ou `edge_cv.count == 0` ; `let w_cv = edge_cv.count` ;
+`*scores.entry(candidate).or_insert(0.0) += 1.0 / (1.0 / edge_sv.count as f32 + 1.0 / w_cv as f32)`.
 `closests(a)` de l'étape 1 = `closests(a, &[PROFIL])`.
 
 ### 3.4 — `lib.rs` : l'étape 1 sur `PROFIL ‖ assoc`, et le profil par rôle

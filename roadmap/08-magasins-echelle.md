@@ -1,7 +1,7 @@
 # ÉTAPE 8 — Les calques, la nuit, l'échelle
 
 > **Vérifiée sur l'implémentation de référence le 5 septembre 2026** (`cours/reference/
-> etape-layer.rs.txt`, `etape-night.rs.txt`, `etape-store.rs.txt` ; `code/tests/layers.rs`
+> layer.rs.txt`, `night.rs.txt`, `archive.rs.txt` ; `code/tests/layers.rs`
 > 11/11 + T8.7, `night.rs` 4/4 + T8.19, `archived.rs` 2/2). D39/D40, D49, D50, D52.
 
 **Objectif :** la mémoire courte comme **piles de deltas** sur une base gelée (les calques) ;
@@ -40,7 +40,7 @@ Dépendances : `rayon` (la nuit, par tête / par notion), `memmap2` (l'archive).
   consomme. **Le miroir `in` se lit côté source** dans une vue (`merged_in` plie `out` de
   chaque source) : une seule vérité.
 - **Les calques sont des `Memory::sparse()`** (D52.1) ; `link` exige que les nœuds existent
-  **dans le calque** → `View::accumulate` fait `touch` sur `s`, `r`, `t` dans l'ouvert.
+  **dans le calque** → `View::accumulate` fait `touch_edge(&mut open_layer.adds, source_node_id, role_node_id, target_node_id)` dans l'ouvert.
 - **La nuit écrit des calques comme le jour** ; un flottant dérivé va dans `confidence`.
 - **L'échelle sans CSR** (D17) : `save` archive `Takalaya` entière ; `ArchivedView::open` =
   mmap + `access` (validé jusqu'à 64 Mio, `access_unchecked` au-delà, `check()` à la demande).
@@ -65,18 +65,18 @@ pub fn freeze(layer: Layer) -> Arc<Layer>
 pub struct View { pub base: Arc<Memory>, pub frozen: Vec<Arc<Layer>>, pub open: Option<Layer> }
 ```
 
-- `fold_out(&self, node_id: NodeId, key: Key) -> Option<Count>` : l'ouvert, puis les gelés **du haut vers le bas** :
-  `acc += adds` ; au premier `sets` → `Some(sets + acc)` ; sinon `base + acc` (ou `acc` si le
-  calque a créé l'arête).
-- `merged_out(&self, node_id: NodeId) -> Vec<(Key, Count)>` : l'union des clés (calques + base), chacune pliée ;
-  `merged_in(&self, node_id: NodeId) -> Vec<(Key, Count)>` : les clés entrantes, **pliées côté source**.
-- `weight(&self, source_node_id, role_node_id, target_node_id) -> Option<Count>`, `weight_all` ; écritures :
+- `fold_out(&self, source_node_id: NodeId, key: Key) -> Option<Count>` : l'ouvert, puis les gelés **du haut vers le bas**
+  (`layers_top_down()`) : `added += edge.count` des `adds` ; au premier `sets` → `Some(edge.count + added)` ; sinon
+  `base + added` (ou `Some(added)` si `found` : le calque a créé l'arête).
+- `merged_out(&self, source_node_id: NodeId) -> Vec<(Key, Count)>` : l'union des clés (calques + base, `keys_of`), chacune pliée ;
+  `merged_in(&self, target_node_id: NodeId) -> Vec<(Key, Count)>` : les clés entrantes, **pliées côté source**.
+- `weight(&self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId) -> Option<Count>`, `weight_all` ; écritures :
   `accumulate(&mut self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId, count: Count)` → `open.adds`,
   `replace(…)` → `open.sets`, `link_derived(…)` ; `find(&self, skeleton: &Skeleton) -> Option<NodeId>` : l'ouvert, les gelés, la
   base ; **`compound(&mut self, ids: &IdSpace, skeleton: Skeleton, count: Count) -> Result<(NodeId, bool), MemoryError>`** :
   rappel → `+count` sur `kind` dans l'ouvert + la projection (les chaînes de têtes lues
-  dans **toute la vue, avant** d'emprunter l'ouvert — E0502 sinon) ; neuf →
-  `insert_compound_raw` dans l'ouvert (structure seule) + projection.
+  dans **toute la vue, avant** d'emprunter l'ouvert — `head_chains(&self, parts: &[(NodeId, NodeId)]) -> Vec<(NodeId, NodeId)>` ;
+  E0502 sinon) ; neuf → `insert_compound_raw` dans l'ouvert (structure seule) + projection.
 - `commit()` = geler l'ouvert, rouvrir ; `rewind()` = jeter l'ouvert.
 - **`impl Read for View`** : `links_typed`, `closests` (sur `merged_out`/`merged_in`), `head`,
   `parts`, `compound_count`, `numeric`, `derived`, `occurrences`, `matching` — le pli partout.
@@ -99,7 +99,7 @@ touchés coûterait 6 Go (D52.1).
   (la base neuve, et l'alias des composés fusionnés) : `base.clone_all()`, puis par
   calque : **les composés d'abord**, par id croissant — un composé **déjà dans la base** n'est
   qu'un rappel (le calque ne porte que son delta `kind`) → `bump_raw` ; un composé neuf dont
-  le squelette traduit par l'alias existe déjà → `alias[c] = existant`, `bump_raw` ; sinon
+  le squelette traduit par l'alias existe déjà → `alias[compound_node_id] = existing_node_id`, `bump_raw` ; sinon
   `insert_compound_raw` ; puis les autres arêtes (ids traduits, `link_raw`/`set_raw`).
 - `set_conflicts(layers: &[Arc<Layer>]) -> Vec<(NodeId, Key)>` : les arêtes écrasées par plus d'un calque.
 - Écritures « brutes » à ajouter dans `Memory` : `link_raw`, `set_raw`, `insert_compound_raw`
@@ -117,11 +117,12 @@ mouse}` → un id, compte 2, occurrences réunies, projection sommée).
 
 ## Pas 3 — `night.rs` : `similarity`, `alias`, `merge_aliases`, `similaires`
 
-- `similarity(memory: &Memory, node_id: NodeId, use_pmi: bool) -> Vec<(NodeId, f32)>` : l'harmonique D21 sur le profil, avec
-  les **PMI** quand ils existent (sinon les comptes), **par (famille, rôle)**, divisée par le
-  score de `a` avec lui-même (Σ w/2) → [0, 1].
+- `similarity(memory: &Memory, source_node_id: NodeId, use_pmi: bool) -> Vec<(NodeId, f32)>` : l'harmonique D21 sur le profil
+  (`w_sv`, `w_cv` = PMI quand ils existent, sinon les comptes), **par (famille, rôle)**, divisée par
+  `self_score` (Σ w_sv/2) → [0, 1].
 - `alias(memory: &Memory, threshold: f32, use_pmi: bool, allowed: &dyn Fn(NodeId, NodeId) -> bool) -> FxHashMap<NodeId, NodeId>`
-  (`b → a`, le plus petit id survit) : `s ≥ threshold` **dans les deux sens**, `allowed(a, b)`
+  (`other_node_id → survivor_node_id`, le plus petit id survit) : `forward_score` et `backward_score` ≥ `threshold`
+  **dans les deux sens**, `allowed(survivor_node_id, other_node_id)`
   (la façade exige la même langue d'étiquettes), et **⚠️ la garde D49** :
   `ALIAS_MIN_PROFILE = 10` voisins de profil des deux côtés — sans elle, deux notions à
   trois voisins identiques fusionnent (T8.16 l'a montré : les quatre oiseaux devenaient un).
@@ -149,8 +150,8 @@ mouse}` → un id, compte 2, occurrences réunies, projection sommée).
   (PIÈGE corrigé : le premier parent est au niveau 1).
 - `schemas(memory: &Memory, ids: &IdSpace, support_min: usize, pmi_min: f32) -> (Layer, Vec<SchemaStats>)`
   (`SchemaStats { id: NodeId, support: usize, num: Count, coverage: f32, level: usize }`) : par tête (`rayon`), les
-  instances (`occurrences(v, KIND)`), ≤ 4 rôles, le produit des chaînes (≤ 256), `num`,
-  `support`, `denom[(rôle, classe)]` ; garder `support ≥ s_min` ; `coverage = num / min denom` ;
+  instances (`occurrences(head_node_id, KIND)`), ≤ 4 rôles, le produit des chaînes (`combinations(&chain_lengths)`, ≤ 256), `num`,
+  `support`, `denominators[(rôle, classe)]` ; garder `support ≥ support_min` ; `coverage = num / min_denominator` ;
   le schéma = un composé (**dans la base s'il y est déjà** — une phrase générique lue —,
   sinon neuf dans le calque, par `ids`), `confidence`, `S →instance→ c` (8 max, DERIVE).
 - `exceptions(memory: &Memory, schemas: &Layer, stats: &[SchemaStats], coverage_min: f32, pmi_min: f32) -> Layer` : les composés **niés** de
@@ -176,7 +177,7 @@ vole pas » → `pingouin →exception→ S` ; puis `night()` entière : `schema
 
 ---
 
-## Pas 5 — `store.rs` : la forme archivée, mmap, lue en place
+## Pas 5 — `archive.rs` : la forme archivée, mmap, lue en place
 
 - `ArchivedView::open(path: &Path) -> Result<ArchivedView, TakalayaError>` : `memmap2::Mmap` ; **PIÈGE** : `access_unchecked` **panique**
   si le tampon est plus court que la racine — garde `len ≥ size_of::<ArchivedTakalaya>()` ;

@@ -1,7 +1,7 @@
 # ÉTAPE 5 — Le parcours : les primitives du raisonneur
 
 > **Vérifiée sur l'implémentation de référence le 5 septembre 2026** (`cours/reference/
-> etape-walk.rs.txt`, `code/tests/walk.rs` 15/15 + T5.7). Référence théorique :
+> walk.rs.txt`, `code/tests/walk.rs` 15/15 + T5.7). Référence théorique :
 > `../REALISATION-FINALE.md` §5, SPEC 3.5.11.
 
 **Objectif :** les **primitives** — le chemin partiel, les opérations, un pas, la trace, la
@@ -23,7 +23,7 @@ stocké sur `lynx` → `hunt`, par `Closest` puis `Follow`, avec une trace lisib
 
 ```
         Cortex (la politique)
-                 │  step(m, frontier, op, cursors) → frontier ; fill(m, question, cursors) → Answer
+                 │  step(memory, frontier, operation, cursors) → frontier ; fill(memory, question, cursors) → Answer
                  ▼
 ┌─ walk.rs ────────────────────────────────────────────────────────────────┐
 │  générique sur `R: Read + ?Sized` (layer.rs) : Memory ET View (étape 8)   │
@@ -42,7 +42,7 @@ stocké sur `lynx` → `hunt`, par `Closest` puis `Follow`, avec une trace lisib
 - **`walk.rs` est écrit sur le trait `Read`** dès maintenant (le trait vit dans `layer.rs`,
   avec son `impl for Memory` — l'étape 8 ajoute `impl for View` sans toucher à `walk.rs`).
   Les méthodes du trait sont exactement celles que `walk.rs` lit : `links_typed`, `links`,
-  `out_count`, `closests(a, familles)`, `motif_confidence`, `head`, `parts`, `part`,
+  `out_count`, `closests(source_node_id, families)`, `motif_confidence`, `head`, `parts`, `part`,
   `compound_count`, `numeric`, `derived`, `occurrences`, `matching`, `is_compound`.
 
 ## L'objet en mémoire, avec des valeurs
@@ -50,7 +50,7 @@ stocké sur `lynx` → `hunt`, par `Closest` puis `Follow`, avec une trace lisib
 ```rust
 pub type Score = f32;
 pub struct Partial  { pub node: NodeId, pub depth: Depth, pub score: Score, pub motif: Vec<NodeId> }
-pub struct Frontier { pub partials: Vec<Partial>, pub parent: FxHashMap<NodeId, NodeId> }   // Frontier::start(node)
+pub struct Frontier { pub partials: Vec<Partial>, pub parent: FxHashMap<NodeId, NodeId> }   // Frontier::start(start_node_id)
 pub enum Operation  { Follow(Option<NodeId>), Closest(usize), Diffuse, Compare(NodeId) }
 pub struct Cursors  { pub width: usize, pub max_depth: Depth, pub threshold: Score }
 ```
@@ -69,20 +69,21 @@ parent   : { cat → lynx, wolf → lynx }
 
 1. Dans un nouveau `src/layer.rs` (qui grandira à l'étape 8) : `pub trait Read { … }` avec
    les méthodes ci-dessus, et `impl Read for Memory` par délégation (mécanique).
-2. `step<R: Read + ?Sized>(m: &R, f: &Frontier, op: &Operation, c: &Cursors) -> Frontier` :
-   - un accumulateur `FxHashMap<NodeId, Partial>` et une fermeture `push(node, depth,
-     score, motif)` qui **multiplie par `motif_confidence(&motif, None)`**, puis *somme* si
+2. `step<R: Read + ?Sized>(memory: &R, frontier: &Frontier, operation: &Operation, cursors: &Cursors) -> Frontier` :
+   - un accumulateur `reached: FxHashMap<NodeId, Partial>` et une fermeture `push(node_id, depth,
+     score, motif)` qui **multiplie par `memory.motif_confidence(&motif, None)`**, puis *somme* si
      le nœud est déjà là (parallèle) en gardant le motif du meilleur ;
-   - `Follow(role)` : `links_typed(p.node)` — `(r, t, count)`, `count > 0`, filtré par le
-     rôle si donné → `series(p.score, count)`, motif `+ [r]` ;
-   - `Closest(k)` : `closests(p.node, &[PROFIL])` **trié** (`total_cmp` puis id), les `k`
+   - pour chaque `partial` de `frontier.partials` (sauté si `partial.depth >= cursors.max_depth`) :
+   - `Follow(wanted_role_node_id)` : `links_typed(partial.node)` — `(role_node_id, target_node_id, count)`,
+     `count > 0`, filtré par le rôle si donné → `series(partial.score, count as Score)`, motif `+ [role_node_id]` ;
+   - `Closest(keep)` : `closests(partial.node, &[PROFIL])` **trié** (`total_cmp` puis id), les `keep`
      premiers — **c'est ici qu'on tronque** (D20) → motif `+ [SIMILAIRE]` (le rôle 8, `≈`) ;
-   - `Diffuse` : comme `Follow(None)`, divisé par `out_count(p.node)` ;
+   - `Diffuse` : comme `Follow(None)`, divisé par `out_count(partial.node)` ;
    - `Compare(_)` : rien (voir `compare`, pas 4) ;
-   - seuil, tri décroissant (`total_cmp` puis id), `truncate(width)` ; `parent` : **ne
-     jamais écraser** une entrée existante ; le parent d'un nouveau nœud est le premier
-     partiel qui l'atteint (`links_typed` ou `closests`).
-3. `series(a, w) = 1/(1/a + 1/w)`.
+   - seuil (`cursors.threshold`), tri décroissant (`total_cmp` puis id), `truncate(cursors.width)` ;
+     `parent` : **ne jamais écraser** une entrée existante ; le parent d'un nouveau nœud est le premier
+     partiel qui l'atteint (`reaches(memory, from_node_id, to_node_id)` : `links_typed` ou `closests`).
+3. `series(accumulated_score: Score, link_weight: Score) -> Score = 1/(1/accumulated_score + 1/link_weight)`.
 
 **Vert quand :** `t5_01` (`math → science 8, physique 3`, seuil 5 → `science` seul à 8,0,
 motif `[assoc]`), `t5_02` (série : `c` à 1,333, profondeur 2), `t5_03` (parallèle : `d` à
@@ -96,7 +97,8 @@ motif `[assoc]`), `t5_02` (série : `c` à 1,333, profondeur 2), `t5_03` (parall
 
 - `trace(frontier: &Frontier, node_id: NodeId) -> Vec<NodeId>` : suivre `parent` jusqu'au départ, inverser (garde anti-boucle).
 - `trace_roles<R: Read + ?Sized>(memory: &R, frontier: &Frontier, node_id: NodeId) -> Vec<(NodeId, NodeId, NodeId)>` : pour
-  chaque pas `(from, to)`, le rôle relu dans `links_typed(from)`, sinon `SIMILAIRE` (le pas venait de `Closest`).
+  chaque pas `(from_node_id, to_node_id)` (`path.windows(2)`), le rôle relu dans `links_typed(from_node_id)`,
+  sinon `SIMILAIRE` (le pas venait de `Closest`).
 - `proximity<R: Read + ?Sized>(memory: &R, node_id: NodeId, region: &[NodeId]) -> Score` = Σ sur la région des scores
   `closests` + des comptes directs.
 
@@ -106,18 +108,18 @@ cat), (cat, agent, hunt)`), `t5_09` (`proximity(paris, [capital, france]) > prox
 
 ---
 
-## Pas 3 — `memory.rs` + `lib.rs` : la table des motifs (D24, D50)
+## Pas 3 — `memory/columns.rs` + `lib.rs` : la table des motifs (D24, D50)
 
 ```rust
 // Memory — clé (forme, tête?) dès maintenant : la nuit remplit par tête (étape 8), sans retouche
 motifs: FxHashMap<(Vec<NodeId>, Option<NodeId>), f32>
-pub fn set_motif(&mut self, roles: Vec<NodeId>, head: Option<NodeId>, confidence: f32)   // 1,0 = remove
-pub fn motif_confidence(&self, roles: &[NodeId], head: Option<NodeId>) -> f32            // tête, sinon None, sinon 1,0
+pub fn set_motif(&mut self, role_node_ids: Vec<NodeId>, head_node_id: Option<NodeId>, confidence: f32)   // 1,0 = remove
+pub fn motif_confidence(&self, role_node_ids: &[NodeId], head_node_id: Option<NodeId>) -> f32            // tête, sinon None, sinon 1,0
 pub fn motifs(&self) -> Vec<(Vec<NodeId>, Option<NodeId>, f32)>
 // Takalaya
-pub fn set_motif(&mut self, roles: &[&str], confidence: f32)
-pub fn set_motif_for(&mut self, roles: &[&str], head: &str, confidence: f32)
-pub fn motifs(&self) -> Vec<(Vec<&str>, Option<&str>, f32)>
+pub fn set_motif(&mut self, role_symbols: &[&str], confidence: f32) -> Result<(), TakalayaError>                       // role() sur chaque nom
+pub fn set_motif_for(&mut self, role_symbols: &[&str], head_symbol: &str, confidence: f32) -> Result<(), TakalayaError>
+pub fn motifs(&self) -> Vec<(Vec<&str>, Option<&str>, f32)>                                                            // trié par rôles
 ```
 
 `to_text` gagne une section finale `motifs:` — une ligne par motif : `≈ agent 0.8`,
@@ -134,12 +136,12 @@ chaque pas sur le motif *courant*, donc `[assoc]` et `[assoc, assoc]` valent 1,0
 
 ## Pas 4 — `walk.rs` : `compare` et `plan`
 
-- `compare<R: Read + ?Sized>(memory: &R, a_node_id: NodeId, b_node_id: NodeId, dim_role_node_id: NodeId, max_depth: Depth) -> Ordering3` :
-  (1) les quantités de `a` et `b` sur
-  `dim` (`links(x, dim)` → composés à tête + partie `VALEUR` numérique) — même unité, sinon
-  `Unknown` ; (2) sinon les ancêtres de chaque côté (`is_a` **et** `≈` dérivé, ≤ max_depth)
-  et un composé `compare{supérieur: x, inférieur: y, axe: dim}` (rôles 53–55) reliant les
-  deux ensembles ; (3) sinon `Unknown`.
+- `compare<R: Read + ?Sized>(memory: &R, left_node_id: NodeId, right_node_id: NodeId, axis_role_node_id: NodeId, max_depth: Depth) -> Ordering3` :
+  (1) `quantities(memory, node_id, axis_role_node_id) -> Vec<(f64, NodeId, Count)>` de chaque côté
+  (`links(node_id, axis_role_node_id)` → composés à tête `unit_node_id` + partie `VALEUR` numérique) — même unité, sinon
+  `Unknown` ; (2) sinon `left_ancestors`/`right_ancestors` (`is_a` **et** `≈` dérivé, ≤ max_depth)
+  et un composé `compare{supérieur: …, inférieur: …, axe: axis}` (rôles 53–55) reliant les
+  deux ensembles (`occurrences(left_ancestor_node_id, SUPERIEUR)`, `part(compare_node_id, AXE) == Some(axis_role_node_id)`) ; (3) sinon `Unknown`.
 - `plan<R: Read + ?Sized>(memory: &R, goal_node_id: NodeId, role_node_ids: &[NodeId], max_depth: Depth) -> Tree { node: NodeId,
   children: Vec<Tree> }` : DFS sur `links_typed`
   filtré par les rôles, enfants par compte décroissant, visités dans un `FxHashSet` (le
@@ -161,15 +163,16 @@ lui → `Unknown`), `t5_15` (le plan « moyenne CSV » : 3 enfants par compte d�
 1. **lecture** : `matching(question, forbidden = [(POLARITE, NON)])` → un chemin « oui » de
    score Σ comptes ; et le **négatif direct** : la même question **avec** `(polarité, non)`
    → un chemin « non » ;
-2. **latéral** : pour chaque partie `p` : les `≈` **dérivés** (`derived(p, SIMILAIRE)`,
-   la nuit) — sinon `closests(p, &[PROFIL])` normalisés par le meilleur — tronqués à
-   `c.width` ; substituer, `matching` → chemin `[p ≈ q, hit]` de score
-   `series(s·1000, hits) × motif_confidence([≈, rôle], tête)` ;
-3. **montée** : pour chaque partie, sa chaîne d'ancêtres (elle-même, puis `is_a` ≤ 3, les 3
-   plus comptés par niveau) ; les candidats = le **produit** des chaînes (borné à 256),
-   sauf « tout au niveau 0 » ; `matching` sur le squelette généralisé (un schéma **lu**
-   — « les carnivores mangent des rongeurs » — est le même nœud qu'un schéma **dérivé**) ;
-   une **exception** dérivée (`derived(p, EXCEPTION)` contient le schéma) coupe ;
+2. **latéral** : pour chaque `(role_node_id, part_node_id)` : les `≈` **dérivés** (`derived(part_node_id, SIMILAIRE)`,
+   la nuit) — sinon `closests(part_node_id, &[PROFIL])` normalisés par `best_score` — tronqués à
+   `cursors.width` ; `substitute(similar_node_id)`, `matching` → chemin `[(part_node_id, ≈, similar_node_id), (hits[0], kind, head_node_id)]`
+   de score `series(similarity·1000, hit_score(&hits)) × motif_confidence([≈, role_node_id], Some(head_node_id))` ;
+3. **montée** : pour chaque partie, sa chaîne d'ancêtres `Vec<ChainLink>` (`ChainLink = (NodeId, Score, Vec<(NodeId, NodeId, NodeId)>)` :
+   elle-même, puis `parents(memory, node_id)` = `is_a` ≤ 3 niveaux, les 3 plus comptés) ; les candidats = le
+   **produit** des chaînes (`combos`, borné à 256), sauf « tout au niveau 0 » ; `matching` sur le
+   squelette généralisé (un schéma **lu** — « les carnivores mangent des rongeurs » — est le même
+   nœud qu'un schéma **dérivé**) ; une **exception** dérivée (`derived(part_node_id, EXCEPTION)` contient
+   `hits[0]`) coupe ;
 4. **agréger** : série dans un chemin, somme entre chemins ; verdict par rapport à **1,5**
    (première valeur : l'étape 8 calibre).
 

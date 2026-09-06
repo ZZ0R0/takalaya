@@ -1,7 +1,7 @@
 # ÉTAPE 9 — L'export (le visualiseur, le diff)
 
 > **Vérifiée sur l'implémentation de référence le 5 septembre 2026** (`cours/reference/
-> etape-export.rs.txt`, `code/tests/export.rs` 5/5 — le déterminisme entre processus a été
+> export.rs.txt`, `code/tests/export.rs` 5/5 — le déterminisme entre processus a été
 > vérifié en relançant T9.4 trois fois).
 
 **Objectif :** sortir un sous-graphe et une trace lisibles par un outil externe ; sortir une
@@ -16,13 +16,13 @@ octet à octet ; `import(export(base))` répond comme `base`.*
 ## L'architecture — trois sorties, une entrée
 
 ```
-Takalaya ──► neighborhood(notion, k, max) → Subgraph → to_json          { nodes, edges }
-         ──► trace_to_json(frontier, node)                              { steps ordonnés, edges, motif, score }
+Takalaya ──► neighborhood(symbol, hops, max_nodes) → Subgraph → to_json  { nodes, edges }
+         ──► trace_to_json(frontier, node_id)                           { steps ordonnés, edges, motif, score }
          ──► export_snapshot(path)  ──► Snapshot plate, triée (rkyv)     déterministe
 Takalaya ◄── import_snapshot(path)     rejoue par l'API : les ids sont RECRÉÉS, les couches revalident
 ```
 
-Le JSON est écrit à la main (`format!`, une fonction `json_str` pour échapper). L'export
+Le JSON est écrit à la main (`format!`, une fonction `json_string(text: &str) -> String` pour échapper). L'export
 parle en **noms** : un composé est rendu par `render(id)`.
 
 ---
@@ -35,7 +35,7 @@ Vec<(NodeId, String, NodeId, Count)> }` — BFS sur `links_typed`, borné par `h
 `{"nodes":[{"id":…,"name":"…"}],"edges":[{"source":…,"role":"…","target":…,"count":…}]}`.
 
 **Vert quand :** `t9_01` (5 000 notions × 20 liens : `neighborhood("n42", 2, 500)` ≤ 500
-nœuds, chaque arête relie deux nœuds présents, accolades équilibrées), `t9_02` (`k = 0` → un
+nœuds, chaque arête relie deux nœuds présents, accolades équilibrées), `t9_02` (`hops = 0` → un
 nœud, aucune arête ; notion inconnue → vide).
 
 ---

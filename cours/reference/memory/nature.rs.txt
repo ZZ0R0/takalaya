@@ -2,26 +2,32 @@
 use super::*;
 
 impl Memory {
-    // ── la famille NATURE ──────────────────────────────────────────────────────────
-    /// « x est un `nature` » — monotone : rien ne retire une nature.
-    pub fn declare(&mut self, x: NodeId, nature: NodeId) -> Result<(), MemoryError> {
-        self.link(x, NATURE, EST, nature, 1)
+    /// « node_id est un nature_node_id » — monotone : rien ne retire une nature.
+    pub fn declare(&mut self, node_id: NodeId, nature_node_id: NodeId) -> Result<(), MemoryError> {
+        self.link(node_id, NATURE, EST, nature_node_id, 1)
     }
     /// Directement, ou — pour un composé — déduit de sa tête (D52.3).
-    pub fn is(&self, x: NodeId, nature: NodeId) -> bool {
-        let Some(n) = self.nodes.get(x) else { return false };
-        if n.out.get(Key::new(NATURE, EST, nature)).is_some() { return true; }
-        let head_nature = match nature { EVENEMENT => VERBE, GROUPE => NOM, QUANTITE => UNITE, COMPOSE => 0, _ => return false };
-        match self.head(x) {
-            Some(h) => nature == COMPOSE || self.is(h, head_nature),
+    pub fn is(&self, node_id: NodeId, nature_node_id: NodeId) -> bool {
+        let Some(node) = self.nodes.get(node_id) else { return false };
+        if node.out.get(Key::new(NATURE, EST, nature_node_id)).is_some() {
+            return true;
+        }
+        let head_nature_node_id = match nature_node_id {
+            EVENEMENT => VERBE,
+            GROUPE => NOM,
+            QUANTITE => UNITE,
+            COMPOSE => 0,
+            _ => return false,
+        };
+        match self.head(node_id) {
+            Some(head_node_id) => nature_node_id == COMPOSE || self.is(head_node_id, head_nature_node_id),
             None => false,
         }
     }
-    pub fn members(&self, nature: NodeId) -> Vec<NodeId> {
-        match self.r#in(nature) {
-            Some(a) => a.slice(Key::famrole(NATURE, EST)).map(|(k, _)| k.node).collect(),
+    pub fn members(&self, nature_node_id: NodeId) -> Vec<NodeId> {
+        match self.r#in(nature_node_id) {
+            Some(adjacency) => adjacency.slice(Key::famrole(NATURE, EST)).map(|(key, _)| key.node).collect(),
             None => Vec::new(),
         }
     }
-
 }

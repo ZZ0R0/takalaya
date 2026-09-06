@@ -41,7 +41,7 @@ Un composé ne traverse le pont que par son **id** ; `render(id)` à la demande.
 
 ---
 
-## Pas 1 — `memory.rs` : le PMI vivant (D38, D38.5)
+## Pas 1 — `memory/mod.rs` : le PMI vivant (D38, D38.5)
 
 Le cours complet : `../cours/09-pmi.md`. Depuis l'étape 1, `pmi_value`, `update_pmi`,
 `global_pmi_update` et `Edge.pmi` existent ; les marges sont **calculées** (D51). Ce pas
@@ -49,8 +49,8 @@ branche le **vivant** :
 
 - `live_pmi: bool`, `z_alpha: f64` dans `Memory` ; `enable_live_pmi(&mut self)` : un recomptage de
   `z_alpha` (Σ m^α) et un `global_pmi_update`, une fois ;
-- dans `link` et `set_count`, si `live_pmi && family == PROFIL` : lire `m(src)`, `m(dst)`
-  **avant** l'écriture, écrire, puis `refresh_live_pmi(&mut self, source_node_id: NodeId, role_node_id: NodeId,
+- dans `link` et `set_count`, si `live_pmi && family == PROFIL` : lire `m_source_old`, `m_target_old`
+  (`margin(source_node_id, PROFIL)`, `margin(target_node_id, PROFIL)`) **avant** l'écriture, écrire, puis `refresh_live_pmi(&mut self, source_node_id: NodeId, role_node_id: NodeId,
   target_node_id: NodeId, m_source_old: u64, m_target_old: u64)` : `z_alpha += m_new^α − m_old^α`
   pour les deux nœuds (un `replace` peut **baisser**), et `Edge.pmi` de l'arête écrite depuis
   les marges vivantes — trois logarithmes, pas de passe globale ;
@@ -81,7 +81,7 @@ vivant : référence **0,46 s** ; 1 000 lectures `pmi` < 1 ms).
   "Takalaya")] struct PyTakalaya(Takalaya)` — **la façade, jamais `Memory`** ;
   `create_exception!(takalaya, TakalayaException, PyException)` + `impl From<TakalayaError>
   for PyErr` — **PAS `MemoryError`** (ce nom existe en Python) ; un `#[pymethods]` par
-  fonction de SPEC 5.10.5 ; `#[pymodule] fn takalaya(m: &Bound<'_, PyModule>)` — **le nom
+  fonction de SPEC 5.10.5 ; `#[pymodule] fn takalaya(module: &Bound<'_, PyModule>)` — **le nom
   de la fonction = le nom du module importé** ; **PIÈGE** : `is` est un mot-clé Python →
   `#[pyo3(name = "has_nature")]`.
 - Sans maturin : `cargo build --release --features python`, copier `libtakalaya.so` en

@@ -18,34 +18,52 @@ pub enum NodeStore {
 }
 
 impl Default for NodeStore {
-    fn default() -> Self { NodeStore::Dense(Vec::new()) }
+    fn default() -> Self {
+        NodeStore::Dense(Vec::new())
+    }
 }
 
 impl NodeStore {
     /// PIÈGE : l'id 0 n'existe pas — la case 0 du Vec est un trou, pas un nœud.
-    pub fn get(&self, id: NodeId) -> Option<&Node> {
-        if id == 0 { return None; }
-        match self { NodeStore::Dense(v) => v.get(id as usize), NodeStore::Sparse(m) => m.get(&id) }
-    }
-    pub fn get_mut(&mut self, id: NodeId) -> Option<&mut Node> {
-        if id == 0 { return None; }
-        match self { NodeStore::Dense(v) => v.get_mut(id as usize), NodeStore::Sparse(m) => m.get_mut(&id) }
-    }
-    pub fn contains(&self, id: NodeId) -> bool { self.get(id).is_some() }
-    /// Crée le nœud (vide) s'il n'existe pas.
-    pub fn touch(&mut self, id: NodeId) {
+    pub fn get(&self, node_id: NodeId) -> Option<&Node> {
+        if node_id == 0 {
+            return None;
+        }
         match self {
-            NodeStore::Dense(v) => {
-                if v.len() <= id as usize { v.resize_with(id as usize + 1, Node::default) }
+            NodeStore::Dense(nodes) => nodes.get(node_id as usize),
+            NodeStore::Sparse(nodes) => nodes.get(&node_id),
+        }
+    }
+    pub fn get_mut(&mut self, node_id: NodeId) -> Option<&mut Node> {
+        if node_id == 0 {
+            return None;
+        }
+        match self {
+            NodeStore::Dense(nodes) => nodes.get_mut(node_id as usize),
+            NodeStore::Sparse(nodes) => nodes.get_mut(&node_id),
+        }
+    }
+    pub fn contains(&self, node_id: NodeId) -> bool {
+        self.get(node_id).is_some()
+    }
+    /// Crée le nœud (vide) s'il n'existe pas.
+    pub fn touch(&mut self, node_id: NodeId) {
+        match self {
+            NodeStore::Dense(nodes) => {
+                if nodes.len() <= node_id as usize {
+                    nodes.resize_with(node_id as usize + 1, Node::default)
+                }
             }
-            NodeStore::Sparse(m) => { m.entry(id).or_default(); }
+            NodeStore::Sparse(nodes) => {
+                nodes.entry(node_id).or_default();
+            }
         }
     }
     /// Les ids existants (Dense : 1..len ; l'id 0 n'existe jamais).
     pub fn ids(&self) -> Box<dyn Iterator<Item = NodeId> + '_> {
         match self {
-            NodeStore::Dense(v) => Box::new(1..v.len() as NodeId),
-            NodeStore::Sparse(m) => Box::new(m.keys().copied()),
+            NodeStore::Dense(nodes) => Box::new(1..nodes.len() as NodeId),
+            NodeStore::Sparse(nodes) => Box::new(nodes.keys().copied()),
         }
     }
 }

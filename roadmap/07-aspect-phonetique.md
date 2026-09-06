@@ -40,14 +40,15 @@ symbols.of_notion : 4711 → [(0, 0), (1, 0)]                                ←
 
 ## Pas 1 — `symbols.rs` + `lib.rs` : les langues, `intern_in`, `name_in`, `denote`
 
-- `Symbols::lang_id(&self, name: &str) -> Option<LangId>`, `lang_id_or_create(&mut self, name: &str) -> LangId` (existent
-  depuis l'étape 4 pour `surface`) ; `lang_of(&self, node_id: NodeId) -> Option<LangId>`.
-- `Takalaya::lang(&mut self, name: &str) -> LangId` ; **`intern_in(&mut self, lang: &str, text: &str) -> Result<NodeId,
+- `Symbols::lang_id(&self, lang_name: &str) -> Option<LangId>`, `lang_id_or_create(&mut self, lang_name: &str) -> LangId`
+  (existent depuis l'étape 2) ; `lang_of(&self, node_id: NodeId) -> Option<LangId>` (la langue de la première étiquette).
+- `Takalaya::lang(&mut self, lang_name: &str) -> LangId` ; **`intern_in(&mut self, lang_name: &str, text: &str) -> Result<NodeId,
   TakalayaError>`** = `notion_in(lang_id, text)` (le tampon : notion neuve si étiquette neuve) ; `name_in(&self, node_id:
-  NodeId, lang: &str) -> Option<&str>` ; `candidates(&self, lang: &str, text: &str) -> &[(NodeId, Count)]` ;
-  **`denote(&mut self, lang: &str, text: &str, node_id: NodeId, count: Count) -> Result<(), TakalayaError>`** : l'étiquette
-  dénote aussi `node_id` (créée si absente) — c'est ce que l'alignement de nuit écrira.
-- `to_text_in(&self, lang: &str) -> String` : les notions rendues dans la langue, `[sans nom en L]` quand l'étiquette
+  NodeId, lang_name: &str) -> Option<&str>` ; `candidates(&self, lang_name: &str, text: &str) -> &[(NodeId, Count)]` ;
+  **`denote(&mut self, lang_name: &str, text: &str, node_id: NodeId, count: Count) -> Result<(), TakalayaError>`** : l'étiquette
+  dénote aussi `node_id` (créée si absente : `notion_in` puis `label_of(lang_id, text)`) — puis
+  `symbols.denote(lang_id, label_id, node_id, count)` ; c'est ce que l'alignement de nuit écrira.
+- `to_text_in(&self, lang_name: &str) -> String` : les notions rendues dans la langue, `[sans nom en L]` quand l'étiquette
   manque (SPEC 3.6.6).
 
 **Vert quand :** `t7_01` (`chat` et `cat` : deux notions ; `name_in(chat, "en") == None` ;
