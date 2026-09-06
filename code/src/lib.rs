@@ -12,8 +12,9 @@
 //! Le contrat public est dans `tests/takalaya.rs` (T1.1 à T1.21) ; la marche à suivre
 //! pour le remplir, pas à pas, dans `../roadmap/01-noyau.md`.
 
-pub mod memory;
+pub mod ids;
 pub mod symbols;
+pub mod memory;
 
 use rkyv::{Archive, Deserialize, Serialize, to_bytes, from_bytes};
 use std::fs::{read, write};

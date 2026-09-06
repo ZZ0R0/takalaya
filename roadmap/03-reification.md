@@ -57,9 +57,9 @@ pub fn depth(&self, x: NodeId) -> Option<usize> {
     if containers.is_empty() { return Some(0); }
     containers.iter().filter_map(|&c| self.depth(c)).min().map(|d| d + 1)
 }
-pub fn detours(&self, x: NodeId, roles: &[NodeId]) -> Vec<(NodeId, NodeId)>   // les parties dont le rôle est dans l'ensemble
-pub fn has_part(&self, x: NodeId, role: NodeId, part: NodeId) -> bool          // out[x].get(Key::new(STRUCTURE, role, part))
-pub fn part(&self, x: NodeId, role: NodeId) -> Option<NodeId>                  // la première partie d'un rôle
+pub fn detours(&self, compound_node_id: NodeId, qualifier_role_node_ids: &[NodeId]) -> Vec<(NodeId, NodeId)>   // les parties dont le rôle est dans l'ensemble
+pub fn has_part(&self, compound_node_id: NodeId, role_node_id: NodeId, part_node_id: NodeId) -> bool   // out.get(Key::new(STRUCTURE, role, part))
+pub fn part(&self, compound_node_id: NodeId, role_node_id: NodeId) -> Option<NodeId>   // la première partie d'un rôle
 ```
 
 `is_top_level` existe depuis l'étape 2 (`in[x].family(STRUCTURE)` vide).
@@ -81,9 +81,10 @@ pub fn part(&self, x: NodeId, role: NodeId) -> Option<NodeId>                  /
 
 ## Pas 2 — `lib.rs` : `top_level`, `depth`, `detours`, et la question qui teste l'absence
 
-- `top_level(&self, verb: &str) -> Vec<NodeId>` : `occurrences(v, KIND)` filtré par
-  `is_top_level`, trié par compte décroissant.
-- `depth(id)` délégué ; `detours(id) -> Vec<(&str, String)>` avec l'ensemble
+- `top_level(&self, verb_symbol: &str) -> Vec<NodeId>` : `occurrences(verb_node_id, KIND)` filtré
+  par `is_top_level`, trié par compte décroissant.
+- `depth(&self, compound_node_id: NodeId) -> Option<usize>` délégué ; `detours(&self, compound_node_id:
+  NodeId) -> Vec<(&str, String)>` avec l'ensemble
   **`QUALIFIERS`** = `[ATTRIBUT, QUANT, VALEUR, CMP, CONTEXTE]` (des réservés : `attribut`
   est le rôle 20 depuis l'étape 2).
 - La question « la terre se réchauffe-t-elle ? » n'est pas une fonction de plus :

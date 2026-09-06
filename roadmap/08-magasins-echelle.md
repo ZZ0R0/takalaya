@@ -65,13 +65,15 @@ pub fn freeze(layer: Layer) -> Arc<Layer>
 pub struct View { pub base: Arc<Memory>, pub frozen: Vec<Arc<Layer>>, pub open: Option<Layer> }
 ```
 
-- `fold_out(x, key) -> Option<Count>` : l'ouvert, puis les gelés **du haut vers le bas** :
+- `fold_out(&self, node_id: NodeId, key: Key) -> Option<Count>` : l'ouvert, puis les gelés **du haut vers le bas** :
   `acc += adds` ; au premier `sets` → `Some(sets + acc)` ; sinon `base + acc` (ou `acc` si le
   calque a créé l'arête).
-- `merged_out(x) -> Vec<(Key, Count)>` : l'union des clés (calques + base), chacune pliée ;
-  `merged_in(x)` : les clés entrantes, **pliées côté source**.
-- `weight`, `weight_all` ; écritures : `accumulate` → `open.adds`, `replace` → `open.sets`,
-  `link_derived` ; `find(sk)` : l'ouvert, les gelés, la base ; **`compound(ids, sk, count)`** :
+- `merged_out(&self, node_id: NodeId) -> Vec<(Key, Count)>` : l'union des clés (calques + base), chacune pliée ;
+  `merged_in(&self, node_id: NodeId) -> Vec<(Key, Count)>` : les clés entrantes, **pliées côté source**.
+- `weight(&self, source_node_id, role_node_id, target_node_id) -> Option<Count>`, `weight_all` ; écritures :
+  `accumulate(&mut self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId, count: Count)` → `open.adds`,
+  `replace(…)` → `open.sets`, `link_derived(…)` ; `find(&self, skeleton: &Skeleton) -> Option<NodeId>` : l'ouvert, les gelés, la
+  base ; **`compound(&mut self, ids: &IdSpace, skeleton: Skeleton, count: Count) -> Result<(NodeId, bool), MemoryError>`** :
   rappel → `+count` sur `kind` dans l'ouvert + la projection (les chaînes de têtes lues
   dans **toute la vue, avant** d'emprunter l'ouvert — E0502 sinon) ; neuf →
   `insert_compound_raw` dans l'ouvert (structure seule) + projection.
@@ -91,14 +93,15 @@ touchés coûterait 6 Go (D52.1).
 
 ## Pas 2 — `layer.rs` : la consolidation, hash-consing compris
 
-- `consolidate(layers) -> Layer` : rejouer du plus ancien au plus récent ; un `sets` **efface**
-  dans le résultat les `adds` du dessous (`Adj::remove`).
-- `consolidate_into_base(base, layers) -> (Memory, alias)` : `base.clone_all()`, puis par
+- `consolidate(layers: &[Arc<Layer>]) -> Result<Layer, MemoryError>` : rejouer du plus ancien au plus récent ; un `sets`
+  **efface** dans le résultat les `adds` du dessous (`Adj::remove`).
+- `consolidate_into_base(base: &Memory, layers: &[Arc<Layer>]) -> Result<(Memory, FxHashMap<NodeId, NodeId>), MemoryError>`
+  (la base neuve, et l'alias des composés fusionnés) : `base.clone_all()`, puis par
   calque : **les composés d'abord**, par id croissant — un composé **déjà dans la base** n'est
   qu'un rappel (le calque ne porte que son delta `kind`) → `bump_raw` ; un composé neuf dont
   le squelette traduit par l'alias existe déjà → `alias[c] = existant`, `bump_raw` ; sinon
   `insert_compound_raw` ; puis les autres arêtes (ids traduits, `link_raw`/`set_raw`).
-- `set_conflicts(layers) -> Vec<(NodeId, Key)>` : les arêtes écrasées par plus d'un calque.
+- `set_conflicts(layers: &[Arc<Layer>]) -> Vec<(NodeId, Key)>` : les arêtes écrasées par plus d'un calque.
 - Écritures « brutes » à ajouter dans `Memory` : `link_raw`, `set_raw`, `insert_compound_raw`
   (sans projection : les têtes peuvent vivre ailleurs), `bump_raw`, `clone_all`, `copy_columns_from`.
 
@@ -114,19 +117,22 @@ mouse}` → un id, compte 2, occurrences réunies, projection sommée).
 
 ## Pas 3 — `night.rs` : `similarity`, `alias`, `merge_aliases`, `similaires`
 
-- `similarity(m, a, use_pmi) -> Vec<(NodeId, f32)>` : l'harmonique D21 sur le profil, avec
+- `similarity(memory: &Memory, node_id: NodeId, use_pmi: bool) -> Vec<(NodeId, f32)>` : l'harmonique D21 sur le profil, avec
   les **PMI** quand ils existent (sinon les comptes), **par (famille, rôle)**, divisée par le
   score de `a` avec lui-même (Σ w/2) → [0, 1].
-- `alias(m, seuil, use_pmi, allowed)` : `s ≥ seuil` **dans les deux sens**, `allowed(a, b)`
+- `alias(memory: &Memory, threshold: f32, use_pmi: bool, allowed: &dyn Fn(NodeId, NodeId) -> bool) -> FxHashMap<NodeId, NodeId>`
+  (`b → a`, le plus petit id survit) : `s ≥ threshold` **dans les deux sens**, `allowed(a, b)`
   (la façade exige la même langue d'étiquettes), et **⚠️ la garde D49** :
   `ALIAS_MIN_PROFILE = 10` voisins de profil des deux côtés — sans elle, deux notions à
   trois voisins identiques fusionnent (T8.16 l'a montré : les quatre oiseaux devenaient un).
-- `merge_aliases(m, alias) -> (Memory, alias_complet)` : une base neuve, ids traduits,
+- `merge_aliases(memory: &Memory, alias: &FxHashMap<NodeId, NodeId>) -> Result<(Memory, FxHashMap<NodeId, NodeId>), MemoryError>`
+  : une base neuve, ids traduits,
   profils sommés, **composés réempreints** (deux composés devenus égaux fusionnent) ;
   `Symbols::redirect(alias)` côté façade.
-- `similaires(m, top, use_pmi) -> Layer` : 50 par notion, `a →≈→ b` (⌊1000·s⌋) dans
+- `similaires(memory: &Memory, top: usize, use_pmi: bool) -> Layer` : 50 par notion, `a →≈→ b` (⌊1000·s⌋) dans
   **DERIVE** ; `rayon::par_iter` sur les notions.
-- Façade : `compute_aliases(seuil)` (gardés pour le jour), `resolve(id)`, et **`night()`**.
+- Façade : `compute_aliases(&mut self, threshold: f32) -> usize` (gardés pour le jour), `resolve(&self, node_id: NodeId) -> NodeId`,
+  et **`night(&mut self) -> NightReport`**.
 
 **Vert quand :** `t8_18` (`auto`/`voiture` à **12 voisins identiques** → un alias ;
 `resolve(voiture) == auto` le jour ; après `night()` : une notion, `weight("auto","roue") ==
@@ -136,18 +142,21 @@ mouse}` → un id, compte 2, occurrences réunies, projection sommée).
 
 ## Pas 4 — `night.rs` : `schemas`, `exceptions`, `motifs`, et `Takalaya::night()`
 
-- `parents(m, x, pmi_min)` : les `is_a` de PMI ≥ seuil, 3 au plus — **et le plus fort reste
+- `parents(memory: &Memory, node_id: NodeId, pmi_min: f32) -> Vec<NodeId>` : les `is_a` de PMI ≥ seuil, 3 au plus — **et le plus fort reste
   toujours** si le seuil vide la liste (petites bases) ; sans PMI : par compte.
-- `chain(m, p)` : `(p, 0)` ; la tête si groupe `(h, 1)` ; puis les parents, **niveau 1, 2, 3**
+- `chain(memory: &Memory, part_node_id: NodeId, pmi_min: f32) -> Vec<(NodeId, usize)>` : `(part, 0)` ; la tête si groupe
+  `(head, 1)` ; puis les parents, **niveau 1, 2, 3**
   (PIÈGE corrigé : le premier parent est au niveau 1).
-- `schemas(m, ids, s_min, pmi_min) -> (Layer, Vec<SchemaStats>)` : par tête (`rayon`), les
+- `schemas(memory: &Memory, ids: &IdSpace, support_min: usize, pmi_min: f32) -> (Layer, Vec<SchemaStats>)`
+  (`SchemaStats { id: NodeId, support: usize, num: Count, coverage: f32, level: usize }`) : par tête (`rayon`), les
   instances (`occurrences(v, KIND)`), ≤ 4 rôles, le produit des chaînes (≤ 256), `num`,
   `support`, `denom[(rôle, classe)]` ; garder `support ≥ s_min` ; `coverage = num / min denom` ;
   le schéma = un composé (**dans la base s'il y est déjà** — une phrase générique lue —,
   sinon neuf dans le calque, par `ids`), `confidence`, `S →instance→ c` (8 max, DERIVE).
-- `exceptions(m, schemas, stats, cov_min, pmi_min) -> Layer` : les composés **niés** de
+- `exceptions(memory: &Memory, schemas: &Layer, stats: &[SchemaStats], coverage_min: f32, pmi_min: f32) -> Layer` : les composés **niés** de
   même tête dont une partie descend de la classe → `x →exception→ S` (DERIVE).
-- `motifs(m, sample)` : la prédiction masquée — **⚠️ à la classe près** (D50 amendée) :
+- `motifs(memory: &Memory, sample: usize) -> Vec<((Vec<NodeId>, NodeId), f32, usize)>` ((motif, tête), confiance,
+  tentatives) : la prédiction masquée — **⚠️ à la classe près** (D50 amendée) :
   deux composés qui partagent toutes leurs autres parties ET la partie masquée seraient le
   même composé, donc la prédiction *exacte* est impossible par construction ; réussite =
   le nœud, ou un nœud de la même classe (un parent `is_a` commun). Motifs mesurés :
@@ -169,15 +178,16 @@ vole pas » → `pingouin →exception→ S` ; puis `night()` entière : `schema
 
 ## Pas 5 — `store.rs` : la forme archivée, mmap, lue en place
 
-- `ArchivedView::open(path)` : `memmap2::Mmap` ; **PIÈGE** : `access_unchecked` **panique**
+- `ArchivedView::open(path: &Path) -> Result<ArchivedView, TakalayaError>` : `memmap2::Mmap` ; **PIÈGE** : `access_unchecked` **panique**
   si le tampon est plus court que la racine — garde `len ≥ size_of::<ArchivedTakalaya>()` ;
   validé (`access`) jusqu'à 64 Mio, non validé au-delà ; **PIÈGE de syntaxe** : `unsafe {…} as
-  T` ne se parse pas — lier d'abord la référence. `check(path)` valide tout.
-- Les lectures dans l'archive : `weight(s, r, t)` (recherche binaire dans `ArchivedAdj::Small`
+  T` ne se parse pas — lier d'abord la référence. `check(path: &Path) -> Result<(), TakalayaError>` valide tout.
+- Les lectures dans l'archive : `weight(&self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId) -> Option<Count>`
+  (recherche binaire dans `ArchivedAdj::Small`
   — **rkyv archive un tuple en `ArchivedTuple2` : `.0`/`.1`, pas de motif `(a, b)`** ;
-  `u32_le::to_native()`), `weight_all`, `links_all`, `compound_count`, `name(id)`
-  (`of_notion` archivée), **`id(text)`** par `by_string.get_with(&(0u16, text), |q, k| …)`.
-- `Takalaya::open_or_rebuild(path)` : le cache, sinon `load` + `save`.
+  `u32_le::to_native()`), `weight_all`, `links_all`, `compound_count`, `name(&self, node_id: NodeId) -> Option<&str>`
+  (`of_notion` archivée), **`id(&self, text: &str) -> Option<NodeId>`** par `by_string.get_with(&(0u16, text), |query, key| …)`.
+- `Takalaya::open_or_rebuild(path: &Path) -> Result<ArchivedView, TakalayaError>` : le cache, sinon `load` + `save`.
 
 **Vert quand :** `t8_12` (ouverture < 10 ms — référence < 1 ms ; lectures par id **et par
 nom** identiques à la base vivante ; `compound_count` ; `id("inconnu") == None`), `t8_13`

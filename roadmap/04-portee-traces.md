@@ -61,10 +61,11 @@ Et *« plus d'une heure »* — `q = heure{valeur: 1, cmp: >}` : `numbers[id("1"
 Rien dans `Memory` (elle a `has_part` et `part` depuis l'étape 3). Dans la façade :
 
 ```rust
-pub fn is_negated(&self, id) -> bool           { self.memory.has_part(id, POLARITE, NON) }
-pub fn modality(&self, id) -> Option<&str>     { self.symbols.name(self.memory.part(id, MODALITE)?) }
-pub fn tense(&self, id) / aspect(&self, id)    // idem, TEMPS / ASPECT
-pub fn quantifier(&self, group) -> Option<&str> // QUANT
+pub fn is_negated(&self, compound_node_id: NodeId) -> bool          { self.memory.has_part(compound_node_id, POLARITE, NON) }
+pub fn modality(&self, compound_node_id: NodeId) -> Option<&str>    { self.symbols.name(self.memory.part(compound_node_id, MODALITE)?) }
+pub fn tense(&self, compound_node_id: NodeId) -> Option<&str>       // TEMPS
+pub fn aspect(&self, compound_node_id: NodeId) -> Option<&str>      // ASPECT
+pub fn quantifier(&self, group_node_id: NodeId) -> Option<&str>     // QUANT
 ```
 
 **Vert quand :** `cargo test --test scope t4_01 t4_02 t4_03 t4_04 t4_05` — T4.1 (*No dog can
@@ -79,16 +80,18 @@ parties) ; T4.5 (persistance : rien à faire).
 
 ## Pas 2 — `memory.rs` + `lib.rs` : les nombres et les quantités
 
-- `Memory` : `numbers: FxHashMap<NodeId, f64>` ; `set_numeric`, `numeric`.
+- `Memory` (`columns.rs`) : `numbers: FxHashMap<NodeId, f64>` ; `set_numeric(&mut self, node_id: NodeId, value: f64)`,
+  `numeric(&self, node_id: NodeId) -> Option<f64>`.
 - `TakalayaError::NotANumber(String)` (une erreur de **traduction** : la façade, D33).
-- `number(&mut self, text) -> Result<NodeId>` : `text.trim().parse::<f64>()` sinon
+- `number(&mut self, text: &str) -> Result<NodeId, TakalayaError>` : `text.trim().parse::<f64>()` sinon
   `NotANumber` ; interner ; si `numeric` est absent : `set_numeric` + `declare(id, NOMBRE)`.
-- `quantity(&mut self, unit, value, cmp: Option<&str>) -> Result<NodeId>` : la tête `unit`
+- `quantity(&mut self, unit_symbol: &str, value_text: &str, cmp_symbol: Option<&str>) -> Result<NodeId, TakalayaError>` : la tête
   déclarée `UNITE` ; `number(value)` ; `compound_ids(u, [(VALEUR, n), (CMP, c)?], 1)`.
-- `accumulate_quantity(s, role, q: NodeId, count)` : un lien de profil **vers le composé-quantité**.
-- `quantities_of(s, role) -> Vec<(f64, &str, Option<&str>, Count)>` : les cibles de
+- `accumulate_quantity(&mut self, source_symbol: &str, role_symbol: &str, quantity_node_id: NodeId, count: Count) -> Result<(), TakalayaError>` :
+  un lien de profil **vers le composé-quantité**.
+- `quantities_of(&self, source_symbol: &str, role_symbol: &str) -> Vec<(f64, &str, Option<&str>, Count)>` : les cibles de
   `links(s, role)` qui ont une tête et une partie `VALEUR` numérique.
-- `mean_quantity(s, role) -> Option<(f64, &str)>` : la moyenne pondérée par les comptes,
+- `mean_quantity(&self, source_symbol: &str, role_symbol: &str) -> Option<(f64, &str)>` : la moyenne pondérée par les comptes,
   sur la première unité rencontrée (D23 : une **lecture**).
 - Les comparatifs (C7) : un composé `compare{supérieur: dog, inférieur: cat, axe: speed}` —
   rôles réservés `supérieur` (53), `inférieur` (54), `axe` (55). Rien de neuf.
@@ -104,8 +107,8 @@ parties) ; T4.5 (persistance : rien à faire).
 
 ## Pas 3 — `memory.rs` : les traits de surface, par langue (D4)
 
-`traits: FxHashMap<(NodeId, u16, u8), FxHashMap<u8, Count>>` ; `add_trait(id, lang, t,
-category)` (+1) ; `traits(id, lang, t) -> Option<&FxHashMap<u8, Count>>`. La langue est `0`
+`traits: FxHashMap<(NodeId, u16, u8), FxHashMap<u8, Count>>` ; `add_trait(&mut self, node_id: NodeId, lang_id: u16,
+trait_id: u8, category: u8)` (+1) ; `traits(&self, node_id: NodeId, lang_id: u16, trait_id: u8) -> Option<&FxHashMap<u8, Count>>`. La langue est `0`
 ici ; l'étape 7 en ajoute sans toucher à la clé.
 
 **Vert quand :** `t4_10` (10× pluriel, 3× singulier → `{1: 10, 0: 3}` ; un composé neutre → `None`).
@@ -114,10 +117,12 @@ ici ; l'étape 7 en ajoute sans toucher à la clé.
 
 ## Pas 4 — `memory.rs` : le timecode et la provenance, par composé (D28, D29)
 
-`seen: FxHashMap<NodeId, (u32, u32)>` ; `mark_seen(id, day)` (min/max) ; `seen(id)`.
+`seen: FxHashMap<NodeId, (u32, u32)>` ; `mark_seen(&mut self, compound_node_id: NodeId, day: u32)` (min/max) ;
+`seen(&self, compound_node_id: NodeId) -> Option<(u32, u32)>`.
 `provenance: FxHashMap<NodeId, Vec<u32>>` bornée à 8 ; **un document est une notion**
-(son chemin est son étiquette) : `add_provenance(id, "doc.txt")` interne et pousse ;
-`provenance(id) -> Vec<&str>`. `weight_recent(id, now, half_life) -> Option<f32>` =
+(son chemin est son étiquette) : `add_provenance(&mut self, compound_node_id: NodeId, doc_path: &str) -> Result<(), TakalayaError>`
+interne et pousse ; `provenance(&self, compound_node_id: NodeId) -> Vec<&str>`.
+`weight_recent(&self, compound_node_id: NodeId, now_day: u32, half_life_days: u32) -> Option<f32>` =
 `count × 2^(−(now − dernier)/demi-vie)`. **Jamais d'horloge** dans le stockage.
 
 **Vert quand :** `t4_11` (*pluto is_a planet* ×50 000 au jour 1000 ; le **nié** ×200 au
@@ -128,9 +133,10 @@ jour 9000 — deux composés ; `weight_recent` au jour 9100, demi-vie 365 : le n
 
 ## Pas 5 — `memory.rs` + `symbols.rs` : la surface, par langue (D25)
 
-`surface: FxHashMap<(NodeId, u16), Box<str>>` ; `set_surface(id, lang, text)` ne remplace
-**pas** (la première gagne) ; `surface(id, lang)`. Côté façade, la langue est une chaîne :
-`Symbols::lang_id_or_create(name)` / `lang_id(name)` (`"rust"`, `"python"` sont des langues).
+`surface: FxHashMap<(NodeId, u16), Box<str>>` ; `set_surface(&mut self, compound_node_id: NodeId, lang_id: u16, text: &str)` ne
+remplace **pas** (la première gagne) ; `surface(&self, compound_node_id: NodeId, lang_id: u16) -> Option<&str>`. Côté façade la
+langue est une chaîne (`set_surface(&mut self, compound_node_id: NodeId, lang: &str, text: &str)`) via
+`Symbols::lang_id_or_create(&mut self, name: &str) -> LangId` / `lang_id(&self, name: &str) -> Option<LangId>`.
 
 **Vert quand :** `t4_13` (`set_surface(e, "rust", …)` deux fois → la première ; `surface(e,
 "python") == None` ; survit à `save`/`load`). **L'étape 4 est finie.**

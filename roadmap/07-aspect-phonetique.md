@@ -41,14 +41,15 @@ symbols.forms     : (0,"chats") → [Form { lemma: L1, traits: [(Number, plural)
 
 ## Pas 1 — `symbols.rs` + `lib.rs` : les langues, `intern_in`, `name_in`, `denote`
 
-- `Symbols::lang_id(name) -> Option<LangId>`, `lang_id_or_create(name)` (existe depuis
-  l'étape 4 pour `surface`) ; `lang_of(id)`.
-- `Takalaya::lang(name) -> u16` ; **`intern_in(lang, text)`** (notion neuve si étiquette
-  neuve : `touch` + `declare(notion)`) ; `name_in(id, lang)` ; `candidates(lang, text)` ;
-  **`denote(lang, text, notion, count)`** : l'étiquette dénote aussi `notion` (créée si
-  absente) — c'est ce que l'alignement de nuit écrira.
-- `to_text_in(lang)` : les notions rendues dans la langue, `[sans nom en L]` quand
-  l'étiquette manque (SPEC 3.6.6).
+- `Symbols::lang_id(&self, name: &str) -> Option<LangId>`, `lang_id_or_create(&mut self, name: &str) -> LangId` (existent
+  depuis l'étape 4 pour `surface`) ; `lang_of(&self, node_id: NodeId) -> Option<LangId>`.
+- `Takalaya::lang(&mut self, name: &str) -> LangId` ; **`intern_in(&mut self, lang: &str, text: &str) -> Result<NodeId,
+  TakalayaError>`** = `notion_in(lang_id, text)` (le tampon : notion neuve si étiquette neuve) ; `name_in(&self, node_id:
+  NodeId, lang: &str) -> Option<&str>` ; `candidates(&self, lang: &str, text: &str) -> &[(NodeId, Count)]` ;
+  **`denote(&mut self, lang: &str, text: &str, node_id: NodeId, count: Count) -> Result<(), TakalayaError>`** : l'étiquette
+  dénote aussi `node_id` (créée si absente) — c'est ce que l'alignement de nuit écrira.
+- `to_text_in(&self, lang: &str) -> String` : les notions rendues dans la langue, `[sans nom en L]` quand l'étiquette
+  manque (SPEC 3.6.6).
 
 **Vert quand :** `t7_01` (`chat` et `cat` : deux notions ; `name_in(chat, "en") == None` ;
 `denote("en","cat", chat, 10)` → `candidates("en","cat")[0] == chat`, `name_in(chat,"en") ==
@@ -62,10 +63,10 @@ rien créer), `t7_03` (la polysémie : `souris` dénote deux notions, par compte
 ```rust
 pub fn levenshtein(a: &str, b: &str) -> usize        // deux lignes de programmation dynamique, sur les chars
 by_len: FxHashMap<(LangId, usize), Vec<LabelId>>     // posé à l'internement (chars().count())
-pub fn nearest(&self, lang, text, max_dist) -> Vec<(LabelId, usize)>   // longueurs n−d..=n+d, trié par (distance, id)
+pub fn nearest(&self, lang_id: LangId, text: &str, max_distance: usize) -> Vec<(LabelId, usize)>   // longueurs n−d..=n+d, trié par (distance, id)
 ```
 
-Façade : `nearest(lang, text, max_dist) -> Vec<(&str, usize)>`.
+Façade : `nearest(&self, lang: &str, text: &str, max_distance: usize) -> Vec<(&str, usize)>`.
 
 **Vert quand :** `t7_04` (`chat, chats, chien, chatte, chapeau` ; `nearest("fr", "chattes", 2)` :
 `("chatte", 1)` en premier, `chats` à 2, pas `chien` ; en `en` → vide).
@@ -77,13 +78,14 @@ Façade : `nearest(lang, text, max_dist) -> Vec<(&str, usize)>`.
 ```rust
 pub struct Form { pub lemma: LabelId, pub traits: Vec<(u8, u8)> }
 forms: FxHashMap<(LangId, Box<str>), Vec<Form>>      // une chaîne peut avoir PLUSIEURS analyses (« court »)
-pub fn add_form(&mut self, lang, text, lemma: LabelId, traits)
-pub fn lemma_of(&self, lang, text) -> Vec<&Form>
-pub fn form_of(&self, lemma: LabelId, traits: &[(u8, u8)]) -> Option<&str>   // la génération (3.6.5)
+pub fn add_form(&mut self, lang_id: LangId, text: &str, lemma_label_id: LabelId, traits: Vec<(u8, u8)>)
+pub fn lemma_of(&self, lang_id: LangId, text: &str) -> Vec<&Form>
+pub fn form_of(&self, lemma_label_id: LabelId, traits: &[(u8, u8)]) -> Option<&str>   // la génération (3.6.5)
 ```
 
-Façade : `add_form(lang, text, lemma, traits)` (interne le lemme s'il manque), `lemma_of(lang,
-text) -> Vec<(&str, Vec<(u8,u8)>)>`, `form_of(lang, lemma, traits)`. La morphologie est **par
+Façade : `add_form(&mut self, lang: &str, text: &str, lemma: &str, traits: &[(u8, u8)]) -> Result<(), TakalayaError>` (interne
+le lemme s'il manque), `lemma_of(&self, lang: &str, text: &str) -> Vec<(&str, Vec<(u8, u8)>)>`, `form_of(&self, lang: &str,
+lemma: &str, traits: &[(u8, u8)]) -> Option<&str>`. La morphologie est **par
 langue et dans `Symbols`** — jamais dans `Memory` (D33).
 
 **Vert quand :** `t7_05` (`chats` → `chat` + `[(Number, plural)]` ; `form_of` l'inverse ;
@@ -93,7 +95,7 @@ langue et dans `Symbols`** — jamais dans `Memory` (D33).
 
 ## Pas 4 — Le son
 
-Rien à coder : `denote("phon", "/vɛʁ/", ver, 3)` etc. `sounds_like(notion) -> Vec<&str>` =
+Rien à coder : `denote("phon", "/vɛʁ/", ver, 3)` etc. `sounds_like(&self, symbol: &str) -> Vec<&str>` =
 les autres notions dénotées par les étiquettes `phon` de cette notion (`labels_of`,
 `label_lang`, `denotes_of` dans `Symbols`).
 

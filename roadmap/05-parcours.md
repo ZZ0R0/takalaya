@@ -94,11 +94,11 @@ motif `[assoc]`), `t5_02` (série : `c` à 1,333, profondeur 2), `t5_03` (parall
 
 ## Pas 2 — `walk.rs` : `trace`, `trace_roles`, `proximity`
 
-- `trace(f, node)` : suivre `parent` jusqu'au départ, inverser (garde anti-boucle).
-- `trace_roles(m, f, node)` : pour chaque pas `(a, b)`, le rôle relu dans `links_typed(a)`,
-  sinon `SIMILAIRE` (le pas venait de `Closest`).
-- `proximity(m, a, region)` = Σ sur la région des scores `closests` de `a` + des comptes
-  directs `a →·→ r`.
+- `trace(frontier: &Frontier, node_id: NodeId) -> Vec<NodeId>` : suivre `parent` jusqu'au départ, inverser (garde anti-boucle).
+- `trace_roles<R: Read + ?Sized>(memory: &R, frontier: &Frontier, node_id: NodeId) -> Vec<(NodeId, NodeId, NodeId)>` : pour
+  chaque pas `(from, to)`, le rôle relu dans `links_typed(from)`, sinon `SIMILAIRE` (le pas venait de `Closest`).
+- `proximity<R: Read + ?Sized>(memory: &R, node_id: NodeId, region: &[NodeId]) -> Score` = Σ sur la région des scores
+  `closests` + des comptes directs.
 
 **Vert quand :** `t5_08` (`trace(hunt) == [lynx, cat, hunt]` ; `trace_roles` = `(lynx, ≈,
 cat), (cat, agent, hunt)`), `t5_09` (`proximity(paris, [capital, france]) > proximity(paris,
@@ -134,12 +134,14 @@ chaque pas sur le motif *courant*, donc `[assoc]` et `[assoc, assoc]` valent 1,0
 
 ## Pas 4 — `walk.rs` : `compare` et `plan`
 
-- `compare(m, a, b, dim, max_depth) -> Ordering3` : (1) les quantités de `a` et `b` sur
+- `compare<R: Read + ?Sized>(memory: &R, a_node_id: NodeId, b_node_id: NodeId, dim_role_node_id: NodeId, max_depth: Depth) -> Ordering3` :
+  (1) les quantités de `a` et `b` sur
   `dim` (`links(x, dim)` → composés à tête + partie `VALEUR` numérique) — même unité, sinon
   `Unknown` ; (2) sinon les ancêtres de chaque côté (`is_a` **et** `≈` dérivé, ≤ max_depth)
   et un composé `compare{supérieur: x, inférieur: y, axe: dim}` (rôles 53–55) reliant les
   deux ensembles ; (3) sinon `Unknown`.
-- `plan(m, goal, roles, max_depth) -> Tree { node, children }` : DFS sur `links_typed`
+- `plan<R: Read + ?Sized>(memory: &R, goal_node_id: NodeId, role_node_ids: &[NodeId], max_depth: Depth) -> Tree { node: NodeId,
+  children: Vec<Tree> }` : DFS sur `links_typed`
   filtré par les rôles, enfants par compte décroissant, visités dans un `FxHashSet` (le
   profil peut avoir des cycles).
 
@@ -153,7 +155,8 @@ lui → `Unknown`), `t5_15` (le plan « moyenne CSV » : 3 enfants par compte d�
 
 ## Pas 5 — `walk.rs` : `fill`, combler un trou (REALISATION §5)
 
-`fill(m, question: &Skeleton, c) -> Answer { verdict: Yes|No|Unknown, paths, yes, no }` :
+`fill<R: Read + ?Sized>(memory: &R, question: &Skeleton, cursors: &Cursors) -> Answer { verdict: Verdict, paths: Vec<Path>, yes: Score, no: Score }`
+(`Verdict = Yes | No | Unknown` ; `Path { edges: Vec<(NodeId, NodeId, NodeId)>, score: Score, polarity: bool }`) :
 
 1. **lecture** : `matching(question, forbidden = [(POLARITE, NON)])` → un chemin « oui » de
    score Σ comptes ; et le **négatif direct** : la même question **avec** `(polarité, non)`
@@ -170,9 +173,9 @@ lui → `Unknown`), `t5_15` (le plan « moyenne CSV » : 3 enfants par compte d�
 4. **agréger** : série dans un chemin, somme entre chemins ; verdict par rapport à **1,5**
    (première valeur : l'étape 8 calibre).
 
-Le squelette d'une question : `Takalaya::question(head, parts) -> Option<Skeleton>` (sans
-créer). `Takalaya::link_derived(s, "≈", t, 0.7)` écrit un `≈` dérivé à la main (ce que la
-nuit fera).
+Le squelette d'une question : `Takalaya::question(&self, head_symbol: &str, parts: &[(&str, &str)]) -> Option<Skeleton>`
+(sans créer). `Takalaya::link_derived(&mut self, source_symbol: &str, role_symbol: &str, target_symbol: &str, confidence: f32)
+-> Result<(), TakalayaError>` écrit un `≈` dérivé à la main (ce que la nuit fera) — compte = ⌊1000·confidence⌋.
 
 **Vert quand :** `t5_16` (la base de REALISATION §2.8.5 — `manger{chat, souris}` ×340,
 `manger{renard, lapin}` ×80, « les carnivores mangent des rongeurs » ×25, les `is_a`, et un

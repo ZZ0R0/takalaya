@@ -47,13 +47,15 @@ Le cours complet : `../cours/09-pmi.md`. Depuis l'étape 1, `pmi_value`, `update
 `global_pmi_update` et `Edge.pmi` existent ; les marges sont **calculées** (D51). Ce pas
 branche le **vivant** :
 
-- `live_pmi: bool`, `z_alpha: f64` dans `Memory` ; `enable_live_pmi()` : un recomptage de
+- `live_pmi: bool`, `z_alpha: f64` dans `Memory` ; `enable_live_pmi(&mut self)` : un recomptage de
   `z_alpha` (Σ m^α) et un `global_pmi_update`, une fois ;
 - dans `link` et `set_count`, si `live_pmi && family == PROFIL` : lire `m(src)`, `m(dst)`
-  **avant** l'écriture, écrire, puis `refresh_live_pmi` : `z_alpha += m_new^α − m_old^α`
+  **avant** l'écriture, écrire, puis `refresh_live_pmi(&mut self, source_node_id: NodeId, role_node_id: NodeId,
+  target_node_id: NodeId, m_source_old: u64, m_target_old: u64)` : `z_alpha += m_new^α − m_old^α`
   pour les deux nœuds (un `replace` peut **baisser**), et `Edge.pmi` de l'arête écrite depuis
   les marges vivantes — trois logarithmes, pas de passe globale ;
-- `z_alpha()` et `z_alpha_recount()` pour vérifier l'entretien par différence.
+- `z_alpha(&self) -> f64` et `z_alpha_recount(&self) -> f64` pour vérifier l'entretien par différence ;
+  façade : `enable_live_pmi(&mut self)`, `z_alpha(&self) -> (f64, f64)` (entretenu, recompté).
 
 La **dérive** de D38.5 : une arête écrite avant que les marges bougent garde un PMI périmé ;
 `sleep()` (= `global_pmi_update`) la remet à zéro chaque nuit (B8.4 #2).

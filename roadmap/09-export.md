@@ -29,9 +29,9 @@ parle en **noms** : un composé est rendu par `render(id)`.
 
 ## Pas 1 — `export.rs` : le voisinage et son JSON
 
-`neighborhood(&self, notion, k, max_nodes) -> Subgraph { nodes: Vec<(NodeId, String)>, edges:
-Vec<(NodeId, String, NodeId, Count)> }` — BFS sur `links_typed`, borné par `k` **et**
-`max_nodes` (arrêt strict) ; `to_json(&Subgraph) -> String` :
+`neighborhood(&self, symbol: &str, hops: usize, max_nodes: usize) -> Subgraph { nodes: Vec<(NodeId, String)>, edges:
+Vec<(NodeId, String, NodeId, Count)> }` — BFS sur `links_typed`, borné par `hops` **et** `max_nodes` (arrêt strict) ;
+`to_json(&self, subgraph: &Subgraph) -> String` :
 `{"nodes":[{"id":…,"name":"…"}],"edges":[{"source":…,"role":"…","target":…,"count":…}]}`.
 
 **Vert quand :** `t9_01` (5 000 notions × 20 liens : `neighborhood("n42", 2, 500)` ≤ 500
@@ -42,7 +42,7 @@ nœud, aucune arête ; notion inconnue → vide).
 
 ## Pas 2 — `export.rs` : la trace
 
-`trace_to_json(&self, f: &Frontier, node) -> String` : `trace_roles` de l'étape 5 avec
+`trace_to_json(&self, frontier: &Frontier, node_id: NodeId) -> String` : `trace_roles` de l'étape 5 avec
 `"order": n`, les `edges` `{from, role, to}`, le `"motif"` et le `"score"` du partiel.
 
 **Vert quand :** `t9_03` (le déroulé lynx : `order 1` lynx, cat, hunt ; `"motif":["≈","agent"]` ;
@@ -64,7 +64,8 @@ pub struct Snapshot {
 }
 ```
 
-Tout **trié** ; ni `pmi`, ni `confidence`, ni miroirs. `import_snapshot` **rejoue par l'API**
+Tout **trié** ; ni `pmi`, ni `confidence`, ni miroirs. `snapshot(&self) -> Snapshot`, `export_snapshot(&self, path: &Path) ->
+Result<(), TakalayaError>`, `import_snapshot(path: &Path) -> Result<Takalaya, TakalayaError>` — l'import **rejoue par l'API**
 (`intern_in`, `compound_ids`, `link`, `declare`) : les ids sont recréés dans l'ordre des
 étiquettes puis des composés (une table `ancien → nouveau`) ; le profil déjà écrit par la
 projection n'est complété que de ce qui manque.
