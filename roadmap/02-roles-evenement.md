@@ -183,6 +183,24 @@ index inverse global, `of_notion` : notion → `[(langue, étiquette)]`. Un `Lab
 d'une étiquette **dans sa langue** : `(lang_id, label_id)` désigne une étiquette ; `label_id`
 seul ne veut rien dire.
 
+**« Dénoter »**, le mot qui porte tout le fichier. Une étiquette est une chaîne dans une langue :
+`(fr, "souris")`. Une notion est un numéro : 56. *L'étiquette dénote la notion* = quand on lit cette
+chaîne, c'est de cette notion qu'on parle. Une chaîne peut parler de plusieurs notions (`"souris"` :
+l'animal 56, le périphérique 57 — la polysémie, SPEC 2.5). Chaque `Label` porte donc la liste
+`denotes: Vec<(NodeId, Count)>` : les notions que la chaîne désigne, et combien de fois chacune a été
+vue. Après 900 lectures de « la souris mange » et 140 de « la souris USB » :
+
+```
+langs[0].labels[3] = Label { text: "souris", denotes: [(56, 900), (57, 140)] }     ← trié par compte : denotes[0] = la lecture par défaut
+of_notion[56] = [(0, 3)]     of_notion[57] = [(0, 3)]                               ← l'inverse : la notion 56 a l'étiquette 3 de la langue 0
+```
+
+Deux fonctions manipulent cette liste : **`denotes_of`** la **lit** (c'est ce que `candidates`
+rend à Cortex pour qu'il choisisse selon le contexte) ; **`denote`** l'**écrit** (« cette étiquette
+désigne aussi cette notion, `count` fois de plus »). Qui écrit : `bind` quand la chaîne existe déjà ;
+la nuit (étape 8) quand l'alignement découvre que `(en, "cat")` parle de la même notion que
+`(fr, "chat")` ; l'import d'une Snapshot (étape 9).
+
 Ce qu'on a en mémoire après `intern("chat")` (id 56), `intern_in("en", "cat")` (id 57), puis
 la nuit qui fait dénoter `(en, "cat")` → 56 avec un compte de 10 :
 
@@ -293,7 +311,9 @@ impl Symbols {
 - `label_of` → `self.langs.get(lang_id as usize)?.by_string.get(text).copied()` — `get` (pas `[]`) : une langue
   inconnue rend `None`, elle ne panique pas.
 - `label_text` → `&self.langs[lang_id as usize].labels[label_id as usize].text`.
-- `denotes_of` → `&self.langs[lang_id as usize].labels[label_id as usize].denotes`.
+- `denotes_of` → **lire** la liste des notions que l'étiquette désigne, avec leurs comptes, triée par compte décroissant :
+  `&self.langs[lang_id as usize].labels[label_id as usize].denotes`. Sur l'exemple : `denotes_of(0, 3) == &[(56, 900), (57, 140)]`.
+  Aucune copie (une tranche empruntée) ; une étiquette qui n'existe pas panique : on ne l'appelle qu'avec un `label_id` rendu par `label_of` ou `bind`.
 - `candidates` → `label_of(lang_id, text)` ; `Some(label_id)` → `denotes_of(lang_id, label_id)` ; `None` → `&[]`.
 - `id_in` → `candidates(lang_id, text).first()` → son `.0` (la notion la plus comptée, `denotes` étant trié).
 - `id` → `id_in(0, text)`. `name` → `name_in(node_id, 0)`.
@@ -313,10 +333,17 @@ impl Symbols {
    *Idiome d'emprunt* : `language` emprunte `self.langs` en `&mut` ; `self.of_notion` est un
    **autre champ** — accepté (emprunts disjoints), tant que tu n'appelles pas une méthode de `self` entre les deux.
 
-**`denote`** : `let denotes = &mut self.langs[lang_id as usize].labels[label_id as usize].denotes` ;
-`node_id` déjà présent → `+= count` ; sinon `push((node_id, count))` **et**
-`self.of_notion.entry(node_id).or_default().push((lang_id, label_id))` ; puis
-`denotes.sort_by_key(|denote| std::cmp::Reverse(denote.1))`.
+**`denote(lang_id, label_id, node_id, count)`** — **écrire** « l'étiquette `(lang_id, label_id)` désigne aussi la notion
+`node_id`, `count` fois de plus ». Sur l'exemple, `denote(0, 3, 57, 10)` fait passer `denotes` à `[(56, 900), (57, 150)]` ;
+`denote(0, 3, 58, 2000)` ajoute la notion 58 et la met en tête : `[(58, 2000), (56, 900), (57, 150)]`, et `of_notion[58]` reçoit `(0, 3)`.
+Les étapes :
+1. `let denotes = &mut self.langs[lang_id as usize].labels[label_id as usize].denotes;`
+2. `match denotes.iter_mut().find(|(denoted_node_id, _)| *denoted_node_id == node_id)` :
+   `Some(entry)` → `entry.1 += count` (la notion y était : son compte monte) ;
+   `None` → `denotes.push((node_id, count))` **et** `self.of_notion.entry(node_id).or_default().push((lang_id, label_id))`
+   (la notion est neuve pour cette étiquette : l'index inverse doit l'apprendre, sinon `name_in(node_id, lang_id)` ne la trouvera pas).
+3. `denotes.sort_by_key(|denote| std::cmp::Reverse(denote.1));` — le plus compté en premier, c'est l'invariant que `id_in` et `candidates` supposent.
+Ne rend rien ; ne crée jamais de notion ni d'étiquette (c'est `bind` et le tampon qui créent).
 **`name_in`** : `self.of_notion.get(&node_id)?` → la première paire dont `.0 == lang_id`,
 rendre `self.label_text(lang_id, label_id)`.
 **`notions`** : `self.of_notion.keys()` → `(node_id, self.name(node_id)?)`.
