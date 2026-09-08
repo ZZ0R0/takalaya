@@ -68,10 +68,17 @@ pub fn aspect(&self, compound_node_id: NodeId) -> Option<&str>      // ASPECT
 pub fn quantifier(&self, group_node_id: NodeId) -> Option<&str>     // QUANT
 ```
 
-**Ce que chaque fonction réalise :** une aide privée
-`part_name(&self, compound_node_id: NodeId, role_node_id: NodeId) -> Option<&str>` = `self.symbols.name(self.memory.part(compound_node_id, role_node_id)?)` ;
-`modality` = `part_name(compound_node_id, MODALITE)`, `tense` = `… TEMPS`, `aspect` = `… ASPECT`, `quantifier` = `part_name(group_node_id, QUANT)` ;
-`is_negated` = `self.memory.has_part(compound_node_id, POLARITE, NON)`. Rien n'est stocké : la portée **se lit** dans les parties.
+**Ce que chaque fonction réalise.** Rien n'est stocké : la portée **se lit** dans les parties. L'exemple : `e = fly{agent: dog{quant: aucun}, modalité: possible, polarité: non}`
+(« No dog can fly »), `g` = son groupe `dog{quant: aucun}`.
+
+- **`is_negated`** — *sert à* : « cette phrase dit-elle le contraire ? » — `fill` (étape 5) exclut les niés de la lecture et les compte comme « non ».
+  *Exemple* : `is_negated(e) == true` ; sur un `fly{agent: bird}` → `false`. *Étapes* : `self.memory.has_part(compound_node_id, POLARITE, NON)`.
+- **`part_name(&self, compound_node_id: NodeId, role_node_id: NodeId) -> Option<&str>`** (privée) — *sert à* : la partie d'un rôle, rendue par son nom.
+  *Étapes* : `self.symbols.name(self.memory.part(compound_node_id, role_node_id)?)`.
+- **`modality`** — *sert à* : « possible / obligatoire / souhaitable, ou rien ». *Exemple* : `modality(e) == Some("possible")`. *Étapes* : `part_name(compound_node_id, MODALITE)`.
+- **`tense`** — *Exemple* : `tense(e) == None` (le présent est l'absence). *Étapes* : `part_name(compound_node_id, TEMPS)`.
+- **`aspect`** — *Étapes* : `part_name(compound_node_id, ASPECT)`.
+- **`quantifier`** — *sert à* : « tous / certains / aucun » — sur le **groupe**, pas sur l'événement (D2). *Exemple* : `quantifier(g) == Some("aucun")`. *Étapes* : `part_name(group_node_id, QUANT)`.
 
 **Vert quand :** `cargo test --test scope t4_01 t4_02 t4_03 t4_04 t4_05` — T4.1 (*No dog can
 fly* : `is_negated`, `modality == Some("possible")`, `quantifier(g) == Some("aucun")`,
@@ -88,11 +95,17 @@ parties) ; T4.5 (persistance : rien à faire).
 - `Memory` (`columns.rs`) : `numbers: FxHashMap<NodeId, f64>` ; `set_numeric(&mut self, node_id: NodeId, value: f64)`,
   `numeric(&self, node_id: NodeId) -> Option<f64>`.
 - `TakalayaError::NotANumber(String)` (une erreur de **traduction** : la façade, D33).
-- `number(&mut self, text: &str) -> Result<NodeId, TakalayaError>` : `let value: f64 = text.trim().parse()` sinon
-  `NotANumber` ; `let node_id = self.notion(text)?` ; si `numeric(node_id)` est absent : `set_numeric(node_id, value)` + `declare(node_id, NOMBRE)`.
-- `quantity(&mut self, unit_symbol: &str, value_text: &str, cmp_symbol: Option<&str>) -> Result<NodeId, TakalayaError>` : `unit_node_id`
-  déclaré `UNITE` ; `let number_node_id = self.number(value_text)?` ;
-  `compound_ids(unit_node_id, vec![(VALEUR, number_node_id), (CMP, cmp_node_id)?], 1)`.
+- `Memory::set_numeric` / `numeric` — *sert à* : la valeur d'une notion-nombre, à côté du graphe (une colonne, pas une arête). *Exemple* : `set_numeric(id("20"), 20.0)` ; `numeric(id("20")) == Some(20.0)` ; `numeric(id("chat")) == None`.
+  *Étapes* : `self.numbers.insert(node_id, value)` ; `self.numbers.get(&node_id).copied()`.
+- `number(&mut self, text: &str) -> Result<NodeId, TakalayaError>` — *sert à* : interner un nombre comme une notion (son étiquette est sa chaîne : `"20"`, `"20.5"`) et poser sa valeur.
+  *Exemple* : `number("20")` → 71, `is("20", "nombre")`, `numeric("20") == Some(20.0)` ; `number("abc")` → `Err(NotANumber("abc"))` et rien n'est interné.
+  *Étapes* : `let value: f64 = text.trim().parse().map_err(|_| TakalayaError::NotANumber(text.to_string()))?` **avant** d'interner ; `let node_id = self.notion(text)?` ;
+  si `self.memory.numeric(node_id).is_none()` : `set_numeric(node_id, value)` + `declare(node_id, NOMBRE)?`.
+- `quantity(&mut self, unit_symbol: &str, value_text: &str, cmp_symbol: Option<&str>) -> Result<NodeId, TakalayaError>` — *sert à* : « 20 kg », « plus d'une heure » : un composé
+  `unité{valeur: n, cmp: c}` — la tête est l'unité, donc `is_id(q, "quantité")` se déduit.
+  *Exemple* : `quantity("kg", "20", None)` → 72 = `kg{valeur: 20}` ; le même appel → 72 encore (hash-consing) ; `quantity("heure", "1", Some(">"))` → `heure{valeur: 1, cmp: >}`, un autre id.
+  *Étapes* : `unit_node_id = self.notion(unit_symbol)?`, déclaré `UNITE` s'il ne l'est pas ; `number_node_id = self.number(value_text)?` ; `parts = vec![(VALEUR, number_node_id)]`,
+  plus `(CMP, self.notion(cmp_symbol)?)` s'il y en a un ; `self.compound_ids(unit_node_id, parts, 1)` → l'id.
 - `accumulate_quantity(&mut self, source_symbol: &str, role_symbol: &str, quantity_node_id: NodeId, count: Count) -> Result<(), TakalayaError>` :
   `source_node_id = self.notion(source_symbol)?`, `role_node_id = self.role(role_symbol)?`,
   `self.memory.accumulate(source_node_id, role_node_id, quantity_node_id, count)?` — un lien de profil **vers le composé-quantité**.

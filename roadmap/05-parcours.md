@@ -89,12 +89,17 @@ parent   : { cat → lynx, wolf → lynx }
    }
    ```
 
+   *À quoi sert le trait* : `walk.rs` ne doit pas savoir s'il lit la base (`Memory`) ou une vue à calques (`View`, étape 8) — il lit « quelque chose
+   qui répond à ces 14 questions ». *Exemple* : `step(&memory, …)` et `step(&view, …)` sont le même code.
    Les quatre méthodes « défaut » ont un corps dans le trait (`links` =
    `self.links_typed(source_node_id).into_iter().filter(|&(link_role_node_id, _, _)| link_role_node_id == role_node_id).map(|(_, target_node_id, count)| (target_node_id, count)).collect()` ;
    `out_count` = `self.links_typed(source_node_id).iter().map(|&(_, _, count)| count).sum()` ; `part` = `self.parts(compound_node_id).into_iter().find(|&(part_role_node_id, _)| part_role_node_id == role_node_id).map(|(_, part_node_id)| part_node_id)`) ;
    `impl Read for Memory` les redéfinit toutes par `Memory::links_typed(self, source_node_id)` etc. — les versions directes de `Memory` sont plus rapides
    (une tranche au lieu d'un filtre).
-2. `step<R: Read + ?Sized>(memory: &R, frontier: &Frontier, operation: &Operation, cursors: &Cursors) -> Frontier` :
+2. `step<R: Read + ?Sized>(memory: &R, frontier: &Frontier, operation: &Operation, cursors: &Cursors) -> Frontier` — *sert à* : UN pas de recherche :
+   à partir des nœuds atteints (`frontier.partials`), avancer d'un lien selon `operation`, agréger, tronquer — et rendre la nouvelle frontière.
+   Ne décide rien : quelle opération, combien de pas, c'est Cortex. *Exemple* : depuis `lynx` (score ∞), `Closest(2)` rend `[cat 3.42, wolf 3.14]` (le cas chiffré ci-dessus) ;
+   puis `Follow(Some(agent))` depuis `cat` (cat →agent→ hunt 7) rend `[hunt, series(3.42, 7) = 2.30, motif [≈, agent]]`. Les étapes :
    - un accumulateur `reached: FxHashMap<NodeId, Partial>` et une fermeture `push(node_id, depth,
      score, motif)` qui **multiplie par `memory.motif_confidence(&motif, None)`**, puis *somme* si
      le nœud est déjà là (parallèle) en gardant le motif du meilleur ;
@@ -108,7 +113,8 @@ parent   : { cat → lynx, wolf → lynx }
    - seuil (`cursors.threshold`), tri décroissant (`total_cmp` puis id), `truncate(cursors.width)` ;
      `parent` : **ne jamais écraser** une entrée existante ; le parent d'un nouveau nœud est le premier
      partiel qui l'atteint (`reaches(memory, from_node_id, to_node_id)` : `links_typed` ou `closests`).
-3. `series(accumulated_score: Score, link_weight: Score) -> Score = 1/(1/accumulated_score + 1/link_weight)`.
+3. `series(accumulated_score: Score, link_weight: Score) -> Score = 1/(1/accumulated_score + 1/link_weight)` — *sert à* : le score d'un chemin de deux pas :
+   comme deux résistances en série, le chemin vaut moins que son maillon le plus faible. *Exemple* : `series(∞, 8) == 8` ; `series(8, 2) == 1.6` ; `series(3.42, 7) == 2.30`.
 
 **Vert quand :** `t5_01` (`math → science 8, physique 3`, seuil 5 → `science` seul à 8,0,
 motif `[assoc]`), `t5_02` (série : `c` à 1,333, profondeur 2), `t5_03` (parallèle : `d` à
@@ -120,13 +126,18 @@ motif `[assoc]`), `t5_02` (série : `c` à 1,333, profondeur 2), `t5_03` (parall
 
 ## Pas 2 — `walk.rs` : `trace`, `trace_roles`, `proximity`
 
-- `trace(frontier: &Frontier, node_id: NodeId) -> Vec<NodeId>` : `path = vec![node_id]`, `current_node_id = node_id` ;
+- `trace(frontier: &Frontier, node_id: NodeId) -> Vec<NodeId>` — *sert à* : « par où est-on passé pour arriver là ? » — la trace lisible que Cortex montre.
+  *Exemple* : après `Closest(2)` puis `Follow(agent)` depuis `lynx` : `trace(frontier, hunt) == [lynx, cat, hunt]`.
+  *Étapes* : `path = vec![node_id]`, `current_node_id = node_id` ;
   `while let Some(&parent_node_id) = frontier.parent.get(&current_node_id)` : `path.push(parent_node_id)`, avancer, `guard += 1` (arrêt à 10 000) ;
   `path.reverse()`.
-- `trace_roles<R: Read + ?Sized>(memory: &R, frontier: &Frontier, node_id: NodeId) -> Vec<(NodeId, NodeId, NodeId)>` : pour
+- `trace_roles<R: Read + ?Sized>(memory: &R, frontier: &Frontier, node_id: NodeId) -> Vec<(NodeId, NodeId, NodeId)>` — *sert à* : la même trace avec le rôle
+  de chaque pas. *Exemple* : `[(lynx, ≈, cat), (cat, agent, hunt)]`. *Étapes* : pour
   chaque pas `(from_node_id, to_node_id)` (`path.windows(2)`), le rôle relu dans `links_typed(from_node_id)`,
   sinon `SIMILAIRE` (le pas venait de `Closest`).
-- `proximity<R: Read + ?Sized>(memory: &R, node_id: NodeId, region: &[NodeId]) -> Score` : `candidates = memory.closests(node_id, &[PROFIL])`,
+- `proximity<R: Read + ?Sized>(memory: &R, node_id: NodeId, region: &[NodeId]) -> Score` — *sert à* : « ce nœud est-il proche de ce groupe de nœuds ? » —
+  un score, pour trier des candidats par contexte (étape 5 côté Cortex : `paris` est plus proche de `{capital, france}` que de `{guitar}`).
+  *Étapes* : `candidates = memory.closests(node_id, &[PROFIL])`,
   `links = memory.links_typed(node_id)` ; pour chaque `member_node_id` de `region` : le score `closests` vers lui (0 s'il n'y est pas)
   + la somme des `count` des liens directs `(_, target_node_id, count)` avec `target_node_id == member_node_id` ; la somme sur la région.
 
@@ -175,14 +186,20 @@ chaque pas sur le motif *courant*, donc `[assoc]` et `[assoc, assoc]` valent 1,0
 
 ## Pas 4 — `walk.rs` : `compare` et `plan`
 
-- `compare<R: Read + ?Sized>(memory: &R, left_node_id: NodeId, right_node_id: NodeId, axis_role_node_id: NodeId, max_depth: Depth) -> Ordering3` :
+- `compare<R: Read + ?Sized>(memory: &R, left_node_id: NodeId, right_node_id: NodeId, axis_role_node_id: NodeId, max_depth: Depth) -> Ordering3` — *sert à* :
+  « lequel des deux est le plus … ? » sur un axe (`weight`, `speed`, `lethality`) — d'abord par des nombres, sinon par une comparaison lue (« les chiens sont plus rapides que les chats »)
+  et héritée par `is_a`/`≈`. *Exemple* : `compare(lynx, cat, weight, 3)` avec `lynx →weight→ kg{20}` et `cat →weight→ kg{5}` → `Greater` ; `compare(gun, claw, lethality, 3)`
+  sans nombre, mais `claw is_a blade`, `blade ≈ knife`, et le composé `compare{supérieur: gun, inférieur: knife, axe: lethality}` → `Greater` ; rien de tout ça → `Unknown`. Les étapes :
   (1) `quantities(memory, node_id, axis_role_node_id) -> Vec<(f64, NodeId, Count)>` de chaque côté
   (`links(node_id, axis_role_node_id)` → composés à tête `unit_node_id` + partie `VALEUR` numérique) — même unité, sinon
   `Unknown` ; (2) sinon `left_ancestors`/`right_ancestors` (`is_a` **et** `≈` dérivé, ≤ max_depth)
   et un composé `compare{supérieur: …, inférieur: …, axe: axis}` (rôles 53–55) reliant les
   deux ensembles (`occurrences(left_ancestor_node_id, SUPERIEUR)`, `part(compare_node_id, AXE) == Some(axis_role_node_id)`) ; (3) sinon `Unknown`.
 - `plan<R: Read + ?Sized>(memory: &R, goal_node_id: NodeId, role_node_ids: &[NodeId], max_depth: Depth) -> Tree { node: NodeId,
-  children: Vec<Tree> }` : une fonction interne récursive
+  children: Vec<Tree> }` — *sert à* : la forme « procédure » : « pour faire X, il faut faire Y et Z ; pour Y, il faut… » — un arbre suivi le long de rôles donnés
+  (`requires`, `then`). *Exemple* : `plan(mean_col, &[requires], 3)` sur `mean_col →requires→ read_rows 5, sum 3, divide 2` et `read_rows →requires→ open 4` →
+  `Tree { mean_col, [Tree { read_rows, [Tree { open, [] }] }, Tree { sum, [] }, Tree { divide, [] }] }` — enfants par compte décroissant.
+  *Étapes* : une fonction interne récursive
   `go(memory, node_id, role_node_ids, depth, max_depth, visited: &mut FxHashSet<NodeId>) -> Tree` : si `depth < max_depth && visited.insert(node_id)` :
   `sub_steps = memory.links_typed(node_id)` filtré sur `role_node_ids.contains(role_node_id)`, trié par `count` décroissant puis cible ;
   pour chaque `(_, target_node_id, _)` non visité : `children.push(go(memory, target_node_id, …, depth + 1, …))` ; rendre `Tree { node: node_id, children }`
@@ -199,7 +216,11 @@ lui → `Unknown`), `t5_15` (le plan « moyenne CSV » : 3 enfants par compte d�
 ## Pas 5 — `walk.rs` : `fill`, combler un trou (REALISATION §5)
 
 `fill<R: Read + ?Sized>(memory: &R, question: &Skeleton, cursors: &Cursors) -> Answer { verdict: Verdict, paths: Vec<Path>, yes: Score, no: Score }`
-(`Verdict = Yes | No | Unknown` ; `Path { edges: Vec<(NodeId, NodeId, NodeId)>, score: Score, polarity: bool }`) :
+(`Verdict = Yes | No | Unknown` ; `Path { edges: Vec<(NodeId, NodeId, NodeId)>, score: Score, polarity: bool }`) — *sert à* : répondre oui/non à une question
+qui n'a **pas** été lue telle quelle, en la comblant par ce qu'on sait : « le renard mange-t-il des souris ? » alors qu'on a lu « le chat mange des souris » ×340,
+« le renard mange des lapins » ×80, « les carnivores mangent des rongeurs » ×25, et les `is_a`. *Exemple* : `fill(&memory, &question("manger", [("agent","renard"), ("patient","souris")]), &cursors)`
+→ `Answer { verdict: Yes, paths: [le chemin latéral renard ≈ chat → manger{chat, souris}, le chemin de montée renard is_a carnivore, souris is_a rongeur → manger{carnivore, rongeur}], yes: …, no: 0.0 }` ;
+si on a lu 800 fois `manger{renard, souris, polarité: non}` → `No`. Les étapes :
 
 1. **lecture** : `matching(question, forbidden = [(POLARITE, NON)])` → un chemin « oui » de
    score Σ comptes ; et le **négatif direct** : la même question **avec** `(polarité, non)`

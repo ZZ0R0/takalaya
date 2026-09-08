@@ -57,10 +57,14 @@ branche le **vivant** :
 - `z_alpha(&self) -> f64` et `z_alpha_recount(&self) -> f64` pour vérifier l'entretien par différence ;
   façade : `enable_live_pmi(&mut self)`, `z_alpha(&self) -> (f64, f64)` (entretenu, recompté).
 
-**Ce que chaque fonction réalise :**
+**Ce que chaque fonction réalise.** *Le problème* : `pmi()` lit un cache `Edge.pmi` rempli par `sleep()` — entre deux nuits, une arête neuve a un PMI à 0. *La solution* : quand
+`live_pmi` est vrai, chaque écriture PROFIL recalcule le PMI de **cette** arête depuis les marges à jour, et entretient `z_alpha` (la somme des marges^α, le terme global de la formule)
+**par différence** au lieu de tout recompter. *Exemple* : après `enable_live_pmi()`, `accumulate("chat", "souris", 3)` → `pmi("chat", "souris")` est déjà juste (T10.7 : 0,893) ; sur 200 liens et deux
+`replace`, `z_alpha` entretenu = recompté à 1e-6 près (T10.8).
 
-- `Memory::enable_live_pmi` → `self.live_pmi = true; self.z_alpha = self.z_alpha_recount(); self.global_pmi_update();`.
-- `Memory::z_alpha_recount` → `self.nodes.ids().map(|node_id| (self.margin(node_id, PROFIL) as f64).powf(ALPHA)).sum()`. `z_alpha` → `self.z_alpha`.
+- **`Memory::enable_live_pmi`** — *sert à* : allumer le vivant, une fois. *Étapes* : `self.live_pmi = true; self.z_alpha = self.z_alpha_recount(); self.global_pmi_update();`.
+- **`Memory::z_alpha_recount`** — *sert à* : le calcul complet, pour l'initialisation et la vérification. *Étapes* : `self.nodes.ids().map(|node_id| (self.margin(node_id, PROFIL) as f64).powf(ALPHA)).sum()`.
+  **`z_alpha`** → `self.z_alpha` (la valeur entretenue).
 - `link` / `set_count` → `let live = self.live_pmi && family == PROFIL;` `let (m_source_old, m_target_old) = if live { (margin(source, PROFIL), margin(target, PROFIL)) } else { (0, 0) };`
   … l'écriture … `if live { self.refresh_live_pmi(source_node_id, role_node_id, target_node_id, m_source_old, m_target_old); }`.
 - `refresh_live_pmi` → `(m_source, m_target)` = les marges **après** ; `self.z_alpha += m_source^α − m_source_old^α + m_target^α − m_target_old^α` ;
@@ -98,7 +102,8 @@ vivant : référence **0,46 s** ; 1 000 lectures `pmi` < 1 ms).
 - Sans maturin : `cargo build --release --features python`, copier `libtakalaya.so` en
   `takalaya.so` à côté du test, `sys.path.insert`.
 
-**Ce que le pont réalise** — chaque méthode `#[pymethods]` traduit les types Python et délègue à `self.0` (la façade) ;
+**Ce que le pont réalise** — *sert à* : Cortex (Python) appelle takalaya comme un module natif : `import takalaya; t = takalaya.Takalaya(); t.accumulate("math", "science", 2)`.
+Chaque méthode `#[pymethods]` traduit les types Python et délègue à `self.0` (la façade) — aucune logique ici ;
 une aide `as_str_pairs(pairs: &[(String, String)]) -> Vec<(&str, &str)>` transforme les listes de couples venues de Python :
 
 | méthode Python | délégation |

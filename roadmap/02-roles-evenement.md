@@ -195,11 +195,26 @@ langs[0].labels[3] = Label { text: "souris", denotes: [(56, 900), (57, 140)] }  
 of_notion[56] = [(0, 3)]     of_notion[57] = [(0, 3)]                               ← l'inverse : la notion 56 a l'étiquette 3 de la langue 0
 ```
 
+**Pourquoi un `Vec<(NodeId, Count)>` et pas un seul `NodeId`** : une chaîne peut désigner plusieurs
+notions ; une seule serait un id, plusieurs c'est une liste. **Ce qui se passe quand on ajoute une
+notion déjà présente** : on ne rajoute pas de paire, son compte monte. La notion se retrouve par un
+parcours linéaire du vec (`denotes.iter_mut().find(|(denoted_node_id, _)| *denoted_node_id == node_id)`) :
+la liste fait 1 à 3 paires en pratique, jamais des milliers — parcourir coûte moins qu'une table de
+hachage, et un `Vec` garde l'ordre trié, ce qu'une table ne sait pas. Le déroulé sur `(fr, "souris")`,
+étiquette 3 de la langue 0 :
+
+| appel | `denotes` après | ce qui s'est passé |
+|---|---|---|
+| `bind(0, "souris", 56)` | `[(56, 1)]` | chaîne neuve : étiquette créée ; la notion 56, vue 1 fois |
+| `denote(0, 3, 56, 899)` | `[(56, 900)]` | 56 **déjà là** : rien d'ajouté, son compte monte |
+| `denote(0, 3, 57, 140)` | `[(56, 900), (57, 140)]` | 57 absent : une paire de plus ; `of_notion[57]` reçoit `(0, 3)` |
+| `denote(0, 3, 57, 800)` | `[(57, 940), (56, 900)]` | 57 existe : compte monte, puis **retri** — 57 passe devant |
+
 Deux fonctions manipulent cette liste : **`denotes_of`** la **lit** (c'est ce que `candidates`
-rend à Cortex pour qu'il choisisse selon le contexte) ; **`denote`** l'**écrit** (« cette étiquette
-désigne aussi cette notion, `count` fois de plus »). Qui écrit : `bind` quand la chaîne existe déjà ;
-la nuit (étape 8) quand l'alignement découvre que `(en, "cat")` parle de la même notion que
-`(fr, "chat")` ; l'import d'une Snapshot (étape 9).
+rend à Cortex pour qu'il choisisse selon le contexte ; `id_in` en prend la première paire) ;
+**`denote`** l'**écrit** (« cette étiquette désigne aussi cette notion, `count` fois de plus »).
+Qui écrit : `bind` quand la chaîne existe déjà ; la nuit (étape 8) quand l'alignement découvre que
+`(en, "cat")` parle de la même notion que `(fr, "chat")` ; l'import d'une Snapshot (étape 9).
 
 Ce qu'on a en mémoire après `intern("chat")` (id 56), `intern_in("en", "cat")` (id 57), puis
 la nuit qui fait dénoter `(en, "cat")` → 56 avec un compte de 10 :
@@ -299,26 +314,49 @@ impl Symbols {
 }
 ```
 
-**Ce que chaque fonction réalise** (`bind`, `denote`, `name_in`, `notions` : ci-dessous) :
+**Ce que chaque fonction réalise.** Le format, pour chacune : à quoi elle sert (et qui l'appelle), un
+exemple avec des valeurs, les étapes. La base de l'exemple : `langs[0]` = « fr » avec `"chat"` (étiquette 0 → notion 56)
+et `"souris"` (étiquette 3 → `[(57, 940), (56, 900)]`) ; `langs[1]` = « en » avec `"cat"` (étiquette 0 → `[(56, 10)]`).
 
-- `new` → `Symbols::default()` : `langs = vec![Language { name: "fr", ..Default::default() }]`, `of_notion` vide.
-- `lang_id` → `self.langs.iter().position(|language| language.name == lang_name)`, converti en `LangId`.
-- `lang_id_or_create` → `lang_id(lang_name)` ; sinon `self.langs.push(Language { name: lang_name.to_string(), ..Default::default() })`
-  et rendre `(self.langs.len() - 1) as LangId`.
-- `lang_name` → `&self.langs[lang_id as usize].name`.
-- `lang_of` → `self.of_notion.get(&node_id)?.first()` → sa langue (`.0`). Sert à la nuit (étape 8 : deux notions
-  ne fusionnent que si leurs premières étiquettes sont dans la même langue).
-- `label_of` → `self.langs.get(lang_id as usize)?.by_string.get(text).copied()` — `get` (pas `[]`) : une langue
-  inconnue rend `None`, elle ne panique pas.
-- `label_text` → `&self.langs[lang_id as usize].labels[label_id as usize].text`.
-- `denotes_of` → **lire** la liste des notions que l'étiquette désigne, avec leurs comptes, triée par compte décroissant :
-  `&self.langs[lang_id as usize].labels[label_id as usize].denotes`. Sur l'exemple : `denotes_of(0, 3) == &[(56, 900), (57, 140)]`.
-  Aucune copie (une tranche empruntée) ; une étiquette qui n'existe pas panique : on ne l'appelle qu'avec un `label_id` rendu par `label_of` ou `bind`.
-- `candidates` → `label_of(lang_id, text)` ; `Some(label_id)` → `denotes_of(lang_id, label_id)` ; `None` → `&[]`.
-- `id_in` → `candidates(lang_id, text).first()` → son `.0` (la notion la plus comptée, `denotes` étant trié).
-- `id` → `id_in(0, text)`. `name` → `name_in(node_id, 0)`.
-- `labels_of` → `self.of_notion.get(&node_id)` en tranche, ou `&[]`.
-- `notion_count` → `self.of_notion.len()`. `len` → `notion_count()`. `is_empty` → `self.of_notion.is_empty()`.
+- **`new`** — *sert à* : la table vide, mais avec la langue 0 déjà là (`"fr"`), parce que l'étape 1 n'en nomme jamais.
+  *Étapes* : `Symbols::default()` ; le `Default` écrit à la main : `langs = vec![Language { name: "fr".to_string(), ..Language::default() }]`, `of_notion` vide.
+- **`lang_id`** — *sert à* : traduire un nom de langue en index, sans rien créer (les lectures de la façade : `name_in`, `candidates`).
+  *Exemple* : `lang_id("en") == Some(1)`, `lang_id("ja") == None`.
+  *Étapes* : `self.langs.iter().position(|language| language.name == lang_name).map(|index| index as LangId)`.
+- **`lang_id_or_create`** — *sert à* : la même chose côté écriture (`intern_in`, `denote`, `set_surface`) : une langue inconnue est créée.
+  *Exemple* : `lang_id_or_create("ja")` → pousse `Language { name: "ja", .. }` et rend `2`.
+  *Étapes* : `lang_id(lang_name)` ; `None` → `self.langs.push(Language { name: lang_name.to_string(), ..Language::default() })` ; `(self.langs.len() - 1) as LangId`.
+- **`lang_name`** — *sert à* : l'inverse, pour afficher. *Exemple* : `lang_name(1) == "en"`. *Étapes* : `&self.langs[lang_id as usize].name`.
+- **`lang_of`** — *sert à* : « dans quelle langue cette notion a-t-elle été nommée en premier ? » — la nuit (étape 8) ne fusionne deux notions que si
+  leurs premières étiquettes sont dans la même langue. *Exemple* : `lang_of(56) == Some(0)` (nommée `"chat"` en fr avant `"cat"` en en) ; un composé → `None`.
+  *Étapes* : `self.of_notion.get(&node_id)?.first().map(|&(lang_id, _)| lang_id)`.
+- **`bind`** — *sert à* : LA porte d'écriture : relier une chaîne à un id que le tampon vient de créer. Détail ci-dessous.
+- **`denote`** — *sert à* : « cette étiquette désigne aussi cette notion » (§1.2, le tableau). Détail ci-dessous.
+- **`label_of`** — *sert à* : « cette chaîne existe-t-elle dans cette langue ? » → son numéro d'étiquette. C'est la porte de lecture ; tout le reste passe par elle.
+  *Exemple* : `label_of(0, "souris") == Some(3)` ; `label_of(1, "souris") == None` ; `label_of(7, "x") == None` (langue inconnue : pas de panique).
+  *Étapes* : `self.langs.get(lang_id as usize)?.by_string.get(text).copied()` — `by_string` a des clés `Box<str>` mais accepte un `&str` en lecture : zéro allocation.
+- **`label_text`** — *sert à* : retrouver la chaîne depuis le numéro (pour `name_in`, `nearest`, `lemma_of`). *Exemple* : `label_text(0, 3) == "souris"`.
+  *Étapes* : `&self.langs[lang_id as usize].labels[label_id as usize].text`. Panique sur un numéro faux : on ne l'appelle qu'avec un numéro rendu par `label_of` ou `bind`.
+- **`denotes_of`** — *sert à* : **lire** la liste des notions que l'étiquette désigne, triée par compte décroissant (§1.2).
+  *Exemple* : `denotes_of(0, 3) == &[(57, 940), (56, 900)]`. *Étapes* : `&self.langs[lang_id as usize].labels[label_id as usize].denotes` — une tranche empruntée, pas de copie.
+- **`candidates`** — *sert à* : ce que Cortex demande : « à quoi peut renvoyer cette chaîne ? » — les notions et leurs comptes, pour choisir par le contexte (étape 5).
+  *Exemple* : `candidates(0, "souris") == &[(57, 940), (56, 900)]` ; `candidates(0, "licorne") == &[]` — vide, **rien créé**.
+  *Étapes* : `match self.label_of(lang_id, text) { Some(label_id) => self.denotes_of(lang_id, label_id), None => &[] }`.
+- **`id_in`** — *sert à* : la lecture par défaut d'une chaîne dans une langue — c'est ce que le tampon `notion_in` demande avant de créer.
+  *Exemple* : `id_in(0, "souris") == Some(57)` (la plus comptée) ; `id_in(0, "licorne") == None`.
+  *Étapes* : `self.candidates(lang_id, text).first().map(|&(node_id, _)| node_id)`.
+- **`id`** — *sert à* : `id_in` en langue 0 ; c'est ce que toutes les lectures de la façade (`weight`, `links`…) appellent : une lecture ne crée rien.
+  *Étapes* : `self.id_in(0, text)`.
+- **`name_in`** — *sert à* : « comment s'appelle cette notion dans cette langue ? » — pour rendre, afficher, `to_text_in`. Détail ci-dessous.
+  *Exemple* : `name_in(56, 0) == Some("chat")`, `name_in(56, 1) == Some("cat")`, `name_in(57, 1) == None`.
+- **`name`** — *sert à* : `name_in` en langue 0 ; le nom que `render`, `links`, `to_text` affichent. *Étapes* : `self.name_in(node_id, 0)`.
+- **`labels_of`** — *sert à* : toutes les étiquettes d'une notion, toutes langues — `sounds_like` (étape 7) filtre dessus la langue « phon ».
+  *Exemple* : `labels_of(56) == &[(0, 0), (1, 0)]` ; un composé → `&[]`.
+  *Étapes* : `self.of_notion.get(&node_id).map(|labels| labels.as_slice()).unwrap_or(&[])`.
+- **`notions`** — *sert à* : parcourir les notions **nommées** (pour `to_text`) — un composé n'y est pas, un réservé si. Détail ci-dessous.
+- **`notion_count`** — *sert à* : combien de notions ont au moins une étiquette — c'est `notion_count()` de l'étape 1, moins les réservés côté façade.
+  *Exemple* : après l'exemple : 2 (56 et 57 ; `"cat"` n'a pas créé de notion à elle). *Étapes* : `self.of_notion.len()`.
+- **`len`** / **`is_empty`** — *sert à* : les noms de l'étape 1, gardés. *Étapes* : `self.notion_count()` ; `self.of_notion.is_empty()`.
 
 **L'algorithme de `bind`** :
 1. `text.is_empty()` → `Err(SymbolError::EmptyName)`.
@@ -504,32 +542,27 @@ impl Adj {
 }
 ```
 
-**Ce que chaque fonction réalise** (`entry`, `slice`, `family` : ci-dessous) :
+**Ce que chaque fonction réalise.** L'exemple : `out[army]` = `Small([(Key{PROFIL‖agent, build}, Edge{count 3, pmi 0.0}), (Key{NATURE‖est, notion}, Edge{1, 0.0})])`
+— deux arêtes, triées par `(famrole, node)`.
 
-- `get` → `Small(entries)` : `entries.binary_search_by_key(&key, |(entry_key, _)| *entry_key).ok().map(|index| &entries[index].1)` ;
-  `Large(map)` : `map.get(&key)`.
-- `get_mut` → pareil, `Ok(index) => Some(&mut entries[index].1)`, `Err(_) => None` ; `map.get_mut(&key)`.
-- `remove` → `Small` : `binary_search_by_key(…).ok().map(|index| entries.remove(index).1)` ; `Large` : `map.remove(&key)`.
-- `iter` → `Small` : `entries.iter().map(|(entry_key, edge)| (entry_key, edge))` ; `Large` : `map.iter()` — chacun dans un `Box::new(…)`.
-- `len` → `entries.len()` ou `map.len()`. `is_empty` → `self.len() == 0`.
-- `freeze` → si `Large(map)` : `let entries: Vec<(Key, Edge)> = std::mem::take(map).into_iter().collect(); *self = Adj::Small(entries)`
-  (un `BTreeMap` itère trié : le Vec l'est déjà) ; puis si `Small(entries)` : `entries.shrink_to_fit()`.
-
-- `slice`/`family`/`iter` rendent **`Box<dyn Iterator>`** : les deux variantes produisent deux
-  types d'itérateurs, une boîte les unifie. `Small` : `let lo = entries.partition_point(|(key, _)|
-  key.famrole < famrole); let hi = entries.partition_point(|(key, _)| key.famrole <= famrole);
-  entries[lo..hi].iter()` ; `Large` : `map.range(Key { famrole, node: 0 }..=Key { famrole, node: u32::MAX })`.
-  `family(family)` : entre `(family as u32) << 24` et `… | 0x00FF_FFFF`.
-- **`entry` — LE piège d'emprunt de l'étape (E0506)** : on ne peut pas remplacer `*self` en
-  tenant `entries`. Trois temps : *décider* — `let must_promote = matches!(self, Adj::Small(entries)
-  if entries.len() >= PROMOTE_AT && entries.binary_search_by_key(&key, |(entry_key, _)| *entry_key).is_err());` ;
-  *promouvoir* — `let entries = match std::mem::take(self) { Adj::Small(entries) => entries, Adj::Large(_) =>
-  unreachable!() }; *self = Adj::Large(entries.into_iter().collect());` ; *insérer* — `match self
-  { Adj::Small(entries) => …binary_search → Ok(index) => &mut entries[index].1 / Err(index) => entries.insert(index,
-  (key, Edge::default())) … ; Adj::Large(map) => map.entry(key).or_default() }`.
-  `mem::take` exige `Default` — d'où l'`impl`.
-- **Pourquoi `BTreeMap` et pas `FxHashMap`** : une table de hachage ne rend pas de plage ; un hub
-  (`in[build]`, un million d'événements) est lu **par tranche**.
+- **`get`** — *sert à* : lire UNE arête : « army a-t-il été agent de build, combien ? » (`weight`, `has_part`, `is`).
+  *Exemple* : `get(Key::new(PROFIL, agent, build))` → `Some(&Edge{3, 0.0})` ; `get(Key::new(PROFIL, patient, build))` → `None`.
+  *Étapes* : `Small(entries)` → `entries.binary_search_by_key(&key, |(entry_key, _)| *entry_key).ok().map(|index| &entries[index].1)` ; `Large(map)` → `map.get(&key)`.
+- **`get_mut`** — *sert à* : modifier une arête qui existe (le PMI, étape 10). *Étapes* : pareil, `Ok(index) => Some(&mut entries[index].1)`, `Err(_) => None` ; `map.get_mut(&key)`.
+- **`entry`** — *sert à* : « l'arête, créée si elle manque » — c'est ce que `link` utilise pour faire `+= delta`. Détail ci-dessous (le piège d'emprunt).
+  *Exemple* : `entry(Key::new(PROFIL, patient, dam)).count += 2` insère `(PROFIL‖patient, dam)` à sa place triée, entre les deux existantes, avec `Edge{2, 0.0}`.
+- **`remove`** — *sert à* : la consolidation (étape 8) : un `sets` efface les `adds` du dessous. *Exemple* : `remove(Key::new(PROFIL, agent, build))` → `Some(Edge{3, 0.0})`, la table n'a plus qu'une arête.
+  *Étapes* : `Small` → `binary_search_by_key(…).ok().map(|index| entries.remove(index).1)` ; `Large` → `map.remove(&key)`.
+- **`slice`** — *sert à* : « toutes les cibles d'un (famille, rôle) » — `links(army, agent)`, `occurrences`, `members`. Détail ci-dessous.
+  *Exemple* : `slice(Key::famrole(PROFIL, agent))` → l'itérateur sur `[(PROFIL‖agent, build)]` ; `slice(Key::famrole(PROFIL, patient))` → vide.
+- **`family`** — *sert à* : « toute une famille » — le squelette (`family(STRUCTURE)`), le profil entier (`family(PROFIL)` pour `closests`, `margin`).
+  *Étapes* : les bornes `low_famrole = (family as u32) << 24`, `high_famrole = low_famrole | 0x00FF_FFFF`, puis comme `slice` entre les deux.
+- **`iter`** — *sert à* : tout parcourir (`clone_all`, la Snapshot, `to_text`). *Étapes* : `Small(entries)` → `Box::new(entries.iter().map(|(entry_key, edge)| (entry_key, edge)))` ; `Large(map)` → `Box::new(map.iter())`.
+- **`len`** / **`is_empty`** — *sert à* : `edge_count`, et le test « aucune arête sortante » de `insert_compound`. *Étapes* : `entries.len()` / `map.len()` ; `self.len() == 0`.
+- **`freeze`** — *sert à* : le gel de l'étape 8 : un `Large` (arbre, gros, mutable) redevient un `Small` (tableau compact) une fois qu'on n'écrit plus.
+  *Exemple* : un hub à 50 000 arêtes en `BTreeMap` → un `Vec` de 50 000 paires, plus petit en mémoire et plus rapide à lire.
+  *Étapes* : `if let Adj::Large(map) = self { let entries: Vec<(Key, Edge)> = std::mem::take(map).into_iter().collect(); *self = Adj::Small(entries); }`
+  (un `BTreeMap` itère trié : le `Vec` l'est déjà) ; puis `if let Adj::Small(entries) = self { entries.shrink_to_fit(); }`.
 
 ### 2.3 — `memory/nodes.rs` : le nœud et le magasin
 
@@ -557,14 +590,17 @@ impl NodeStore {
 }
 ```
 
-**Ce que chaque fonction réalise :**
+**Ce que chaque fonction réalise.** L'exemple : une base `Dense` où `touch(3)` a été fait : `nodes = [trou, Node, Node, Node]` (4 cases, l'id 0 est un trou).
 
-- `get` → `if node_id == 0 { return None; }` puis `Dense(nodes) => nodes.get(node_id as usize)`, `Sparse(nodes) => nodes.get(&node_id)`.
-- `get_mut` → la même chose avec `get_mut`.
-- `contains` → `self.get(node_id).is_some()`.
-- `touch` → `Dense(nodes)` : `if nodes.len() <= node_id as usize { nodes.resize_with(node_id as usize + 1, Node::default) }` ;
-  `Sparse(nodes)` : `nodes.entry(node_id).or_default();`. Un nœud déjà là n'est pas touché.
-- `ids` → `Dense(nodes)` : `Box::new(1..nodes.len() as NodeId)` ; `Sparse(nodes)` : `Box::new(nodes.keys().copied())`.
+- **`get`** — *sert à* : « ce nœud existe-t-il ? donne-le-moi » — `out`, `r#in`, `is`, `margin`. *Exemple* : `get(2)` → `Some(&nodes[2])` ; `get(0)` → `None` ; `get(9)` → `None`.
+  *Étapes* : `if node_id == 0 { return None; }` puis `Dense(nodes) => nodes.get(node_id as usize)`, `Sparse(nodes) => nodes.get(&node_id)`.
+- **`get_mut`** — *sert à* : la même chose pour écrire (`link`, `set_count`). *Étapes* : identiques avec `get_mut`.
+- **`contains`** — *sert à* : `exists` de `Memory` — les trois vérifications de `link`. *Étapes* : `self.get(node_id).is_some()`.
+- **`touch`** — *sert à* : « ce nœud doit exister à partir de maintenant » — le tampon l'appelle après chaque `ids.next()` ; un calque (étape 8) l'appelle
+  avant chaque `link`. Un nœud déjà là n'est pas touché. *Exemple* : `touch(6)` sur l'exemple → `nodes` passe à 7 cases (4, 5, 6 vides) ; `touch(2)` → rien.
+  *Étapes* : `Dense(nodes)` : `if nodes.len() <= node_id as usize { nodes.resize_with(node_id as usize + 1, Node::default) }` ; `Sparse(nodes)` : `nodes.entry(node_id).or_default();`.
+- **`ids`** — *sert à* : parcourir tous les nœuds (`global_pmi_update`, `clone_all`, la Snapshot). *Exemple* : sur l'exemple → `1, 2, 3` (jamais 0 ; les cases vides créées par `touch(6)` seraient rendues aussi : des nœuds sans arête).
+  *Étapes* : `Dense(nodes)` → `Box::new(1..nodes.len() as NodeId)` ; `Sparse(nodes)` → `Box::new(nodes.keys().copied())`.
 
 ### 2.4 — `memory/mod.rs` : la struct
 
@@ -652,14 +688,20 @@ impl Memory {
 
 **Ce que chaque fonction réalise :**
 
-- `new` → `Memory::default()` (le `#[derive(Default)]` suffit : `NodeStore::Dense(vec![])`, tables vides, compteurs à 0).
-- `touch` → `self.nodes.touch(node_id)`. `exists` → `self.nodes.contains(node_id)`.
-- `out` → `self.nodes.get(node_id).map(|node| &node.out)` ; `r#in` → `… &node.r#in`.
-- `validate_source_target` → `source_node_id == target_node_id` → `Err(Reflexive)` ; un des trois `!exists` → `Err(NENode)` ; sinon `Ok(())`.
-- `link` → le corps ci-dessus : valider, `out[source].entry(Key::new(family, role, target)).count += delta`,
-  `in[target].entry(Key::new(family, role, source)).count += delta`, `total_count += delta`, `update_count += 1`.
-- `set_count` → valider ; `out[source].entry(…).count = count` et `in[target].entry(…).count = count` (le `=` remplace : un
-  `replace` peut baisser) ; `update_count += 1` ; **pas** `total_count` (on ne sait pas de combien il a bougé — accepté).
+- **`new`** — *sert à* : la base vide. *Étapes* : `Memory::default()` (le `#[derive(Default)]` suffit : `NodeStore::Dense(vec![])`, tables vides, compteurs à 0).
+- **`touch`** — *sert à* : faire exister un nœud (voir `NodeStore::touch`). *Étapes* : `self.nodes.touch(node_id)`.
+- **`exists`** — *sert à* : les refus `NENode`. *Étapes* : `self.nodes.contains(node_id)`.
+- **`out`** / **`r#in`** — *sert à* : lire les deux tables d'un nœud (`None` si le nœud n'existe pas — jamais de panique sur une lecture).
+  *Étapes* : `self.nodes.get(node_id).map(|node| &node.out)` ; `… &node.r#in`.
+- **`validate_source_target`** — *sert à* : les deux refus de D12/D13, une seule fois pour `link` et `set_count`.
+  *Exemple* : `(35, agent, 35)` → `Err(Reflexive)` ; `(35, agent, 999)` → `Err(NENode)` ; `(35, 999, 36)` → `Err(NENode)` (le rôle aussi doit exister).
+  *Étapes* : `source_node_id == target_node_id` → `Reflexive` ; un des trois `!exists` → `NENode` ; sinon `Ok(())`.
+- **`link`** — *sert à* : L'écriture unique : ajouter `delta` à une arête, des deux côtés. Toutes les familles passent par elle.
+  *Exemple* : `link(army, PROFIL, agent, build, 1)` → `out[army]` gagne/incrémente `(PROFIL‖agent, build)` et `in[build]` gagne/incrémente `(PROFIL‖agent, army)`.
+  *Étapes* : le corps ci-dessus.
+- **`set_count`** — *sert à* : le `replace` de l'étape 1 : poser un compte exact, qui peut **baisser**.
+  *Exemple* : après `link(…, 5)`, `set_count(…, 2)` → l'arête vaut 2 des deux côtés ; `set_count(…, 0)` → 0 (l'arête reste, à 0).
+  *Étapes* : valider ; `out[source].entry(…).count = count` ; `in[target].entry(…).count = count` ; `update_count += 1` ; **pas** `total_count` (on ne sait pas de combien il a bougé — accepté).
 
 ### 3.2 — `profile.rs` : la famille PROFIL
 
@@ -678,22 +720,28 @@ impl Memory {
 }
 ```
 
-**Ce que chaque fonction réalise :**
+**Ce que chaque fonction réalise.** L'exemple : `out[army]` = `PROFIL‖agent → build 3`, `PROFIL‖agent → attack 1`, `PROFIL‖patient → build 2`.
 
-- `set` → `self.set_count(source_node_id, PROFIL, role_node_id, target_node_id, count)`.
-- `accumulate` → `self.link(source_node_id, PROFIL, role_node_id, target_node_id, count)`.
-- `weight` → `self.out(source_node_id)?.get(Key::new(PROFIL, role_node_id, target_node_id)).map(|edge| edge.count)`.
-- `weight_all` → parcourir `self.out(source_node_id)?.family(PROFIL)` ; pour chaque `(key, edge)` avec `key.node == target_node_id` :
-  `sum += edge.count`, `found = true` ; rendre `Some(sum)` si `found`, sinon `None` (aucun lien ≠ un lien à 0).
-- `pmi` → comme `weight`, avec `.map(|edge| edge.pmi)`.
-- `links` → `self.out(source_node_id)` : `Some(adjacency)` → `adjacency.slice(Key::famrole(PROFIL, role_node_id)).map(|(key, edge)| (key.node, edge.count)).collect()` ;
-  `None` → `Vec::new()`. Pas de tri ici (la façade trie, D19).
-- `links_all` → une `sums: FxHashMap<NodeId, Count>` ; pour chaque `(key, edge)` de `family(PROFIL)` : `*sums.entry(key.node).or_insert(0) += edge.count` ;
-  `sums.into_iter().collect()`.
-- `links_typed` → `family(PROFIL).map(|(key, edge)| (key.role(), key.node, edge.count)).collect()`.
-- `out_count` → `self.out(source_node_id).map(|adjacency| adjacency.family(PROFIL).map(|(_, edge)| edge.count).sum()).unwrap_or(0)`.
-- `derived` (étape 5, même fichier) → comme `links` avec `Key::famrole(DERIVE, role_node_id)`.
-- `global_links_count` → `self.nodes.ids().filter_map(|node_id| self.out(node_id)).map(|adjacency| adjacency.family(PROFIL).count()).sum()`.
+- **`set`** / **`accumulate`** — *sert à* : l'étape 1 (`replace` / `accumulate`) restreinte à la famille PROFIL.
+  *Étapes* : `self.set_count(source_node_id, PROFIL, role_node_id, target_node_id, count)` ; `self.link(…, PROFIL, …)`.
+- **`weight`** — *sert à* : « combien de fois `source →rôle→ cible` ? ». *Exemple* : `weight(army, agent, build) == Some(3)` ; `weight(army, lieu, build) == None`.
+  *Étapes* : `self.out(source_node_id)?.get(Key::new(PROFIL, role_node_id, target_node_id)).map(|edge| edge.count)`.
+- **`weight_all`** — *sert à* : le `weight` de l'étape 1, qui ne connaît pas les rôles : la somme sur tous les rôles.
+  *Exemple* : `weight_all(army, build) == Some(5)` (3 + 2) ; `weight_all(army, dam) == None` — « aucun lien » ≠ « un lien à 0 ».
+  *Étapes* : parcourir `self.out(source_node_id)?.family(PROFIL)` ; pour chaque `(key, edge)` avec `key.node == target_node_id` : `sum += edge.count`, `found = true` ; `if found { Some(sum) } else { None }`.
+- **`pmi`** — *sert à* : lire le cache PMI d'une arête. *Étapes* : comme `weight`, `.map(|edge| edge.pmi)`.
+- **`links`** — *sert à* : « les cibles d'un rôle » — une tranche. *Exemple* : `links(army, agent) == [(build, 3), (attack, 1)]` (ordre des ids, pas des comptes : la façade trie, D19).
+  *Étapes* : `self.out(source_node_id)` : `Some(adjacency)` → `adjacency.slice(Key::famrole(PROFIL, role_node_id)).map(|(key, edge)| (key.node, edge.count)).collect()` ; `None` → `Vec::new()`.
+- **`links_all`** — *sert à* : le `links` de l'étape 1 : tous les rôles fusionnés par cible. *Exemple* : `links_all(army)` → `{build: 5, attack: 1}` (ordre quelconque).
+  *Étapes* : `sums: FxHashMap<NodeId, Count>` ; pour chaque `(key, edge)` de `family(PROFIL)` : `*sums.entry(key.node).or_insert(0) += edge.count` ; `sums.into_iter().collect()`.
+- **`links_typed`** — *sert à* : le profil complet avec le rôle — ce que le raisonneur (étape 5) suit. *Exemple* : `[(agent, build, 3), (agent, attack, 1), (patient, build, 2)]`.
+  *Étapes* : `family(PROFIL).map(|(key, edge)| (key.role(), key.node, edge.count)).collect()`.
+- **`out_count`** — *sert à* : la masse sortante, pour `Diffuse` (étape 5). *Exemple* : `out_count(army) == 6`.
+  *Étapes* : `self.out(source_node_id).map(|adjacency| adjacency.family(PROFIL).map(|(_, edge)| edge.count).sum()).unwrap_or(0)`.
+- **`derived`** (étape 5, même fichier) — *sert à* : lire les arêtes que la nuit écrit (`≈`, `instance`, `exception`), dont le compte est ⌊1000·confiance⌋.
+  *Exemple* : `derived(chat, SIMILAIRE) == [(renard, 820)]`. *Étapes* : comme `links` avec `Key::famrole(DERIVE, role_node_id)`.
+- **`global_links_count`** — *sert à* : le compteur de l'étape 1 : le nombre d'arêtes PROFIL sortantes de toute la base (pas les miroirs). *Exemple* : 3 sur l'exemple.
+  *Étapes* : `self.nodes.ids().filter_map(|node_id| self.out(node_id)).map(|adjacency| adjacency.family(PROFIL).count()).sum()`.
 
 ### 3.3 — `pmi.rs` : marges CALCULÉES, `closests` par rôle
 
@@ -710,18 +758,21 @@ impl Memory {
 
 **Ce que chaque fonction réalise :**
 
-- `margin` → `let node = self.nodes.get(node_id).unwrap()` ; `node.out.family(family).map(|(_, edge)| edge.count as u64).sum::<u64>()`
-  `+ node.r#in.family(family).map(…).sum::<u64>()`. Plus de `outbound_count`/`inbound_count` stockés : la marge se **calcule** (D51).
-- `pmi_value` → inchangée depuis l'étape 1 : `0.0` si un des quatre est nul ; sinon
-  `(count.ln() + z_alpha.ln() − m_source.ln() − ALPHA · m_target.ln()).max(0.0) as PMI`.
-- `update_pmi` → `let count = self.weight(source_node_id, role_node_id, target_node_id).ok_or(NENode)?` ;
-  `m_source`, `m_target` par `margin(…, PROFIL)` ; `let z_alpha = self.z_alpha_recount()` (étape 10 : la somme des `margin^ALPHA` sur `nodes.ids()`) ;
-  `pmi = Self::pmi_value(count, m_source, m_target, z_alpha)` ; l'écrire dans `out[source].get_mut(Key::new(PROFIL, role, target)).ok_or(NENode)?.pmi`.
-- `global_pmi_update` → (1) `node_ids: Vec<NodeId> = self.nodes.ids().collect()` ; `margins: FxHashMap<NodeId, u64>` = chaque id → `margin(id, PROFIL)` ;
-  `z_alpha = Σ margin^ALPHA` (et `self.z_alpha = z_alpha`, étape 10) ; (2) pour chaque `source_node_id` : `m_source = margins[&source_node_id]`,
-  `s_node = self.nodes.get_mut(source_node_id).unwrap()`, `keys: Vec<Key> = s_node.out.family(PROFIL).map(|(key, _)| *key).collect()`
-  (copier les clés d'abord : on ne peut pas itérer `out` et le modifier) ; pour chaque `key` : `edge = s_node.out.get_mut(key).unwrap()`,
-  `edge.pmi = pmi_value(edge.count, m_source, margins[&key.node], z_alpha)`.
+- **`margin`** — *sert à* : la « masse » d'un nœud dans une famille : tout ce qui en sort plus tout ce qui y entre — le `m_source`/`m_target` de la formule PMI.
+  À l'étape 1 tu la stockais (`outbound_count + inbound_count`) ; ici elle se **calcule** (D51) : rien à entretenir à chaque écriture.
+  *Exemple* : `out[army]` PROFIL = 3 + 1 + 2, `in[army]` PROFIL = 4 → `margin(army, PROFIL) == 10`.
+  *Étapes* : `let node = self.nodes.get(node_id).unwrap()` ; `node.out.family(family).map(|(_, edge)| edge.count as u64).sum::<u64>() + node.r#in.family(family).map(…).sum::<u64>()`.
+- **`pmi_value`** — *sert à* : la formule du cours 09, inchangée. *Étapes* : `0.0` si un des quatre est nul ; sinon `(count.ln() + z_alpha.ln() − m_source.ln() − ALPHA · m_target.ln()).max(0.0) as PMI`.
+- **`update_pmi`** — *sert à* : recalculer le PMI d'UNE arête (le test T2.15 / le cours). *Étapes* : `count = self.weight(source_node_id, role_node_id, target_node_id).ok_or(NENode)?` ;
+  `m_source`, `m_target` par `margin(…, PROFIL)` ; `z_alpha = self.z_alpha_recount()` (la somme des `margin^ALPHA` sur `nodes.ids()`) ; `pmi = Self::pmi_value(…)` ;
+  l'écrire : `out[source].get_mut(Key::new(PROFIL, role, target)).ok_or(NENode)?.pmi = pmi`.
+- **`global_pmi_update`** — *sert à* : le « sommeil » : tous les PMI de toutes les arêtes PROFIL, en deux passes, O(E). C'est `sleep()` côté façade.
+  *Étapes* : (1) `node_ids: Vec<NodeId> = self.nodes.ids().collect()` ; `margins: FxHashMap<NodeId, u64>` = chaque id → `margin(id, PROFIL)` ; `z_alpha = Σ margin^ALPHA` (et `self.z_alpha = z_alpha`, étape 10) ;
+  (2) pour chaque `source_node_id` : `m_source = margins[&source_node_id]`, `s_node = self.nodes.get_mut(source_node_id).unwrap()`,
+  `keys: Vec<Key> = s_node.out.family(PROFIL).map(|(key, _)| *key).collect()` (copier les clés d'abord : on ne peut pas itérer `out` et le modifier) ;
+  pour chaque `key` : `edge = s_node.out.get_mut(key).unwrap()`, `edge.pmi = pmi_value(edge.count, m_source, margins[&key.node], z_alpha)`.
+- **`closests`** — *sert à* : « qui ressemble à ce nœud ? » : les nœuds qui partagent ses voisins **dans le même rôle** (D21). Détail ci-dessous.
+  *Exemple* : `math →assoc→ science 2, calcul 3` et `physique →assoc→ science 4, calcul 1` → `closests(math, &[PROFIL]) == [(physique, 1/(1/2+1/4) + 1/(1/3+1/1))]` = `[(physique, 2.083)]`.
 
 `closests` : `let Some(s_node) = self.nodes.get(source_node_id) else { return Vec::new() }` ; pour chaque
 `(key_sv, edge_sv)` de `s_node.out.family(family)` avec `edge_sv.count > 0`, les candidats sont
@@ -756,29 +807,36 @@ impl Takalaya {
 }
 ```
 
-**Ce que chaque fonction réalise :**
+**Ce que chaque fonction réalise.** La règle de la façade : une **écriture** passe par le tampon (`notion`, `role` : créent) ; une **lecture** passe par
+`symbols.id` (ne crée rien : `weight("licorne", "x") == None` et `notion_count` n'a pas bougé).
 
-- `role` → `let node_id = self.notion(text)?` ; `if !self.memory.is(node_id, ROLE) { self.memory.declare(node_id, ROLE)?; }` (pas 4) ; `Ok(node_id)`.
-- `role_name(&self, role_node_id: NodeId) -> &str` (privée) → `self.symbols.name(role_node_id).unwrap_or("?")` — pour `render`, `to_text`.
-- `accumulate` → `self.accumulate_role(source_symbol, "assoc", target_symbol, count)`. `replace` → `replace_role(…, "assoc", …)`.
-- `weight` → `self.memory.weight_all(self.symbols.id(source_symbol)?, self.symbols.id(target_symbol)?)` — `id()` : une lecture ne crée rien.
-- `pmi` → `self.memory.pmi(self.symbols.id(source_symbol)?, ASSOC, self.symbols.id(target_symbol)?)`.
-- `links` → `source_node_id = self.symbols.id(source_symbol)` sinon `Vec::new()` ; `results = self.memory.links_all(source_node_id)` traduit
-  `(target_node_id, count)` → `(self.symbols.name(target_node_id).unwrap(), count)` ; tri D19 :
+- **`role`** — *sert à* : interner un rôle : une notion comme une autre, déclarée `rôle` la première fois. *Exemple* : `role("agent")` → 57, et `is("agent", "rôle")`.
+  *Étapes* : `let node_id = self.notion(text)?` ; `if !self.memory.is(node_id, ROLE) { self.memory.declare(node_id, ROLE)?; }` (pas 4) ; `Ok(node_id)`.
+- **`role_name(&self, role_node_id: NodeId) -> &str`** (privée) — *sert à* : afficher un rôle (`render`, `to_text`). *Étapes* : `self.symbols.name(role_node_id).unwrap_or("?")` — un rôle vient toujours d'un `intern`, le `"?"` ne se voit jamais.
+- **`accumulate`** / **`replace`** — *sert à* : l'API de l'étape 1, inchangée : le rôle est `"assoc"`. *Étapes* : `self.accumulate_role(source_symbol, "assoc", target_symbol, count)` ; `replace_role(…, "assoc", …)`.
+- **`weight`** — *sert à* : l'étape 1 : le compte tous rôles confondus. *Exemple* : `weight("army", "build") == Some(5)`.
+  *Étapes* : `self.memory.weight_all(self.symbols.id(source_symbol)?, self.symbols.id(target_symbol)?)`.
+- **`pmi`** — *sert à* : l'étape 1, rôle `assoc`. *Étapes* : `self.memory.pmi(self.symbols.id(source_symbol)?, ASSOC, self.symbols.id(target_symbol)?)`.
+- **`links`** — *sert à* : l'étape 1 : les voisins par compte décroissant puis nom (D19). *Exemple* : `links("army") == [("build", 5), ("attack", 1)]`.
+  *Étapes* : `source_node_id = self.symbols.id(source_symbol)` sinon `Vec::new()` ; `results = self.memory.links_all(source_node_id)` traduit `(target_node_id, count)` → `(self.symbols.name(target_node_id).unwrap(), count)` ;
   `results.sort_by(|left, right| right.1.cmp(&left.1).then_with(|| left.0.cmp(right.0)))`.
-- `closests` → `self.memory.closests(source_node_id, &[PROFIL])`, `filter_map` sur `symbols.name` (un composé n'a pas de nom : ignoré),
-  tri par `right.1.total_cmp(&left.1)` puis nom.
-- `notion_count` → `self.symbols.notion_count() - RESERVED.len()`. `global_links_count` → délégué.
-- `accumulate_role` → `source_node_id = self.notion(source_symbol)?`, `role_node_id = self.role(role_symbol)?`, `target_node_id = self.notion(target_symbol)?` ;
-  `self.memory.accumulate(source_node_id, role_node_id, target_node_id, count)?`. (**D37** : les trois internements précèdent le refus réflexif — `x` reste interné.)
-- `replace_role` → pareil avec `self.memory.set(…)`.
-- `weight_role` → `self.memory.weight(self.symbols.id(source_symbol)?, self.symbols.id(role_symbol)?, self.symbols.id(target_symbol)?)`.
-- `weight_role_id(&self, source_node_id: NodeId, role_symbol: &str, target_symbol: &str) -> Option<Count>` → pareil, la source déjà en id (un composé).
-- `pmi_role(&self, source_symbol: &str, role_symbol: &str, target_symbol: &str) -> Option<PMI>` et
-  `pmi_role_id(&self, source_node_id: NodeId, role_symbol: &str, target_symbol: &str) -> Option<PMI>` → `self.memory.pmi(…)`.
-- `links_role` → `self.memory.links(source_node_id, role_node_id)` traduit en noms, tri D19.
-- `find_id` → `self.symbols.id(text)`. `allocated` → `self.ids.allocated()`.
-- `memory(&self) -> &Memory` → `&self.memory` (les tests d'intégration lisent la couche du dessous par ce chemin).
+- **`closests`** — *sert à* : l'étape 1, sur PROFIL ; un candidat composé n'a pas de nom : il est ignoré. *Étapes* : `self.memory.closests(source_node_id, &[PROFIL])`, `filter_map(|(candidate_node_id, score)| self.symbols.name(candidate_node_id).map(|name| (name, score)))`, tri `right.1.total_cmp(&left.1)` puis nom.
+- **`notion_count`** — *sert à* : l'étape 1 : les notions nommées, hors les 55 réservés. *Étapes* : `self.symbols.notion_count() - RESERVED.len()`.
+- **`global_links_count`** — délégué.
+- **`accumulate_role`** — *sert à* : le profil par rôle, la nouveauté de l'étape. *Exemple* : `accumulate_role("army", "agent", "build", 1)`.
+  *Étapes* : `source_node_id = self.notion(source_symbol)?`, `role_node_id = self.role(role_symbol)?`, `target_node_id = self.notion(target_symbol)?` ; `self.memory.accumulate(…)?`.
+  **D37** : les trois internements précèdent le refus réflexif — après `accumulate_role("x", "assoc", "x", 1)` → `Err(Reflexive)`, mais `x` existe.
+- **`replace_role`** — pareil avec `self.memory.set(…)`.
+- **`weight_role`** — *sert à* : lire un rôle précis. *Exemple* : `weight_role("army", "agent", "build") == Some(3)`.
+  *Étapes* : `self.memory.weight(self.symbols.id(source_symbol)?, self.symbols.id(role_symbol)?, self.symbols.id(target_symbol)?)`.
+- **`weight_role_id(&self, source_node_id: NodeId, role_symbol: &str, target_symbol: &str) -> Option<Count>`** — *sert à* : la même lecture quand la source est un composé (pas de nom : on a son id). *Étapes* : pareil, la source déjà en id.
+- **`pmi_role(&self, source_symbol: &str, role_symbol: &str, target_symbol: &str) -> Option<PMI>`** et
+  **`pmi_role_id(&self, source_node_id: NodeId, role_symbol: &str, target_symbol: &str) -> Option<PMI>`** — *sert à* : le PMI d'un rôle précis (tests T2.15, T10). *Étapes* : `self.memory.pmi(…)`.
+- **`links_role`** — *sert à* : « les cibles de ce rôle, par compte ». *Exemple* : `links_role("army", "agent") == [("build", 3), ("attack", 1)]`.
+  *Étapes* : `self.memory.links(source_node_id, role_node_id)` traduit en noms, tri D19.
+- **`find_id`** — *sert à* : les tests (« `kind` est bien l'id 1 ? »). *Étapes* : `self.symbols.id(text)`.
+- **`allocated`** — *sert à* : les tests (« une partie invalide n'a pas consommé d'id »). *Étapes* : `self.ids.allocated()`.
+- **`memory(&self) -> &Memory`** — *sert à* : les tests d'intégration lisent la couche du dessous par ce chemin. *Étapes* : `&self.memory`.
 
 `closests` : un candidat composé n'a pas de nom → `filter_map(|(candidate_node_id, score)|
 self.symbols.name(candidate_node_id).map(|name| (name, score)))`.
@@ -815,12 +873,17 @@ impl Memory {
 }
 ```
 
-**Ce que chaque fonction réalise :**
+**Ce que chaque fonction réalise.** Une nature est une notion réservée (`verbe` = 33, `rôle` = 28…) ; « `build` est un verbe » est l'arête `out[build] : (NATURE‖est, 33)`,
+et son miroir `in[33] : (NATURE‖est, build)` est la liste de tous les verbes.
 
-- `declare` → `self.link(node_id, NATURE, EST, nature_node_id, 1)` — le compte monte à chaque déclaration, on ne s'en sert pas.
-- `is` → `let Some(node) = self.nodes.get(node_id) else { return false }` ; `node.out.get(Key::new(NATURE, EST, nature_node_id)).is_some()` → `true` ;
-  sinon la déduction par la tête, décrite ci-dessous.
-- `members` → `self.r#in(nature_node_id)` : `Some(adjacency)` → `adjacency.slice(Key::famrole(NATURE, EST)).map(|(key, _)| key.node).collect()` ; `None` → vide.
+- **`declare`** — *sert à* : poser une nature. Monotone : rien ne la retire ; la redéclarer fait monter un compte dont on ne se sert pas.
+  *Exemple* : `declare(build, VERBE)` ; `declare(21, 21)` → `Err(Reflexive)` (c'est le piège de `new()`).
+  *Étapes* : `self.link(node_id, NATURE, EST, nature_node_id, 1)`.
+- **`is`** — *sert à* : « ce nœud est-il un … ? ». Directement par l'arête ; pour un composé, **déduit de sa tête** (D52.3) — un composé n'a jamais d'arête NATURE.
+  *Exemple* : `is(build, VERBE) == true` ; `is(63, EVENEMENT) == true` parce que `head(63) == build` et `is(build, VERBE)` ; `is(63, COMPOSE) == true` (il a une tête) ; `is(army, EVENEMENT) == false`.
+  *Étapes* : `let Some(node) = self.nodes.get(node_id) else { return false }` ; `node.out.get(Key::new(NATURE, EST, nature_node_id)).is_some()` → `true` ; sinon la déduction ci-dessous.
+- **`members`** — *sert à* : « tous les … » : la tranche entrante de la nature. *Exemple* : `members(ROLE)` → les 23 rôles réservés + ceux internés.
+  *Étapes* : `self.r#in(nature_node_id)` : `Some(adjacency)` → `adjacency.slice(Key::famrole(NATURE, EST)).map(|(key, _)| key.node).collect()` ; `None` → vide.
 
 `is` : l'arête `(NATURE, est, nature)` de `node_id` ; sinon
 `let head_nature_node_id = match nature_node_id { EVENEMENT => VERBE, GROUPE => NOM, QUANTITE => UNITE, COMPOSE => 0, _ => return false };`
@@ -853,14 +916,15 @@ impl Takalaya {
 
 **Ce que chaque fonction de la façade réalise :**
 
-- `new` → `let mut takalaya = Takalaya { ids: IdSpace::new(), symbols: Symbols::new(), memory: Memory::new() }` ; pour chaque `reserved_name` de `RESERVED` :
+- **`new`** — *sert à* : la base neuve, avec ses 55 réservés aux ids 1..=55 **par construction** : c'est l'ordre du tableau `RESERVED` qui fixe les ids, et les constantes de `reserved.rs` doivent lui correspondre.
+  *Étapes* : `let mut takalaya = Takalaya { ids: IdSpace::new(), symbols: Symbols::new(), memory: Memory::new() }` ; pour chaque `reserved_name` de `RESERVED` :
   `let node_id = takalaya.ids.next(); takalaya.memory.touch(node_id); takalaya.symbols.bind(0, reserved_name, node_id).unwrap();` ;
-  **puis** (tous doivent exister avant `declare`) pour `node_id in 1..=RESERVED_COUNT` : `if node_id != RESERVE { declare(node_id, RESERVE) }` ;
-  `if is_reserved_role(node_id) { declare(node_id, ROLE) }`.
-- `is` → `(self.symbols.id(symbol), self.symbols.id(nature_symbol))` ; les deux `Some` → `self.memory.is(node_id, nature_node_id)` ; sinon `false`.
-- `is_id` → `self.symbols.id(nature_symbol).map(|nature_node_id| self.memory.is(node_id, nature_node_id)).unwrap_or(false)`.
-- `members` → `self.memory.members(nature_node_id)`, `filter_map(symbols.name)`, `results.sort()`.
-- `role_count` → `self.memory.members(ROLE).len()`.
+  **puis** (tous doivent exister avant `declare`) pour `node_id in 1..=RESERVED_COUNT` : `if node_id != RESERVE { declare(node_id, RESERVE) }` ; `if is_reserved_role(node_id) { declare(node_id, ROLE) }`.
+- **`is`** — *sert à* : `is("build", "verbe")` par les noms ; un nom inconnu → `false`, rien créé.
+  *Étapes* : `(self.symbols.id(symbol), self.symbols.id(nature_symbol))` ; les deux `Some` → `self.memory.is(node_id, nature_node_id)` ; sinon `false`.
+- **`is_id`** — *sert à* : la même question pour un composé (`is_id(63, "événement")`). *Étapes* : `self.symbols.id(nature_symbol).map(|nature_node_id| self.memory.is(node_id, nature_node_id)).unwrap_or(false)`.
+- **`members`** — *sert à* : `members("verbe") == ["build", "eat"]`, trié. *Étapes* : `self.memory.members(nature_node_id)`, `filter_map(symbols.name)`, `results.sort()`.
+- **`role_count`** — *sert à* : T2.6. *Étapes* : `self.memory.members(ROLE).len()`.
 
 Et `notion_in` gagne sa dernière ligne : `self.memory.declare(node_id, NOTION)?;` ; `role` :
 `if !self.memory.is(node_id, ROLE) { self.memory.declare(node_id, ROLE)?; }`. **Deux pièges** : le
@@ -909,21 +973,32 @@ impl Memory {
 }
 ```
 
-**Ce que chaque fonction réalise :**
+**Ce que chaque fonction réalise.** L'exemple : le composé 63 = `build{agent: army, patient: dam}` de « L'objet en mémoire » :
+`out[63]` = `(STRUCTURE‖kind, build) 1`, `(STRUCTURE‖agent, army) 1`, `(STRUCTURE‖patient, dam) 1`.
 
-- `Skeleton::fingerprint` → `let mut hasher = rustc_hash::FxHasher::default()` ; pour chaque `key` de `self.0` : `key.famrole.hash(&mut hasher); key.node.hash(&mut hasher)` ;
-  `hasher.finish()`.
-- `Skeleton::head` → `self.0.iter().find(|key| key.famrole == Key::famrole(STRUCTURE, KIND)).map(|key| key.node)`.
-- `head` → `self.out(compound_node_id)?.slice(Key::famrole(STRUCTURE, KIND)).next().map(|(key, _)| key.node)`.
-- `is_compound` → `self.head(node_id).is_some()`.
-- `compound_count` → la même tranche, `.map(|(_, edge)| edge.count)`.
-- `parts` → `self.out(compound_node_id)` : `family(STRUCTURE).filter(|(key, _)| key.role() != KIND).map(|(key, _)| (key.role(), key.node)).collect()` ; sinon vide.
-- `skeleton_of` → `keys: Vec<Key> = self.out(compound_node_id)?.family(STRUCTURE).map(|(key, _)| *key).collect()` ; vide → `None`, sinon `Some(Skeleton(keys))`.
-- `occurrences` → `self.r#in(part_node_id)` : `slice(Key::famrole(STRUCTURE, role_node_id)).map(|(key, _)| key.node).collect()` ; sinon vide.
-- `is_top_level` → `self.is_compound(compound_node_id) && self.r#in(compound_node_id).map(|adjacency| adjacency.family(STRUCTURE).next().is_none()).unwrap_or(true)`.
-- `skeleton_matches` → `self.out(compound_node_id)` : `adjacency.family(STRUCTURE).map(|(key, _)| *key).eq(skeleton.0.iter().copied())` (les deux sont triés : une
-  comparaison clé à clé) ; `None` → `false`.
-- `find` → `fingerprint = skeleton.fingerprint()` ; `if let Some(&compound_node_id) = self.skeletons.get(&fingerprint)` et `skeleton_matches` → `Some` ;
+- **`Skeleton::canonical`** — *sert à* : la forme unique d'une structure, quel que soit l'ordre des parties donné : c'est elle qu'on empreint et qu'on compare. Le corps ci-dessus.
+  *Exemple* : `canonical(build, &[(patient, dam), (agent, army)])` et `canonical(build, &[(agent, army), (patient, dam)])` donnent le **même** `Skeleton`.
+- **`Skeleton::fingerprint`** — *sert à* : un résumé 64 bits du squelette, la clé de `skeletons`. Deux squelettes égaux → même empreinte ; l'inverse n'est pas garanti (collision), d'où la vérification.
+  *Étapes* : `let mut hasher = rustc_hash::FxHasher::default()` ; pour chaque `key` de `self.0` : `key.famrole.hash(&mut hasher); key.node.hash(&mut hasher)` ; `hasher.finish()`.
+- **`Skeleton::head`** — *sert à* : retrouver la tête dans les clés. *Étapes* : `self.0.iter().find(|key| key.famrole == Key::famrole(STRUCTURE, KIND)).map(|key| key.node)`.
+- **`head`** — *sert à* : « de quoi ce composé est-il une instance ? » — et le test « est-ce un composé ? ». *Exemple* : `head(63) == Some(build)` ; `head(army) == None`.
+  *Étapes* : `self.out(compound_node_id)?.slice(Key::famrole(STRUCTURE, KIND)).next().map(|(key, _)| key.node)`.
+- **`is_compound`** — *Étapes* : `self.head(node_id).is_some()`.
+- **`compound_count`** — *sert à* : « combien de fois cette phrase a-t-elle été lue ? » — le compte vit sur l'arête `kind` (D52.4). *Exemple* : après `bump(63, 2)` : `Some(3)`.
+  *Étapes* : la même tranche, `.map(|(_, edge)| edge.count)`.
+- **`parts`** — *sert à* : les participants, sans la tête, dans l'ordre des rôles. *Exemple* : `parts(63) == [(agent, army), (patient, dam)]`.
+  *Étapes* : `self.out(compound_node_id)` : `family(STRUCTURE).filter(|(key, _)| key.role() != KIND).map(|(key, _)| (key.role(), key.node)).collect()` ; sinon vide.
+- **`skeleton_of`** — *sert à* : relire le squelette d'un composé existant (la consolidation, la fusion des alias, la Snapshot le retraduisent).
+  *Étapes* : `keys: Vec<Key> = self.out(compound_node_id)?.family(STRUCTURE).map(|(key, _)| *key).collect()` ; vide → `None`, sinon `Some(Skeleton(keys))`.
+- **`occurrences`** — *sert à* : « dans quels composés ce nœud est-il partie, à ce rôle ? » — la tranche STRUCTURE **entrante**. Base de `matching`, `top_level`, `schemas`.
+  *Exemple* : `occurrences(army, agent) == [63]` ; `occurrences(build, KIND)` = tous les événements `build`.
+  *Étapes* : `self.r#in(part_node_id)` : `slice(Key::famrole(STRUCTURE, role_node_id)).map(|(key, _)| key.node).collect()` ; sinon vide.
+- **`is_top_level`** — *sert à* : « ce composé est-il contenu par personne ? » (étape 3 : une proposition enchâssée n'est pas un fait). *Exemple* : `is_top_level(63) == true`.
+  *Étapes* : `self.is_compound(compound_node_id) && self.r#in(compound_node_id).map(|adjacency| adjacency.family(STRUCTURE).next().is_none()).unwrap_or(true)`.
+- **`skeleton_matches`** — *sert à* : la VÉRIFICATION après l'empreinte : le composé trouvé a-t-il exactement ce squelette ?
+  *Étapes* : `self.out(compound_node_id)` : `adjacency.family(STRUCTURE).map(|(key, _)| *key).eq(skeleton.0.iter().copied())` (les deux sont triés : une comparaison clé à clé) ; `None` → `false`.
+- **`find`** — *sert à* : « ce composé existe-t-il déjà ? » — le hash-consing. *Exemple* : `find(&canonical(build, &[(patient, dam), (agent, army)])) == Some(63)`.
+  *Étapes* : `fingerprint = skeleton.fingerprint()` ; `if let Some(&compound_node_id) = self.skeletons.get(&fingerprint)` et `skeleton_matches` → `Some` ;
   sinon `self.collisions.get(&fingerprint)?.iter().copied().find(|&compound_node_id| self.skeleton_matches(compound_node_id, skeleton))`.
 
 **Piège :** trier **avant** d'empreindre ; comparer **après** — `kind = 1` est le plus petit
@@ -1039,20 +1114,26 @@ impl Takalaya {
 
 **Ce que chaque fonction réalise** (`compound_ids` : ci-dessous) :
 
-- `compound` → `head_node_id = self.notion(head_symbol)?` ; `part_node_ids: Vec<(NodeId, NodeId)>` = pour chaque `(role_symbol, part_symbol)` :
-  `(self.role(role_symbol)?, self.notion(part_symbol)?)` ; `self.compound_ids(head_node_id, part_node_ids, count)`.
-- `event` → `verb_node_id = self.notion(verb_symbol)?` ; `if !self.memory.is(verb_node_id, VERBE) { declare(verb_node_id, VERBE)? }` (la nature va sur la **tête**, D52.3) ;
+- **`compound`** — *sert à* : « cette structure, par ses noms » : l'interner (ou la retrouver), rendre `(id, créé)`.
+  *Exemple* : `compound("build", &[("agent","army"), ("patient","dam")], 1)` → `(63, true)` ; le même appel → `(63, false)` et le compte passe à 2.
+  *Étapes* : `head_node_id = self.notion(head_symbol)?` ; `part_node_ids` = pour chaque `(role_symbol, part_symbol)` : `(self.role(role_symbol)?, self.notion(part_symbol)?)` ; `self.compound_ids(head_node_id, part_node_ids, count)`.
+- **`event`** — *sert à* : une phrase : la tête est un verbe. *Exemple* : `event("build", &[…])` → 63, et `is("build", "verbe")`, donc `is_id(63, "événement")`.
+  *Étapes* : `verb_node_id = self.notion(verb_symbol)?` ; `if !self.memory.is(verb_node_id, VERBE) { declare(verb_node_id, VERBE)? }` (la nature va sur la **tête**, D52.3) ;
   `self.compound(verb_symbol, participants, 1).map(|(compound_node_id, _)| compound_node_id)`.
-- `event_ids` → pareil, mais les parties sont `(self.role(role_symbol)?, *part_node_id)` puis `compound_ids(verb_node_id, part_node_ids, 1)`.
-- `group` → comme `event` avec `NOM` sur `noun_node_id`.
-- `find` → `head_node_id = self.symbols.id(head_symbol)?` ; chaque partie par `symbols.id` (un nom inconnu → `None`, rien créé) ;
-  `self.memory.find(&Skeleton::canonical(head_node_id, &part_node_ids))`.
-- `compound_count`, `is_compound`, `skeleton_of`, `is_top_level` → délégués à `Memory`, même nom.
-- `render` → `if let Some(name) = self.symbols.name(node_id) { return name.to_string() }` ; sinon `self.memory.head(node_id)` : `None` → `format!("#{node_id}")` ;
-  `Some(head_node_id)` → `rendered_parts: Vec<String>` = pour chaque `(role_node_id, part_node_id)` de `parts(node_id)` :
-  `format!("{}: {}", self.role_name(role_node_id), self.render(part_node_id))` (récursif) ; `format!("{}{{{}}}", self.render(head_node_id), rendered_parts.join(", "))`.
-- `participants` → `self.memory.parts(compound_node_id)` → `(self.role_name(role_node_id), self.render(part_node_id))`.
-- `occurrences_of` → `(symbols.id(symbol), symbols.id(role_symbol))` les deux `Some` → `self.memory.occurrences(node_id, role_node_id)` ; sinon vide.
+- **`event_ids`** — *sert à* : une phrase dont un participant est un composé (étape 3 : « Chrystelle voit que [le chat court] »).
+  *Étapes* : pareil, mais les parties sont `(self.role(role_symbol)?, *part_node_id)` puis `compound_ids(verb_node_id, part_node_ids, 1)`.
+- **`group`** — *sert à* : un groupe nominal : la tête est un nom. *Exemple* : `group("mouse", &[("attribut","blue")])`. *Étapes* : comme `event` avec `NOM`.
+- **`find`** — *sert à* : chercher sans créer. *Exemple* : `find("build", &[("agent","army"), ("patient","dam")]) == Some(63)` ; `find("build", &[("agent","licorne")]) == None` et `licorne` n'existe toujours pas.
+  *Étapes* : `head_node_id = self.symbols.id(head_symbol)?` ; chaque partie par `symbols.id` ; `self.memory.find(&Skeleton::canonical(head_node_id, &part_node_ids))`.
+- **`compound_count`**, **`is_compound`**, **`skeleton_of`**, **`is_top_level`** — délégués à `Memory`, même nom.
+- **`render`** — *sert à* : la forme lisible d'un id — un nom, ou `tête{rôle: partie, …}` récursivement. *Exemple* : `render(63) == "build{agent: army, patient: dam}"` ; `render(army) == "army"` ; un id sans nom ni tête → `"#63"`.
+  *Étapes* : `if let Some(name) = self.symbols.name(node_id) { return name.to_string() }` ; sinon `self.memory.head(node_id)` : `None` → `format!("#{node_id}")` ;
+  `Some(head_node_id)` → `rendered_parts: Vec<String>` = pour chaque `(role_node_id, part_node_id)` de `parts(node_id)` : `format!("{}: {}", self.role_name(role_node_id), self.render(part_node_id))` ;
+  `format!("{}{{{}}}", self.render(head_node_id), rendered_parts.join(", "))`.
+- **`participants`** — *sert à* : les parties, lisibles. *Exemple* : `participants(63) == [("agent", "army"), ("patient", "dam")]`.
+  *Étapes* : `self.memory.parts(compound_node_id)` → `(self.role_name(role_node_id), self.render(part_node_id))`.
+- **`occurrences_of`** — *sert à* : `occurrences` par les noms. *Exemple* : `occurrences_of("army", "agent") == [63]`.
+  *Étapes* : `(symbols.id(symbol), symbols.id(role_symbol))` les deux `Some` → `self.memory.occurrences(node_id, role_node_id)` ; sinon vide.
 
 **`compound_ids`** : `let skeleton = Skeleton::canonical(head_node_id, &parts);` ; `find` →
 `bump(found_node_id, count)`, `Ok((found_node_id, false))` ; sinon **vérifier les parties avant
