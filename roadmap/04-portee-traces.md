@@ -71,14 +71,15 @@ pub fn quantifier(&self, group_node_id: NodeId) -> Option<&str>     // QUANT
 **Ce que chaque fonction réalise.** Rien n'est stocké : la portée **se lit** dans les parties. L'exemple : `e = fly{agent: dog{quant: aucun}, modalité: possible, polarité: non}`
 (« No dog can fly »), `g` = son groupe `dog{quant: aucun}`.
 
-- **`is_negated`** — *sert à* : « cette phrase dit-elle le contraire ? » — `fill` (étape 5) exclut les niés de la lecture et les compte comme « non ».
-  *Exemple* : `is_negated(e) == true` ; sur un `fly{agent: bird}` → `false`. *Étapes* : `self.memory.has_part(compound_node_id, POLARITE, NON)`.
-- **`part_name(&self, compound_node_id: NodeId, role_node_id: NodeId) -> Option<&str>`** (privée) — *sert à* : la partie d'un rôle, rendue par son nom.
-  *Étapes* : `self.symbols.name(self.memory.part(compound_node_id, role_node_id)?)`.
-- **`modality`** — *sert à* : « possible / obligatoire / souhaitable, ou rien ». *Exemple* : `modality(e) == Some("possible")`. *Étapes* : `part_name(compound_node_id, MODALITE)`.
-- **`tense`** — *Exemple* : `tense(e) == None` (le présent est l'absence). *Étapes* : `part_name(compound_node_id, TEMPS)`.
-- **`aspect`** — *Étapes* : `part_name(compound_node_id, ASPECT)`.
-- **`quantifier`** — *sert à* : « tous / certains / aucun » — sur le **groupe**, pas sur l'événement (D2). *Exemple* : `quantifier(g) == Some("aucun")`. *Étapes* : `part_name(group_node_id, QUANT)`.
+- **`is_negated`** — *À quoi ça sert* : « cette phrase dit-elle le contraire ? » `fill` (étape 5) exclut les niés de la lecture et les compte comme des « non ».
+  *Exemple* : `e` donne vrai ; un `fly{agent: bird}` donne faux. *Ce qu'elle fait* : `has_part` de `Memory` avec le rôle polarité et la partie `non`.
+- **`part_name(&self, compound_node_id: NodeId, role_node_id: NodeId) -> Option<&str>`** (privée) — *À quoi ça sert* : la partie d'un rôle, rendue par son nom ; les quatre lecteurs
+  suivants s'en servent. *Ce qu'elle fait* : prend `part` de `Memory` (rien s'il n'y a pas de partie à ce rôle) ; rend le nom de cette notion.
+- **`modality`** — *À quoi ça sert* : « possible, obligatoire, souhaitable, ou rien ». *Exemple* : `e` donne « possible ». *Ce qu'elle fait* : `part_name` avec le rôle modalité.
+- **`tense`** — *Exemple* : `e` donne rien : le présent est l'absence. *Ce qu'elle fait* : `part_name` avec le rôle temps.
+- **`aspect`** — *Ce qu'elle fait* : `part_name` avec le rôle aspect.
+- **`quantifier`** — *À quoi ça sert* : « tous, certains, aucun ». Sur le groupe, pas sur l'événement (D2). *Exemple* : `g` donne « aucun ».
+  *Ce qu'elle fait* : `part_name` avec le rôle quant.
 
 **Vert quand :** `cargo test --test scope t4_01 t4_02 t4_03 t4_04 t4_05` — T4.1 (*No dog can
 fly* : `is_negated`, `modality == Some("possible")`, `quantifier(g) == Some("aucun")`,
@@ -95,28 +96,32 @@ parties) ; T4.5 (persistance : rien à faire).
 - `Memory` (`columns.rs`) : `numbers: FxHashMap<NodeId, f64>` ; `set_numeric(&mut self, node_id: NodeId, value: f64)`,
   `numeric(&self, node_id: NodeId) -> Option<f64>`.
 - `TakalayaError::NotANumber(String)` (une erreur de **traduction** : la façade, D33).
-- `Memory::set_numeric` / `numeric` — *sert à* : la valeur d'une notion-nombre, à côté du graphe (une colonne, pas une arête). *Exemple* : `set_numeric(id("20"), 20.0)` ; `numeric(id("20")) == Some(20.0)` ; `numeric(id("chat")) == None`.
-  *Étapes* : `self.numbers.insert(node_id, value)` ; `self.numbers.get(&node_id).copied()`.
-- `number(&mut self, text: &str) -> Result<NodeId, TakalayaError>` — *sert à* : interner un nombre comme une notion (son étiquette est sa chaîne : `"20"`, `"20.5"`) et poser sa valeur.
-  *Exemple* : `number("20")` → 71, `is("20", "nombre")`, `numeric("20") == Some(20.0)` ; `number("abc")` → `Err(NotANumber("abc"))` et rien n'est interné.
-  *Étapes* : `let value: f64 = text.trim().parse().map_err(|_| TakalayaError::NotANumber(text.to_string()))?` **avant** d'interner ; `let node_id = self.notion(text)?` ;
-  si `self.memory.numeric(node_id).is_none()` : `set_numeric(node_id, value)` + `declare(node_id, NOMBRE)?`.
-- `quantity(&mut self, unit_symbol: &str, value_text: &str, cmp_symbol: Option<&str>) -> Result<NodeId, TakalayaError>` — *sert à* : « 20 kg », « plus d'une heure » : un composé
-  `unité{valeur: n, cmp: c}` — la tête est l'unité, donc `is_id(q, "quantité")` se déduit.
-  *Exemple* : `quantity("kg", "20", None)` → 72 = `kg{valeur: 20}` ; le même appel → 72 encore (hash-consing) ; `quantity("heure", "1", Some(">"))` → `heure{valeur: 1, cmp: >}`, un autre id.
-  *Étapes* : `unit_node_id = self.notion(unit_symbol)?`, déclaré `UNITE` s'il ne l'est pas ; `number_node_id = self.number(value_text)?` ; `parts = vec![(VALEUR, number_node_id)]`,
-  plus `(CMP, self.notion(cmp_symbol)?)` s'il y en a un ; `self.compound_ids(unit_node_id, parts, 1)` → l'id.
-- `accumulate_quantity(&mut self, source_symbol: &str, role_symbol: &str, quantity_node_id: NodeId, count: Count) -> Result<(), TakalayaError>` :
-  `source_node_id = self.notion(source_symbol)?`, `role_node_id = self.role(role_symbol)?`,
-  `self.memory.accumulate(source_node_id, role_node_id, quantity_node_id, count)?` — un lien de profil **vers le composé-quantité**.
-- `numeric(&self, text: &str) -> Option<f64>` : `self.memory.numeric(self.symbols.id(text)?)`.
-- `quantities_of(&self, source_symbol: &str, role_symbol: &str) -> Vec<(f64, &str, Option<&str>, Count)>` : pour chaque
-  `(quantity_node_id, count)` de `self.memory.links(source_node_id, role_node_id)`, un `filter_map` :
-  `unit_name = self.symbols.name(self.memory.head(quantity_node_id)?)?` ; `value = self.memory.numeric(self.memory.part(quantity_node_id, VALEUR)?)?` ;
-  `cmp_name = self.memory.part(quantity_node_id, CMP).and_then(|cmp_node_id| self.symbols.name(cmp_node_id))` ; `Some((value, unit_name, cmp_name, count))`.
-- `mean_quantity(&self, source_symbol: &str, role_symbol: &str) -> Option<(f64, &str)>` : `quantities = self.quantities_of(…)` ;
-  `unit_name = quantities.first()?.1` ; sur les quantités de cette unité, `fold` de `(weighted_sum += value × count, total_count += count)` ;
-  `total_count == 0` → `None`, sinon `Some((weighted_sum / total_count as f64, unit_name))` (D23 : une **lecture**, rien n'est stocké).
+- `Memory::set_numeric` et `numeric` — *À quoi ça sert* : la valeur d'une notion-nombre, rangée à côté du graphe (une colonne, pas une arête).
+  *Exemple* : `set_numeric` sur l'id de « 20 » avec 20.0 ; puis `numeric` sur cet id donne 20.0 ; sur l'id de « chat », rien.
+  *Ce qu'elles font* : une insertion dans la table `numbers` ; une lecture dans cette table, copiée.
+- `number(&mut self, text: &str) -> Result<NodeId, TakalayaError>` — *À quoi ça sert* : interner un nombre comme une notion (son étiquette est sa chaîne : « 20 », « 20.5 ») et poser sa valeur.
+  *Exemple* : « 20 » donne 71 ; « 20 » est un nombre ; `numeric("20")` donne 20.0. « abc » est refusé avec `NotANumber("abc")` et rien n'est interné.
+  *Ce qu'elle fait* : d'abord convertir le texte, sans ses espaces, en `f64` ; si la conversion échoue, refuser avec `NotANumber` **avant** d'avoir interné quoi que ce soit.
+  Puis interner le texte par `notion`. Si la notion n'a pas encore de valeur numérique, poser la valeur par `set_numeric` et la déclarer `nombre`. Rendre l'id.
+- `quantity(&mut self, unit_symbol: &str, value_text: &str, cmp_symbol: Option<&str>) -> Result<NodeId, TakalayaError>` — *À quoi ça sert* : « 20 kg », « plus d'une heure » :
+  un composé `unité{valeur: n, cmp: c}`. Sa tête est l'unité, donc sa nature `quantité` se déduit.
+  *Exemple* : (« kg », « 20 », rien) donne 72, `kg{valeur: 20}` ; le même appel donne 72 encore (hash-consing) ; (« heure », « 1 », « > ») donne `heure{valeur: 1, cmp: >}`, un autre id.
+  *Ce qu'elle fait* : interne l'unité par `notion` et la déclare `unité` si elle ne l'est pas ; interne la valeur par `number` ; construit les parties : (valeur, l'id du nombre),
+  et, si un comparateur est donné, (cmp, l'id du comparateur, interné par `notion`) ; appelle `compound_ids` avec la tête unité, ces parties et un compte de 1 ; rend l'id seul.
+- `accumulate_quantity(&mut self, source_symbol: &str, role_symbol: &str, quantity_node_id: NodeId, count: Count) -> Result<(), TakalayaError>` — *À quoi ça sert* :
+  « le lynx pèse 20 kg » : un lien de profil de la source vers le composé-quantité. *Ce qu'elle fait* : interne la source par `notion` et le rôle par `role` ; appelle
+  `accumulate` de `Memory` avec l'id de la quantité comme cible.
+- `numeric(&self, text: &str) -> Option<f64>` — *Ce qu'elle fait* : traduit le texte par `symbols.id` ; rend `numeric` de `Memory`.
+- `quantities_of(&self, source_symbol: &str, role_symbol: &str) -> Vec<(f64, &str, Option<&str>, Count)>` — *À quoi ça sert* : « qu'a-t-on lu comme poids du lynx ? » :
+  chaque quantité atteinte par ce rôle, avec sa valeur, son unité, son comparateur éventuel et le nombre de fois où on l'a lue.
+  *Exemple* : (« lynx », « weight ») après trois lectures de 20 kg et une de 25 kg donne (20.0, « kg », rien, 3) et (25.0, « kg », rien, 1).
+  *Ce qu'elle fait* : traduit les deux noms (liste vide si l'un manque) ; pour chaque (cible, compte) de `links` de `Memory` : la cible doit avoir une tête (l'unité) qui a un nom,
+  et une partie au rôle valeur qui a une valeur numérique ; sinon on la saute (ce n'est pas une quantité). Le comparateur est le nom de la partie au rôle cmp, s'il y en a une.
+  Rend (valeur, nom de l'unité, nom du comparateur ou rien, compte).
+- `mean_quantity(&self, source_symbol: &str, role_symbol: &str) -> Option<(f64, &str)>` — *À quoi ça sert* : la moyenne pondérée par les comptes, sur la première unité rencontrée.
+  D23 : c'est une **lecture**, rien n'est stocké. *Exemple* : sur l'exemple ci-dessus, (20 × 3 + 25 × 1) / 4, soit (21.25, « kg ») ; (« lynx », « height ») donne rien.
+  *Ce qu'elle fait* : prend `quantities_of` ; l'unité de référence est celle de la première quantité (rien s'il n'y en a aucune) ; sur les quantités de cette unité, cumule
+  la somme des valeurs multipliées par leurs comptes, et la somme des comptes ; si la somme des comptes est nulle, rien ; sinon le quotient, avec le nom de l'unité.
 - Les comparatifs (C7) : un composé `compare{supérieur: dog, inférieur: cat, axe: speed}` —
   rôles réservés `supérieur` (53), `inférieur` (54), `axe` (55). Rien de neuf.
 
@@ -132,8 +137,9 @@ parties) ; T4.5 (persistance : rien à faire).
 ## Pas 3 — `memory/columns.rs` : les traits de surface, par langue (D4)
 
 `traits: FxHashMap<(NodeId, u16, u8), FxHashMap<u8, Count>>` ; `add_trait(&mut self, node_id: NodeId, lang_id: u16,
-trait_id: u8, category: u8)` → `*self.traits.entry((node_id, lang_id, trait_id)).or_default().entry(category).or_insert(0) += 1` ;
-`traits(&self, node_id: NodeId, lang_id: u16, trait_id: u8) -> Option<&FxHashMap<u8, Count>>` → `self.traits.get(&(node_id, lang_id, trait_id))`.
+trait_id: u8, category: u8)` — *À quoi ça sert* : compter, pour une notion, dans une langue, combien de fois chaque valeur d'un trait a été vue (« chat » : le trait
+nombre, vu 10 fois au pluriel et 3 fois au singulier). *Ce qu'elle fait* : prend l'histogramme de la clé (notion, langue, trait), créé vide s'il manque ; y ajoute 1 à la catégorie donnée, créée à 0 si elle manque.
+`traits(&self, node_id: NodeId, lang_id: u16, trait_id: u8) -> Option<&FxHashMap<u8, Count>>` — *Ce qu'elle fait* : rend l'histogramme de cette clé, ou rien.
 Façade : les deux mêmes signatures, déléguées. La langue est `0` ici ; l'étape 7 en ajoute sans toucher à la clé.
 
 **Vert quand :** `t4_10` (10× pluriel, 3× singulier → `{1: 10, 0: 3}` ; un composé neutre → `None`).
@@ -142,18 +148,18 @@ Façade : les deux mêmes signatures, déléguées. La langue est `0` ici ; l'é
 
 ## Pas 4 — `memory/columns.rs` : le timecode et la provenance, par composé (D28, D29)
 
-`seen: FxHashMap<NodeId, (u32, u32)>` ; `mark_seen(&mut self, compound_node_id: NodeId, day: u32)` →
-`let seen_entry = self.seen.entry(compound_node_id).or_insert((day, day)); seen_entry.0 = seen_entry.0.min(day); seen_entry.1 = seen_entry.1.max(day)` ;
-`seen(&self, compound_node_id: NodeId) -> Option<(u32, u32)>` → `self.seen.get(&compound_node_id).copied()`.
+`seen: FxHashMap<NodeId, (u32, u32)>` ; `mark_seen(&mut self, compound_node_id: NodeId, day: u32)` — *À quoi ça sert* : noter le premier et le dernier jour où un composé a été lu ;
+le jour est un nombre fourni par l'appelant, jamais une horloge. *Ce qu'elle fait* : prend l'entrée du composé, créée à (jour, jour) si elle manque ; abaisse le premier jour
+au minimum, élève le dernier au maximum. `seen(&self, compound_node_id: NodeId) -> Option<(u32, u32)>` — *Ce qu'elle fait* : rend la paire, copiée, ou rien.
 `provenance: FxHashMap<NodeId, Vec<u32>>` bornée à 8 (`Memory::add_provenance(&mut self, compound_node_id: NodeId, doc_node_id: u32)`) ;
 **un document est une notion** (son chemin est son étiquette) : façade
-`add_provenance(&mut self, compound_node_id: NodeId, doc_path: &str) -> Result<(), TakalayaError>` : `doc_node_id = self.notion(doc_path)?` puis
-`self.memory.add_provenance(compound_node_id, doc_node_id)` — côté `Memory` : `let doc_node_ids = self.provenance.entry(compound_node_id).or_default();
-if doc_node_ids.len() < 8 && !doc_node_ids.contains(&doc_node_id) { doc_node_ids.push(doc_node_id) }` ;
-`Memory::provenance(&self, compound_node_id: NodeId) -> &[u32]` → la tranche ou `&[]` ; façade `provenance(&self, compound_node_id: NodeId) -> Vec<&str>` →
-`filter_map(symbols.name)`.
-`weight_recent(&self, compound_node_id: NodeId, now_day: u32, half_life_days: u32) -> Option<f32>` → `count = self.compound_count(compound_node_id)? as f32` ;
-`(_, last_day) = self.seen(compound_node_id)?` ; `Some(count * 2f32.powf(-((now_day.saturating_sub(last_day)) as f32) / half_life_days as f32))`.
+`add_provenance(&mut self, compound_node_id: NodeId, doc_path: &str) -> Result<(), TakalayaError>` — *À quoi ça sert* : « dans quel document a-t-on lu ça ? », huit documents au plus.
+*Ce qu'elle fait* : côté façade, interne le chemin du document comme une notion (`notion`) et appelle `Memory::add_provenance` avec son id ; côté `Memory`, prend la liste du composé,
+créée vide si elle manque ; si elle a moins de huit entrées et ne contient pas déjà ce document, l'ajoute.
+`Memory::provenance(&self, compound_node_id: NodeId) -> &[u32]` — rend la liste en tranche, ou la tranche vide. Façade `provenance(&self, compound_node_id: NodeId) -> Vec<&str>` — les mêmes, traduits en noms.
+`weight_recent(&self, compound_node_id: NodeId, now_day: u32, half_life_days: u32) -> Option<f32>` — *À quoi ça sert* : un poids qui décroît avec le temps : « pluto is_a planet » lu
+50 000 fois au jour 1000 pèse moins, au jour 9100 avec une demi-vie d'un an, que sa négation lue 200 fois au jour 9000. *Ce qu'elle fait* : prend le compte du composé et son dernier
+jour (rien si l'un manque) ; rend le compte multiplié par 2 à la puissance moins (l'écart de jours entre maintenant et le dernier jour, borné à 0) divisé par la demi-vie.
 **Jamais d'horloge** dans le stockage.
 
 **Vert quand :** `t4_11` (*pluto is_a planet* ×50 000 au jour 1000 ; le **nié** ×200 au
@@ -164,9 +170,9 @@ jour 9000 — deux composés ; `weight_recent` au jour 9100, demi-vie 365 : le n
 
 ## Pas 5 — `memory/columns.rs` + `symbols.rs` : la surface, par langue (D25)
 
-`surface: FxHashMap<(NodeId, u16), Box<str>>` ; `set_surface(&mut self, compound_node_id: NodeId, lang_id: u16, text: &str)` →
-`self.surface.entry((compound_node_id, lang_id)).or_insert_with(|| Box::from(text))` — ne remplace **pas** (la première gagne) ;
-`surface(&self, compound_node_id: NodeId, lang_id: u16) -> Option<&str>` → `self.surface.get(&(compound_node_id, lang_id)).map(|text| &**text)`. Côté façade la
+`surface: FxHashMap<(NodeId, u16), Box<str>>` ; `set_surface(&mut self, compound_node_id: NodeId, lang_id: u16, text: &str)` — *À quoi ça sert* : garder la phrase d'origine
+d'un composé, par langue. *Ce qu'elle fait* : insère le texte sous la clé (composé, langue) seulement si elle est absente : la première surface gagne, la suivante est ignorée.
+`surface(&self, compound_node_id: NodeId, lang_id: u16) -> Option<&str>` — *Ce qu'elle fait* : rend le texte de cette clé, ou rien. Côté façade la
 langue est une chaîne (`set_surface(&mut self, compound_node_id: NodeId, lang_name: &str, text: &str)`,
 `surface(&self, compound_node_id: NodeId, lang_name: &str) -> Option<&str>`) via
 `Symbols::lang_id_or_create(&mut self, lang_name: &str) -> LangId` / `lang_id(&self, lang_name: &str) -> Option<LangId>`

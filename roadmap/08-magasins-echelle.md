@@ -40,7 +40,7 @@ Dépendances : `rayon` (la nuit, par tête / par notion), `memmap2` (l'archive).
   consomme. **Le miroir `in` se lit côté source** dans une vue (`merged_in` plie `out` de
   chaque source) : une seule vérité.
 - **Les calques sont des `Memory::sparse()`** (D52.1) ; `link` exige que les nœuds existent
-  **dans le calque** → `View::accumulate` fait `touch_edge(&mut open_layer.adds, source_node_id, role_node_id, target_node_id)` dans l'ouvert.
+  **dans le calque** : avant chaque écriture, `View::accumulate` fait exister les trois nœuds dans l'ouvert (`touch_edge`).
 - **La nuit écrit des calques comme le jour** ; un flottant dérivé va dans `confidence`.
 - **L'échelle sans CSR** (D17) : `save` archive `Takalaya` entière ; `ArchivedView::open` =
   mmap + `access` (validé jusqu'à 64 Mio, `access_unchecked` au-delà, `check()` à la demande).
@@ -65,66 +65,89 @@ pub fn freeze(layer: Layer) -> Arc<Layer>
 pub struct View { pub base: Arc<Memory>, pub frozen: Vec<Arc<Layer>>, pub open: Option<Layer> }
 ```
 
-- `fold_out(&self, source_node_id: NodeId, key: Key) -> Option<Count>` : l'ouvert, puis les gelés **du haut vers le bas**
-  (`layers_top_down()`) : `added += edge.count` des `adds` ; au premier `sets` → `Some(edge.count + added)` ; sinon
-  `base + added` (ou `Some(added)` si `found` : le calque a créé l'arête).
-- `merged_out(&self, source_node_id: NodeId) -> Vec<(Key, Count)>` : l'union des clés (calques + base, `keys_of`), chacune pliée ;
-  `merged_in(&self, target_node_id: NodeId) -> Vec<(Key, Count)>` : les clés entrantes, **pliées côté source**.
-- `weight(&self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId) -> Option<Count>`, `weight_all` ; écritures :
-  `accumulate(&mut self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId, count: Count)` → `open.adds`,
-  `replace(…)` → `open.sets`, `link_derived(…)` ; `find(&self, skeleton: &Skeleton) -> Option<NodeId>` : l'ouvert, les gelés, la
-  base ; **`compound(&mut self, ids: &IdSpace, skeleton: Skeleton, count: Count) -> Result<(NodeId, bool), MemoryError>`** :
-  rappel → `+count` sur `kind` dans l'ouvert + la projection (les chaînes de têtes lues
-  dans **toute la vue, avant** d'emprunter l'ouvert — `head_chains(&self, parts: &[(NodeId, NodeId)]) -> Vec<(NodeId, NodeId)>` ;
-  E0502 sinon) ; neuf → `insert_compound_raw` dans l'ouvert (structure seule) + projection.
-- `commit()` = geler l'ouvert, rouvrir ; `rewind()` = jeter l'ouvert.
-- **`impl Read for View`** : `links_typed`, `closests` (sur `merged_out`/`merged_in`), `head`,
-  `parts`, `compound_count`, `numeric`, `derived`, `occurrences`, `matching` — le pli partout.
+Les signatures de `View` :
+
+```rust
+impl View {
+    pub fn new(base: Arc<Memory>) -> View;
+    fn layers_top_down(&self) -> Vec<&Layer>;
+    fn fold_out(&self, source_node_id: NodeId, key: Key) -> Option<Count>;                       // LE PLI
+    fn keys_of(&self, node_id: NodeId, table: &dyn Fn(&Memory, NodeId) -> Option<&Adj>) -> Vec<Key>;
+    fn keys_out(&self, node_id: NodeId) -> Vec<Key>;   fn keys_in(&self, node_id: NodeId) -> Vec<Key>;
+    pub fn merged_out(&self, source_node_id: NodeId) -> Vec<(Key, Count)>;
+    pub fn merged_in(&self, target_node_id: NodeId) -> Vec<(Key, Count)>;
+    pub fn weight(&self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId) -> Option<Count>;
+    pub fn weight_all(&self, source_node_id: NodeId, target_node_id: NodeId) -> Option<Count>;
+    fn open_mut(&mut self) -> &mut Layer;
+    fn touch_edge(delta_memory: &mut Memory, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId);
+    pub fn accumulate(&mut self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId, count: Count) -> Result<(), MemoryError>;
+    pub fn replace(&mut self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId, count: Count) -> Result<(), MemoryError>;
+    pub fn link_derived(&mut self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId, count: Count) -> Result<(), MemoryError>;
+    pub fn find(&self, skeleton: &Skeleton) -> Option<NodeId>;
+    fn head_chains(&self, parts: &[(NodeId, NodeId)]) -> Vec<(NodeId, NodeId)>;
+    pub fn compound(&mut self, ids: &IdSpace, skeleton: Skeleton, count: Count) -> Result<(NodeId, bool), MemoryError>;
+    pub fn commit(&mut self);   pub fn rewind(&mut self);
+}
+impl Read for View { /* les 14 méthodes du trait de l'étape 5, par le pli */ }
+```
+
+Chaque fonction est expliquée une par une dans la liste qui suit.
 
 **Ce que chaque fonction réalise.** L'exemple est celui de SPEC 5.11.3 ci-dessus : base `guitare →assoc→ corde 12 400` ; `v1` gelé `adds { corde +3, luthier +2 }` ; `v2` gelé
 `sets { luthier = 0 }` ; `v3` ouvert `adds { micro +1 }`.
 
-- **`Layer::new`** — *sert à* : un calque vide : deux mémoires **creuses** (D52.1 : un `Vec<Node>` dense de 100 M cases pour 3 nœuds touchés coûterait 6 Go).
-  *Étapes* : `Layer { adds: Memory::sparse(), sets: Memory::sparse() }` ; **`is_empty`** → `adds.edge_count() == 0 && sets.edge_count() == 0`.
-- **`freeze(layer)`** — *sert à* : geler : après, personne ne peut écrire — c'est le **type** qui l'interdit (`Arc<Layer>` ne donne jamais de `&mut`). *Étapes* : `Arc::new(layer)`.
-- **`View::new(base)`** — *sert à* : la vue d'un contexte : la base partagée, aucun gelé, un ouvert vide. *Étapes* : `View { base, frozen: Vec::new(), open: Some(Layer::new()) }`.
-- **`layers_top_down(&self) -> Vec<&Layer>`** (privée) — *sert à* : l'ordre de lecture : le plus récent d'abord. *Exemple* : `[v3, v2, v1]`. *Étapes* : l'ouvert s'il existe, puis `self.frozen.iter().rev()`.
-- **`fold_out`** — *sert à* : LE PLI : la valeur d'une arête vue à travers toute la pile. *Exemple* : `fold_out(guitare, Key::new(PROFIL, assoc, corde))` → v3 : rien ; v2 : rien ; v1 : `added = 3` ;
-  base 12 400 → `Some(12 403)`. `fold_out(guitare, …luthier)` → v3 rien ; v2 `sets = 0` → **stop**, `Some(0 + 0)` — le `+2` de v1 en dessous n'est jamais lu. `…micro` → v3 `added = 1`, `found` ;
-  rien en dessous → `Some(1)`. *Étapes* : le pli ci-dessus, avec `added: Count`, `found: bool`.
-- **`keys_of(&self, node_id: NodeId, table: &dyn Fn(&Memory, NodeId) -> Option<&Adj>) -> Vec<Key>`** (privée) — *sert à* : « quelles arêtes existent pour ce nœud, quelque part dans la pile ? »
-  — l'union des clés, avant de les plier une à une. *Exemple* : `keys_out(guitare) == [corde, luthier, micro]` (trié).
-  *Étapes* : un `FxHashSet<Key>` rempli depuis `adds` et `sets` de chaque calque, puis la base ; trié. `keys_out` = `keys_of(node_id, &|memory, node_id| memory.out(node_id))` ; `keys_in` avec `r#in`.
-- **`merged_out`** — *sert à* : la table sortante **telle que ce contexte la voit**. *Exemple* : `merged_out(guitare) == [(corde, 12 403), (micro, 1)]` — `luthier` à 0 est écarté.
-  *Étapes* : `keys_out(source_node_id)` ; chaque clé pliée par `fold_out(source_node_id, key)` ; gardée si `count > 0 || key.family() == STRUCTURE` (une structure à 0 reste une structure ; un profil à 0 disparaît).
-- **`merged_in`** — *sert à* : l'entrante vue par le contexte — mais **calculée côté source** : le miroir `in` d'un calque n'est jamais lu, `out` est la seule vérité.
-  *Étapes* : `keys_in(target_node_id)` ; chaque clé pliée par `fold_out(key.node, Key { famrole: key.famrole, node: target_node_id })`.
-- **`weight`** / **`weight_all`** — *sert à* : les lectures de l'étape 1 sur une vue (T8.1). *Étapes* : `fold_out(source_node_id, Key::new(PROFIL, role_node_id, target_node_id))` ;
-  `merged_out` filtré sur `PROFIL` et la cible, sommé (`None` si rien).
-- **`open_mut(&mut self) -> &mut Layer`** (privée) — *sert à* : l'ouvert, recréé s'il a été jeté. *Étapes* : `self.open.get_or_insert_with(Layer::new)`.
-- **`touch_edge(delta_memory: &mut Memory, source_node_id, role_node_id, target_node_id)`** (privée) — *sert à* : dans un calque creux, `link` refuse un nœud absent (`NENode`) — on crée les trois avant.
-  *Étapes* : trois `touch`.
-- **`accumulate`** — *sert à* : écrire `+count` **dans l'ouvert seulement** — la base et les gelés ne bougent jamais. *Exemple* : `view.accumulate(guitare, assoc, micro, 1)` → `v3.adds` ; `view.weight(guitare, assoc, micro) == Some(1)` ; `base.weight(…) == None`.
-  *Étapes* : `open_layer = self.open_mut()` ; `touch_edge(&mut open_layer.adds, …)` ; `open_layer.adds.link(source_node_id, PROFIL, role_node_id, target_node_id, count)`.
-  **`replace`** → pareil sur `open_layer.sets` avec `set` (masque le dessous). **`link_derived`** → sur `adds` avec la famille `DERIVE`.
-- **`find`** — *sert à* : le hash-consing à travers la pile : un composé né dans un calque est retrouvé. *Étapes* : chaque calque du haut vers le bas : `layer.adds.find(skeleton)` ; sinon `self.base.find(skeleton)`.
-- **`head_chains(&self, parts: &[(NodeId, NodeId)]) -> Vec<(NodeId, NodeId)>`** (privée) — *sert à* : la projection (D44) a besoin des têtes de chaque partie ; dans une vue, une tête
-  peut vivre dans la base et la partie dans un calque : on lit les chaînes dans **toute la vue** avant d'emprunter l'ouvert (E0502 sinon).
-  *Exemple* : parts `[(agent, mouse{attribut: blue})]` → `[(agent, 70), (agent, mouse)]`.
-  *Étapes* : pour chaque `(role_node_id, part_node_id)` : la partie, puis chaque tête de `self.head(current_node_id)` jusqu'à `None`, sous la forme `(role_node_id, current_node_id)`.
-- **`compound`** — *sert à* : `event`/`group` dans une vue : rappel ou création, **dans l'ouvert**. *Exemple* : deux vues créent `eat{cat, mouse}` chacune dans leur calque → deux ids ;
-  la consolidation (pas 2) les réunit. *Étapes* — rappel : `chains = self.head_chains(&self.parts(compound_node_id))` **avant** `open_mut()` ; puis `link(compound_node_id, STRUCTURE, KIND, head_node_id, count)`
-  et, pour chaque `(role_node_id, chain_node_id)` de `chains` avec `chain_node_id != head_node_id` : `link(chain_node_id, PROFIL, role_node_id, head_node_id, count)` ;
-  neuf : `compound_node_id = ids.next()` ; `chains` depuis les parties du squelette ; `touch` du composé, de chaque `key.node` et `key.role()` dans `adds` ;
-  `insert_compound_raw(compound_node_id, &skeleton, count)` ; la même projection.
-- **`commit`** — *sert à* : « nouvelle version » : l'ouvert devient un gelé, un ouvert neuf commence. *Étapes* : `if let Some(open_layer) = self.open.take() { if !open_layer.is_empty() { self.frozen.push(freeze(open_layer)) } }` ; `self.open = Some(Layer::new())`.
-  **`rewind`** — *sert à* : « oublie ce que je viens de faire » : jeter l'ouvert (T8.2 : la base n'a pas bougé). *Étapes* : `self.open = Some(Layer::new())`.
-- **`Read for View`** — *sert à* : `walk.rs` lit une vue comme une base (le trait de l'étape 5), tout passe par le pli : `links_typed` → `merged_out` filtré `PROFIL` → `(key.role(), key.node, count)` ; `closests` → pour chaque `(key_sv, w_sv)` de `merged_out(source)`
-  dans les familles demandées, pour chaque `(key_cv, w_cv)` de `merged_in(key_sv.node)` de même `famrole`, `candidate = key_cv.node ≠ source` :
-  `scores[candidate] += 1/(1/w_sv + 1/w_cv)` ; `motif_confidence` → la base ; `head` → la clé `(STRUCTURE ‖ KIND)` de `merged_out` ; `parts` → `merged_out` famille
-  `STRUCTURE` hors `KIND` ; `compound_count` → `fold_out(compound_node_id, Key::new(STRUCTURE, KIND, self.head(compound_node_id)?))` ; `numeric` → la base, sinon le
-  premier calque qui l'a ; `derived` → `merged_out` sur `(DERIVE ‖ rôle)` ; `occurrences` → `merged_in` sur `(STRUCTURE ‖ rôle)` ; `matching` → l'algorithme de
-  l'étape 2 réécrit sur `merged_in` (et `self.parts` pour `forbidden`).
+- **`Layer::new`** — *À quoi ça sert* : un calque vide : deux mémoires creuses (D52.1 : un tableau dense de 100 millions de cases pour 3 nœuds touchés coûterait 6 Go).
+  *Ce qu'elle fait* : deux `Memory::sparse()`, l'une pour les ajouts, l'autre pour les remplacements. **`is_empty`** : vrai si les deux n'ont aucune arête.
+- **`freeze(layer)`** — *À quoi ça sert* : geler. Après, personne ne peut écrire : c'est le type qui l'interdit, un `Arc<Layer>` ne donne jamais de référence mutable.
+  *Ce qu'elle fait* : met le calque dans un `Arc`.
+- **`View::new(base)`** — *À quoi ça sert* : la vue d'un contexte : la base partagée, aucun calque gelé, un calque ouvert vide. *Ce qu'elle fait* : construit la struct ainsi.
+- **`layers_top_down(&self) -> Vec<&Layer>`** (privée) — *À quoi ça sert* : l'ordre de lecture, du plus récent au plus ancien. *Exemple* : v3, v2, v1.
+  *Ce qu'elle fait* : l'ouvert s'il existe, puis les gelés parcourus à l'envers.
+- **`fold_out`** — *À quoi ça sert* : le pli : la valeur d'une arête telle que ce contexte la voit, à travers toute la pile.
+  *Exemple* : pour (guitare, assoc, corde) : v3 n'a rien ; v2 n'a rien ; v1 ajoute 3 ; la base a 12 400 : résultat 12 403. Pour luthier : v3 rien ; v2 **remplace** par 0 : on s'arrête là,
+  résultat 0 ; le +2 de v1, en dessous, n'est jamais lu. Pour micro : v3 ajoute 1 ; plus rien en dessous, ni dans la base ; résultat 1, parce qu'un calque a créé l'arête.
+  *Ce qu'elle fait* : un cumul `added` à 0 et un drapeau `found` à faux. Pour chaque calque du haut vers le bas : si son `adds` a l'arête, ajouter son compte au cumul et lever le drapeau ;
+  si son `sets` a l'arête, rendre son compte plus le cumul, tout de suite. Après les calques, la base : si elle a l'arête, rendre son compte plus le cumul ; sinon rendre le cumul si le
+  drapeau est levé, et rien sinon.
+- **`keys_of(&self, node_id: NodeId, table: &dyn Fn(&Memory, NodeId) -> Option<&Adj>) -> Vec<Key>`** (privée) — *À quoi ça sert* : « quelles arêtes existent pour ce nœud,
+  quelque part dans la pile ? » : l'union des clés, avant de les plier une à une. *Exemple* : pour guitare, côté sortant : corde, luthier, micro (trié).
+  *Ce qu'elle fait* : un ensemble de clés, rempli avec la table (sortante ou entrante, selon la fonction `table` passée) du nœud dans `adds` et `sets` de chaque calque, puis dans la
+  base ; rendu trié. `keys_out` appelle `keys_of` avec la table sortante ; `keys_in` avec l'entrante.
+- **`merged_out`** — *À quoi ça sert* : la table sortante telle que ce contexte la voit. *Exemple* : guitare donne (corde, 12 403) et (micro, 1) ; luthier, à 0, est écarté.
+  *Ce qu'elle fait* : pour chaque clé de `keys_out`, le pli par `fold_out` ; garde la paire (clé, compte) si le compte est positif, ou si la famille est STRUCTURE (une structure à 0
+  reste une structure ; un profil à 0 disparaît).
+- **`merged_in`** — *À quoi ça sert* : la table entrante vue par le contexte, mais calculée côté source : le miroir `in` d'un calque n'est jamais lu, la table sortante est la seule vérité.
+  *Ce qu'elle fait* : pour chaque clé de `keys_in` (dont le nœud est une source), le pli de l'arête inverse : `fold_out` sur cette source, avec la même famille et le même rôle, et
+  le nœud demandé comme cible ; même règle de conservation que `merged_out`.
+- **`weight`** et **`weight_all`** — *À quoi ça sert* : les lectures de l'étape 1 sur une vue (T8.1). *Ce qu'elles font* : `fold_out` de la clé (PROFIL, rôle, cible) ; `merged_out`
+  filtré sur PROFIL et la cible, sommé, rien s'il n'y a aucune arête.
+- **`open_mut(&mut self) -> &mut Layer`** (privée) — *À quoi ça sert* : l'ouvert, recréé s'il a été jeté. *Ce qu'elle fait* : rend l'ouvert, en le créant s'il est absent.
+- **`touch_edge(delta_memory: &mut Memory, source_node_id, role_node_id, target_node_id)`** (privée) — *À quoi ça sert* : dans un calque creux, `link` refuse un nœud absent ;
+  on fait exister les trois nœuds avant d'écrire. *Ce qu'elle fait* : trois `touch`.
+- **`accumulate`** — *À quoi ça sert* : écrire `+count` dans l'ouvert seulement ; la base et les gelés ne bougent jamais. *Exemple* : après `accumulate` de (guitare, assoc, micro, 1)
+  sur la vue, la vue lit 1 pour micro, et la base ne connaît pas micro.
+  *Ce qu'elle fait* : prend l'ouvert ; `touch_edge` dans ses `adds` ; `link` dans ses `adds` avec la famille PROFIL. **`replace`** fait pareil dans les `sets` avec `set` (ce qui masque
+  tout ce qui est en dessous). **`link_derived`** fait pareil dans les `adds` avec la famille DERIVE.
+- **`find`** — *À quoi ça sert* : le hash-consing à travers la pile : un composé né dans un calque est retrouvé. *Ce qu'elle fait* : `find` dans les `adds` de chaque calque, du haut vers
+  le bas ; sinon dans la base.
+- **`head_chains(&self, parts: &[(NodeId, NodeId)]) -> Vec<(NodeId, NodeId)>`** (privée) — *À quoi ça sert* : la projection (D44) a besoin des têtes de chaque partie ; dans une vue, la
+  tête peut vivre dans la base et la partie dans un calque. On lit donc les chaînes dans toute la vue **avant** d'emprunter l'ouvert en mutable ; sinon E0502.
+  *Exemple* : la partie (agent, `mouse{attribut: blue}`, id 70) donne (agent, 70) puis (agent, mouse).
+  *Ce qu'elle fait* : pour chaque (rôle, partie) : la partie elle-même, puis sa tête, puis la tête de sa tête, jusqu'à un nœud sans tête ; chaque nœud avec le rôle.
+- **`compound`** — *À quoi ça sert* : `event` et `group` dans une vue : le rappel ou la création, dans l'ouvert. *Exemple* : deux vues créent `eat{cat, mouse}` chacune dans son
+  calque : deux ids ; la consolidation (pas 2) les réunit.
+  *Ce qu'elle fait*, si `find` trouve le composé : calcule les chaînes de têtes de ses parties (toute la vue) ; prend l'ouvert ; y fait exister le composé, `kind` et la tête ; y écrit
+  `+count` sur l'arête (STRUCTURE, kind, tête) ; puis, pour chaque (rôle, nœud) des chaînes, sauf la tête elle-même, y fait exister les trois nœuds et écrit `+count` sur (PROFIL, rôle,
+  tête) depuis ce nœud : la projection. Rend (id, faux). S'il ne le trouve pas : demande un id à l'`IdSpace` ; calcule les chaînes depuis les parties du squelette ; prend l'ouvert ;
+  y fait exister le composé, chaque partie et chaque rôle ; `insert_compound_raw` (la structure seule, sans projection) ; puis la même projection qu'au rappel. Rend (id, vrai).
+- **`commit`** — *À quoi ça sert* : « nouvelle version » : l'ouvert devient un gelé, un ouvert neuf commence. *Ce qu'elle fait* : sort l'ouvert de la vue (`take`) ; s'il n'est pas vide,
+  le gèle et le pousse dans les gelés ; met un calque neuf comme ouvert.
+  **`rewind`** — *À quoi ça sert* : « oublie ce que je viens de faire » : jeter l'ouvert (T8.2 : la base n'a pas bougé). *Ce qu'elle fait* : remplace l'ouvert par un calque neuf.
+- **`Read for View`** — *À quoi ça sert* : `walk.rs` lit une vue comme une base (le trait de l'étape 5). Tout passe par le pli. *Ce que chaque méthode fait* : `links_typed`, `merged_out`
+  filtré sur PROFIL, rendu en (rôle, cible, compte) ; `closests`, le même algorithme que `Memory` mais avec `merged_out` pour les arêtes de la source et `merged_in` pour les
+  candidats qui pointent vers la même cible avec le même rôle ; `motif_confidence`, celle de la base ; `head`, la clé (STRUCTURE, kind) dans `merged_out` ; `parts`, `merged_out`
+  famille STRUCTURE sans kind ; `compound_count`, le pli de (STRUCTURE, kind, tête) ; `numeric`, la base, sinon le premier calque qui a la valeur ; `derived`, `merged_out` sur
+  (DERIVE, rôle) ; `occurrences`, `merged_in` sur (STRUCTURE, rôle) ; `matching`, l'algorithme de l'étape 2 réécrit sur `merged_in`, avec `parts` pour les interdits.
 
 **PIÈGE :** `Memory::sparse()` pour un calque ; un `Vec<Node>` de 100 M pour 1 000 nœuds
 touchés coûterait 6 Go (D52.1).
@@ -141,11 +164,8 @@ touchés coûterait 6 Go (D52.1).
 - `consolidate(layers: &[Arc<Layer>]) -> Result<Layer, MemoryError>` : rejouer du plus ancien au plus récent ; un `sets`
   **efface** dans le résultat les `adds` du dessous (`Adj::remove`).
 - `consolidate_into_base(base: &Memory, layers: &[Arc<Layer>]) -> Result<(Memory, FxHashMap<NodeId, NodeId>), MemoryError>`
-  (la base neuve, et l'alias des composés fusionnés) : `base.clone_all()`, puis par
-  calque : **les composés d'abord**, par id croissant — un composé **déjà dans la base** n'est
-  qu'un rappel (le calque ne porte que son delta `kind`) → `bump_raw` ; un composé neuf dont
-  le squelette traduit par l'alias existe déjà → `alias[compound_node_id] = existing_node_id`, `bump_raw` ; sinon
-  `insert_compound_raw` ; puis les autres arêtes (ids traduits, `link_raw`/`set_raw`).
+  rend la base neuve et la table des composés fusionnés. Elle part d'une copie de la base, puis verse chaque calque : les composés d'abord, par id croissant, avec le
+  hash-consing ; puis les autres arêtes, ids traduits. Le détail est dans la liste plus bas.
 - `set_conflicts(layers: &[Arc<Layer>]) -> Vec<(NodeId, Key)>` : les arêtes écrasées par plus d'un calque.
 - Écritures « brutes » à ajouter dans `Memory` : `link_raw`, `set_raw`, `insert_compound_raw`
   (sans projection : les têtes peuvent vivre ailleurs), `bump_raw`, `clone_all`, `copy_columns_from`.
@@ -153,34 +173,38 @@ touchés coûterait 6 Go (D52.1).
 **Ce que chaque fonction réalise.** *Pourquoi des écritures « brutes »* : les fonctions normales (`insert_compound`, `bump`) projettent sur les têtes — mais dans un calque, la tête
 d'une partie peut vivre dans la base : la projection y échouerait (`NENode`). Les versions `_raw` écrivent la structure **seule** ; la vue projette elle-même (`head_chains`).
 
-- **`Memory::link_raw(&mut self, source_node_id: NodeId, key: Key, delta: Count)`** — *sert à* : rejouer une arête telle quelle, famille comprise dans la clé.
-  *Étapes* : `self.link(source_node_id, key.family(), key.role(), key.node, delta)` ; **`set_raw(&mut self, source_node_id: NodeId, key: Key, count: Count)`** → `set_count(…)`. `pub(crate)` toutes les deux.
-- **`Memory::insert_compound_raw(&mut self, compound_node_id: NodeId, skeleton: &Skeleton, count: Count)`** — *sert à* : poser un composé **sans projection**.
-  *Étapes* : `head_node_id = skeleton.head().ok_or(NENode)?` ; `!exists(compound_node_id)` → `NENode` ; `is_compound` → `AlreadyCompound` ; `link(compound_node_id, STRUCTURE, KIND, head_node_id, count)`
-  puis chaque partie à 1 ; l'empreinte (`skeletons` / `collisions`).
-- **`Memory::bump_raw(&mut self, compound_node_id: NodeId, count: Count)`** — *sert à* : `+count` sans projection. *Étapes* : `link(compound_node_id, STRUCTURE, KIND, head_node_id, count)` seul.
-- **`Memory::clone_all(&self) -> Memory`** — *sert à* : la base neuve de la nuit part d'une **copie** : les lecteurs continuent sur l'ancienne (T8.10).
-  *Étapes* : une mémoire de même forme (`Dense`/`Sparse`) ; pour chaque `node_id` : `touch`, puis chaque `(key, edge)` de `out` et de `in` recopié par
-  `*copy.nodes.get_mut(node_id).unwrap().out.entry(*key) = *edge` (après `copy.touch(key.node)`) ; puis toutes les colonnes clonées.
-- **`Memory::copy_columns_from(&mut self, source: &Memory, translate: &dyn Fn(NodeId) -> NodeId)`** — *sert à* : après une fusion d'alias, les colonnes (nombres, dates, provenance…)
-  doivent suivre les ids survivants. *Exemple* : `seen[57] = (1000, 1000)` et `seen[56] = (2000, 2000)`, alias 57 → 56 → `seen[56] = (1000, 2000)`.
-  *Étapes* : chaque colonne recopiée avec `translate(node_id)` : `numbers` (insert), `seen` (min du premier jour, max du dernier), `provenance` (union bornée à 8), `surface` (la première gagne),
-  `traits` (histogrammes sommés), `confidence` (insert), `motifs` (cloné tel quel).
-- **`consolidate`** — *sert à* : plusieurs calques → **un** calque équivalent (T8.8 : consolider ≡ la vue). *Exemple* : `[v1, v2]` → `adds { corde +3 }`, `sets { luthier = 0 }` — le `luthier +2` a disparu.
-  *Étapes* : `merged_layer = Layer::new()` ; pour chaque calque : `replay_into(&layer.sets, &mut merged_layer.sets, true)`, `replay_into(&layer.adds, &mut merged_layer.adds, false)` ;
-  puis pour chaque arête de `layer.sets` : `merged_layer.adds.out_mut(source_node_id)?.remove(*key)` et le miroir `in_mut(key.node)?.remove(Key { famrole, node: source_node_id })`.
-- **`replay_into(source_memory: &Memory, target_memory: &mut Memory, as_set: bool)`** (privée) — *sert à* : recopier toutes les arêtes d'une mémoire dans une autre, en `set` ou en `add`.
-  *Étapes* : pour chaque `source_node_id`, chaque `(key, edge)` de `out` : `touch` des trois nœuds, puis `set_raw` si `as_set`, sinon `link_raw`.
-- **`consolidate_into_base`** — *sert à* : LA nuit côté données : les calques du jour versés dans une base neuve, avec le **hash-consing** — un composé né dans deux calques
-  (`eat{cat, mouse}` deux fois) devient **un** id, compte 2, occurrences réunies (T8.14). Rend aussi la table des ids fusionnés.
-  *Étapes* : `merged_memory = base.clone_all()`, `alias: FxHashMap<NodeId, NodeId>`, `translate(&alias, node_id)` = l'alias ou l'id ; par calque :
-  (1) `compound_node_ids` de `layer.adds` triés ; pour chacun : `count = layer.adds.compound_count(…)` ; déjà composé dans `merged_memory` → `bump_raw` ; sinon
-  `translated_skeleton` (chaque `key.node` traduit, retrié) ; `merged_memory.find` → `Some(existing_node_id)` : `alias.insert(compound_node_id, existing_node_id)` si différent,
-  `bump_raw(existing_node_id, count)` ; `None` : `touch` de tout, `insert_compound_raw` ; (2) les arêtes non-`STRUCTURE` de `adds` : `(source_node_id, target_node_id)` traduits,
-  sautées si égaux, `touch` des trois, `link_raw` ; (3) celles de `sets` : pareil avec `set_raw`.
+- **`Memory::link_raw(&mut self, source_node_id: NodeId, key: Key, delta: Count)`** — *À quoi ça sert* : rejouer une arête telle quelle, la famille étant dans la clé.
+  *Ce qu'elle fait* : `link` avec la famille, le rôle et le nœud extraits de la clé. **`set_raw(&mut self, source_node_id: NodeId, key: Key, count: Count)`** fait pareil avec `set_count`.
+  Toutes deux `pub(crate)`.
+- **`Memory::insert_compound_raw(&mut self, compound_node_id: NodeId, skeleton: &Skeleton, count: Count)`** — *À quoi ça sert* : poser un composé sans projection.
+  *Ce qu'elle fait* : la tête du squelette (refus `NENode` s'il n'en a pas) ; refus `NENode` si le composé n'existe pas, `AlreadyCompound` s'il a déjà une tête ; `link` de l'arête
+  (STRUCTURE, kind, tête) avec le compte, puis de chaque partie avec 1 ; l'empreinte dans `skeletons`, ou dans `collisions` si elle est déjà prise.
+- **`Memory::bump_raw(&mut self, compound_node_id: NodeId, count: Count)`** — *À quoi ça sert* : `+count` sans projection. *Ce qu'elle fait* : `link` de (STRUCTURE, kind, tête) seul.
+- **`Memory::clone_all(&self) -> Memory`** — *À quoi ça sert* : la base neuve de la nuit part d'une copie ; les lecteurs continuent sur l'ancienne (T8.10).
+  *Ce qu'elle fait* : une mémoire neuve de même forme (dense ou creuse) ; pour chaque nœud, le fait exister, puis recopie chaque arête de sa table sortante et de sa table entrante
+  (en faisant exister la cible avant, et en écrivant l'arête telle quelle par `entry`, sans passer par `link` qui écrirait les miroirs deux fois) ; puis clone toutes les colonnes.
+- **`Memory::copy_columns_from(&mut self, source: &Memory, translate: &dyn Fn(NodeId) -> NodeId)`** — *À quoi ça sert* : après une fusion d'alias, les colonnes (nombres, dates,
+  provenance…) doivent suivre les ids survivants. *Exemple* : 57 vu du jour 1000 au jour 1000, 56 du jour 2000 au jour 2000, 57 fusionné dans 56 : 56 vu du jour 1000 au jour 2000.
+  *Ce qu'elle fait* : recopie chaque colonne en traduisant l'id : les nombres, insérés ; les dates, premier jour au minimum et dernier au maximum ; la provenance, l'union bornée à
+  huit ; la surface, la première gagne ; les traits, histogrammes additionnés ; la confiance, insérée ; la table des motifs, clonée telle quelle.
+- **`consolidate`** — *À quoi ça sert* : plusieurs calques deviennent un seul calque équivalent (T8.8 : consolider donne la même lecture que la vue).
+  *Exemple* : v1 puis v2 donnent un calque avec corde +3 en ajout et luthier = 0 en remplacement ; le luthier +2 a disparu.
+  *Ce qu'elle fait* : un calque neuf ; pour chaque calque, du plus ancien au plus récent : rejoue ses `sets` dans les `sets` du résultat, ses `adds` dans les `adds` du résultat ;
+  puis, pour chaque arête de ses `sets`, retire du `adds` du résultat cette arête et son miroir (un remplacement efface les ajouts du dessous).
+- **`replay_into(source_memory: &Memory, target_memory: &mut Memory, as_set: bool)`** (privée) — *À quoi ça sert* : recopier toutes les arêtes d'une mémoire dans une autre, en
+  remplacement ou en ajout. *Ce qu'elle fait* : pour chaque nœud source et chaque arête de sa table sortante : fait exister les trois nœuds dans la cible, puis `set_raw` ou `link_raw`.
+- **`consolidate_into_base`** — *À quoi ça sert* : la nuit côté données : les calques du jour versés dans une base neuve, avec le hash-consing : un composé né dans deux calques
+  (`eat{cat, mouse}` deux fois) devient un seul id, compte 2, occurrences réunies (T8.14). Rend aussi la table des ids fusionnés.
+  *Ce qu'elle fait* : une copie de la base par `clone_all` ; une table `alias` d'id fusionné vers id survivant ; une fonction `translate` qui rend l'alias d'un id, ou l'id. Puis, par
+  calque, dans l'ordre :
+  1. Ses composés, par id croissant (les parties avant les contenants). Pour chacun, son compte dans le calque. S'il est déjà un composé dans la base copiée, c'est un rappel : le
+     calque ne porte qu'un delta sur `kind` ; `bump_raw`. Sinon, son squelette traduit (chaque partie passée par `translate`, puis retrié) ; si `find` le trouve dans la base copiée :
+     l'inscrire dans `alias` vers l'existant (s'ils diffèrent) et `bump_raw` sur l'existant ; sinon faire exister le composé, ses parties et ses rôles, et `insert_compound_raw`.
+  2. Ses autres arêtes d'ajout (tout sauf STRUCTURE) : source et cible traduites, sautée si elles deviennent égales, les trois nœuds existants, `link_raw`.
+  3. Ses arêtes de remplacement : pareil avec `set_raw`.
 - **`set_conflicts`** — *sert à* : signaler les arêtes que deux contextes ont **remplacées** chacun de leur côté (D40.8 : le dernier gagne, mais on le dit).
   *Exemple* : `v_a.sets { guitare → corde = 5 }` et `v_b.sets { guitare → corde = 9 }` → `[(guitare, Key{PROFIL‖assoc, corde})]`.
-  *Étapes* : `writers: FxHashMap<(NodeId, Key), usize>` incrémenté pour chaque arête de chaque `sets` ; garder celles à `> 1`, triées.
+  *Ce qu'elle fait* : une table de (source, clé) vers un nombre d'écrivains, incrémenté pour chaque arête de chaque `sets` ; rend les entrées à plus d'un, triées.
 
 **PIÈGE vérifié :** sans le test « déjà composé dans la base → bump », `insert_compound_raw`
 rend `AlreadyCompound` (T8.9).
@@ -216,36 +240,45 @@ mouse}` → un id, compte 2, occurrences réunies, projection sommée).
 
 - **`similarity`** — *sert à* : « à quel point `b` ressemble-t-il à `a` ? », entre 0 et 1 — le `closests` de l'étape 1, mais **normalisé** (divisé par le score de `a` avec lui-même)
   et sur les PMI quand ils existent (le bruit des mots fréquents s'efface). *Exemple* : `auto` et `voiture` avec 12 voisins identiques de mêmes comptes → `similarity(auto)` contient `(voiture, 1.0)`.
-  *Étapes* : `s_out = memory.out(source_node_id)` ; une fermeture `weight_of(edge: &Edge) -> f32` = `edge.pmi` si `use_pmi && edge.pmi > 0.0`, sinon `edge.count` ;
-  pour chaque `(key_sv, edge_sv)` de `s_out.family(PROFIL)` : `w_sv = weight_of(edge_sv)` (sauté si ≤ 0), `self_score += w_sv / 2.0` ; pour chaque `(key_cv, edge_cv)` de
-  `memory.r#in(key_sv.node).slice(key_sv.famrole)`, `candidate = key_cv.node ≠ source` : `w_cv` = sur les PMI, relire `memory.out(candidate).get(Key { famrole: key_sv.famrole, node: key_sv.node })`
-  (le PMI vit côté source) ; sur les comptes, `edge_cv.count` ; `scores[candidate] += 1/(1/w_sv + 1/w_cv)` ; à la fin chaque score `/ self_score`, plafonné à 1, trié décroissant puis id.
+  *Ce qu'elle fait* : prend la table sortante de la source (liste vide sinon). Une fonction locale `weight_of` donne le poids d'une arête : son PMI si on travaille sur les PMI et qu'il est
+  positif, sinon son compte. Un `self_score` à 0 et une table `scores` par candidat. Pour chaque arête `edge_sv` de la famille PROFIL de la source (sa cible est `v`) : son poids `w_sv`
+  (sautée s'il n'est pas positif) ; `self_score` gagne la moitié de `w_sv` (c'est ce que vaudrait un candidat identique à la source sur cette arête) ; dans la table **entrante** de `v`,
+  la tranche de même famille et même rôle donne les candidats qui pointent aussi vers `v` ; pour chacun, sauf la source elle-même : son poids `w_cv` est, sur les comptes, le compte de
+  l'arête miroir ; sur les PMI, il faut **relire l'arête côté candidat** (le PMI est écrit dans la table sortante, pas dans le miroir) ; sauté s'il n'est pas positif ; le score du
+  candidat gagne l'harmonique de `w_sv` et `w_cv`. À la fin, chaque score est divisé par `self_score` et plafonné à 1 ; la liste est triée par score décroissant puis par id.
 - **`alias`** — *sert à* : décider quelles notions sont **la même chose** (deux étiquettes, une notion : `auto`/`voiture`, une faute de frappe) — sans les toucher encore : une table `b → a`.
   *Exemple* : `alias(&memory, 0.9, true, &allowed)` → `{voiture → auto}` (le plus petit id survit) ; deux notions à 3 voisins identiques → rien (la garde des 10).
-  *Étapes* : `is_rich(node_id)` = `out.family(PROFIL).count() >= ALIAS_MIN_PROFILE` ; `notion_node_ids` = les non-composés riches ; `similar_by_node` = `similarity` de chacun
-  (`par_iter`) ; pour chaque `survivor_node_id`, chaque `(other_node_id, forward_score)` : sauter si `other_node_id <= survivor_node_id`, score `< threshold`, `!allowed`, ou pas riche ;
-  `backward_score` = le score de `survivor` dans `similar_by_node[&other_node_id]` (0 s'il n'y est pas) ; `≥ threshold` → `alias.entry(other_node_id).or_insert(survivor_node_id)`.
+  *Ce qu'elle fait* : une fonction locale `is_rich` dit si un nœud a au moins `ALIAS_MIN_PROFILE` arêtes de profil (la garde D49). Les candidats sont les notions (pas les composés)
+  riches. Pour chacune, sa liste `similarity`, calculée en parallèle (`rayon`). Puis, pour chaque candidat `survivor` et chaque `(other, score aller)` de sa liste : on saute si `other`
+  a un id plus petit ou égal (chaque paire n'est regardée qu'une fois, dans le sens qui garde le plus petit id), si le score aller est sous le seuil, si `allowed(survivor, other)` est
+  faux, ou si `other` n'est pas riche ; le score retour est celui de `survivor` dans la liste de `other` (0 s'il n'y est pas) ; s'il atteint le seuil aussi, on inscrit `other` vers
+  `survivor` dans la table, sans écraser une inscription précédente.
 - **`merge_aliases`** — *sert à* : appliquer la table : une base neuve où `voiture` n'existe plus, ses arêtes sommées sur `auto`, et les composés qui en parlaient réempreints
   (`conduire{voiture}` et `conduire{auto}` deviennent un seul, compte 2). *Exemple* : après, `weight("auto", "roue") == 20` (10 + 10). Rend aussi la table étendue aux composés fusionnés,
-  pour `Symbols::redirect`. *Étapes* : `resolve(node_id)` suit la chaîne d'alias (garde 64) ; `merged_memory = Memory::new()`, `compound_alias = alias.clone()`, `node_ids` triés ;
-  (1) les non-composés : `source_node_id = resolve(node_id)`, `touch` ; chaque arête non-`STRUCTURE` : `target_node_id = resolve(key.node)`, sautée si égale à la source, `touch`, `link_raw` ;
-  (2) les composés par id croissant : `translated_skeleton` (chaque partie passée par `compound_alias` puis `resolve`, retriée) ; `merged_memory.find` → `Some(existing_node_id)` :
-  `compound_alias.insert(compound_node_id, existing_node_id)`, `bump_raw` ; `None` : `touch` de tout, `insert_compound_raw` ; puis ses arêtes non-`STRUCTURE`, source = son alias ou lui ;
-  (3) `copy_columns_from(memory, &|node_id| resolve(compound_alias.get(&node_id).copied().unwrap_or(node_id)))` ; rendre `(merged_memory, compound_alias)`.
+  pour `Symbols::redirect`. *Ce qu'elle fait* : une fonction locale `resolve` suit la chaîne d'alias jusqu'au survivant (avec une garde à 64 pas). Une base neuve, vide ; une table
+  `compound_alias` qui part d'une copie de la table d'alias ; tous les ids triés. Puis :
+  1. Les notions (pas les composés) : la source résolue, qu'on fait exister ; chaque arête non-STRUCTURE de sa table sortante : la cible résolue, sautée si elle devient égale à la
+     source (deux notions fusionnées qui se pointaient), les nœuds existants, `link_raw` : les comptes des deux anciennes notions s'additionnent naturellement.
+  2. Les composés, par id croissant : le squelette traduit (chaque partie passée par `compound_alias` puis `resolve`, retrié) ; si `find` le trouve dans la base neuve, deux composés sont
+     devenus égaux : inscrire l'alias et `bump_raw` sur l'existant ; sinon faire exister le composé, ses parties et ses rôles, et `insert_compound_raw` ; puis ses arêtes non-STRUCTURE,
+     avec pour source son alias s'il en a un, sinon lui.
+  3. Les colonnes, recopiées avec la traduction qui applique `compound_alias` puis `resolve`. Rend la base neuve et `compound_alias`.
 - **`similaires`** — *sert à* : matérialiser `≈` : pour chaque notion, ses 50 plus proches écrits comme arêtes DÉRIVÉES dans un calque — `fill` (étape 5) les lit au lieu de recalculer `closests`.
-  *Exemple* : `chat →≈→ renard 820` (⌊1000 × 0,82⌋). *Étapes* : `notion_node_ids` = les non-composés ; `rows` = `(source_node_id, similarity(…).take(top))` en `par_iter` ; pour chaque `(similar_node_id, score)` :
-  `count = (score * 1000.0) as Count` (sauté si 0), `touch` des trois, `layer.adds.link(source_node_id, DERIVE, SIMILAIRE, similar_node_id, count)`.
+  *Exemple* : chat ≈ renard avec un compte de 820, c'est-à-dire 0,82 fois 1000. *Ce qu'elle fait* : pour chaque notion (pas les composés), en parallèle, sa liste `similarity`
+  coupée aux `top` premiers ; puis, dans un calque neuf, pour chaque (similaire, score) : le compte est le score fois 1000, tronqué ; sauté s'il est nul ; les trois nœuds existants
+  dans les `adds` ; `link` avec la famille DERIVE et le rôle `≈`.
 - **`Symbols::redirect(&mut self, alias: &FxHashMap<NodeId, NodeId>)`** — *sert à* : après la fusion, les étiquettes doivent pointer sur le survivant : `"voiture"` dénote maintenant `auto` —
   les deux noms restent, une seule notion. *Exemple* : `labels["voiture"].denotes == [(voiture, 5)]` → `[(auto, 5)]` ; `of_notion[auto]` contient les deux étiquettes.
-  *Étapes* : pour chaque `Language`, chaque `label` : ses `denotes` regroupés par
-  `resolve(node_id)` (comptes sommés), retriés ; puis `of_notion` reconstruit : chaque entrée sous `resolve(node_id)`, paires `(lang_id, label_id)` dédoublonnées.
+  *Ce qu'elle fait* : une fonction locale `resolve` comme dans `merge_aliases`. Pour chaque langue et chaque étiquette : sa liste `denotes` est reconstruite, chaque notion remplacée
+  par son survivant, les comptes de deux notions devenues la même additionnés, puis retriée. Puis `of_notion` est reconstruit : chaque liste passe sous le survivant de sa notion ;
+  quand deux notions fusionnent, leurs listes d'étiquettes sont réunies sans doublon.
 - **`Takalaya::resolve`** — *sert à* : le jour, avant la fusion physique, une lecture demande « quel est le vrai id de celui-ci ? ». *Exemple* : `resolve(voiture) == auto` après `compute_aliases`.
-  *Étapes* : suit `self.alias` (la table du jour) jusqu'au survivant (garde 64).
+  *Ce qu'elle fait* : suit la table `alias` de la façade (celle du jour) jusqu'au survivant, avec une garde à 64 pas.
 - **`Takalaya::compute_aliases`** — *sert à* : calculer la table et la garder pour la journée (la fusion attend la nuit) ; seule la façade voit les étiquettes, donc c'est elle qui exige la même langue.
-  *Étapes* : `allowed(first, second)` = `symbols.lang_of(first).is_some() && lang_of(first) == lang_of(second)` ; `aliases = night::alias(&self.memory, threshold, true, &allowed)` ;
-  `self.alias.extend(aliases)` ; rend le nombre.
+  *Ce qu'elle fait* : une fermeture `allowed` qui accepte deux notions si la première a une langue (`lang_of`) et que la seconde a la même ; appelle `night::alias` sur la base avec le
+  seuil, sur les PMI, et cette fermeture ; verse le résultat dans la table `alias` de la façade ; rend le nombre d'alias trouvés.
 - **`Takalaya::apply_layer(&mut self, layer: Layer)`** (privée) — *sert à* : verser un calque dérivé dans la base — la nuit écrit des calques comme le jour, puis les consolide.
-  *Étapes* : `(merged_memory, _) = layer::consolidate_into_base(&self.memory, &[layer::freeze(layer)])` ; `self.memory = merged_memory`.
+  *Ce qu'elle fait* : gèle le calque, le consolide dans la base par `consolidate_into_base`, et remplace la base par le résultat.
 
 **Vert quand :** `t8_18` (`auto`/`voiture` à **12 voisins identiques** → un alias ;
 `resolve(voiture) == auto` le jour ; après `night()` : une notion, `weight("auto","roue") ==
@@ -283,39 +316,45 @@ mouse}` → un id, compte 2, occurrences réunies, projection sommée).
 **Ce que chaque fonction réalise** (`parents`, `chain` : ci-dessus) :
 
 - **`combinations(chain_lengths: &[usize]) -> Vec<Vec<usize>>`** (privée) — *sert à* : le produit des chaînes : pour un composé à deux parties dont les chaînes font 3 et 2, les 6 façons
-  de choisir un niveau par partie. *Exemple* : `combinations(&[3, 2]) == [[0,0],[0,1],[1,0],[1,1],[2,0],[2,1]]`. *Étapes* : part de `vec![Vec::new()]` ; pour chaque longueur, chaque combinaison existante est prolongée
-  par chaque `level_index` ; tronqué à 256 après chaque chaîne.
+  de choisir un niveau par partie. *Exemple* : les longueurs 3 et 2 donnent [0,0], [0,1], [1,0], [1,1], [2,0], [2,1].
+  *Ce qu'elle fait* : part d'une seule combinaison vide ; pour chaque longueur de chaîne, chaque combinaison existante est prolongée d'un indice pour chaque niveau possible ; après
+  chaque chaîne, la liste est tronquée à 256 (quatre parties à quatre niveaux feraient déjà 256).
 - **`schemas`** — *sert à* : l'abstraction : de 12 phrases `manger{chat, souris}`, `manger{renard, mulot}`… déduire **le schéma** `manger{carnivore, rongeur}` (un composé comme un autre,
   avec une confiance = sa couverture) et le relier à ses instances en preuve (T8.15 : support 12, couverture 1,0, niveau 2, 8 instances ; **aucun** schéma sur le bruit).
-  *Étapes* : `head_node_ids` = les non-composés qui ont des occurrences `KIND` ; par tête (`par_iter`) : `candidates: FxHashMap<Vec<Key>, SchemaCandidate>` et
-  `denominators: FxHashMap<(NodeId, NodeId), Count>` ; pour chaque instance `compound_node_id` (1 à 4 parties) : `count`, `chains` (une `chain` par partie) ; chaque ancêtre
-  de chaque chaîne crédite `denominators[(rôle, ancêtre)] += count` ; pour chaque combinaison sauf « tout au niveau 0 » : `generalized_parts`, `level` = Σ des niveaux,
-  `schema_skeleton = Skeleton::canonical(head_node_id, &generalized_parts)` ; `candidate.1 += count`, `.2 += 1`, `.4.push((compound_node_id, count))`. Puis, par candidat
-  avec `support >= support_min` : `min_denominator` = le plus petit `denominators[(rôle, classe)]` des parties (≥ 1), `coverage = num / min_denominator` ;
-  `schema_node_id` = `memory.find(&schema_skeleton)` sinon `ids.next()` + `touch` + `insert_compound_raw(…, num)` dans le calque ; `layer.adds.set_confidence(schema_node_id, coverage)` ;
-  les 8 instances les plus comptées : `link(schema_node_id, DERIVE, INSTANCE, instance_node_id, 1)` ; `stats.push(SchemaStats { … })`.
+  *Ce qu'elle fait* : les têtes candidates sont les notions qui ont au moins une occurrence au rôle `kind` (des verbes ou des noms qui ont des composés). Pour chaque tête, en
+  parallèle : une table `candidates` de squelette généralisé vers un candidat (squelette, numérateur, support, niveau, instances), et une table `denominators` de (rôle, classe)
+  vers un total de comptes. Pour chaque instance de la tête (chaque composé dont elle est la tête), si elle a de 1 à 4 parties : son compte ; la chaîne d'ancêtres de chaque partie
+  (`chain`) ; chaque ancêtre de chaque chaîne ajoute le compte de l'instance au dénominateur de (son rôle, lui) : c'est « combien de fois a-t-on vu un carnivore comme agent de
+  manger, quoi qu'il mange » ; puis chaque combinaison de niveaux, sauf celle qui garde toutes les parties au niveau 0 (ce serait l'instance elle-même) : les parties généralisées,
+  le niveau total, le squelette canonique ; le candidat de ce squelette (créé s'il manque) gagne le compte au numérateur, 1 au support, et l'instance dans sa liste.
+  Puis, hors parallèle, pour chaque candidat dont le support atteint `support_min` : le plus petit dénominateur parmi ses parties (au moins 1) ; la couverture est le numérateur
+  divisé par ce dénominateur (« de toutes les fois où un carnivore a été agent de manger, quelle part mangeait un rongeur ? ») ; le schéma est un composé : celui de la base s'il y
+  existe déjà (une phrase générique lue), sinon un id neuf de l'`IdSpace`, existant dans le calque avec ses parties et ses rôles, posé par `insert_compound_raw` avec le numérateur
+  comme compte ; sa confiance dans le calque est la couverture ; ses huit instances les plus comptées reçoivent une arête DÉRIVÉ `instance` depuis le schéma ; et une `SchemaStats`
+  est ajoutée au rapport.
 - **`exceptions`** — *sert à* : « les oiseaux volent » (schéma, couverture ≥ 0,5) + « le pingouin ne vole pas » (un nié) → `pingouin →exception→ S` : `fill` coupera la montée pour le pingouin.
-  *Étapes* : `negated_node_ids` = les composés avec `has_part(POLARITE, NON)` ; pour chaque schéma de `coverage >= coverage_min` : son squelette (dans le calque, sinon la base),
-  `schema_parts` ; pour chaque nié de même tête : `all_parts_reached` = chaque `(role_node_id, class_node_id)` du schéma est atteinte par une partie du nié de même rôle —
-  égale, ou dont `chain(…)` contient la classe à un niveau > 0 (on retient ce `specific_node_id`) ; si oui :
-  `link(specific_node_id, DERIVE, EXCEPTION, schema_stats.id, compound_count(negated_node_id))` dans le calque.
+  *Ce qu'elle fait* : les composés niés sont ceux qui ont la partie (polarité, non). Pour chaque schéma dont la couverture atteint le seuil : son squelette (dans le calque des schémas,
+  sinon dans la base), sa tête, ses parties. Pour chaque nié qui a la même tête : le schéma s'applique si chacune de ses parties (rôle, classe) est atteinte par une partie du nié de
+  même rôle, soit égale à la classe, soit dont la chaîne d'ancêtres contient la classe à un niveau strictement positif ; dans ce second cas, on retient cette partie du nié comme
+  « le cas particulier » (le pingouin). Si toutes les parties passent et qu'on a un cas particulier : une arête DÉRIVÉ `exception` du cas particulier vers le schéma, avec le compte du
+  nié, dans le calque.
 - **`best_vote(memory, hits: &[NodeId], masked_role_node_id) -> Option<NodeId>`** (privée) — *sert à* : parmi les composés trouvés, la partie au rôle masqué qui revient le plus, pondérée par les comptes.
-  *Étapes* : `votes[part(hit, rôle masqué)] += compound_count(hit)` ; le plus voté.
+  *Ce qu'elle fait* : pour chaque composé trouvé, sa partie au rôle masqué reçoit le compte du composé dans une table de votes ; rend la partie la plus votée, ou rien.
 - **`motifs`** — *sert à* : mesurer la fiabilité de chaque façon de raisonner (les motifs de `fill`) par **prédiction masquée** : cacher une partie d'une phrase connue, la re-deviner,
   compter les réussites. La confiance obtenue pondère ensuite les chemins de `fill`. *Exemple* : T8.17 : le motif lecture/patient pour `manger` → ≥ 12 tentatives, précision ≥ 0,6.
-  *Étapes* : `top_level_node_ids` = composés de premier plan à compte ≥ 2, `take(sample)` ; `attempts: FxHashMap<(Vec<NodeId>, NodeId), (réussites, tentatives)>` ;
-  `same_class(left, right)` = égaux, ou un parent `is_a` commun (`parents(…, 1.0)`) ; pour chaque composé, chaque `(masked_role_node_id, truth_node_id)` :
-  `other_constraints` = les autres parties en `(STRUCTURE, rôle, partie)` ; motif **lecture** : `matching([(STRUCTURE, KIND, head)] + other_constraints)` hors lui-même →
-  `best_vote` → `attempts[([KIND, rôle], head)]` ; motif **≈** : une autre partie remplacée par son premier `derived(…, SIMILAIRE)` → `matching` → `best_vote` →
-  `attempts[([SIMILAIRE, rôle], head)]` ; rend `(clé, réussites / tentatives (1,0 si 0), tentatives)`.
+  *Ce qu'elle fait* : les composés testés sont les premiers `sample` composés de premier plan lus au moins deux fois. Une table `attempts` de (motif, tête) vers (réussites,
+  tentatives). Une fonction locale `same_class` dit si deux nœuds sont égaux ou ont un parent `is_a` commun. Pour chaque composé et chaque partie à masquer (son rôle, sa vraie
+  valeur) : les autres parties deviennent des contraintes STRUCTURE. Motif **lecture** : `matching` avec la tête et ces contraintes, en excluant le composé lui-même ; `best_vote`
+  sur les résultats pour le rôle masqué ; une tentative de plus pour (kind, rôle masqué, tête), une réussite si le vote est de la même classe que la vraie valeur. Motif **≈** : on
+  prend une autre partie et son premier `≈` dérivé (s'il n'y en a pas, on passe) ; on remplace cette partie par le similaire dans les contraintes ; `matching`, `best_vote`, et une
+  tentative pour (≈, rôle masqué, tête). Rend, pour chaque clé, la confiance (réussites divisées par tentatives, 1,0 si aucune tentative) et le nombre de tentatives.
 - **`Takalaya::night`** — *sert à* : la nuit entière, dans l'ordre, et son rapport (`NightReport { aliases, similar_edges, schemas, exceptions, motifs }`).
-  *Étapes* : `report = NightReport::default()` ; alias vides → `compute_aliases(0.9)` ; s'il y en a : `(merged_memory, compound_alias) = night::merge_aliases(&self.memory, &self.alias)`,
-  `self.memory = merged_memory`, `self.symbols.redirect(&compound_alias)`, `report.aliases`, `self.alias.clear()` ; `global_pmi_update()` ;
-  `similar_layer = night::similaires(&self.memory, 50, true)`, `report.similar_edges = similar_layer.adds.edge_count()`, `apply_layer` ;
-  `(schema_layer, schema_stats) = night::schemas(&self.memory, &self.ids, 3, 1.0)`, `report.schemas = schema_stats.len()` ;
-  `exception_layer = night::exceptions(&self.memory, &schema_layer, &schema_stats, 0.5, 1.0)`, `report.exceptions` ; `apply_layer` des deux ;
-  pour chaque `((role_node_ids, head_node_id), confidence, attempts)` de `night::motifs(&self.memory, 1000)` avec `attempts > 0` :
-  `self.memory.set_motif(role_node_ids, Some(head_node_id), confidence)`, `report.motifs += 1`.
+  *Ce qu'elle fait*, dans l'ordre : un rapport vide. Si la table d'alias du jour est vide, la calcule au seuil 0,9. S'il y a des alias : `merge_aliases` sur la base, la base remplacée
+  par le résultat, `Symbols::redirect` avec la table étendue aux composés, le nombre d'alias dans le rapport, la table du jour vidée. Puis `global_pmi_update`. Puis le calque des
+  similaires (50 par notion, sur les PMI) ; le nombre d'arêtes de ses `adds` dans le rapport (`edge_count` compte les sortantes : pas de division par deux) ; versé dans la base.
+  Puis les schémas (support minimal 3, seuil de PMI 1,0) : leur nombre dans le rapport. Puis les exceptions (couverture minimale 0,5), calculées **avant** de verser les schémas
+  (elles lisent le calque des schémas) ; leur nombre dans le rapport ; puis les deux calques versés. Enfin les motifs sur 1 000 composés : chaque (motif, tête) qui a eu au moins
+  une tentative est posé dans la table des motifs avec sa confiance, et compté dans le rapport.
 
 **Vert quand :** `t8_15` (M1 : 4 carnivores × 3 rongeurs ×2 parmi 1 000 de bruit → le schéma
 `manger{carnivore, rongeur}` : support 12, num 24, couverture 1,0, niveau 2, 8 instances ;
@@ -333,38 +372,39 @@ vole pas » → `pingouin →exception→ S` ; puis `night()` entière : `schema
   validé (`access`) jusqu'à 64 Mio, non validé au-delà ; **PIÈGE de syntaxe** : `unsafe {…} as
   T` ne se parse pas — lier d'abord la référence. `check(path: &Path) -> Result<(), TakalayaError>` valide tout.
 - Les lectures dans l'archive : `weight(&self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId) -> Option<Count>`
-  (recherche binaire dans `ArchivedAdj::Small`
-  — **rkyv archive un tuple en `ArchivedTuple2` : `.0`/`.1`, pas de motif `(a, b)`** ;
-  `u32_le::to_native()`), `weight_all`, `links_all`, `compound_count`, `name(&self, node_id: NodeId) -> Option<&str>`
-  (`of_notion` archivée : ses valeurs `(lang_id, label_id)` sont des `ArchivedTuple2` → `.0`/`.1` ; puis
-  `symbols.langs[0].labels[label_id].text`), **`id(&self, text: &str) -> Option<NodeId>`** par
-  `symbols.langs.first()?.by_string.get_with(text, |query, archived_key| &**archived_key == query)` puis
-  `labels[label_id].denotes.first()` (la porte de la langue 0, sans reconstruction).
+  (une recherche binaire dans le tableau archivé ; chaque entier archivé se relit par `to_native` ; un tuple archivé est un `ArchivedTuple2` dont on lit les champs `.0` et `.1`,
+  sans motif), `weight_all`, `links_all`, `compound_count`, `name(&self, node_id: NodeId) -> Option<&str>` (par la table `of_notion` archivée, puis la langue 0 archivée),
+  **`id(&self, text: &str) -> Option<NodeId>`** (par le `by_string` archivé de la langue 0, consulté avec `get_with`, puis la première notion de `denotes`) : les lectures par nom
+  sans reconstruire `Symbols`. Le détail de chacune est dans la liste plus bas.
 - `Takalaya::open_or_rebuild(path: &Path) -> Result<ArchivedView, TakalayaError>` : le cache, sinon `load` + `save`.
 
 **Ce que chaque fonction réalise :**
 
 - **`ArchivedView { _mapping: memmap2::Mmap, root_ptr: *const ArchivedTakalaya }`** — *sert à* : lire une base **sans la charger** : le fichier est mappé en mémoire, rkyv lit
   les octets en place (D17). *Exemple* : 100 000 événements : `load` = 40 ms et 60 Mo de RAM ; `ArchivedView::open` < 1 ms, la RAM est le cache du système.
-  Le pointeur vit tant que la map vit (même struct).
-- **`open`** — *sert à* : ouvrir. *Étapes* : `File::open`, `unsafe { Mmap::map(&file) }` ; garde : `mapping.len() < size_of::<ArchivedTakalaya>()` ou adresse non multiple de 16 → `Corrupt` ;
-  `root: &ArchivedTakalaya` = `rkyv::access::<ArchivedTakalaya, rkyv::rancor::Error>(&mapping[..])` si `len <= 64 << 20`, sinon `unsafe { access_unchecked }` ;
-  `root_ptr = root as *const _`.
-- **`check(path)`** — *sert à* : la validation complète, à la demande (0,3 ms/Mo : une fois après un `save`, pas à chaque ouverture). *Étapes* : lit tout dans un `AlignedVec<16>`, `rkyv::access` (bytecheck complet), `Ok(())`.
-- `root(&self) -> &ArchivedTakalaya` (privée) → `unsafe { &*self.root_ptr }` ; `memory()` → `&self.root().memory`.
-- `node_out(&self, node_id) -> Option<&ArchivedAdj>` (privée) → `0` → `None` ; `ArchivedNodeStore::Dense(nodes) => nodes.get(node_id as usize)`,
-  `Sparse(map) => map.get(&u32_le::from_native(node_id))` ; `.map(|node| &node.out)`.
-- `get(&self, node_id, key: Key) -> Option<Count>` (privée) → `ArchivedAdj::Small(entries)` : `binary_search_by(|entry| (entry.0.famrole.to_native(), entry.0.node.to_native()).cmp(&(key.famrole, key.node)))` →
-  `entries[index].1.count.to_native()` ; `Large(map)` : `map.iter().find(…)`.
-- `iter(&self, adjacency: &ArchivedAdj) -> Box<dyn Iterator<Item = (Key, Count)>>` (privée) → chaque entrée archivée reconvertie en `(Key { famrole, node }, count)`.
-- `weight` → `get(source_node_id, Key::new(PROFIL, role_node_id, target_node_id))` ; `weight_all` → `iter(out)` filtré `PROFIL` + cible, sommé (`None` si rien) ;
-  `links_all` → sommes par cible ; `compound_count` → l'entrée de `famrole == Key::famrole(STRUCTURE, KIND)`.
-- **`name`** / **`id`** — *sert à* : les lectures **par nom** dans l'archive, sans reconstruire `Symbols` (T8.12 : identiques à la base vivante). *Étapes* :
-  `name` → `symbols.of_notion.get(&u32_le::from_native(node_id))?` ; la première paire dont `.0.to_native() == 0` → `&symbols.langs[0].labels[label_id as usize].text`.
-- `id` → `language = symbols.langs.first()?` ; `label_id = language.by_string.get_with(text, |query, archived_key| &**archived_key == query)?` ;
-  `language.labels[label_id.to_native() as usize].denotes.first().map(|entry| entry.0.to_native())`.
-- `weight_by_name(&self, source_symbol, target_symbol)` → `weight_all(id(source)?, id(target)?)`.
-- `open_or_rebuild` → `ArchivedView::open(path)` ; `Err` → `Takalaya::load(path)?`, `save(path)?`, `ArchivedView::open(path)`.
+  Le pointeur vit tant que la map vit : ils sont dans la même struct.
+- **`open`** — *À quoi ça sert* : ouvrir. *Ce qu'elle fait* : ouvre le fichier ; le mappe en mémoire (`Mmap::map`, un bloc `unsafe` : le fichier ne doit pas être modifié pendant
+  qu'on le lit). Deux gardes, sinon `Corrupt` : la map doit être au moins aussi longue que la racine archivée (sinon `access_unchecked` panique au lieu d'échouer), et son adresse
+  doit être un multiple de 16. Puis la racine : par `rkyv::access`, qui valide tout, si le fichier fait au plus 64 Mio ; par `access_unchecked`, sans validation, au-delà (la validation
+  coûte 0,3 ms par Mo). Piège de syntaxe : on lie d'abord la référence dans une variable typée, puis on la convertit en pointeur brut ; écrire la conversion directement sur le bloc
+  `unsafe` ne se parse pas.
+- **`check(path)`** — *À quoi ça sert* : la validation complète, à la demande : une fois après un `save`, pas à chaque ouverture. *Ce qu'elle fait* : lit tout le fichier dans un
+  tampon aligné, appelle `rkyv::access` (la vérification complète des octets), rend rien de plus.
+- `root(&self) -> &ArchivedTakalaya` (privée) — déréférence le pointeur brut (`unsafe`) ; `memory()` rend le champ `memory` de la racine.
+- `node_out(&self, node_id) -> Option<&ArchivedAdj>` (privée) — *Ce qu'elle fait* : rien pour l'id 0 ; dans un magasin archivé dense, la case à cet index ; dans un creux, l'entrée de
+  la table archivée (la clé doit être convertie en `u32_le`, l'entier archivé) ; rend la table sortante du nœud.
+- `get(&self, node_id, key: Key) -> Option<Count>` (privée) — *Ce qu'elle fait* : dans un `Small` archivé, une recherche binaire qui compare, pour chaque entrée, la paire
+  (`famrole`, `node`) reconvertie en natif avec la clé cherchée ; le compte de l'entrée trouvée, reconverti ; dans un `Large` archivé, un parcours (l'arbre archivé n'a pas de
+  recherche). rkyv archive un tuple en `ArchivedTuple2` : ses champs sont `.0` et `.1`, on ne peut pas le déstructurer par un motif.
+- `iter(&self, adjacency: &ArchivedAdj) -> Box<dyn Iterator<Item = (Key, Count)>>` (privée) — *Ce qu'elle fait* : chaque entrée archivée reconvertie en une `Key` native et un compte natif.
+- `weight` — `get` avec la clé (PROFIL, rôle, cible). `weight_all` — parcourt la table sortante, somme les arêtes PROFIL vers cette cible, rien s'il n'y en a aucune. `links_all` — les sommes
+  par cible. `compound_count` — le compte de l'entrée (STRUCTURE, kind).
+- **`name`** et **`id`** — *À quoi ça sert* : les lectures par nom dans l'archive, sans reconstruire `Symbols` (T8.12 : identiques à la base vivante).
+  *Ce qu'elles font* : `name` prend la liste `of_notion` archivée de la notion, y cherche la première paire dont la langue (`.0`, reconvertie) est 0, et rend le texte de l'étiquette
+  à cet index dans la langue 0 archivée. `id` prend la langue 0 archivée, cherche la chaîne dans son `by_string` archivé par `get_with` (une table archivée ne se consulte pas avec
+  `get` : il faut lui donner la clé et une fonction de comparaison entre la clé cherchée et une clé archivée), puis rend la première notion de la liste `denotes` de cette étiquette.
+- `weight_by_name(&self, source_symbol, target_symbol)` — `weight_all` sur les deux ids trouvés par `id`.
+- `open_or_rebuild` — *Ce qu'elle fait* : essaie `ArchivedView::open` ; si ça échoue, charge le canonique par `load`, le réécrit par `save`, et rouvre.
 
 **Vert quand :** `t8_12` (ouverture < 10 ms — référence < 1 ms ; lectures par id **et par
 nom** identiques à la base vivante ; `compound_count` ; `id("inconnu") == None`), `t8_13`

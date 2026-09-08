@@ -48,26 +48,26 @@ symbols.of_notion : 4711 → [(0, 0), (1, 0)]                                ←
   **`denote(&mut self, lang_name: &str, text: &str, node_id: NodeId, count: Count) -> Result<(), TakalayaError>`** : l'étiquette
   dénote aussi `node_id` (créée si absente : `notion_in` puis `label_of(lang_id, text)`) — puis
   `symbols.denote(lang_id, label_id, node_id, count)` ; c'est ce que l'alignement de nuit écrira.
-- `to_text_in(&self, lang_name: &str) -> String` : `lang_id = self.symbols.lang_id(lang_name)` sinon `String::new()` ;
-  `node_ids` = `self.symbols.notions()` hors réservés (`node_id > RESERVED_COUNT`), triés ; une ligne par notion :
-  `self.symbols.name_in(node_id, lang_id)` ou `format!("[sans nom en {lang_name}]")` (SPEC 3.6.6).
+- `to_text_in(&self, lang_name: &str) -> String` — *À quoi ça sert* : le texte de la base dans une langue ; une notion qui n'y a pas de nom est marquée `[sans nom en L]` (SPEC 3.6.6).
+  *Ce qu'elle fait* : traduit la langue (une chaîne vide si elle est inconnue) ; prend les notions nommées, sans les réservés (id au-delà de 55), triées par id ; pour chacune,
+  une ligne : son nom dans cette langue, ou la marque.
 
 **Ce que chaque fonction de la façade réalise.** L'exemple : `chat` = 56 interné en fr ; puis `intern_in("en", "cat")` → 57 ; puis `denote("en", "cat", 56, 10)`.
 
-- **`lang`** — *sert à* : obtenir (ou créer) l'index d'une langue, pour les appels qui prennent un `LangId` (`add_trait`). *Exemple* : `lang("en") == 1`.
-  *Étapes* : `self.symbols.lang_id_or_create(lang_name)`.
-- **`intern_in`** — *sert à* : interner une chaîne **dans une langue** : c'est le tampon `notion_in`, langue choisie. Une étiquette neuve fait une notion neuve —
-  `cat` n'est pas `chat` tant que rien ne les a liés. *Exemple* : `intern_in("en", "cat")` → 57 (≠ 56) ; `intern_in("en", "cat")` encore → 57.
-  *Étapes* : `lang_id = self.symbols.lang_id_or_create(lang_name)` ; `self.notion_in(lang_id, text)`.
-- **`name_in`** — *sert à* : le nom d'une notion dans une langue. *Exemple* : avant le `denote` : `name_in(56, "en") == None` ; après : `Some("cat")`.
-  *Étapes* : `self.symbols.name_in(node_id, self.symbols.lang_id(lang_name)?)`.
-- **`candidates`** — *sert à* : « à quoi renvoie cette chaîne dans cette langue ? » (§1.2 de l'étape 2). *Exemple* : après le `denote` : `candidates("en", "cat") == [(56, 10), (57, 1)]` ;
-  `candidates("ja", "x") == []` sans créer la langue.
-  *Étapes* : `self.symbols.lang_id(lang_name)` : `Some(lang_id)` → `self.symbols.candidates(lang_id, text)` ; `None` → `&[]`.
-- **`denote`** — *sert à* : « dans cette langue, cette chaîne désigne aussi cette notion » — l'écriture de l'alignement (une traduction, un dictionnaire, la nuit).
-  Après elle, `cat` et `chat` sont **la même notion 56** vue depuis deux langues ; 57 reste, moins comptée.
-  *Étapes* : `lang_id = lang_id_or_create(lang_name)` ; `label_id = self.symbols.label_of(lang_id, text)`, sinon `self.notion_in(lang_id, text)?` puis `label_of(…).unwrap()`
-  (l'étiquette est créée si absente) ; `self.symbols.denote(lang_id, label_id, node_id, count)`.
+- **`lang`** — *À quoi ça sert* : obtenir, ou créer, l'index d'une langue, pour les appels qui prennent un `LangId` (`add_trait`). *Exemple* : « en » donne 1.
+  *Ce qu'elle fait* : `lang_id_or_create` de `Symbols`.
+- **`intern_in`** — *À quoi ça sert* : interner une chaîne dans une langue donnée : le tampon `notion_in`, langue choisie. Une étiquette neuve fait une notion neuve :
+  « cat » n'est pas « chat » tant que rien ne les a liés. *Exemple* : (« en », « cat ») donne 57, différent de 56 ; le même appel donne 57 encore.
+  *Ce qu'elle fait* : traduit ou crée la langue ; appelle `notion_in` avec cet index.
+- **`name_in`** — *À quoi ça sert* : le nom d'une notion dans une langue. *Exemple* : (56, « en ») donne rien avant le `denote`, « cat » après.
+  *Ce qu'elle fait* : traduit la langue sans créer (rien si elle est inconnue) ; `name_in` de `Symbols`.
+- **`candidates`** — *À quoi ça sert* : « à quoi renvoie cette chaîne dans cette langue ? » (§1.2 de l'étape 2). *Exemple* : après le `denote`, (« en », « cat ») donne (56, 10), (57, 1) ;
+  (« ja », « x ») donne une liste vide, sans créer la langue « ja ».
+  *Ce qu'elle fait* : traduit la langue sans créer ; si elle existe, `candidates` de `Symbols` ; sinon la tranche vide.
+- **`denote`** — *À quoi ça sert* : « dans cette langue, cette chaîne désigne aussi cette notion » : l'écriture de l'alignement (une traduction, un dictionnaire, la nuit).
+  Après elle, « cat » et « chat » sont la même notion 56 vue depuis deux langues ; 57 reste, moins comptée.
+  *Ce qu'elle fait* : traduit ou crée la langue ; cherche l'étiquette par `label_of` ; si elle n'existe pas, la crée en internant le texte par `notion_in` (ce qui crée aussi une
+  notion pour elle, c'est accepté), puis la retrouve par `label_of` ; appelle `denote` de `Symbols`.
 
 **Vert quand :** `t7_01` (`chat` et `cat` : deux notions ; `name_in(chat, "en") == None` ;
 `denote("en","cat", chat, 10)` → `candidates("en","cat")[0] == chat`, `name_in(chat,"en") ==
@@ -85,16 +85,18 @@ pub fn nearest(&self, lang_id: LangId, text: &str, max_distance: usize) -> Vec<(
 ```
 
 **`levenshtein`** — *sert à* : la distance d'édition entre deux chaînes : le nombre minimal de lettres à insérer, supprimer ou remplacer. *Exemple* : `levenshtein("chattes", "chatte") == 1`,
-`levenshtein("chattes", "chats") == 2`, `levenshtein("chattes", "chien") == 4`. *Étapes* : deux lignes de programmation dynamique sur `chars()` : `previous_row = 0..=right_len` ;
-pour chaque `left_char` : `current_row = [left_index + 1]`, puis pour chaque `right_char` : `min(previous_row[j] + coût de substitution (0 si égaux, 1 sinon), previous_row[j + 1] + 1, current_row[j] + 1)` ; rendre `previous_row[right_len]`.
+`levenshtein("chattes", "chats") == 2`, `levenshtein("chattes", "chien") == 4`. *Ce qu'elle fait* : la programmation dynamique classique, sur les caractères (pas les octets : « é » compte pour un), avec deux lignes seulement au lieu de toute la matrice.
+La ligne précédente commence à 0, 1, 2… jusqu'à la longueur de la seconde chaîne. Pour chaque caractère de la première chaîne, on construit la ligne courante : sa première case est
+l'index plus un ; chaque case suivante est le minimum de trois valeurs : la case en diagonale de la ligne précédente plus le coût de substitution (0 si les deux caractères sont
+égaux, 1 sinon), la case du dessus plus un, la case de gauche plus un. La ligne courante devient la précédente. Le résultat est la dernière case de la dernière ligne.
 
 **`nearest`** — *sert à* : un mot inconnu ou mal orthographié → les étiquettes proches de la même langue (Cortex choisit ensuite). *Exemple* : `nearest(0, "chattes", 2)` sur
 `chat, chats, chien, chatte, chapeau` → `[(id de "chatte", 1), (id de "chats", 2)]` — `chien` (4) et `chapeau` (4) sont écartés, et seules les longueurs 5 à 9 ont été regardées.
-*Étapes* : `let Some(language) = self.langs.get(lang_id as usize) else { return Vec::new() }` ;
-pour `candidate_len` dans `text_len.saturating_sub(max_distance)..=text_len + max_distance`,
-chaque `label_id` de `language.by_len[candidate_len]` dont `levenshtein(text, &language.labels[label_id].text) <= max_distance`.
-Façade : `nearest(&self, lang_name: &str, text: &str, max_distance: usize) -> Vec<(&str, usize)>` — les
-`label_id` deviennent des textes par `label_text(lang_id, label_id)`.
+*Ce qu'elle fait* : prend la langue (liste vide si l'index est inconnu) ; compte les caractères du texte ; pour chaque longueur candidate entre cette longueur moins la distance
+maximale (bornée à 0) et cette longueur plus la distance maximale, prend dans `by_len` les étiquettes de cette longueur, et pour chacune calcule `levenshtein` avec le texte ;
+garde celles dont la distance ne dépasse pas le maximum, sous la forme (numéro d'étiquette, distance) ; trie par distance puis par numéro. L'index par longueur évite de
+comparer le texte à toute la langue : une chaîne de longueur 12 ne peut pas être à distance 2 d'une chaîne de longueur 7.
+Façade : `nearest(&self, lang_name: &str, text: &str, max_distance: usize) -> Vec<(&str, usize)>` — la même chose, les numéros d'étiquette traduits en textes par `label_text`.
 
 **Vert quand :** `t7_04` (`chat, chats, chien, chatte, chapeau` ; `nearest("fr", "chattes", 2)` :
 `("chatte", 1)` en premier, `chats` à 2, pas `chien` ; en `en` → vide).
@@ -113,15 +115,16 @@ pub fn form_of(&self, lang_id: LangId, lemma_label_id: LabelId, traits: &[(u8, u
 
 **`add_form`** — *sert à* : enregistrer « `chats` est la forme de `chat` avec le trait (Number, plural) » — la morphologie, par langue, dans `Symbols` et pas dans le graphe.
 *Exemple* : `add_form(0, "chats", label de "chat", vec![(1, 1)])` ; `add_form(0, "court", label de "courir", …)` puis `add_form(0, "court", label de "court", …)` : deux analyses pour une chaîne.
-*Étapes* : `self.langs[lang_id as usize].forms.entry(Box::from(text)).or_default().push(Form { lemma_label_id, traits })`.
-**`lemma_of`** — *sert à* : « de quel lemme cette forme vient-elle, avec quels traits ? » (la lecture). *Exemple* : `lemma_of(0, "chats")` → `[&Form { lemma_label_id: chat, traits: [(1, 1)] }]` ; `lemma_of(0, "court")` → deux `Form`.
-**`form_of`** — *sert à* : l'inverse, la génération (SPEC 3.6.5) : « le lemme `chat` au pluriel ? » → `"chats"`. *Exemple* : `form_of(0, label de "chat", &[(1, 1)]) == Some("chats")`.
-`lemma_of` : `self.langs.get(lang_id as usize).and_then(|language| language.forms.get(text))` → `forms.iter().collect()`, ou vide.
-`form_of` : `self.langs[lang_id as usize].forms.iter().find(|(_, forms)| forms.iter().any(|form| form.lemma_label_id == lemma_label_id && form.traits == traits)).map(|(text, _)| &**text)`
-— un parcours linéaire des formes de la langue (accepté : la génération est rare).
+*Ce qu'elle fait* : dans la table `forms` de la langue, prend la liste des analyses de cette chaîne, créée vide si elle manque, et y ajoute une `Form` avec ce lemme et ces traits.
+**`lemma_of`** — *À quoi ça sert* : « de quel lemme cette forme vient-elle, avec quels traits ? » (la lecture). *Exemple* : (0, « chats ») donne une `Form` dont le lemme est l'étiquette
+de « chat » et les traits (1, 1) ; (0, « court ») donne deux `Form`. *Ce qu'elle fait* : prend la langue (rien si l'index est inconnu), la liste des analyses de la chaîne dans `forms`,
+et la rend en références ; une liste vide si la chaîne n'a pas de forme.
+**`form_of`** — *À quoi ça sert* : l'inverse, la génération (SPEC 3.6.5) : « le lemme chat au pluriel ? » donne « chats ». *Exemple* : (0, l'étiquette de « chat », (1, 1)) donne « chats ».
+*Ce qu'elle fait* : parcourt toutes les entrées de `forms` de la langue et rend la première chaîne dont une analyse a exactement ce lemme et ces traits. Un parcours linéaire de
+toutes les formes de la langue : accepté, la génération est rare.
 Façade : `add_form(&mut self, lang_name: &str, text: &str, lemma_text: &str, traits: &[(u8, u8)]) -> Result<(), TakalayaError>`
 (interne le lemme s'il manque, par `notion_in`, puis `label_of(lang_id, lemma_text)`),
-`lemma_of(&self, lang_name: &str, text: &str) -> Vec<(&str, Vec<(u8, u8)>)>` (chaque `Form` → `(label_text(lang_id, form.lemma_label_id), form.traits)`),
+`lemma_of(&self, lang_name: &str, text: &str) -> Vec<(&str, Vec<(u8, u8)>)>` (chaque `Form` rendue sous la forme : le texte de son lemme par `label_text`, et ses traits copiés),
 `form_of(&self, lang_name: &str, lemma_text: &str, traits: &[(u8, u8)]) -> Option<&str>`. La morphologie est **par
 langue et dans `Symbols`** — jamais dans `Memory` (D33).
 

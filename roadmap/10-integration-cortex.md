@@ -62,15 +62,18 @@ branche le **vivant** :
 **par différence** au lieu de tout recompter. *Exemple* : après `enable_live_pmi()`, `accumulate("chat", "souris", 3)` → `pmi("chat", "souris")` est déjà juste (T10.7 : 0,893) ; sur 200 liens et deux
 `replace`, `z_alpha` entretenu = recompté à 1e-6 près (T10.8).
 
-- **`Memory::enable_live_pmi`** — *sert à* : allumer le vivant, une fois. *Étapes* : `self.live_pmi = true; self.z_alpha = self.z_alpha_recount(); self.global_pmi_update();`.
-- **`Memory::z_alpha_recount`** — *sert à* : le calcul complet, pour l'initialisation et la vérification. *Étapes* : `self.nodes.ids().map(|node_id| (self.margin(node_id, PROFIL) as f64).powf(ALPHA)).sum()`.
-  **`z_alpha`** → `self.z_alpha` (la valeur entretenue).
-- `link` / `set_count` → `let live = self.live_pmi && family == PROFIL;` `let (m_source_old, m_target_old) = if live { (margin(source, PROFIL), margin(target, PROFIL)) } else { (0, 0) };`
-  … l'écriture … `if live { self.refresh_live_pmi(source_node_id, role_node_id, target_node_id, m_source_old, m_target_old); }`.
-- `refresh_live_pmi` → `(m_source, m_target)` = les marges **après** ; `self.z_alpha += m_source^α − m_source_old^α + m_target^α − m_target_old^α` ;
-  `let z_alpha = self.z_alpha;` (copier avant l'emprunt mutable) ; `if let Some(edge) = out[source].get_mut(Key::new(PROFIL, role, target)) { edge.pmi = Self::pmi_value(edge.count, m_source, m_target, z_alpha) }`.
-- `global_pmi_update` pose aussi `self.z_alpha = z_alpha` (le recomptage complet devient la valeur entretenue).
-- Façade : `enable_live_pmi` délégué ; `z_alpha` → `(self.memory.z_alpha(), self.memory.z_alpha_recount())` ; `sleep` → `global_pmi_update`.
+- **`Memory::enable_live_pmi`** — *À quoi ça sert* : allumer le vivant, une fois. *Ce qu'elle fait* : met le drapeau `live_pmi` à vrai ; calcule `z_alpha` en entier par `z_alpha_recount`
+  et le mémorise ; fait un `global_pmi_update` pour que toutes les arêtes existantes partent d'un PMI juste.
+- **`Memory::z_alpha_recount`** — *À quoi ça sert* : le calcul complet, pour l'initialisation et pour vérifier l'entretien. *Ce qu'elle fait* : pour chaque nœud, sa marge PROFIL élevée
+  à la puissance `ALPHA` ; la somme. **`z_alpha`** rend la valeur entretenue.
+- `link` et `set_count` — *ce qui change* : un booléen `live`, vrai si le drapeau est levé et que la famille est PROFIL. Si `live`, on lit les deux marges **avant** l'écriture
+  (`m_source_old`, `m_target_old`) ; sinon deux zéros. Après l'écriture, si `live`, on appelle `refresh_live_pmi` avec ces deux anciennes marges.
+- `refresh_live_pmi` — *Ce qu'elle fait* : lit les deux marges **après** l'écriture ; ajoute à `z_alpha` la différence entre chaque nouvelle marge à la puissance `ALPHA` et
+  l'ancienne à la même puissance (deux nœuds, donc quatre termes) ; copie `z_alpha` dans une variable locale (on va emprunter `self.nodes` en mutable juste après, et on ne
+  peut plus lire `self.z_alpha` pendant cet emprunt) ; prend l'arête écrite par `get_mut` sur la table sortante de la source et pose son `pmi` par `pmi_value` avec son compte,
+  les deux nouvelles marges et `z_alpha`.
+- `global_pmi_update` — *ce qui change* : elle mémorise aussi le `z_alpha` qu'elle a calculé : le recomptage complet redevient la valeur entretenue, ce qui efface toute dérive.
+- Façade : `enable_live_pmi` délégué ; `z_alpha` rend la paire (la valeur entretenue, la valeur recomptée) ; `sleep` appelle `global_pmi_update`.
 
 La **dérive** de D38.5 : une arête écrite avant que les marges bougent garde un PMI périmé ;
 `sleep()` (= `global_pmi_update`) la remet à zéro chaque nuit (B8.4 #2).
@@ -120,7 +123,8 @@ une aide `as_str_pairs(pairs: &[(String, String)]) -> Vec<(&str, &str)>` transfo
 | `has_nature(symbol, nature_symbol)` (`#[pyo3(name = "has_nature")] fn is`) | `self.0.is(symbol, nature_symbol)` |
 | `night() -> str` | `format!("{:?}", self.0.night())` — le `NightReport` en texte |
 
-`#[pymodule] fn takalaya(module: &Bound<'_, PyModule>)` → `module.add_class::<PyTakalaya>()?; module.add("TakalayaError", module.py().get_type::<TakalayaException>())?`.
+`#[pymodule] fn takalaya(module: &Bound<'_, PyModule>)` — *Ce qu'elle fait* : enregistre la classe `PyTakalaya` dans le module, puis y ajoute, sous le nom `TakalayaError`, le type
+Python de l'exception `TakalayaException` (pris par `module.py().get_type`). C'est tout ce que Python voit.
 
 **Vert quand :** `t10_01` (depuis Python : `accumulate` ×2 → `weight == 5`), `t10_02`
 (`accumulate("", "x", 1)` et le réflexif lèvent `TakalayaError`), `t10_03` (`closests`, les

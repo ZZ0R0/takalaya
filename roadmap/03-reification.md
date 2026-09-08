@@ -64,19 +64,21 @@ pub fn part(&self, compound_node_id: NodeId, role_node_id: NodeId) -> Option<Nod
 
 **Ce que chaque fonction réalise.** L'exemple : `g = mouse{attribut: blue}` (id 70), `e = eat{agent: cat, patient: g}` (id 71).
 
-- **`depth`** — *sert à* : « à quelle profondeur ce composé est-il enchâssé ? » — 0 = un fait de premier plan ; 1 = une partie d'un fait ; etc. C'est ce qui
-  distingue « la terre se réchauffe » (profondeur 0) de « des scientifiques croient que [la terre se réchauffe] » (la proposition intérieure : profondeur 1).
-  *Exemple* : `depth(71) == Some(0)`, `depth(70) == Some(1)`, `depth(cat) == None` (pas un composé). Le corps ci-dessus : les contenants sont la tranche STRUCTURE **entrante** ;
-  `1 + le minimum` sur eux ; termine parce qu'un contenant a toujours un id plus grand que ses parties.
-- **`detours`** — *sert à* : séparer, dans les parties, les **qualificatifs** (attribut, quantité, valeur, comparateur, contexte) des **participants**.
-  *Exemple* : `detours(70, &QUALIFIERS) == [(attribut, blue)]` ; `detours(71, &QUALIFIERS) == []`.
-  *Étapes* : `self.parts(compound_node_id).into_iter().filter(|(role_node_id, _)| qualifier_role_node_ids.contains(role_node_id)).collect()`.
-- **`has_part`** — *sert à* : « ce composé contient-il exactement cette (rôle, partie) ? » — `is_negated` (étape 4) = `has_part(e, POLARITE, NON)`.
-  *Exemple* : `has_part(70, attribut, blue) == true` ; `has_part(70, attribut, red) == false`.
-  *Étapes* : `self.out(compound_node_id).map(|adjacency| adjacency.get(Key::new(STRUCTURE, role_node_id, part_node_id)).is_some()).unwrap_or(false)`.
-- **`part`** — *sert à* : « la partie à ce rôle ? » — `modality(e)` = `part(e, MODALITE)`, la valeur d'une quantité = `part(q, VALEUR)`. La première s'il y en a plusieurs.
-  *Exemple* : `part(71, agent) == Some(cat)` ; `part(71, lieu) == None`.
-  *Étapes* : `self.out(compound_node_id)?.slice(Key::famrole(STRUCTURE, role_node_id)).next().map(|(key, _)| key.node)`.
+- **`depth`** — *À quoi ça sert* : « à quelle profondeur ce composé est-il enchâssé ? » 0 : un fait de premier plan ; 1 : une partie d'un fait ; et ainsi de suite.
+  C'est ce qui distingue « la terre se réchauffe » (profondeur 0) de « des scientifiques croient que [la terre se réchauffe] » (la proposition intérieure : profondeur 1).
+  *Exemple* : 71 donne 0 ; 70 donne 1 ; cat donne rien, ce n'est pas un composé.
+  *Ce qu'elle fait* : le corps ci-dessus. Si le nœud n'est pas un composé, rien. Les contenants sont les cibles de la tranche STRUCTURE de la table **entrante** (les composés
+  dont ce nœud est une partie). S'il n'y en a pas, 0. Sinon, 1 plus la plus petite profondeur parmi les contenants (un appel récursif). La récursion termine toujours :
+  un contenant a été créé après ses parties, donc il a un id plus grand.
+- **`detours`** — *À quoi ça sert* : séparer, parmi les parties, les qualificatifs (attribut, quantité, valeur, comparateur, contexte) des participants.
+  *Exemple* : (70, les qualificatifs) donne (attribut, blue) ; (71, les qualificatifs) donne une liste vide.
+  *Ce qu'elle fait* : prend `parts` et ne garde que les paires dont le rôle est dans la liste des rôles qualificatifs donnée.
+- **`has_part`** — *À quoi ça sert* : « ce composé contient-il exactement cette paire (rôle, partie) ? » `is_negated` (étape 4) est `has_part` avec (polarité, non).
+  *Exemple* : (70, attribut, blue) donne vrai ; (70, attribut, red) donne faux.
+  *Ce qu'elle fait* : prend la table sortante ; vrai si `get` sur la clé (STRUCTURE, rôle, partie) rend une arête ; faux si le nœud n'existe pas.
+- **`part`** — *À quoi ça sert* : « la partie à ce rôle ? » : `modality(e)` est `part` avec le rôle modalité, la valeur d'une quantité est `part` avec le rôle valeur.
+  La première s'il y en a plusieurs. *Exemple* : (71, agent) donne cat ; (71, lieu) donne rien.
+  *Ce qu'elle fait* : prend la table sortante ; prend la tranche (STRUCTURE, rôle) ; rend le nœud de sa première arête.
 
 `is_top_level` existe depuis l'étape 2 (`in[compound_node_id].family(STRUCTURE)` vide).
 
@@ -97,12 +99,12 @@ pub fn part(&self, compound_node_id: NodeId, role_node_id: NodeId) -> Option<Nod
 
 ## Pas 2 — `lib.rs` : `top_level`, `depth`, `detours`, et la question qui teste l'absence
 
-- `top_level(&self, verb_symbol: &str) -> Vec<NodeId>` : `verb_node_id = self.symbols.id(verb_symbol)` sinon vide ;
-  `results = self.memory.occurrences(verb_node_id, KIND)` filtré par `self.memory.is_top_level(compound_node_id)` ;
-  `results.sort_by_key(|&compound_node_id| std::cmp::Reverse(self.memory.compound_count(compound_node_id).unwrap_or(0)))`.
-- `depth(&self, compound_node_id: NodeId) -> Option<usize>` → `self.memory.depth(compound_node_id)` ;
-  `detours(&self, compound_node_id: NodeId) -> Vec<(&str, String)>` → `self.memory.detours(compound_node_id, &QUALIFIERS)` traduit en
-  `(self.role_name(role_node_id), self.render(part_node_id))`, avec la constante de `lib.rs`
+- `top_level(&self, verb_symbol: &str) -> Vec<NodeId>` — *À quoi ça sert* : les phrases de premier plan dont c'est le verbe, les plus lues d'abord.
+  *Ce qu'elle fait* : traduit le verbe (liste vide s'il est inconnu) ; prend ses occurrences au rôle `kind` (tous les composés dont il est la tête) ; ne garde que ceux
+  qui sont de premier plan ; trie par compte décroissant.
+- `depth(&self, compound_node_id: NodeId) -> Option<usize>` — délégué à `Memory`.
+  `detours(&self, compound_node_id: NodeId) -> Vec<(&str, String)>` — *Ce qu'elle fait* : prend `detours` de `Memory` avec la constante `QUALIFIERS` ; rend chaque paire sous
+  la forme (nom du rôle, rendu de la partie). La constante, dans `lib.rs`, est
   **`pub const QUALIFIERS: [NodeId; 5] = [ATTRIBUT, QUANT, VALEUR, CMP, CONTEXTE]`** (des réservés : `attribut`
   est le rôle 20 depuis l'étape 2).
 - La question « la terre se réchauffe-t-elle ? » n'est pas une fonction de plus :

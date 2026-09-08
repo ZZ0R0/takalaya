@@ -32,12 +32,12 @@ parle en **noms** : un composé est rendu par `render(id)`.
 `neighborhood(&self, symbol: &str, hops: usize, max_nodes: usize) -> Subgraph { nodes: Vec<(NodeId, String)>, edges:
 Vec<(NodeId, String, NodeId, Count)> }` — *sert à* : « ce qu'il y a autour de cette notion », à `hops` sauts, pour un visualiseur (Gephi, d3).
 *Exemple* : `neighborhood("n42", 2, 500)` sur 5 000 notions × 20 liens → au plus 500 nœuds, chaque arête relie deux nœuds présents ; `neighborhood("n42", 0, 500)` → un nœud, zéro arête.
-*Étapes* — un BFS : `start_node_id = self.find_id(symbol)` sinon un `Subgraph` vide ;
-`visited: FxHashSet<NodeId>`, `frontier = vec![start_node_id]`, `nodes.push((start_node_id, self.render(start_node_id)))` ; `hops` fois :
-pour chaque `node_id` de `frontier`, pour chaque `(role_node_id, target_node_id, count)` de `self.memory.links_typed(node_id)` : si la cible est neuve
-et `nodes.len() < max_nodes` → l'ajouter à `visited`, `nodes`, `next_frontier` ; si elle est visitée → `edges.push((node_id, self.render(role_node_id), target_node_id, count))` ;
-arrêt **strict** dès que `nodes.len() >= max_nodes` (un hub ferait exploser l'export).
-`json_string(text: &str) -> String` (privée) : entre guillemets, avec `\`, `"` et le saut de ligne échappés.
+*Ce qu'elle fait* : un parcours en largeur. Traduit le nom (un sous-graphe vide s'il est inconnu). Un ensemble `visited` des nœuds déjà pris, une frontière qui contient le
+nœud de départ, et le nœud de départ dans la liste des nœuds avec son rendu. Puis `hops` fois : pour chaque nœud de la frontière, pour chaque (rôle, cible, compte) de ses liens
+de profil : si la cible n'a pas encore été prise et que la liste des nœuds n'a pas atteint `max_nodes`, la prendre (dans `visited`, dans la liste des nœuds avec son rendu, dans
+la frontière suivante) ; si la cible est prise (maintenant ou avant), ajouter l'arête (source, nom du rôle, cible, compte). Dès que la liste des nœuds atteint `max_nodes`, on
+s'arrête, au milieu d'un nœud s'il le faut : sans cet arrêt strict, un hub ferait exploser l'export.
+`json_string(text: &str) -> String` (privée) — *Ce qu'elle fait* : met le texte entre guillemets, après avoir échappé la barre oblique inverse, le guillemet et le saut de ligne.
 `to_json(&self, subgraph: &Subgraph) -> String` — *sert à* : le sous-graphe en JSON, sans dépendance (pas de `serde` : `format!` à la main) —
 `{"nodes":[{"id":…,"name":"…"}],"edges":[{"source":…,"role":"…","target":…,"count":…}]}`.
 
@@ -51,10 +51,9 @@ nœud, aucune arête ; notion inconnue → vide).
 
 `trace_to_json(&self, frontier: &Frontier, node_id: NodeId) -> String` — *sert à* : sortir un **raisonnement** (le chemin, ses rôles, son motif, son score), pas un sous-graphe.
 *Exemple* : le déroulé lynx → `{"steps":[{"order":1,"id":…,"name":"lynx"},{"order":2,…,"cat"},{"order":3,…,"hunt"}],"edges":[…],"motif":["≈","agent"],"score":2.3}`.
-*Étapes* : `steps = walk::trace_roles(&self.memory, frontier, node_id)`,
-`path = walk::trace(frontier, node_id)`, `partial = frontier.partials.iter().find(|partial| partial.node == node_id)` ; puis trois listes :
-`"steps"` = chaque nœud de `path` avec `"order": index + 1`, `"id"`, `"name": render` ; `"edges"` = chaque `(from_node_id, role_node_id, to_node_id)` de `steps`
-en `{from, role: render(role), to}` ; `"motif"` = les rôles du partiel rendus ; `"score"` = `partial.score` (0 s'il n'y a pas de partiel).
+*Ce qu'elle fait* : prend la trace avec les rôles (`trace_roles`), la trace simple (`trace`), et le partiel de ce nœud dans la frontière, s'il y en a un. Puis fabrique trois listes :
+`steps`, un objet par nœud de la trace, avec son ordre (à partir de 1), son id et son rendu ; `edges`, un objet par pas, avec le nœud de départ, le nom du rôle et le nœud d'arrivée ;
+`motif`, les rôles du partiel rendus en noms. Le `score` est celui du partiel, 0 s'il n'y en a pas.
 
 **Vert quand :** `t9_03` (le déroulé lynx : `order 1` lynx, cat, hunt ; `"motif":["≈","agent"]` ;
 `"score"` présent).
@@ -82,20 +81,24 @@ Tout **trié** ; ni `pmi`, ni `confidence`, ni miroirs.
 
 - `snapshot(&self) -> Snapshot` — *sert à* : la base **à plat et triée**, sans rien de dérivé (ni `pmi`, ni `confidence`, ni miroirs, ni ids d'allocation) : deux bases de même
   contenu donnent les mêmes octets, même produites par deux processus (le `HashMap` de `by_string` a un ordre aléatoire par processus ; ici tout est trié). C'est ce qu'on `diff` d'une nuit à l'autre.
-  *Étapes* : `labels` = pour chaque `(lang_index, language)` de `self.symbols.langs.iter().enumerate()`, pour chaque `label` :
-  `(lang_index as u16, label.text.to_string(), label.denotes.clone())`, puis `labels.sort()` ; pour chaque `node_id` de `self.memory.ids()`, pour chaque
-  `(key, edge)` de `out(node_id).iter()` : `(STRUCTURE, KIND)` → `heads.push((node_id, key.node, edge.count))` ; `(STRUCTURE, role_node_id)` →
-  `parts.push((node_id, role_node_id, key.node))` ; famille `PROFIL`/`NATURE`/`DERIVE` → `edges.push((family, node_id, role_node_id, key.node, edge.count))` ;
-  `heads.sort(); parts.sort(); edges.sort()` ; `numbers` = les `(node_id, numeric)` présents, triés par id ; `langs` = les `language.name`.
-- `export_snapshot(&self, path: &Path) -> Result<(), TakalayaError>` — *sert à* : écrire la Snapshot. *Étapes* : `rkyv::to_bytes(&self.snapshot())` puis `std::fs::write`.
+  *Ce qu'elle fait* : les étiquettes : pour chaque langue (avec son index) et chaque étiquette de la langue, un triplet (index de la langue, la chaîne copiée, la liste `denotes`
+  copiée) ; la liste triée. Les tables du graphe : pour chaque nœud, pour chaque arête de sa table sortante : si c'est (STRUCTURE, kind), un triplet dans `heads` (composé, tête, compte) ;
+  si c'est une autre arête STRUCTURE, un triplet dans `parts` (composé, rôle, partie) ; si la famille est PROFIL, NATURE ou DERIVE, un quintuplet dans `edges` (famille, source, rôle,
+  cible, compte) ; les tables entrantes ne sont jamais lues (ce sont des miroirs). Les trois listes triées. `numbers` : chaque nœud qui a une valeur numérique, avec elle, trié par id.
+  `langs` : les noms des langues, dans l'ordre.
+- `export_snapshot(&self, path: &Path) -> Result<(), TakalayaError>` — *À quoi ça sert* : écrire la Snapshot. *Ce qu'elle fait* : sérialise `snapshot()` avec rkyv et écrit les octets.
 - `import_snapshot(path: &Path) -> Result<Takalaya, TakalayaError>` — *sert à* : reconstruire une base **par l'API** depuis une Snapshot : les ids sont recréés (pas conservés),
   toutes les vérifications des couches rejouent. *Exemple* : `import_snapshot(export_snapshot(base))` répond comme `base` (`weight`, `weight_role`, compte des composés, `mean_quantity`, `notion_count`) avec d'autres ids.
-  *Étapes* : lire, désérialiser (`AlignedVec`, comme `load`), puis **rejouer par l'API**
-(le tampon `ids.next()` + `touch` + `bind`, `compound_ids`, `link`, `declare`) : les ids sont
-recréés dans l'ordre des étiquettes puis des composés (une table `id_map : ancien → nouveau`) ;
-une étiquette qui dénote un id déjà recréé passe par `denote(lang_id, label_id, new_node_id, count)`
-(ou `bind` si la chaîne est neuve dans cette langue) ; le profil déjà écrit par la projection n'est
-complété que de ce qui manque.
+  *Ce qu'elle fait* : lit le fichier et désérialise une `Snapshot` (dans un tampon aligné, comme `load`). Part d'un `Takalaya::new()`, et d'une table `id_map` d'ancien id vers nouvel id,
+  où les 55 réservés sont déjà associés à eux-mêmes. Puis rejoue, dans cet ordre :
+  1. Les étiquettes, dans l'ordre trié. Pour chaque étiquette et chaque notion qu'elle désigne : si l'ancien id a déjà un nouvel id (une notion vue sous une autre étiquette), on ne crée
+     rien : l'étiquette existe dans cette langue → `denote` avec le nouvel id et le compte ; sinon `bind`. Si l'ancien id est nouveau : si la chaîne existe déjà dans cette langue, le
+     nouvel id est celui qu'elle désigne ; sinon le tampon crée une notion (un id neuf, `touch`, `bind`, `declare` notion) ; dans les deux cas, l'association est inscrite dans `id_map`.
+  2. Les valeurs numériques, recopiées sur les nouveaux ids.
+  3. Les composés, par ancien id croissant (les parties ont été créées avant leurs contenants) : les parties du composé prises dans `parts`, traduites par `id_map` ; `compound_ids` avec
+     la tête traduite et le compte ; le nouvel id inscrit dans `id_map`.
+  4. Les autres arêtes, traduites. Une arête PROFIL : la projection des composés en a déjà écrit une partie ; on n'ajoute que la différence entre le compte de la Snapshot et le
+     compte présent. Une arête NATURE : `declare`, si la nature n'est pas déjà posée. Une arête DERIVE : comme PROFIL, sur `derived`.
 
 **PIÈGE :** avec `nodes: Vec<Node>` (D52.1) et des tranches triées, `save` **est déjà**
 déterministe dans un processus ; la Snapshot ajoute le déterminisme **entre** processus
