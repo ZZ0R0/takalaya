@@ -1,6 +1,6 @@
 //! L'export (étape 9) : un sous-graphe et une trace en JSON pour un outil externe ; la Snapshot
 //! plate, triée, DÉTERMINISTE, pour le diff et l'archivage (D18 bis A : `save` reste le fichier de travail).
-use crate::memory::{Skeleton, DERIVE, KIND, NATURE, PROFIL, STRUCTURE};
+use crate::reserved::{DERIVE, KIND, NATURE, PROFIL, STRUCTURE};
 use crate::walk::Frontier;
 use crate::{Count, NodeId, Takalaya, TakalayaError};
 use rkyv::{Archive, Deserialize, Serialize};
@@ -29,7 +29,7 @@ impl Takalaya {
         for _ in 0..hops {
             let mut next_frontier = Vec::new();
             for &node_id in &frontier {
-                for (role_node_id, target_node_id, count) in self.memory.links_typed(node_id) {
+                for (role_node_id, target_node_id, count) in self.memory.links_typed(node_id, PROFIL) {
                     if !visited.contains(&target_node_id) {
                         if nodes.len() >= max_nodes {
                             break;
@@ -125,7 +125,7 @@ impl Takalaya {
         let snapshot = rkyv::from_bytes::<Snapshot, rkyv::rancor::Error>(&aligned_bytes).map_err(|error| TakalayaError::Corrupt(error.to_string()))?;
         let mut takalaya = Takalaya::new();
         let mut id_map: FxHashMap<u32, u32> = FxHashMap::default(); // ancien id → nouvel id
-        for reserved_node_id in 1..=crate::memory::RESERVED_COUNT {
+        for reserved_node_id in 1..=crate::reserved::RESERVED_COUNT {
             id_map.insert(reserved_node_id, reserved_node_id);
         }
         // 1. les notions atomiques : par leur première étiquette
@@ -145,7 +145,7 @@ impl Takalaya {
                         let new_node_id = takalaya.ids.next();
                         takalaya.memory.touch(new_node_id);
                         takalaya.symbols.bind(lang_id, text, new_node_id)?;
-                        takalaya.memory.declare(new_node_id, crate::memory::NOTION)?;
+                        takalaya.declare(new_node_id, crate::reserved::NOTION)?;
                         new_node_id
                     }
                 };
@@ -169,22 +169,21 @@ impl Takalaya {
         for (family, old_source_node_id, old_role_node_id, old_target_node_id, count) in &snapshot.edges {
             let (source_node_id, role_node_id, target_node_id) = (id_map[old_source_node_id], id_map[old_role_node_id], id_map[old_target_node_id]);
             if *family == PROFIL {
-                let existing_count = takalaya.memory.weight(source_node_id, role_node_id, target_node_id).unwrap_or(0);
+                let existing_count = takalaya.memory.weight(source_node_id, PROFIL, role_node_id, target_node_id).unwrap_or(0);
                 if existing_count < *count {
-                    takalaya.memory.accumulate(source_node_id, role_node_id, target_node_id, count - existing_count)?;
+                    takalaya.memory.link(source_node_id, PROFIL, role_node_id, target_node_id, count - existing_count)?;
                 }
             } else if *family == NATURE {
-                if !takalaya.memory.is(source_node_id, target_node_id) {
-                    takalaya.memory.declare(source_node_id, target_node_id)?;
+                if !takalaya.has_nature(source_node_id, target_node_id) {
+                    takalaya.declare(source_node_id, target_node_id)?;
                 }
             } else {
-                let existing_count = takalaya.memory.derived(source_node_id, role_node_id).into_iter().find(|(node_id, _)| *node_id == target_node_id).map(|(_, count)| count).unwrap_or(0);
+                let existing_count = takalaya.memory.links(source_node_id, DERIVE, role_node_id).into_iter().find(|(node_id, _)| *node_id == target_node_id).map(|(_, count)| count).unwrap_or(0);
                 if existing_count < *count {
                     takalaya.memory.link(source_node_id, DERIVE, role_node_id, target_node_id, count - existing_count)?;
                 }
             }
         }
-        let _ = Skeleton::canonical(1, &[]);
         Ok(takalaya)
     }
 }

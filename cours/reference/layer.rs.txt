@@ -1,7 +1,8 @@
 //! Les calques (étape 8, D39/D40) : un calque = deux `Memory` de deltas ; une vue = la pile
 //! qu'un contexte lit ; la lecture est un pli, du haut vers le bas.
 use crate::ids::IdSpace;
-use crate::memory::{Key, Memory, MemoryError, Skeleton, DERIVE, KIND, PROFIL, STRUCTURE};
+use crate::memory::{Key, Layout, Memory, MemoryError, Skeleton};
+use crate::reserved::{DERIVE, KIND, PROFIL, STRUCTURE};
 use crate::{Count, NodeId};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::sync::Arc;
@@ -33,9 +34,10 @@ pub trait Read {
 }
 
 impl Read for Memory {
-    fn links_typed(&self, source_node_id: NodeId) -> Vec<(NodeId, NodeId, Count)> { Memory::links_typed(self, source_node_id) }
-    fn links(&self, source_node_id: NodeId, role_node_id: NodeId) -> Vec<(NodeId, Count)> { Memory::links(self, source_node_id, role_node_id) }
-    fn out_count(&self, source_node_id: NodeId) -> Count { Memory::out_count(self, source_node_id) }
+    // le raisonneur lit le PROFIL : c'est ICI (une politique) que la famille est nommée, pas dans memory/ (D54)
+    fn links_typed(&self, source_node_id: NodeId) -> Vec<(NodeId, NodeId, Count)> { Memory::links_typed(self, source_node_id, PROFIL) }
+    fn links(&self, source_node_id: NodeId, role_node_id: NodeId) -> Vec<(NodeId, Count)> { Memory::links(self, source_node_id, PROFIL, role_node_id) }
+    fn out_count(&self, source_node_id: NodeId) -> Count { Memory::out_count(self, source_node_id, PROFIL) }
     fn closests(&self, source_node_id: NodeId, families: &[u8]) -> Vec<(NodeId, f32)> { Memory::closests(self, source_node_id, families) }
     fn motif_confidence(&self, role_node_ids: &[NodeId], head_node_id: Option<NodeId>) -> f32 { Memory::motif_confidence(self, role_node_ids, head_node_id) }
     fn head(&self, compound_node_id: NodeId) -> Option<NodeId> { Memory::head(self, compound_node_id) }
@@ -43,7 +45,7 @@ impl Read for Memory {
     fn part(&self, compound_node_id: NodeId, role_node_id: NodeId) -> Option<NodeId> { Memory::part(self, compound_node_id, role_node_id) }
     fn compound_count(&self, compound_node_id: NodeId) -> Option<Count> { Memory::compound_count(self, compound_node_id) }
     fn numeric(&self, node_id: NodeId) -> Option<f64> { Memory::numeric(self, node_id) }
-    fn derived(&self, source_node_id: NodeId, role_node_id: NodeId) -> Vec<(NodeId, Count)> { Memory::derived(self, source_node_id, role_node_id) }
+    fn derived(&self, source_node_id: NodeId, role_node_id: NodeId) -> Vec<(NodeId, Count)> { Memory::links(self, source_node_id, DERIVE, role_node_id) }
     fn occurrences(&self, part_node_id: NodeId, role_node_id: NodeId) -> Vec<NodeId> { Memory::occurrences(self, part_node_id, role_node_id) }
     fn matching(&self, constraints: &[(u8, NodeId, NodeId)], forbidden: &[(NodeId, NodeId)]) -> Vec<NodeId> { Memory::matching(self, constraints, forbidden) }
 }
@@ -54,14 +56,13 @@ pub struct Layer {
     pub sets: Memory,
 }
 
-impl Default for Layer {
-    fn default() -> Self {
-        Layer::new()
-    }
-}
 impl Layer {
-    pub fn new() -> Layer {
-        Layer { adds: Memory::sparse(), sets: Memory::sparse() }
+    /// Un calque vide, de la même disposition que la base qu'il recouvre.
+    pub fn new(layout: Layout) -> Layer {
+        Layer { adds: Memory::sparse(layout), sets: Memory::sparse(layout) }
+    }
+    pub fn layout(&self) -> Layout {
+        self.adds.layout()
     }
     pub fn is_empty(&self) -> bool {
         self.adds.edge_count() == 0 && self.sets.edge_count() == 0
@@ -82,7 +83,8 @@ pub struct View {
 
 impl View {
     pub fn new(base: Arc<Memory>) -> View {
-        View { base, frozen: Vec::new(), open: Some(Layer::new()) }
+        let open = Some(Layer::new(base.layout()));
+        View { base, frozen: Vec::new(), open }
     }
     /// Les calques, du haut vers le bas (l'ouvert d'abord).
     fn layers_top_down(&self) -> Vec<&Layer> {
@@ -162,7 +164,8 @@ impl View {
 
     // ── écritures : dans l'ouvert seulement ────────────────────────────────────────
     fn open_mut(&mut self) -> &mut Layer {
-        self.open.get_or_insert_with(Layer::new)
+        let layout = self.base.layout();
+        self.open.get_or_insert_with(|| Layer::new(layout))
     }
     /// Dans un calque CREUX, les trois nœuds d'une arête doivent exister avant `link` : on les crée.
     fn touch_edge(delta_memory: &mut Memory, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId) {
@@ -173,12 +176,12 @@ impl View {
     pub fn accumulate(&mut self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId, count: Count) -> Result<(), MemoryError> {
         let open_layer = self.open_mut();
         Self::touch_edge(&mut open_layer.adds, source_node_id, role_node_id, target_node_id);
-        open_layer.adds.accumulate(source_node_id, role_node_id, target_node_id, count)
+        open_layer.adds.link(source_node_id, PROFIL, role_node_id, target_node_id, count)
     }
     pub fn replace(&mut self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId, count: Count) -> Result<(), MemoryError> {
         let open_layer = self.open_mut();
         Self::touch_edge(&mut open_layer.sets, source_node_id, role_node_id, target_node_id);
-        open_layer.sets.set(source_node_id, role_node_id, target_node_id, count)
+        open_layer.sets.set(source_node_id, PROFIL, role_node_id, target_node_id, count)
     }
     pub fn link_derived(&mut self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId, count: Count) -> Result<(), MemoryError> {
         let open_layer = self.open_mut();
@@ -211,7 +214,9 @@ impl View {
     }
     /// Un composé dans la vue : rappel → +count dans l'ouvert (kind + projection) ; neuf → structure dans l'ouvert.
     pub fn compound(&mut self, ids: &IdSpace, skeleton: Skeleton, count: Count) -> Result<(NodeId, bool), MemoryError> {
-        let head_node_id = skeleton.head().ok_or(MemoryError::NENode)?;
+        let layout = self.base.layout();
+        let projection = layout.projection;
+        let head_node_id = skeleton.head(&layout).ok_or(MemoryError::NENode)?;
         if let Some(compound_node_id) = self.find(&skeleton) {
             // les chaînes de têtes se lisent dans TOUTE la vue, AVANT d'emprunter l'ouvert
             let chains = self.head_chains(&self.parts(compound_node_id));
@@ -221,7 +226,7 @@ impl View {
             for (role_node_id, chain_node_id) in chains {
                 Self::touch_edge(&mut open_layer.adds, chain_node_id, role_node_id, head_node_id);
                 if chain_node_id != head_node_id {
-                    open_layer.adds.accumulate(chain_node_id, role_node_id, head_node_id, count)?;
+                    open_layer.adds.link(chain_node_id, projection, role_node_id, head_node_id, count)?;
                 }
             }
             return Ok((compound_node_id, false));
@@ -239,7 +244,7 @@ impl View {
         for (role_node_id, chain_node_id) in chains {
             Self::touch_edge(&mut open_layer.adds, chain_node_id, role_node_id, head_node_id);
             if chain_node_id != head_node_id {
-                open_layer.adds.accumulate(chain_node_id, role_node_id, head_node_id, count)?;
+                open_layer.adds.link(chain_node_id, projection, role_node_id, head_node_id, count)?;
             }
         }
         Ok((compound_node_id, true))
@@ -250,10 +255,10 @@ impl View {
             && !open_layer.is_empty() {
                 self.frozen.push(freeze(open_layer));
             }
-        self.open = Some(Layer::new());
+        self.open = Some(Layer::new(self.base.layout()));
     }
     pub fn rewind(&mut self) {
-        self.open = Some(Layer::new());
+        self.open = Some(Layer::new(self.base.layout()));
     }
 }
 
@@ -325,7 +330,8 @@ impl Read for View {
 
 /// La consolidation : rejouer les deltas d'une liste (du plus ancien au plus récent) dans UN calque.
 pub fn consolidate(layers: &[Arc<Layer>]) -> Result<Layer, MemoryError> {
-    let mut merged_layer = Layer::new();
+    let layout = layers.first().map(|layer| layer.layout()).unwrap_or_default();
+    let mut merged_layer = Layer::new(layout);
     for layer in layers {
         replay_into(&layer.sets, &mut merged_layer.sets, true)?;
         replay_into(&layer.adds, &mut merged_layer.adds, false)?;
@@ -424,7 +430,6 @@ pub fn consolidate_into_base(base: &Memory, layers: &[Arc<Layer>]) -> Result<(Me
             }
         }
     }
-    merged_memory.recompute_margins(); // link_raw / set_raw n'entretiennent pas la marge
     Ok((merged_memory, alias))
 }
 

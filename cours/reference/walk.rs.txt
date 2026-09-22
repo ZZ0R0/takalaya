@@ -1,6 +1,7 @@
 //! Le parcours : les primitives du raisonneur (étape 5, SPEC 3.5.11). Ne fait que LIRE `Memory`.
 use crate::layer::Read;
-use crate::memory::{Key, Skeleton, AXE, EXCEPTION, INFERIEUR, IS_A, KIND, NON, POLARITE, PROFIL, SIMILAIRE, STRUCTURE, SUPERIEUR, VALEUR};
+use crate::memory::{Key, Skeleton};
+use crate::reserved::{AXE, EXCEPTION, INFERIEUR, IS_A, KIND, NON, POLARITE, PROFIL, SIMILAIRE, STRUCTURE, SUPERIEUR, VALEUR, LAYOUT};
 use crate::{Count, Depth, NodeId};
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -301,7 +302,7 @@ type ChainLink = (NodeId, Score, Vec<(NodeId, NodeId, NodeId)>);
 /// Combler un trou (REALISATION §5) : lecture exacte, latéral (≈ dérivé ou closests), montée
 /// (is_a, schémas), coupures (exceptions, négatif direct), agrégation série/parallèle.
 pub fn fill<R: Read + ?Sized>(memory: &R, question: &Skeleton, cursors: &Cursors) -> Answer {
-    let head_node_id = question.head().unwrap_or(0);
+    let head_node_id = question.head(&LAYOUT).unwrap_or(0);
     let forbidden_negation = [(POLARITE, NON)];
     let mut paths: Vec<Path> = Vec::new();
     let hit_score = |hit_node_ids: &[NodeId]| -> Score { hit_node_ids.iter().map(|&hit_node_id| memory.compound_count(hit_node_id).unwrap_or(0) as Score).sum() };
@@ -323,7 +324,7 @@ pub fn fill<R: Read + ?Sized>(memory: &R, question: &Skeleton, cursors: &Cursors
         let substitute = |replacement_node_id: NodeId| -> Skeleton {
             let mut substituted_parts = parts.clone();
             substituted_parts[part_index] = (role_node_id, replacement_node_id);
-            Skeleton::canonical(head_node_id, &substituted_parts)
+            Skeleton::canonical(&LAYOUT, head_node_id, &substituted_parts)
         };
         // latéral : ≈ dérivé (la nuit) ou closests à la volée, tronqué au curseur
         let mut lateral: Vec<(NodeId, Score)> = memory.derived(part_node_id, SIMILAIRE).into_iter().map(|(similar_node_id, count)| (similar_node_id, count as Score / 1000.0)).collect();
@@ -386,7 +387,7 @@ pub fn fill<R: Read + ?Sized>(memory: &R, question: &Skeleton, cursors: &Cursors
     }
     for combo in combos.into_iter().filter(|combo| combo.iter().any(|&level_index| level_index > 0)) {
         let generalized_parts: Vec<(NodeId, NodeId)> = parts.iter().enumerate().map(|(part_index, &(role_node_id, _))| (role_node_id, chains[part_index][combo[part_index]].0)).collect();
-        let generalized_skeleton = Skeleton::canonical(head_node_id, &generalized_parts);
+        let generalized_skeleton = Skeleton::canonical(&LAYOUT, head_node_id, &generalized_parts);
         let hits = memory.matching(&constraints_of(&generalized_skeleton), &forbidden_negation);
         if hits.is_empty() {
             continue;

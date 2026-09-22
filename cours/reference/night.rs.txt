@@ -2,7 +2,8 @@
 //! alias → pmi → similaires → schémas → exceptions → motifs.
 use crate::ids::IdSpace;
 use crate::layer::{Layer, Read};
-use crate::memory::{Edge, Key, Memory, MemoryError, Skeleton, DERIVE, EXCEPTION, INSTANCE, IS_A, KIND, NON, POLARITE, PROFIL, SIMILAIRE, STRUCTURE};
+use crate::memory::{Edge, Key, Memory, MemoryError, Skeleton};
+use crate::reserved::{DERIVE, EXCEPTION, INSTANCE, IS_A, KIND, NON, POLARITE, PROFIL, SIMILAIRE, STRUCTURE, LAYOUT};
 use crate::{Count, NodeId};
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
@@ -52,7 +53,7 @@ pub fn similaires(memory: &Memory, top: usize, use_pmi: bool) -> Layer {
     let rows: Vec<(NodeId, Vec<(NodeId, f32)>)> = notion_node_ids.par_iter()
         .map(|&source_node_id| (source_node_id, similarity(memory, source_node_id, use_pmi).into_iter().take(top).collect()))
         .collect();
-    let mut layer = Layer::new();
+    let mut layer = Layer::new(memory.layout());
     for (source_node_id, similar) in rows {
         for (similar_node_id, score) in similar {
             let count = (score * 1000.0) as Count;
@@ -111,7 +112,7 @@ pub fn merge_aliases(memory: &Memory, alias: &FxHashMap<NodeId, NodeId>) -> Resu
         }
         current_node_id
     };
-    let mut merged_memory = Memory::new();
+    let mut merged_memory = Memory::new(memory.layout());
     let mut compound_alias: FxHashMap<NodeId, NodeId> = alias.clone();
     let mut node_ids = memory.ids();
     node_ids.sort();
@@ -176,7 +177,6 @@ pub fn merge_aliases(memory: &Memory, alias: &FxHashMap<NodeId, NodeId>) -> Resu
         }
     }
     merged_memory.copy_columns_from(memory, &|node_id| resolve(compound_alias.get(&node_id).copied().unwrap_or(node_id)));
-    merged_memory.recompute_margins();
     Ok((merged_memory, compound_alias))
 }
 
@@ -285,7 +285,7 @@ pub fn schemas(memory: &Memory, ids: &IdSpace, support_min: usize, pmi_min: f32)
             for combo in combinations(&chain_lengths).into_iter().filter(|combo| combo.iter().any(|&level_index| level_index > 0)) {
                 let generalized_parts: Vec<(NodeId, NodeId)> = parts.iter().enumerate().map(|(part_index, &(role_node_id, _))| (role_node_id, chains[part_index][combo[part_index]].0)).collect();
                 let level: usize = combo.iter().enumerate().map(|(part_index, &level_index)| chains[part_index][level_index].1).sum();
-                let schema_skeleton = Skeleton::canonical(head_node_id, &generalized_parts);
+                let schema_skeleton = Skeleton::canonical(&LAYOUT, head_node_id, &generalized_parts);
                 let candidate = candidates.entry(schema_skeleton.0.clone()).or_insert((schema_skeleton.0.clone(), 0, 0, level, Vec::new()));
                 candidate.1 += count;
                 candidate.2 += 1;
@@ -294,7 +294,7 @@ pub fn schemas(memory: &Memory, ids: &IdSpace, support_min: usize, pmi_min: f32)
         }
         (candidates, denominators)
     }).collect();
-    let mut layer = Layer::new();
+    let mut layer = Layer::new(memory.layout());
     let mut stats = Vec::new();
     for (candidates, denominators) in per_head {
         for (_, (skeleton_keys, num, support, level, mut instances)) in candidates {
@@ -336,11 +336,11 @@ pub fn schemas(memory: &Memory, ids: &IdSpace, support_min: usize, pmi_min: f32)
 /// #5 `exceptions` : pour chaque schéma de couverture ≥ seuil, chaque composé NIÉ dont une partie
 /// est un descendant de la classe (chaîne ≤ 3) et dont les autres parties passent → x →exception→ S.
 pub fn exceptions(memory: &Memory, schemas: &Layer, stats: &[SchemaStats], coverage_min: f32, pmi_min: f32) -> Layer {
-    let mut layer = Layer::new();
+    let mut layer = Layer::new(memory.layout());
     let negated_node_ids: Vec<NodeId> = memory.ids().into_iter().filter(|&node_id| memory.is_compound(node_id) && memory.has_part(node_id, POLARITE, NON)).collect();
     for schema_stats in stats.iter().filter(|schema_stats| schema_stats.coverage >= coverage_min) {
         let schema_skeleton = schemas.adds.skeleton_of(schema_stats.id).or_else(|| memory.skeleton_of(schema_stats.id)).unwrap();
-        let schema_head_node_id = schema_skeleton.head().unwrap();
+        let schema_head_node_id = schema_skeleton.head(&LAYOUT).unwrap();
         let schema_parts: Vec<(NodeId, NodeId)> = schema_skeleton.0.iter().filter(|key| key.role() != KIND).map(|key| (key.role(), key.node)).collect();
         for &negated_node_id in &negated_node_ids {
             if memory.head(negated_node_id) != Some(schema_head_node_id) {

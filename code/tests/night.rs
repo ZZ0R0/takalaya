@@ -1,6 +1,7 @@
 //! Étape 8, T8.15–T8.19 : la nuit — schémas (M1), exceptions, prédiction masquée (M3), alias, perf.
 use std::time::Instant;
-use takalaya::memory::{Skeleton, KIND};
+use takalaya::memory::Skeleton;
+use takalaya::reserved::{DERIVE, KIND, LAYOUT};
 use takalaya::night;
 use takalaya::Takalaya;
 
@@ -26,7 +27,7 @@ fn t8_15_planted_rule_is_found_and_noise_is_not() {
     let (layer, stats) = night::schemas(t.memory(), &ids, 3, 1.0);
     let (manger, agent, patient) = (t.find_id("manger").unwrap(), t.find_id("agent").unwrap(), t.find_id("patient").unwrap());
     let (carnivore, rongeur) = (t.find_id("carnivore").unwrap(), t.find_id("rongeur").unwrap());
-    let target = Skeleton::canonical(manger, &[(agent, carnivore), (patient, rongeur)]);
+    let target = Skeleton::canonical(&LAYOUT, manger, &[(agent, carnivore), (patient, rongeur)]);
     let id = layer.adds.find(&target).expect("le schéma existe dans le calque");
     let st = stats.iter().find(|s| s.id == id).unwrap();
     assert_eq!(st.support, 12);
@@ -34,7 +35,7 @@ fn t8_15_planted_rule_is_found_and_noise_is_not() {
     assert!((st.coverage - 1.0).abs() < 1e-6, "{}", st.coverage);          // 24 / 24 : tous les manger à agent carnivore suivent le motif
     assert_eq!(st.level, 2);
     for s in &stats { assert_eq!(layer.adds.head(s.id).or_else(|| t.memory().head(s.id)), Some(manger), "un schéma sur le bruit : {s:?}", s = s.id); }
-    assert!(layer.adds.derived(id, t.find_id("instance").unwrap()).len() == 8);   // 8 instances gardées sur 12
+    assert!(layer.adds.links(id, DERIVE, t.find_id("instance").unwrap()).len() == 8);   // 8 instances gardées sur 12
     let _ = KIND;
 }
 
@@ -48,12 +49,12 @@ fn t8_16_exceptions() {
     let ids = t.ids_clone();
     let (sch, stats) = night::schemas(t.memory(), &ids, 3, 1.0);
     let (voler, agent, oiseau) = (t.find_id("voler").unwrap(), t.find_id("agent").unwrap(), t.find_id("oiseau").unwrap());
-    let s = sch.adds.find(&Skeleton::canonical(voler, &[(agent, oiseau)])).expect("voler{[oiseau]}");
+    let s = sch.adds.find(&Skeleton::canonical(&LAYOUT, voler, &[(agent, oiseau)])).expect("voler{[oiseau]}");
     let st = stats.iter().find(|x| x.id == s).unwrap();
     assert!(st.coverage >= 0.5, "{}", st.coverage);
     let exc = night::exceptions(t.memory(), &sch, &stats, 0.5, 1.0);
     let pingouin = t.find_id("pingouin").unwrap();
-    let e = exc.adds.derived(pingouin, t.find_id("exception").unwrap());
+    let e = exc.adds.links(pingouin, DERIVE, t.find_id("exception").unwrap());
     assert_eq!(e, vec![(s, 5)]);
     // via la façade : la nuit entière, puis la lecture du jour
     let report = t.night();

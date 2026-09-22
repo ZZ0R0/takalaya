@@ -1,5 +1,6 @@
 //! L'échelle (étape 8, D17) : la forme archivée de `Takalaya`, ouverte par mmap et lue EN PLACE.
-use crate::memory::{ArchivedAdj, ArchivedMemory, ArchivedNodeStore, Key, KIND, PROFIL, STRUCTURE};
+use crate::memory::{ArchivedAdj, ArchivedMemory, ArchivedNodeStore, Key};
+use crate::reserved::{KIND, PROFIL, STRUCTURE};
 use crate::{ArchivedTakalaya, Count, NodeId, Takalaya, TakalayaError};
 use rkyv::rend::u32_le;
 use std::path::Path;

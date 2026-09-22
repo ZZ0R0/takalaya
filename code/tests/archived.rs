@@ -1,6 +1,7 @@
 //! Étape 8, T8.12–T8.13 : la forme archivée, ouverte par mmap, lue en place.
 use std::time::Instant;
 use takalaya::archive::ArchivedView;
+use takalaya::reserved::PROFIL;
 use takalaya::Takalaya;
 
 /// T8.12 — ouverture < 10 ms ; lectures identiques à la base vivante (par id ET par nom).
@@ -24,7 +25,7 @@ fn t8_12_archived_reads_match_live() {
         assert_eq!(v.weight_by_name(s, k), t.weight(s, k), "{s}→{k}");
         let (si, ki) = (t.find_id(s).unwrap(), t.find_id(k).unwrap());
         assert_eq!(v.weight_all(si, ki), t.weight(s, k));
-        let mut a = v.links_all(si); a.sort(); let mut b: Vec<(u32, u32)> = t.memory().links_all(si); b.sort();
+        let mut a = v.links_all(si); a.sort(); let mut b: Vec<(u32, u32)> = t.memory().links_all(si, PROFIL); b.sort();
         assert_eq!(a, b);
     }
     assert_eq!(v.compound_count(e), Some(2));

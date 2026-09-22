@@ -1,7 +1,8 @@
 //! Étape 8, T8.1–T8.11 et T8.14 : les calques, le pli, la consolidation (hash-consing compris).
 use std::sync::Arc;
 use takalaya::layer::{consolidate, consolidate_into_base, set_conflicts, freeze, Layer, Read, View};
-use takalaya::memory::{Skeleton, ASSOC, KIND};
+use takalaya::memory::Skeleton;
+use takalaya::reserved::{ASSOC, KIND, LAYOUT, PROFIL};
 use takalaya::Takalaya;
 
 fn base() -> (Takalaya, u32, u32, u32, u32) {
@@ -37,8 +38,8 @@ fn t8_02_rewind() {
     assert_eq!(v.weight(g, ASSOC, m), Some(1));
     v.rewind();
     assert_eq!(v.weight(g, ASSOC, m), None);
-    assert_eq!(base.weight(g, ASSOC, c), Some(12_400));
-    assert_eq!(base.weight(g, ASSOC, m), None);
+    assert_eq!(base.weight(g, PROFIL, ASSOC, c), Some(12_400));
+    assert_eq!(base.weight(g, PROFIL, ASSOC, m), None);
 }
 
 /// T8.3 — le masque : un sets cache le dessous, pas les adds posés au-dessus.
@@ -72,10 +73,10 @@ fn t8_05_closests_through_layers() {
     t.accumulate("physique", "science", 4).unwrap();
     let (math, physique, calcul) = (t.find_id("math").unwrap(), t.find_id("physique").unwrap(), t.find_id("calcul").unwrap());
     let mut v = View::new(Arc::new(t.into_memory()));
-    let before = v.closests(math, &[takalaya::memory::PROFIL]);
+    let before = v.closests(math, &[PROFIL]);
     assert!((before[0].1 - 4.0 / 3.0).abs() < 1e-5);                       // science seule
     v.accumulate(physique, ASSOC, calcul, 1).unwrap();                       // le calque apporte calcul
-    let after = v.closests(math, &[takalaya::memory::PROFIL]);
+    let after = v.closests(math, &[PROFIL]);
     assert!((after[0].1 - (4.0 / 3.0 + 0.75)).abs() < 1e-5);
     let _ = physique;
 }
@@ -83,7 +84,7 @@ fn t8_05_closests_through_layers() {
 /// T8.6 — le gel est définitif : `freeze` consomme — voir le doc-test `compile_fail` de layer.rs.
 #[test]
 fn t8_06_freeze_consumes() {
-    let l = Layer::new();
+    let l = Layer::new(LAYOUT);
     let frozen: Arc<Layer> = freeze(l);
     assert!(frozen.is_empty());
     // `l.adds.link(...)` ici ne compile pas : `l` a été déplacé dans `freeze`.
@@ -100,7 +101,7 @@ fn t8_07_fold_cost() {
     let ids: Vec<u32> = (0..20_000).map(|i| t.find_id(&names[i]).unwrap()).collect();
     let base = Arc::new(t.into_memory());
     let tt = Instant::now(); let mut s = 0u64;
-    for i in 0..20_000 { s += base.weight(ids[i], ASSOC, ids[(i * 7 + 13) % 20_000]).unwrap_or(0) as u64; }
+    for i in 0..20_000 { s += base.weight(ids[i], PROFIL, ASSOC, ids[(i * 7 + 13) % 20_000]).unwrap_or(0) as u64; }
     let simple = tt.elapsed();
     let mut v = View::new(base.clone());
     for k in 0..3 { for i in (k..20_000).step_by(997) { v.accumulate(ids[i], ASSOC, ids[(i + 1) % 20_000], 1).unwrap(); } v.commit(); }
@@ -154,12 +155,12 @@ fn t8_10_readers_never_wait() {
     let mut v = View::new(current.read().unwrap().clone());
     v.accumulate(g, ASSOC, m, 1).unwrap(); v.commit();
     let old = current.read().unwrap().clone();
-    let reader = { let cur = current.clone(); std::thread::spawn(move || { let b = cur.read().unwrap().clone(); b.weight(g, ASSOC, c) }) };
+    let reader = { let cur = current.clone(); std::thread::spawn(move || { let b = cur.read().unwrap().clone(); b.weight(g, PROFIL, ASSOC, c) }) };
     let (nb, _) = consolidate_into_base(&old, &v.frozen).unwrap();          // construit À CÔTÉ
     assert_eq!(reader.join().unwrap(), Some(12_400));
     *current.write().unwrap() = Arc::new(nb);                                // bascule atomique
-    assert_eq!(current.read().unwrap().weight(g, ASSOC, m), Some(1));
-    assert_eq!(old.weight(g, ASSOC, m), None);                               // l'ancienne reste lisible pour qui la tient
+    assert_eq!(current.read().unwrap().weight(g, PROFIL, ASSOC, m), Some(1));
+    assert_eq!(old.weight(g, PROFIL, ASSOC, m), None);                               // l'ancienne reste lisible pour qui la tient
 }
 
 /// T8.11 — conflit de sets entre frères : l'ordre décide, et consolidate signale.
@@ -185,7 +186,7 @@ fn t8_14_hash_consing_at_consolidation() {
     let (eat, cat, mouse, agent, patient) = (t.find_id("eat").unwrap(), t.find_id("cat").unwrap(), t.find_id("mouse").unwrap(), t.find_id("agent").unwrap(), t.find_id("patient").unwrap());
     let ids = t.ids_clone();
     let base = Arc::new(t.into_memory());
-    let sk = Skeleton::canonical(eat, &[(agent, cat), (patient, mouse)]);
+    let sk = Skeleton::canonical(&LAYOUT, eat, &[(agent, cat), (patient, mouse)]);
     let mut a = View::new(base.clone()); let (ia, _) = a.compound(&ids, sk.clone(), 1).unwrap(); a.commit();
     let mut b = View::new(base.clone()); let (ib, _) = b.compound(&ids, sk.clone(), 1).unwrap(); b.commit();
     assert_ne!(ia, ib);                                                      // deux contextes, deux ids provisoires
@@ -194,6 +195,6 @@ fn t8_14_hash_consing_at_consolidation() {
     assert_eq!(nb.find(&sk), Some(ia));
     assert_eq!(nb.compound_count(ia), Some(2));
     assert!(nb.occurrences(mouse, patient) == vec![ia]);
-    assert_eq!(nb.weight(cat, agent, eat), Some(2));                         // la projection des deux
+    assert_eq!(nb.weight(cat, PROFIL, agent, eat), Some(2));                         // la projection des deux
     let _ = KIND;
 }

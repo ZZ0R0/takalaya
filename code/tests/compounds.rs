@@ -1,5 +1,6 @@
 //! Étape 2, T2.8–T2.19 : le composé (hash-consing), la projection, les occurrences, matching.
 use std::time::Instant;
+use takalaya::reserved::LAYOUT;
 use takalaya::{Takalaya, TakalayaError};
 
 /// T2.8 — même structure, participants dans l'ordre inverse → même id, compte 2.
@@ -37,7 +38,7 @@ fn t2_10_skeleton_roundtrip_and_refusal() {
     assert_eq!(t.find("eat", &[("patient", "mouse"), ("agent", "cat")]), Some(e));
     assert_eq!(t.find("eat", &[("agent", "cat")]), None);            // pas la même structure
     let sk = t.skeleton_of(e).unwrap();
-    assert_eq!(sk.head(), t.find_id("eat"));
+    assert_eq!(sk.head(&LAYOUT), t.find_id("eat"));
     let (n, l) = (t.notion_count(), t.global_links_count());
     assert_eq!(t.compound("eat", &[("agent", "")], 1), Err(TakalayaError::Symbol(takalaya::symbols::SymbolError::EmptyName)));
     assert_eq!((t.notion_count(), t.global_links_count()), (n, l));

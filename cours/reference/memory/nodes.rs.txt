@@ -1,5 +1,6 @@
-//! Un nœud = deux tables ; la base est dense, un calque est creux (D52.1).
+//! Un nœud = deux tables et ses marges par famille ; la base est dense, un calque est creux (D52.1, D54).
 use super::adj::Adj;
+use super::FAMILIES;
 use crate::NodeId;
 use rkyv::{Archive, Deserialize, Serialize};
 use rustc_hash::FxHashMap;
@@ -8,9 +9,9 @@ use rustc_hash::FxHashMap;
 pub struct Node {
     pub(crate) out: Adj,
     pub(crate) r#in: Adj,
-    /// La marge de profil : la somme des comptes PROFIL sortants ET entrants. Entretenue par
-    /// `accumulate` / `set` (profile.rs), les seules écritures de cette famille ; recalculée à la consolidation.
-    pub(crate) margin: u64,
+    /// La marge par famille : Σ des comptes sortants + entrants de cette famille, entretenue par `link` / `set`
+    /// pour TOUTE famille (D54). C'est le `m(x)` du PMI, quelle que soit la famille sur laquelle on le calcule.
+    pub(crate) margins: [u64; FAMILIES],
 }
 
 /// La base est DENSE (ids 1, 2, 3… → un Vec indexé par id) ; un calque (étape 8) est CREUX.

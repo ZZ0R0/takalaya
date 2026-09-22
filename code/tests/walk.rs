@@ -1,6 +1,6 @@
 //! Étape 5, T5.1–T5.16 : les primitives du raisonneur — step, trace, motifs, compare, plan, fill.
 use std::time::Instant;
-use takalaya::memory::{ASSOC, IS_A, SIMILAIRE};
+use takalaya::reserved::{ASSOC, IS_A, SIMILAIRE};
 use takalaya::walk::{compare, fill, plan, proximity, step, trace, trace_roles, Cursors, Frontier, Operation, Ordering3, Verdict};
 use takalaya::Takalaya;
 

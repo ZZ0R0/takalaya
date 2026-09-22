@@ -1,4 +1,5 @@
-//! La famille STRUCTURE : le composé — squelette, empreinte, hash-consing, projection, subsomption (D42–D47).
+//! Le composé : squelette, empreinte, hash-consing, projection, subsomption (D42–D47) — paramétré par `Layout` (D54) :
+//! la famille qui porte l'identité, le rôle de tête, la famille où la projection écrit.
 use super::*;
 use std::hash::{Hash, Hasher};
 
@@ -6,9 +7,10 @@ use std::hash::{Hash, Hasher};
 pub struct Skeleton(pub Vec<Key>);
 
 impl Skeleton {
-    pub fn canonical(head_node_id: NodeId, parts: &[(NodeId, NodeId)]) -> Skeleton {
-        let mut keys: Vec<Key> = parts.iter().map(|&(role_node_id, part_node_id)| Key::new(STRUCTURE, role_node_id, part_node_id)).collect();
-        keys.push(Key::new(STRUCTURE, KIND, head_node_id));
+    /// La forme unique d'une structure : les parties et la tête, dans la famille `layout.structure`, triées.
+    pub fn canonical(layout: &Layout, head_node_id: NodeId, parts: &[(NodeId, NodeId)]) -> Skeleton {
+        let mut keys: Vec<Key> = parts.iter().map(|&(role_node_id, part_node_id)| Key::new(layout.structure, role_node_id, part_node_id)).collect();
+        keys.push(Key::new(layout.structure, layout.kind, head_node_id));
         keys.sort_unstable(); // les doublons RESTENT (« chat et chien » = deux (agent, ·))
         Skeleton(keys)
     }
@@ -21,42 +23,48 @@ impl Skeleton {
         }
         hasher.finish()
     }
-    pub fn head(&self) -> Option<NodeId> {
-        self.0.iter().find(|key| key.famrole == Key::famrole(STRUCTURE, KIND)).map(|key| key.node)
+    pub fn head(&self, layout: &Layout) -> Option<NodeId> {
+        let kind_famrole = Key::famrole(layout.structure, layout.kind);
+        self.0.iter().find(|key| key.famrole == kind_famrole).map(|key| key.node)
+    }
+    /// Les parties (rôle, partie), sans la tête.
+    pub fn parts(&self, layout: &Layout) -> Vec<(NodeId, NodeId)> {
+        let kind_famrole = Key::famrole(layout.structure, layout.kind);
+        self.0.iter().filter(|key| key.famrole != kind_famrole).map(|key| (key.role(), key.node)).collect()
     }
 }
 
 impl Memory {
+    fn kind_famrole(&self) -> u32 {
+        Key::famrole(self.layout.structure, self.layout.kind)
+    }
     pub fn head(&self, compound_node_id: NodeId) -> Option<NodeId> {
-        self.out(compound_node_id)?.slice(Key::famrole(STRUCTURE, KIND)).next().map(|(key, _)| key.node)
+        self.out(compound_node_id)?.slice(self.kind_famrole()).next().map(|(key, _)| key.node)
     }
     pub fn is_compound(&self, node_id: NodeId) -> bool {
         self.head(node_id).is_some()
     }
-    /// Le compte du composé : sur son arête `kind` (D52.4).
+    /// Le compte du composé : sur son arête de tête (D52.4).
     pub fn compound_count(&self, compound_node_id: NodeId) -> Option<Count> {
-        self.out(compound_node_id)?.slice(Key::famrole(STRUCTURE, KIND)).next().map(|(_, edge)| edge.count)
+        self.out(compound_node_id)?.slice(self.kind_famrole()).next().map(|(_, edge)| edge.count)
     }
     /// Les parties (rôle, partie), sans la tête, dans l'ordre trié.
     pub fn parts(&self, compound_node_id: NodeId) -> Vec<(NodeId, NodeId)> {
         match self.out(compound_node_id) {
-            Some(adjacency) => adjacency.family(STRUCTURE).filter(|(key, _)| key.role() != KIND).map(|(key, _)| (key.role(), key.node)).collect(),
+            Some(adjacency) => adjacency.family(self.layout.structure).filter(|(key, _)| key.role() != self.layout.kind).map(|(key, _)| (key.role(), key.node)).collect(),
             None => Vec::new(),
         }
     }
     pub fn skeleton_of(&self, compound_node_id: NodeId) -> Option<Skeleton> {
-        let keys: Vec<Key> = self.out(compound_node_id)?.family(STRUCTURE).map(|(key, _)| *key).collect();
+        let keys: Vec<Key> = self.out(compound_node_id)?.family(self.layout.structure).map(|(key, _)| *key).collect();
         if keys.is_empty() { None } else { Some(Skeleton(keys)) }
     }
-    /// Les composés où `part_node_id` est une partie en rôle `role_node_id` (la tranche STRUCTURE entrante).
+    /// Les composés où `part_node_id` est une partie en rôle `role_node_id` (la tranche structure entrante).
     pub fn occurrences(&self, part_node_id: NodeId, role_node_id: NodeId) -> Vec<NodeId> {
-        match self.r#in(part_node_id) {
-            Some(adjacency) => adjacency.slice(Key::famrole(STRUCTURE, role_node_id)).map(|(key, _)| key.node).collect(),
-            None => Vec::new(),
-        }
+        self.sources(part_node_id, self.layout.structure, role_node_id)
     }
     pub fn is_top_level(&self, compound_node_id: NodeId) -> bool {
-        self.is_compound(compound_node_id) && self.r#in(compound_node_id).map(|adjacency| adjacency.family(STRUCTURE).next().is_none()).unwrap_or(true)
+        self.is_compound(compound_node_id) && self.r#in(compound_node_id).map(|adjacency| adjacency.family(self.layout.structure).next().is_none()).unwrap_or(true)
     }
     /// Étape 3 : 0 = premier plan ; sinon 1 + le minimum sur les contenants. Termine toujours :
     /// un contenant a un id plus grand (créé après ses parties, I2).
@@ -64,7 +72,7 @@ impl Memory {
         if !self.is_compound(compound_node_id) {
             return None;
         }
-        let container_node_ids: Vec<NodeId> = self.r#in(compound_node_id)?.family(STRUCTURE).map(|(key, _)| key.node).collect();
+        let container_node_ids: Vec<NodeId> = self.r#in(compound_node_id)?.family(self.layout.structure).map(|(key, _)| key.node).collect();
         if container_node_ids.is_empty() {
             return Some(0);
         }
@@ -76,16 +84,16 @@ impl Memory {
     }
     /// Une partie précise est-elle présente ?
     pub fn has_part(&self, compound_node_id: NodeId, role_node_id: NodeId, part_node_id: NodeId) -> bool {
-        self.out(compound_node_id).map(|adjacency| adjacency.get(Key::new(STRUCTURE, role_node_id, part_node_id)).is_some()).unwrap_or(false)
+        self.has(compound_node_id, self.layout.structure, role_node_id, part_node_id)
     }
     /// La partie d'un rôle donné (la première s'il y en a plusieurs).
     pub fn part(&self, compound_node_id: NodeId, role_node_id: NodeId) -> Option<NodeId> {
-        self.out(compound_node_id)?.slice(Key::famrole(STRUCTURE, role_node_id)).next().map(|(key, _)| key.node)
+        self.out(compound_node_id)?.slice(Key::famrole(self.layout.structure, role_node_id)).next().map(|(key, _)| key.node)
     }
 
     fn skeleton_matches(&self, compound_node_id: NodeId, skeleton: &Skeleton) -> bool {
         match self.out(compound_node_id) {
-            Some(adjacency) => adjacency.family(STRUCTURE).map(|(key, _)| *key).eq(skeleton.0.iter().copied()),
+            Some(adjacency) => adjacency.family(self.layout.structure).map(|(key, _)| *key).eq(skeleton.0.iter().copied()),
             None => false,
         }
     }
@@ -93,16 +101,15 @@ impl Memory {
     pub fn find(&self, skeleton: &Skeleton) -> Option<NodeId> {
         let fingerprint = skeleton.fingerprint();
         if let Some(&compound_node_id) = self.skeletons.get(&fingerprint)
-            && self.skeleton_matches(compound_node_id, skeleton) {
-                return Some(compound_node_id);
-            }
+            && self.skeleton_matches(compound_node_id, skeleton)
+        {
+            return Some(compound_node_id);
+        }
         self.collisions.get(&fingerprint)?.iter().copied().find(|&compound_node_id| self.skeleton_matches(compound_node_id, skeleton))
     }
 
-    /// Pose un composé neuf : structure (le compte sur `kind`, 1 sur les parties),
-    /// empreinte, projection sur la chaîne des têtes. Aucune nature (D52.3).
+    /// Pose un composé neuf : structure (le compte sur la tête, 1 sur les parties), empreinte, projection. Aucune nature (D52.3).
     pub fn insert_compound(&mut self, compound_node_id: NodeId, skeleton: Skeleton, count: Count) -> Result<(), MemoryError> {
-        let head_node_id = skeleton.head().ok_or(MemoryError::NENode)?;
         // 1. vérifier AVANT d'écrire
         if !self.exists(compound_node_id) {
             return Err(MemoryError::NENode);
@@ -115,11 +122,24 @@ impl Memory {
         if self.is_compound(compound_node_id) || !self.out(compound_node_id).unwrap().is_empty() {
             return Err(MemoryError::AlreadyCompound);
         }
+        self.insert_compound_raw(compound_node_id, &skeleton, count)?;
+        // 4. la projection (D44)
+        self.project(compound_node_id, count)
+    }
+    /// Un composé SANS projection (les têtes peuvent vivre dans une autre couche — étape 8).
+    pub(crate) fn insert_compound_raw(&mut self, compound_node_id: NodeId, skeleton: &Skeleton, count: Count) -> Result<(), MemoryError> {
+        let head_node_id = skeleton.head(&self.layout).ok_or(MemoryError::NENode)?;
+        if !self.exists(compound_node_id) {
+            return Err(MemoryError::NENode);
+        }
+        if self.is_compound(compound_node_id) {
+            return Err(MemoryError::AlreadyCompound);
+        }
         // 2. la structure
-        self.link(compound_node_id, STRUCTURE, KIND, head_node_id, count)?;
+        self.link(compound_node_id, self.layout.structure, self.layout.kind, head_node_id, count)?;
         for key in &skeleton.0 {
-            if key.role() != KIND {
-                self.link(compound_node_id, STRUCTURE, key.role(), key.node, 1)?;
+            if key.role() != self.layout.kind {
+                self.link(compound_node_id, self.layout.structure, key.role(), key.node, 1)?;
             }
         }
         // 3. l'empreinte
@@ -130,23 +150,26 @@ impl Memory {
             }
             Some(_) => self.collisions.entry(fingerprint).or_default().push(compound_node_id),
         }
-        // 4. la projection (D44)
-        self.project(compound_node_id, count)
+        Ok(())
     }
-    /// Une occurrence de plus : le compte sur `kind` (deux écritures), puis la projection.
+    /// Une occurrence de plus : le compte sur la tête (deux écritures), puis la projection.
     pub fn bump(&mut self, compound_node_id: NodeId, count: Count) -> Result<(), MemoryError> {
-        let head_node_id = self.head(compound_node_id).ok_or(MemoryError::NENode)?;
-        self.link(compound_node_id, STRUCTURE, KIND, head_node_id, count)?;
+        self.bump_raw(compound_node_id, count)?;
         self.project(compound_node_id, count)
     }
-    /// Chaque partie, et chaque tête de sa chaîne, reçoit `partie →rôle→ tête` dans le profil.
+    /// +count sur la tête, SANS projection.
+    pub(crate) fn bump_raw(&mut self, compound_node_id: NodeId, count: Count) -> Result<(), MemoryError> {
+        let head_node_id = self.head(compound_node_id).ok_or(MemoryError::NENode)?;
+        self.link(compound_node_id, self.layout.structure, self.layout.kind, head_node_id, count)
+    }
+    /// Chaque partie, et chaque tête de sa chaîne, reçoit `partie →rôle→ tête` dans la famille de projection.
     fn project(&mut self, compound_node_id: NodeId, count: Count) -> Result<(), MemoryError> {
         let head_node_id = self.head(compound_node_id).ok_or(MemoryError::NENode)?;
         for (role_node_id, part_node_id) in self.parts(compound_node_id) {
             let mut current_node_id = part_node_id;
             loop {
                 if current_node_id != head_node_id {
-                    self.accumulate(current_node_id, role_node_id, head_node_id, count)?;
+                    self.link(current_node_id, self.layout.projection, role_node_id, head_node_id, count)?;
                 }
                 match self.head(current_node_id) {
                     Some(current_head_node_id) => current_node_id = current_head_node_id,
@@ -157,24 +180,17 @@ impl Memory {
         Ok(())
     }
 
-    /// La subsomption : intersection des tranches `in` des contraintes (et des groupes de
-    /// tête, un niveau) ; une nature est une contrainte comme une autre ; `forbidden`
-    /// exclut les composés dont la structure contient une (rôle, nœud) interdite.
+    /// La subsomption : intersection des tranches `in` des contraintes (famille, rôle, nœud) — et, pour une contrainte
+    /// de structure, des groupes de tête (un niveau) ; `forbidden` exclut les composés dont la structure contient une (rôle, nœud).
     pub fn matching(&self, constraints: &[(u8, NodeId, NodeId)], forbidden: &[(NodeId, NodeId)]) -> Vec<NodeId> {
         if constraints.is_empty() {
             return Vec::new();
         }
         let mut candidate_sets: Vec<Vec<NodeId>> = constraints.iter().map(|&(family, role_node_id, part_node_id)| {
-            let famrole = Key::famrole(family, role_node_id);
-            let mut candidates: Vec<NodeId> = match self.r#in(part_node_id) {
-                Some(adjacency) => adjacency.slice(famrole).map(|(key, _)| key.node).collect(),
-                None => Vec::new(),
-            };
-            if family == STRUCTURE {
-                for group_node_id in self.occurrences(part_node_id, KIND) { // les groupes dont la partie est la tête
-                    if let Some(adjacency) = self.r#in(group_node_id) {
-                        candidates.extend(adjacency.slice(famrole).map(|(key, _)| key.node));
-                    }
+            let mut candidates: Vec<NodeId> = self.sources(part_node_id, family, role_node_id);
+            if family == self.layout.structure {
+                for group_node_id in self.occurrences(part_node_id, self.layout.kind) { // les groupes dont la partie est la tête
+                    candidates.extend(self.sources(group_node_id, family, role_node_id));
                 }
             }
             candidates.sort_unstable();
@@ -185,10 +201,7 @@ impl Memory {
         let (smallest_set, other_sets) = candidate_sets.split_first().unwrap();
         smallest_set.iter().copied()
             .filter(|compound_node_id| other_sets.iter().all(|candidates| candidates.binary_search(compound_node_id).is_ok()))
-            .filter(|&compound_node_id| {
-                let adjacency = self.out(compound_node_id).unwrap();
-                !forbidden.iter().any(|&(role_node_id, part_node_id)| adjacency.get(Key::new(STRUCTURE, role_node_id, part_node_id)).is_some())
-            })
+            .filter(|&compound_node_id| !forbidden.iter().any(|&(role_node_id, part_node_id)| self.has_part(compound_node_id, role_node_id, part_node_id)))
             .collect()
     }
 }
