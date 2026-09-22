@@ -153,5 +153,7 @@ pub fn z_alpha_recount(&self) -> f64 {
 Après migration, sur la base de l'exemple de la roadmap (`accumulate(35, 31, 34, 1)`,
 `accumulate(35, 32, 34, 2)` sur une base où 31 à 35 existent) : `margin(35) == 3`,
 `margin(34) == 3`, `margin(31) == 0` (un rôle n'a pas de marge de profil : il n'est ni
-source ni cible). Puis `set(35, 31, 34, 5)` : `margin(35) == 7`. Tu peux le poser en test
-unitaire dans `memory/tests.rs`.
+source ni cible). Puis `set(35, 31, 34, 5)` : `margin(35) == 7`. Et à chaque étape,
+`(memory.z_alpha() - memory.z_alpha_recount()).abs() < 1e-9` : l'entretien par différence
+donne la même valeur que le recalcul complet. Tu peux poser les deux en test unitaire dans
+`memory/tests.rs`.
