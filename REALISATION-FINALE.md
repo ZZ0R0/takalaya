@@ -119,8 +119,9 @@ Ce que les anciens champs deviennent : `head` = l'arête `(STRUCTURE, kind, têt
 D52.4) ; `parts` = `out.family(STRUCTURE)` ; `occurrences` = `in.family(STRUCTURE)` ;
 `outbound`/`inbound` = la famille `PROFIL` ; `natures`/`members` = la famille `NATURE` —
 **jamais sur un composé : sa nature se déduit de sa tête** (`kind → verbe` = événement,
-`kind → nom` = groupe, `kind → unité` = quantité, D52.3) ; la marge de profil = `Node.margin`,
-entretenue par `accumulate`/`set` (D53).
+`kind → nom` = groupe, `kind → unité` = quantité, D52.3 — la déduction vit dans la FAÇADE, D54) ; une marge et un `z_alpha` PAR FAMILLE
+(`Node.margins[f]`, `Memory.z_alpha[f]`), entretenus par `link`/`set` pour toute famille (D53, D54). `memory/` ne nomme aucune
+famille : la façade lui passe `Layout { structure, kind, projection }` à la création et écrit `PROFIL`, `STRUCTURE`… dans ses appels.
 
 **Une seule écriture bas niveau** : `link(src, famille, rôle, dst, +n)` — `out[src]` et
 `in[dst]`, miroir (`Reflexive`, `NENode`). `set`/`accumulate` (profil), `declare`

@@ -26,14 +26,13 @@ takalaya/
 │   │   ├── lib.rs            ← la FAÇADE `Takalaya` : le tampon d'unification (notion_in), traduit, délègue, présente
 │   │   ├── ids.rs            ← `IdSpace` : le compteur « prochain numéro libre », un seul pour tout
 │   │   ├── symbols.rs        ← les chaînes : une `Language` par langue (labels, by_string, by_len, forms), `Symbols` = langs + of_notion ; bind, denote, candidates, nearest
-│   │   ├── memory/           ← le graphe en ENTIERS, découpé par famille (étape 2) :
+│   │   ├── reserved.rs       ← le VOCABULAIRE de la façade (D54) : les 4 familles, la disposition `LAYOUT`, les 55 réservés
+│   │   ├── memory/           ← le graphe en ENTIERS, AGNOSTIQUE (D54) : il reçoit des numéros de famille, jamais un sens :
 │   │   │   ├── mod.rs        ←   `Memory`, `MemoryError`, `link` (l'unique écriture), le PMI vivant
 │   │   │   ├── adj.rs        ←   `Key`, `Edge`, `Adj` — la forme unique de l'arête, les tranches
 │   │   │   ├── nodes.rs      ←   `Node` (out, in), `NodeStore` (dense / creux)
-│   │   │   ├── reserved.rs   ←   les familles et les 55 réservés, ids par construction
-│   │   │   ├── profile.rs    ←   la famille PROFIL : set, accumulate, weight, links
+│   │   │   ├── reads.rs      ←   les lectures d'une famille : weight, links, links_all, links_typed, sources, out_count
 │   │   │   ├── pmi.rs        ←   marges, update_pmi, global_pmi_update, closests
-│   │   │   ├── nature.rs     ←   declare, is (déduit pour un composé), members
 │   │   │   ├── compound.rs   ←   Skeleton, find, insert_compound, projection, matching, depth
 │   │   │   ├── columns.rs    ←   numbers, seen, provenance, surface, traits, motifs, confidence
 │   │   │   └── tests.rs      ←   les tests unitaires de Memory

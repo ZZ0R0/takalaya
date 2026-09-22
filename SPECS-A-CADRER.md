@@ -934,6 +934,44 @@ qu'à poser `Edge.pmi` à l'écriture (`live_pmi`). Coût mesuré : aucun ralent
 
 ---
 
+## D54 — `memory/` est agnostique : les familles sont choisies au run `✅` (23 septembre 2026, validé)
+
+**⚠️ Amende D51 (les familles comme constantes du graphe), D52.3 (la déduction de nature dans `Memory`)
+et D53/D53.2 (une marge et un `z_alpha` pour la seule famille profil).** Sur exigence de l'utilisateur :
+« les familles sont choisies au run du projet lors du remplissage de la base, pas ailleurs ; le code
+doit être famille-agnostique ». Un `if family == PROFIL`, une constante `PROFIL` dans `memory/`, une
+propriété qui n'existe que pour une famille : trois formes du même défaut, toutes retirées.
+
+**La règle.** `memory/` ne contient aucune constante de famille ni de rôle et aucune règle de sens.
+Une famille est un `u8` < `FAMILIES` (= 4, une capacité, pas un sens) que l'appelant fournit à chaque
+appel. Toute propriété par famille existe pour toutes : `Node.margins: [u64; 4]`, `Memory.z_alpha:
+[f64; 4]`, entretenues par `link` et `set` sans condition. Le PMI, `closests`, `global_pmi_update`
+prennent la famille en paramètre. `grep PROFIL src/memory` rend zéro ligne : c'est le test.
+
+**La disposition (`Layout`).** Un composé lie deux familles (celle qui porte son identité, celle où sa
+projection écrit) et un rôle (la tête). Ces trois numéros sont une donnée de la base, `Layout {
+structure, kind, projection }`, fixée par la façade à `Memory::new(layout)`, sauvegardée avec elle, lue
+par `compound.rs` (`self.layout.structure`…), jamais une constante. `Skeleton::canonical(&layout, …)`,
+`Skeleton::head(&layout)`.
+
+**Le vocabulaire.** `src/reserved.rs`, à la racine du crate (plus dans `memory/`) : les quatre numéros
+de famille, `LAYOUT`, les 55 réservés. `lib.rs`, `walk.rs`, `night.rs`, `layer.rs`, `export.rs`,
+`archive.rs` — les modules de politique — l'importent et écrivent `PROFIL`, `STRUCTURE`… dans leurs
+appels : c'est un choix d'argument, comme choisir le rôle `agent`. Les natures (« build est un
+verbe », « un composé est un événement si sa tête est un verbe ») sont trois fonctions privées de la
+façade (`declare`, `has_nature`, `nature_members`) sur des `link`/`has`/`sources` génériques ;
+`nature.rs` et `profile.rs` n'existent plus, `reads.rs` porte les lectures d'une famille quelconque.
+
+**Ce qu'un autre projet ferait.** `Memory::new(Layout { … })` avec ses propres numéros, ou une seule
+famille et jamais de composé : le même moteur, sans code mort.
+
+**Coût mesuré (référence, 119 tests, clippy 0).** Mémoire : +24 octets par nœud (2,4 Go à 10⁸).
+Ingestion : 179 ms pour 100 000 événements — identique — grâce à `pow_alpha` (m^0,75 = √m·√√m, deux
+racines au lieu d'un `powf` : avec `powf`, 336 ms). Nuit : 2,4 s. PMI vivant : 400 000 liens en 167 ms.
+(Roadmap 00, 02 pas 2–8, 03, 08 ; REALISATION §1.2 ; résumé ; `short-updates/02-MISE-A-JOUR-D54.md`.)
+
+---
+
 # 9. Ce que la référence compilée a corrigé (5 septembre 2026, étapes 2 → 10)
 
 > Toute la roadmap 02–10 a été réalisée dans une copie du crate, chaque étape testée

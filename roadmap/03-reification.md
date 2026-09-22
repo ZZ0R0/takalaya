@@ -88,8 +88,8 @@ pub fn part(&self, compound_node_id: NodeId, role_node_id: NodeId) -> Option<Nod
     #[test]
     fn nesting_is_read_from_in_structure() {
         let mut m = base(41);                                 // 31=warm 32=earth 33=believe 34=scientists 36=agent 37=patient (des nœuds touchés)
-        m.insert_compound(40, Skeleton::canonical(31, &[(36, 32)]), 1).unwrap();          // warm{agent: earth}
-        m.insert_compound(41, Skeleton::canonical(33, &[(36, 34), (37, 40)]), 1).unwrap(); // believe{…, patient: warm{…}}
+        m.insert_compound(40, Skeleton::canonical(&LAYOUT, 31, &[(36, 32)]), 1).unwrap();          // warm{agent: earth}
+        m.insert_compound(41, Skeleton::canonical(&LAYOUT, 33, &[(36, 34), (37, 40)]), 1).unwrap(); // believe{…, patient: warm{…}}
         assert!(!m.is_top_level(40) && m.is_top_level(41));
         assert_eq!((m.depth(40), m.depth(41), m.depth(32)), (Some(1), Some(0), None));
     }

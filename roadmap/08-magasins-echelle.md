@@ -33,13 +33,13 @@ Dépendances : `rayon` (la nuit, par tête / par notion), `memmap2` (l'archive).
         │ lecture = PLI (fold_out) : sommer les adds en          alias → pmi → similaires → schémas → exceptions → motifs
         │ descendant, s'arrêter au premier sets                   chacun : lit la base, écrit un Layer, apply_layer
         ▼                                                     bascule : Arc échangé
-   Layer { adds: Memory::sparse(), sets: Memory::sparse() }   ArchivedView : mmap + access — lecture en place, ~0,3 ms
+   Layer { adds: Memory::sparse(layout), sets: Memory::sparse(layout) }   ArchivedView : mmap + access — lecture en place, ~0,3 ms
 ```
 
 - **Inscriptible = une position** : le seul `&mut` est `open` ; `freeze(layer) -> Arc<Layer>`
   consomme. **Le miroir `in` se lit côté source** dans une vue (`merged_in` plie `out` de
   chaque source) : une seule vérité.
-- **Les calques sont des `Memory::sparse()`** (D52.1) ; `link` exige que les nœuds existent
+- **Les calques sont des `Memory::sparse(layout)`** (D52.1), de la disposition de la base (D54) ; `link` exige que les nœuds existent
   **dans le calque** : avant chaque écriture, `View::accumulate` fait exister les trois nœuds dans l'ouvert (`touch_edge`).
 - **La nuit écrit des calques comme le jour** ; un flottant dérivé va dans `confidence`.
 - **L'échelle sans CSR** (D17) : `save` archive `Takalaya` entière ; `ArchivedView::open` =
@@ -60,7 +60,7 @@ vue             :  corde 12 403 · luthier 0 · micro 1
 ## Pas 1 — `layer.rs` : `Layer`, `View`, `freeze`, le pli, `impl Read for View`
 
 ```rust
-pub struct Layer { pub adds: Memory, pub sets: Memory }              // Layer::new() = deux Memory::sparse()
+pub struct Layer { pub adds: Memory, pub sets: Memory }              // Layer::new(layout: Layout) = deux Memory::sparse(layout) ; layout()()
 pub fn freeze(layer: Layer) -> Arc<Layer>
 pub struct View { pub base: Arc<Memory>, pub frozen: Vec<Arc<Layer>>, pub open: Option<Layer> }
 ```
@@ -97,7 +97,7 @@ Chaque fonction est expliquée une par une dans la liste qui suit.
 `sets { luthier = 0 }` ; `v3` ouvert `adds { micro +1 }`.
 
 - **`Layer::new`** — *À quoi ça sert* : un calque vide : deux mémoires creuses (D52.1 : un tableau dense de 100 millions de cases pour 3 nœuds touchés coûterait 6 Go).
-  *Ce qu'elle fait* : deux `Memory::sparse()`, l'une pour les ajouts, l'autre pour les remplacements. **`is_empty`** : vrai si les deux n'ont aucune arête.
+  *Ce qu'elle fait* : deux `Memory::sparse(layout)`, l'une pour les ajouts, l'autre pour les remplacements — la disposition de la base recouverte (`View::new` la prend sur `base.layout()`). **`is_empty`** : vrai si les deux n'ont aucune arête.
 - **`freeze(layer)`** — *À quoi ça sert* : geler. Après, personne ne peut écrire : c'est le type qui l'interdit, un `Arc<Layer>` ne donne jamais de référence mutable.
   *Ce qu'elle fait* : met le calque dans un `Arc`.
 - **`View::new(base)`** — *À quoi ça sert* : la vue d'un contexte : la base partagée, aucun calque gelé, un calque ouvert vide. *Ce qu'elle fait* : construit la struct ainsi.
@@ -149,7 +149,7 @@ Chaque fonction est expliquée une par une dans la liste qui suit.
   famille STRUCTURE sans kind ; `compound_count`, le pli de (STRUCTURE, kind, tête) ; `numeric`, la base, sinon le premier calque qui a la valeur ; `derived`, `merged_out` sur
   (DERIVE, rôle) ; `occurrences`, `merged_in` sur (STRUCTURE, rôle) ; `matching`, l'algorithme de l'étape 2 réécrit sur `merged_in`, avec `parts` pour les interdits.
 
-**PIÈGE :** `Memory::sparse()` pour un calque ; un `Vec<Node>` de 100 M pour 1 000 nœuds
+**PIÈGE :** `Memory::sparse(layout)` pour un calque ; un `Vec<Node>` de 100 M pour 1 000 nœuds
 touchés coûterait 6 Go (D52.1).
 
 **Vert quand :** `t8_01` (le cas chiffré), `t8_02` (rembobiner ; la base n'a pas bougé),
@@ -167,8 +167,8 @@ touchés coûterait 6 Go (D52.1).
   rend la base neuve et la table des composés fusionnés. Elle part d'une copie de la base, puis verse chaque calque : les composés d'abord, par id croissant, avec le
   hash-consing ; puis les autres arêtes, ids traduits. Le détail est dans la liste plus bas.
 - `set_conflicts(layers: &[Arc<Layer>]) -> Vec<(NodeId, Key)>` : les arêtes écrasées par plus d'un calque.
-- **Les marges (D53)** : `link_raw` / `set_raw` n'entretiennent pas `Node.margin` ; `consolidate_into_base` et `merge_aliases` finissent par `recompute_margins()`.
-  Dans un calque, `View::accumulate` passe par `Memory::accumulate` : les marges du calque sont des deltas, jamais lues (le PMI ne se calcule que sur la base).
+- **Les marges (D53, D54)** : `link_raw` / `set_raw` passent par `link` / `set`, qui entretiennent `margins[family]` et `z_alpha[family]` pour toute famille : rien à recalculer.
+  `clone_all` recopie les marges et `z_alpha`. Dans un calque, `View::accumulate` fait `adds.link(…, PROFIL, …)` : les marges du calque sont des deltas, jamais lues.
 - Écritures « brutes » à ajouter dans `Memory` : `link_raw`, `set_raw`, `insert_compound_raw`
   (sans projection : les têtes peuvent vivre ailleurs), `bump_raw`, `clone_all`, `copy_columns_from`.
 
@@ -232,7 +232,7 @@ mouse}` → un id, compte 2, occurrences réunies, projection sommée).
 - `merge_aliases(memory: &Memory, alias: &FxHashMap<NodeId, NodeId>) -> Result<(Memory, FxHashMap<NodeId, NodeId>), MemoryError>`
   : une base neuve, ids traduits,
   profils sommés, **composés réempreints** (deux composés devenus égaux fusionnent) ;
-  `Symbols::redirect(alias)` côté façade.
+  `Symbols::redirect(alias)` côté façade. La base neuve est `Memory::new(memory.layout())`.
 - `similaires(memory: &Memory, top: usize, use_pmi: bool) -> Layer` : 50 par notion, `a →≈→ b` (⌊1000·s⌋) dans
   **DERIVE** ; `rayon::par_iter` sur les notions.
 - Façade : `compute_aliases(&mut self, threshold: f32) -> usize` (gardés pour le jour), `resolve(&self, node_id: NodeId) -> NodeId`,
