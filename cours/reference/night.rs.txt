@@ -176,6 +176,7 @@ pub fn merge_aliases(memory: &Memory, alias: &FxHashMap<NodeId, NodeId>) -> Resu
         }
     }
     merged_memory.copy_columns_from(memory, &|node_id| resolve(compound_alias.get(&node_id).copied().unwrap_or(node_id)));
+    merged_memory.recompute_margins();
     Ok((merged_memory, compound_alias))
 }
 

@@ -119,8 +119,8 @@ Ce que les anciens champs deviennent : `head` = l'arête `(STRUCTURE, kind, têt
 D52.4) ; `parts` = `out.family(STRUCTURE)` ; `occurrences` = `in.family(STRUCTURE)` ;
 `outbound`/`inbound` = la famille `PROFIL` ; `natures`/`members` = la famille `NATURE` —
 **jamais sur un composé : sa nature se déduit de sa tête** (`kind → verbe` = événement,
-`kind → nom` = groupe, `kind → unité` = quantité, D52.3) ; les marges = la somme d'une
-tranche, à la demande.
+`kind → nom` = groupe, `kind → unité` = quantité, D52.3) ; la marge de profil = `Node.margin`,
+entretenue par `accumulate`/`set` (D53).
 
 **Une seule écriture bas niveau** : `link(src, famille, rôle, dst, +n)` — `out[src]` et
 `in[dst]`, miroir (`Reflexive`, `NENode`). `set`/`accumulate` (profil), `declare`

@@ -173,7 +173,7 @@ impl View {
     pub fn accumulate(&mut self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId, count: Count) -> Result<(), MemoryError> {
         let open_layer = self.open_mut();
         Self::touch_edge(&mut open_layer.adds, source_node_id, role_node_id, target_node_id);
-        open_layer.adds.link(source_node_id, PROFIL, role_node_id, target_node_id, count)
+        open_layer.adds.accumulate(source_node_id, role_node_id, target_node_id, count)
     }
     pub fn replace(&mut self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId, count: Count) -> Result<(), MemoryError> {
         let open_layer = self.open_mut();
@@ -221,7 +221,7 @@ impl View {
             for (role_node_id, chain_node_id) in chains {
                 Self::touch_edge(&mut open_layer.adds, chain_node_id, role_node_id, head_node_id);
                 if chain_node_id != head_node_id {
-                    open_layer.adds.link(chain_node_id, PROFIL, role_node_id, head_node_id, count)?;
+                    open_layer.adds.accumulate(chain_node_id, role_node_id, head_node_id, count)?;
                 }
             }
             return Ok((compound_node_id, false));
@@ -239,7 +239,7 @@ impl View {
         for (role_node_id, chain_node_id) in chains {
             Self::touch_edge(&mut open_layer.adds, chain_node_id, role_node_id, head_node_id);
             if chain_node_id != head_node_id {
-                open_layer.adds.link(chain_node_id, PROFIL, role_node_id, head_node_id, count)?;
+                open_layer.adds.accumulate(chain_node_id, role_node_id, head_node_id, count)?;
             }
         }
         Ok((compound_node_id, true))
@@ -424,6 +424,7 @@ pub fn consolidate_into_base(base: &Memory, layers: &[Arc<Layer>]) -> Result<(Me
             }
         }
     }
+    merged_memory.recompute_margins(); // link_raw / set_raw n'entretiennent pas la marge
     Ok((merged_memory, alias))
 }
 

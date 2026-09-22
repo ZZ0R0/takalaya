@@ -601,7 +601,7 @@ clé : d'abord (PROFIL, agent, build) avec un compte de 3, puis (NATURE, est, no
   `members`. Décrite plus bas.
   *Exemple* : la tranche (PROFIL, agent) contient la seule arête vers build ; la tranche (PROFIL, patient) est vide.
 - **`family`** — *À quoi ça sert* : toute une famille d'un coup : le squelette d'un composé (STRUCTURE), le profil entier
-  pour `closests` et `margin` (PROFIL).
+  pour `closests` et `recompute_margins` (PROFIL).
   *Ce qu'elle fait* : calcule les deux bornes de la plage, la clé la plus basse de la famille (le numéro de famille décalé de
   24 bits, rôle 0) et la plus haute (le même, rôle maximal), puis fait comme `slice` entre ces deux bornes.
 - **`iter`** — *À quoi ça sert* : tout parcourir (`clone_all`, la Snapshot, `to_text`).
@@ -650,7 +650,11 @@ use rustc_hash::FxHashMap;
 
 /// Un nœud : deux tables. C'est tout.
 #[derive(Default, Archive, Serialize, Deserialize)]
-pub struct Node { pub(crate) out: Adj, pub(crate) r#in: Adj }       // `in` est un mot-clé : r#in
+pub struct Node {
+    pub(crate) out: Adj,
+    pub(crate) r#in: Adj,       // `in` est un mot-clé : r#in
+    pub(crate) margin: u64,     // la marge de profil : Σ des comptes PROFIL sortants + entrants (D53) — entretenue par profile.rs
+}
 
 /// La base est DENSE (ids 1, 2, 3… → un Vec indexé par id) ; un calque (étape 8) est CREUX (D52.1).
 #[derive(Archive, Serialize, Deserialize)]
@@ -790,12 +794,16 @@ impl Memory {
   *Ce qu'elle fait* : comme `link`, mais le compte est remplacé au lieu d'être augmenté, des deux côtés ; `update_count` monte de 1 ;
   `total_count` n'est pas touché, parce qu'on ne sait pas de combien il a bougé. C'est accepté.
 
+**Ce que `link` et `set_count` ne font pas** : elles ne touchent pas à `Node.margin`. Elles ne connaissent pas les familles, et la marge est
+une propriété de la famille PROFIL ; ce sont `accumulate` et `set` (§3.2) qui l'entretiennent, parce qu'elles sont les seules à écrire
+dans cette famille (D53). Aucun `if family == PROFIL` nulle part.
+
 ### 3.2 — `profile.rs` : la famille PROFIL
 
 ```rust
 impl Memory {
-    pub fn set(&mut self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId, count: Count) -> Result<(), MemoryError>;        // set_count(…, PROFIL, …)
-    pub fn accumulate(&mut self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId, count: Count) -> Result<(), MemoryError>; // link(…, PROFIL, …)
+    pub fn set(&mut self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId, count: Count) -> Result<(), MemoryError>;        // set_count(…, PROFIL, …) + la marge
+    pub fn accumulate(&mut self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId, count: Count) -> Result<(), MemoryError>; // link(…, PROFIL, …) + la marge
     pub fn weight(&self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId) -> Option<Count>;   // out(source)?.get(Key::new(PROFIL, role, target))
     pub fn weight_all(&self, source_node_id: NodeId, target_node_id: NodeId) -> Option<Count>;                    // la somme sur les rôles ; None si aucun
     pub fn pmi(&self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId) -> Option<PMI>;
@@ -810,8 +818,14 @@ impl Memory {
 **Ce que chaque fonction réalise.** L'exemple : la table sortante de `army` contient trois arêtes de profil :
 agent vers build, compte 3 ; agent vers attack, compte 1 ; patient vers build, compte 2.
 
-- **`set`** et **`accumulate`** — *À quoi ça sert* : le `replace` et l'`accumulate` de l'étape 1, restreints à la famille PROFIL.
-  *Ce qu'elles font* : appellent `set_count`, respectivement `link`, avec la famille PROFIL.
+- **`accumulate`** — *À quoi ça sert* : l'`accumulate` de l'étape 1, restreint à la famille PROFIL, et le seul endroit (avec `set`) qui entretient la marge (D53).
+  *Exemple* : (army, agent, build, 1) sur l'exemple : l'arête passe à 4, la marge de army passe de 10 à 11, celle de build aussi.
+  *Ce qu'elle fait* : appelle `link` avec la famille PROFIL (le refus, s'il y en a un, sort ici, avant toute marge) ; puis ajoute `count` à `margin` de la source et à `margin`
+  de la cible (deux `get_mut` successifs sur `self.nodes`). À l'étape 10 : lit les deux marges **avant** `link`, et appelle `refresh_live_pmi` après, si `live_pmi`.
+- **`set`** — *À quoi ça sert* : le `replace` de l'étape 1 sur PROFIL ; comme un `replace` peut baisser, la marge bouge de la **différence**.
+  *Exemple* : l'arête (army, agent, build) vaut 3 ; `set` à 5 : la marge de army passe de 10 à 12 ; `set` à 0 : elle repasse à 7.
+  *Ce qu'elle fait* : lit l'ancien compte par `weight` (0 si l'arête n'existe pas), `previous_count` ; lit les deux marges ; appelle `set_count` avec la famille PROFIL ;
+  puis pose `margin = m_old + count − previous_count` sur les deux nœuds (en `u64`, l'addition avant la soustraction : jamais négatif). Étape 10 : `refresh_live_pmi` après.
 - **`weight`** — *À quoi ça sert* : « combien de fois cette source a-t-elle eu ce rôle vers cette cible ? »
   *Exemple* : (army, agent, build) donne 3 ; (army, lieu, build) donne rien.
   *Ce qu'elle fait* : prend la table sortante de la source (rien si le nœud n'existe pas), y cherche l'arête (PROFIL, rôle, cible) par `get`, rend son compte.
@@ -834,11 +848,12 @@ agent vers build, compte 3 ; agent vers attack, compte 1 ; patient vers build, c
 - **`global_links_count`** — *À quoi ça sert* : le compteur de l'étape 1 : le nombre d'arêtes PROFIL sortantes de toute la base, sans les miroirs. *Exemple* : 3.
   *Ce qu'elle fait* : pour chaque id du magasin, compte les arêtes de la famille PROFIL de sa table sortante ; somme.
 
-### 3.3 — `pmi.rs` : marges CALCULÉES, `closests` par rôle
+### 3.3 — `pmi.rs` : la marge STOCKÉE (D53), `closests` par rôle
 
 ```rust
 impl Memory {
-    pub(crate) fn margin(&self, node_id: NodeId, family: u8) -> u64;               // Σ comptes de out.family(f) + in.family(f)
+    pub(crate) fn margin(&self, node_id: NodeId) -> u64;                           // une lecture de champ : Node.margin (0 si le nœud n'existe pas)
+    pub(crate) fn recompute_margins(&mut self);                                     // Σ des tranches PROFIL de out + in, pour chaque nœud — après un rejeu brut (étape 8)
     pub(crate) fn pmi_value(count: Count, m_source: u64, m_target: u64, z_alpha: f64) -> PMI;   // inchangée
     pub fn update_pmi(&mut self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId) -> Result<(), MemoryError>;
     pub fn global_pmi_update(&mut self);                                           // deux passes : les marges de tous les ids, z_alpha, puis chaque arête PROFIL
@@ -849,15 +864,20 @@ impl Memory {
 
 **Ce que chaque fonction réalise :**
 
-- **`margin`** — *À quoi ça sert* : la « masse » d'un nœud dans une famille : tout ce qui en sort plus tout ce qui y entre. C'est le `m_source` et le `m_target`
-  de la formule du PMI. À l'étape 1 tu la stockais dans le nœud (`outbound_count` plus `inbound_count`) ; ici elle se calcule à la demande (D51) : rien à entretenir à chaque écriture.
+- **`margin`** — *À quoi ça sert* : la « masse » d'un nœud dans le profil : tout ce qui en sort plus tout ce qui y entre, en comptes PROFIL. C'est le `m_source` et le `m_target`
+  de la formule du PMI. C'est ton `outbound_count + inbound_count` de l'étape 1, en un seul champ (la marge est non directionnelle, monde A) : entretenu par `accumulate` et `set`
+  (§3.2), lu ici. Pourquoi stocké et pas recalculé (D53) : recalculer coûte le degré du nœud ; sur un hub à un million d'arêtes entrantes, le PMI vivant (étape 10) paierait une
+  milliseconde par écriture.
   *Exemple* : les arêtes PROFIL sortantes de army font 3 + 1 + 2, les entrantes font 4 : la marge est 10.
-  *Ce qu'elle fait* : prend le nœud ; somme les comptes de la famille dans sa table sortante, puis dans sa table entrante ; rend le total en `u64`.
+  *Ce qu'elle fait* : `self.nodes.get(node_id).map(|node| node.margin).unwrap_or(0)`.
+- **`recompute_margins`** — *À quoi ça sert* : les écritures brutes de l'étape 8 (`link_raw`, `set_raw`, `clone_all` par `entry`) rejouent des arêtes PROFIL sans passer par
+  `accumulate` : après une consolidation ou une fusion d'alias, on recalcule toutes les marges une fois, depuis les arêtes. Une passe sur la base.
+  *Ce qu'elle fait* : pour chaque id, la somme des comptes de la tranche PROFIL de sa table sortante plus ceux de sa table entrante ; posée dans `margin`.
 - **`pmi_value`** — *À quoi ça sert* : la formule du cours 09, inchangée depuis l'étape 1.
   *Ce qu'elle fait* : si le compte, une des deux marges ou `z_alpha` est nul, rend 0 ; sinon calcule le logarithme du compte, plus celui de `z_alpha`, moins celui de la marge source,
   moins `ALPHA` fois celui de la marge cible ; rend le résultat, ramené à 0 s'il est négatif.
 - **`update_pmi`** — *À quoi ça sert* : recalculer le PMI d'une seule arête (le test T2.15 et le cours).
-  *Ce qu'elle fait* : lit le compte de l'arête par `weight` (refus `NENode` si elle n'existe pas) ; calcule les deux marges ; calcule `z_alpha` par `z_alpha_recount`
+  *Ce qu'elle fait* : lit le compte de l'arête par `weight` (refus `NENode` si elle n'existe pas) ; lit les deux marges ; calcule `z_alpha` par `z_alpha_recount`
   (la somme sur tous les nœuds de leur marge élevée à la puissance `ALPHA`) ; calcule la valeur ; l'écrit dans le champ `pmi` de l'arête, prise par `get_mut` sur la table sortante.
 - **`global_pmi_update`** — *À quoi ça sert* : le « sommeil » : recalculer les PMI de toutes les arêtes PROFIL, en deux passes, en temps proportionnel au nombre d'arêtes.
   C'est `sleep()` côté façade.

@@ -846,7 +846,7 @@ rôle `nature`, `Occurrences`, tout enum de type — et **le Levenshtein des squ
 `link(src, famille, rôle, dst, +n)` ; une seule lecture, la tranche ; `matching` =
 intersection de tranches de `in` (une nature est une contrainte comme une autre) ;
 `closests(x, familles)` = l'harmonique D21 sur les voisins communs dans le même
-(famille, rôle), sur les tranches choisies ; les marges = la somme d'une tranche, à la
+(famille, rôle), sur les tranches choisies ; ~~les marges = la somme d'une tranche, à la~~ (→ D53 : stockée dans le nœud, entretenue par profile.rs)
 demande ; PMI **par famille**.
 
 **Hors du graphe, et pourquoi** : `Symbols` (les chaînes, D33), les colonnes de **valeurs**
@@ -896,6 +896,28 @@ forme (une arête, deux tables, des tranches), toutes changent des octets et des
 Résultat pour un événement à 5 parties : ~150 octets + 12 d'index (contre ~220 + 50) ;
 ~12 Go à 10⁸ événements au lieu de ~18. (REALISATION §1.2, roadmap 02 pas 2/4/6.)
 
+
+---
+
+## D53 — La marge de profil est stockée dans le nœud `✅` (22 septembre 2026, validé)
+
+**⚠️ Amende D51 (« les marges = la somme d'une tranche, à la demande »)**, sur remarque de
+l'utilisateur en écrivant `update_pmi` : une marge recalculée coûte le degré du nœud ; sur un
+hub (`build`, 10⁶ arêtes entrantes à 10⁸ événements) le PMI vivant (étape 10) paierait ~1 ms
+par écriture au lieu de ~100 ns. Et un compteur entretenu par un `if family == PROFIL` dans
+`link` serait un cas particulier dans l'écriture générique — refusé aussi.
+
+**La forme retenue** : `Node { out, in, margin: u64 }`, la marge de profil (Σ des comptes
+PROFIL sortants + entrants, non directionnelle, monde A). **Elle est entretenue là où la
+famille est écrite** : `accumulate` (`+= count` sur les deux nœuds) et `set` (`+= count −
+previous_count`), dans `profile.rs`, qui sont les deux seules écritures de PROFIL. `link`
+et `set_count` restent sans famille et sans marge. `margin(node_id)` est une lecture de
+champ ; `update_pmi`, `global_pmi_update`, `z_alpha_recount` et le PMI vivant la lisent.
+Les rejeux bruts de l'étape 8 (`link_raw`, `set_raw`, `clone_all`) finissent par
+`recompute_margins()` (une passe). Coût : 8 octets par nœud (0,8 Go à 10⁸).
+
+Vérifié sur la référence : 118 tests + 9 perfs, inchangés. (Roadmap 02 pas 2.3/3.2/3.3,
+08 pas 2, 10 pas 1 ; REALISATION §1.2 ; résumé.)
 
 ---
 

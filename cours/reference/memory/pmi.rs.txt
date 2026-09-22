@@ -1,12 +1,20 @@
-//! Le PMI (cours 09) : marges calculées, par famille ; `closests` (D21).
+//! Le PMI (cours 09) : la marge de profil, stockée dans le nœud ; `closests` (D21).
 use super::*;
 
 impl Memory {
-    /// La marge d'un nœud dans une famille : la somme des comptes sortants ET entrants.
-    pub(crate) fn margin(&self, node_id: NodeId, family: u8) -> u64 {
-        let node = self.nodes.get(node_id).unwrap();
-        node.out.family(family).map(|(_, edge)| edge.count as u64).sum::<u64>()
-            + node.r#in.family(family).map(|(_, edge)| edge.count as u64).sum::<u64>()
+    /// La marge de profil d'un nœud : une lecture de champ (entretenu par `accumulate` / `set`).
+    pub(crate) fn margin(&self, node_id: NodeId) -> u64 {
+        self.nodes.get(node_id).map(|node| node.margin).unwrap_or(0)
+    }
+    /// Recalculer toutes les marges depuis les arêtes — après un rejeu brut (consolidation, fusion des alias).
+    pub(crate) fn recompute_margins(&mut self) {
+        let node_ids: Vec<NodeId> = self.nodes.ids().collect();
+        for node_id in node_ids {
+            let node = self.nodes.get(node_id).unwrap();
+            let margin = node.out.family(PROFIL).map(|(_, edge)| edge.count as u64).sum::<u64>()
+                + node.r#in.family(PROFIL).map(|(_, edge)| edge.count as u64).sum::<u64>();
+            self.nodes.get_mut(node_id).unwrap().margin = margin;
+        }
     }
     pub(crate) fn pmi_value(count: Count, m_source: u64, m_target: u64, z_alpha: f64) -> PMI {
         if count == 0 || m_source == 0 || m_target == 0 || z_alpha <= 0.0 {
@@ -17,7 +25,7 @@ impl Memory {
     }
     pub fn update_pmi(&mut self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId) -> Result<(), MemoryError> {
         let count = self.weight(source_node_id, role_node_id, target_node_id).ok_or(MemoryError::NENode)?;
-        let (m_source, m_target) = (self.margin(source_node_id, PROFIL), self.margin(target_node_id, PROFIL));
+        let (m_source, m_target) = (self.margin(source_node_id), self.margin(target_node_id));
         let z_alpha = self.z_alpha_recount();
         let pmi = Self::pmi_value(count, m_source, m_target, z_alpha);
         self.nodes.get_mut(source_node_id).unwrap().out.get_mut(Key::new(PROFIL, role_node_id, target_node_id)).ok_or(MemoryError::NENode)?.pmi = pmi;
@@ -26,7 +34,7 @@ impl Memory {
     /// Le « sommeil » : toutes les arêtes PROFIL, deux passes, O(E).
     pub fn global_pmi_update(&mut self) {
         let node_ids: Vec<NodeId> = self.nodes.ids().collect();
-        let margins: FxHashMap<NodeId, u64> = node_ids.iter().map(|&node_id| (node_id, self.margin(node_id, PROFIL))).collect();
+        let margins: FxHashMap<NodeId, u64> = node_ids.iter().map(|&node_id| (node_id, self.margin(node_id))).collect();
         let z_alpha: f64 = margins.values().map(|&margin| (margin as f64).powf(ALPHA)).sum();
         self.z_alpha = z_alpha;
         for source_node_id in node_ids {

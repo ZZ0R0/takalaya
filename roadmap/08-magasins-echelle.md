@@ -167,6 +167,8 @@ touchés coûterait 6 Go (D52.1).
   rend la base neuve et la table des composés fusionnés. Elle part d'une copie de la base, puis verse chaque calque : les composés d'abord, par id croissant, avec le
   hash-consing ; puis les autres arêtes, ids traduits. Le détail est dans la liste plus bas.
 - `set_conflicts(layers: &[Arc<Layer>]) -> Vec<(NodeId, Key)>` : les arêtes écrasées par plus d'un calque.
+- **Les marges (D53)** : `link_raw` / `set_raw` n'entretiennent pas `Node.margin` ; `consolidate_into_base` et `merge_aliases` finissent par `recompute_margins()`.
+  Dans un calque, `View::accumulate` passe par `Memory::accumulate` : les marges du calque sont des deltas, jamais lues (le PMI ne se calcule que sur la base).
 - Écritures « brutes » à ajouter dans `Memory` : `link_raw`, `set_raw`, `insert_compound_raw`
   (sans projection : les têtes peuvent vivre ailleurs), `bump_raw`, `clone_all`, `copy_columns_from`.
 

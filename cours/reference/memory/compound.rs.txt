@@ -146,7 +146,7 @@ impl Memory {
             let mut current_node_id = part_node_id;
             loop {
                 if current_node_id != head_node_id {
-                    self.link(current_node_id, PROFIL, role_node_id, head_node_id, count)?;
+                    self.accumulate(current_node_id, role_node_id, head_node_id, count)?;
                 }
                 match self.head(current_node_id) {
                     Some(current_head_node_id) => current_node_id = current_head_node_id,

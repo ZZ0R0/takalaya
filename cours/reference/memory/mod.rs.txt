@@ -91,6 +91,7 @@ impl Memory {
                 copy.touch(key.node);
                 *copy.nodes.get_mut(node_id).unwrap().r#in.entry(*key) = *edge;
             }
+            copy.nodes.get_mut(node_id).unwrap().margin = self.nodes.get(node_id).unwrap().margin;
         }
         copy.skeletons = self.skeletons.clone();
         copy.collisions = self.collisions.clone();
@@ -190,15 +191,10 @@ impl Memory {
     /// `out[source]` et `in[target]`, miroir. Le rôle est un nœud : il doit exister.
     pub fn link(&mut self, source_node_id: NodeId, family: u8, role_node_id: NodeId, target_node_id: NodeId, delta: Count) -> Result<(), MemoryError> {
         self.validate_source_target(source_node_id, role_node_id, target_node_id)?;
-        let live = self.live_pmi && family == PROFIL;
-        let (m_source_old, m_target_old) = if live { (self.margin(source_node_id, PROFIL), self.margin(target_node_id, PROFIL)) } else { (0, 0) };
         self.nodes.get_mut(source_node_id).unwrap().out.entry(Key::new(family, role_node_id, target_node_id)).count += delta;
         self.nodes.get_mut(target_node_id).unwrap().r#in.entry(Key::new(family, role_node_id, source_node_id)).count += delta;
         self.total_count += delta;
         self.update_count += 1;
-        if live {
-            self.refresh_live_pmi(source_node_id, role_node_id, target_node_id, m_source_old, m_target_old);
-        }
         Ok(())
     }
     /// Les rejets (D12, D13) : réflexif, ou un des trois nœuds inexistant.
@@ -211,16 +207,6 @@ impl Memory {
         }
         Ok(())
     }
-    /// Étape 10 (D38.5) : z_alpha ajusté PAR DIFFÉRENCE (m_new^α − m_old^α, pour les deux nœuds), puis
-    /// le PMI de l'arête écrite, depuis les marges vivantes — trois logarithmes, pas une passe globale.
-    fn refresh_live_pmi(&mut self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId, m_source_old: u64, m_target_old: u64) {
-        let (m_source, m_target) = (self.margin(source_node_id, PROFIL), self.margin(target_node_id, PROFIL));
-        self.z_alpha += (m_source as f64).powf(ALPHA) - (m_source_old as f64).powf(ALPHA) + (m_target as f64).powf(ALPHA) - (m_target_old as f64).powf(ALPHA);
-        let z_alpha = self.z_alpha;
-        if let Some(edge) = self.nodes.get_mut(source_node_id).unwrap().out.get_mut(Key::new(PROFIL, role_node_id, target_node_id)) {
-            edge.pmi = Self::pmi_value(edge.count, m_source, m_target, z_alpha);
-        }
-    }
     /// Activer le PMI vivant : un recomptage complet de z_alpha (une fois), puis chaque écriture l'entretient.
     pub fn enable_live_pmi(&mut self) {
         self.live_pmi = true;
@@ -232,19 +218,14 @@ impl Memory {
     }
     /// Le z_alpha recompté depuis zéro — pour vérifier l'entretien par différence.
     pub fn z_alpha_recount(&self) -> f64 {
-        self.nodes.ids().map(|node_id| (self.margin(node_id, PROFIL) as f64).powf(ALPHA)).sum()
+        self.nodes.ids().map(|node_id| (self.margin(node_id) as f64).powf(ALPHA)).sum()
     }
     /// Poser un compte exact (un `replace`) : des deux côtés.
     fn set_count(&mut self, source_node_id: NodeId, family: u8, role_node_id: NodeId, target_node_id: NodeId, count: Count) -> Result<(), MemoryError> {
         self.validate_source_target(source_node_id, role_node_id, target_node_id)?;
-        let live = self.live_pmi && family == PROFIL;
-        let (m_source_old, m_target_old) = if live { (self.margin(source_node_id, PROFIL), self.margin(target_node_id, PROFIL)) } else { (0, 0) };
         self.nodes.get_mut(source_node_id).unwrap().out.entry(Key::new(family, role_node_id, target_node_id)).count = count; // un replace peut BAISSER
         self.nodes.get_mut(target_node_id).unwrap().r#in.entry(Key::new(family, role_node_id, source_node_id)).count = count;
         self.update_count += 1;
-        if live {
-            self.refresh_live_pmi(source_node_id, role_node_id, target_node_id, m_source_old, m_target_old);
-        }
         Ok(())
     }
 }

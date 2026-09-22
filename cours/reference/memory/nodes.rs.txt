@@ -8,6 +8,9 @@ use rustc_hash::FxHashMap;
 pub struct Node {
     pub(crate) out: Adj,
     pub(crate) r#in: Adj,
+    /// La marge de profil : la somme des comptes PROFIL sortants ET entrants. Entretenue par
+    /// `accumulate` / `set` (profile.rs), les seules écritures de cette famille ; recalculée à la consolidation.
+    pub(crate) margin: u64,
 }
 
 /// La base est DENSE (ids 1, 2, 3… → un Vec indexé par id) ; un calque (étape 8) est CREUX.

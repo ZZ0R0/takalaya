@@ -41,16 +41,16 @@ Un composé ne traverse le pont que par son **id** ; `render(id)` à la demande.
 
 ---
 
-## Pas 1 — `memory/mod.rs` : le PMI vivant (D38, D38.5)
+## Pas 1 — `memory/profile.rs` : le PMI vivant (D38, D38.5)
 
 Le cours complet : `../cours/09-pmi.md`. Depuis l'étape 1, `pmi_value`, `update_pmi`,
-`global_pmi_update` et `Edge.pmi` existent ; les marges sont **calculées** (D51). Ce pas
+`global_pmi_update` et `Edge.pmi` existent ; la marge de profil est **stockée** dans le nœud et entretenue par `accumulate`/`set` (D53). Ce pas
 branche le **vivant** :
 
 - `live_pmi: bool`, `z_alpha: f64` dans `Memory` ; `enable_live_pmi(&mut self)` : un recomptage de
   `z_alpha` (Σ m^α) et un `global_pmi_update`, une fois ;
-- dans `link` et `set_count`, si `live_pmi && family == PROFIL` : lire `m_source_old`, `m_target_old`
-  (`margin(source_node_id, PROFIL)`, `margin(target_node_id, PROFIL)`) **avant** l'écriture, écrire, puis `refresh_live_pmi(&mut self, source_node_id: NodeId, role_node_id: NodeId,
+- dans `accumulate` et `set` (profile.rs — `link`/`set_count` ne connaissent ni les familles ni les marges), si `live_pmi` : lire `m_source_old`, `m_target_old`
+  (`margin(source_node_id)`, `margin(target_node_id)`) **avant** l'écriture, écrire, entretenir la marge, puis `refresh_live_pmi(&mut self, source_node_id: NodeId, role_node_id: NodeId,
   target_node_id: NodeId, m_source_old: u64, m_target_old: u64)` : `z_alpha += m_new^α − m_old^α`
   pour les deux nœuds (un `replace` peut **baisser**), et `Edge.pmi` de l'arête écrite depuis
   les marges vivantes — trois logarithmes, pas de passe globale ;
@@ -66,8 +66,8 @@ branche le **vivant** :
   et le mémorise ; fait un `global_pmi_update` pour que toutes les arêtes existantes partent d'un PMI juste.
 - **`Memory::z_alpha_recount`** — *À quoi ça sert* : le calcul complet, pour l'initialisation et pour vérifier l'entretien. *Ce qu'elle fait* : pour chaque nœud, sa marge PROFIL élevée
   à la puissance `ALPHA` ; la somme. **`z_alpha`** rend la valeur entretenue.
-- `link` et `set_count` — *ce qui change* : un booléen `live`, vrai si le drapeau est levé et que la famille est PROFIL. Si `live`, on lit les deux marges **avant** l'écriture
-  (`m_source_old`, `m_target_old`) ; sinon deux zéros. Après l'écriture, si `live`, on appelle `refresh_live_pmi` avec ces deux anciennes marges.
+- `accumulate` et `set` — *ce qui change* : elles lisent déjà les deux marges avant d'écrire (pour les entretenir, étape 2) ; après l'entretien, si `live_pmi`, elles appellent
+  `refresh_live_pmi` avec ces deux anciennes marges. `link` et `set_count` ne changent pas d'une ligne.
 - `refresh_live_pmi` — *Ce qu'elle fait* : lit les deux marges **après** l'écriture ; ajoute à `z_alpha` la différence entre chaque nouvelle marge à la puissance `ALPHA` et
   l'ancienne à la même puissance (deux nœuds, donc quatre termes) ; copie `z_alpha` dans une variable locale (on va emprunter `self.nodes` en mutable juste après, et on ne
   peut plus lire `self.z_alpha` pendant cet emprunt) ; prend l'arête écrite par `get_mut` sur la table sortante de la source et pose son `pmi` par `pmi_value` avec son compte,

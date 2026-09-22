@@ -171,7 +171,7 @@ impl Takalaya {
             if *family == PROFIL {
                 let existing_count = takalaya.memory.weight(source_node_id, role_node_id, target_node_id).unwrap_or(0);
                 if existing_count < *count {
-                    takalaya.memory.link(source_node_id, PROFIL, role_node_id, target_node_id, count - existing_count)?;
+                    takalaya.memory.accumulate(source_node_id, role_node_id, target_node_id, count - existing_count)?;
                 }
             } else if *family == NATURE {
                 if !takalaya.memory.is(source_node_id, target_node_id) {

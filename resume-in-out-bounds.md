@@ -70,8 +70,8 @@ n'importe quel ensemble de familles est un ensemble d'arêtes de même forme.
 **Ce que ça remplace** : `head` → l'arête `(structure, kind, courir)` ; `count` du composé
 → le compte de cette arête ; `parts` → la tranche structure de `out` ; `occurrences` → la
 tranche structure de `in` ; `natures`/`members` → la tranche nature de `out`/`in` ;
-`outbound`/`inbound` → la tranche profil. Les marges du PMI ne sont plus stockées : la
-somme d'une tranche (20 à 100 entrées) se calcule en ~100 ns quand on en a besoin.
+`outbound`/`inbound` → la tranche profil. La marge du PMI reste stockée (`Node.margin`, un
+seul `u64`, D53) : la recalculer coûterait le degré du nœud, une milliseconde sur un hub.
 
 ---
 
@@ -275,6 +275,6 @@ toucher au nœud. Le surcoût est physique ; la forme archivée de l'étape 8 le
 1. **La forme unique** : `Node { out: Adj<Edge>, in: Adj<Edge> }`, clé `(famille 8 bits ‖ rôle 24 bits, cible)`, `Edge { count, pmi }` pour toutes les familles.
 2. **Les quatre familles de départ** — structure, profil, nature, dérivé — avec le sens de leur compte et leurs invariants (§2), tenus par l'API.
 3. **`head`, `parts`, `count` deviennent des arêtes** de structure (`kind` compris dans le squelette).
-4. **Les marges du PMI ne sont plus stockées** (somme d'une tranche à la demande, PMI calculé par famille).
+4. **La marge du PMI est stockée dans le nœud** (`Node.margin`, entretenue par `accumulate`/`set`, D53 ; la version « somme d'une tranche » a été retirée le 22 septembre).
 5. **Les natures portent un compte** (nombre de déclarations).
 6. **La règle** : *tout ce qu'on sait d'un nœud est une arête `(famille, rôle, cible) → {count, pmi}` ; les seules données hors du graphe sont les chaînes (`Symbols`) et les colonnes de valeurs.*
