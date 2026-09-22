@@ -25,7 +25,16 @@ pub struct Node {
 Rien d'autre : `Default` le met à 0, `touch` crée un nœud à marge 0. Les tests unitaires
 de `nodes.rs` ne changent pas.
 
-## 2. `mod.rs` — rien
+## 2. `mod.rs` — un champ dans `Memory`, rien dans `link` / `set_count`
+
+```rust
+pub struct Memory {
+    …
+    z_alpha: f64,      // Σ marge^α sur tous les nœuds — entretenu par accumulate/set (D53.2), resynchronisé par global_pmi_update
+}
+```
+
+`Default` le met à 0.0, ce qui est juste pour une base vide.
 
 `link` et `set_count` restent exactement ce que la roadmap 02 §3.1 décrit : valider, deux
 `entry`, les compteurs. Elles ne connaissent pas les familles, elles ne touchent pas à
@@ -42,14 +51,17 @@ de la source et à celle de la cible. Deux `get_mut` sur `self.nodes`, l'un apr�
 
 ```rust
 pub fn accumulate(&mut self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId, count: Count) -> Result<(), MemoryError> {
+    let (m_source_old, m_target_old) = (self.margin(source_node_id), self.margin(target_node_id));
     self.link(source_node_id, PROFIL, role_node_id, target_node_id, count)?;
     self.nodes.get_mut(source_node_id).unwrap().margin += count as u64;
     self.nodes.get_mut(target_node_id).unwrap().margin += count as u64;
+    self.update_z_alpha(source_node_id, target_node_id, m_source_old, m_target_old);
     Ok(())
 }
 ```
 
-Les `unwrap` sont sûrs : `link` a déjà refusé si un des nœuds n'existait pas.
+Les `unwrap` sont sûrs : `link` a déjà refusé si un des nœuds n'existait pas. Les deux anciennes marges sont lues **avant** `link`
+(si `link` refuse, elles n'ont servi à rien : c'est accepté, deux lectures de champ).
 
 `set` : un `replace` peut baisser ; la marge bouge de la **différence** entre le nouveau
 compte et l'ancien. L'ancien compte se lit par `weight` avant d'écrire (0 si l'arête
@@ -58,14 +70,30 @@ n'existe pas) :
 ```rust
 pub fn set(&mut self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId, count: Count) -> Result<(), MemoryError> {
     let previous_count = self.weight(source_node_id, role_node_id, target_node_id).unwrap_or(0);
+    let (m_source_old, m_target_old) = (self.margin(source_node_id), self.margin(target_node_id));
     self.set_count(source_node_id, PROFIL, role_node_id, target_node_id, count)?;
     for node_id in [source_node_id, target_node_id] {
         let node = self.nodes.get_mut(node_id).unwrap();
         node.margin = node.margin + count as u64 - previous_count as u64;   // l'addition AVANT la soustraction : jamais négatif
     }
+    self.update_z_alpha(source_node_id, target_node_id, m_source_old, m_target_old);
     Ok(())
 }
 ```
+
+Et la fonction privée qu'elles appellent toutes les deux, dans `profile.rs` (D53.2) :
+
+```rust
+/// z_alpha ajusté PAR DIFFÉRENCE : + (nouvelle marge^α − ancienne marge^α), pour les deux nœuds.
+fn update_z_alpha(&mut self, source_node_id: NodeId, target_node_id: NodeId, m_source_old: u64, m_target_old: u64) {
+    let (m_source, m_target) = (self.margin(source_node_id), self.margin(target_node_id));
+    self.z_alpha += (m_source as f64).powf(ALPHA) - (m_source_old as f64).powf(ALPHA)
+                  + (m_target as f64).powf(ALPHA) - (m_target_old as f64).powf(ALPHA);
+}
+```
+
+Déroulé : la marge de army passe de 10 à 11 : `z_alpha` gagne 11^0,75 − 10^0,75 = 0,428. Pourquoi ça marche et comment les
+micro-écarts sont gérés : `cours/10-z-alpha-entretenu.md`.
 
 Déroulé : l'arête (army, agent, build) vaut 3, la marge de army vaut 10. `set` à 5 : la
 marge passe à 10 + 5 − 3 = 12. `set` à 0 : 12 + 0 − 5 = 7.
@@ -98,9 +126,18 @@ pub(crate) fn recompute_margins(&mut self) {
 ```
 
 Dans `update_pmi` et `global_pmi_update`, chaque `self.margin(x, PROFIL)` devient
-`self.margin(x)`. Le reste de ces deux fonctions ne change pas : `update_pmi` garde son
-`z_alpha_recount` (le parcours de tous les nœuds — c'est lui qui coûte, pas les marges,
-et c'est l'étape 10 qui l'entretient par différence).
+`self.margin(x)`. Et (D53.2) : dans `update_pmi`, `let z_alpha = self.z_alpha_recount();`
+devient `let z_alpha = self.z_alpha;` — plus aucun parcours de la base pour une arête.
+`global_pmi_update` garde son recalcul complet, et **le pose dans le champ** (`self.z_alpha =
+z_alpha;`) : c'est la resynchronisation. `recompute_margins` finit par la même ligne
+(`self.z_alpha = self.z_alpha_recount();`). Ajoute les deux lecteurs :
+
+```rust
+pub fn z_alpha(&self) -> f64 { self.z_alpha }
+pub fn z_alpha_recount(&self) -> f64 {
+    self.nodes.ids().map(|node_id| (self.margin(node_id) as f64).powf(ALPHA)).sum()
+}
+```
 
 ## 5. Ce que ça ne change pas
 

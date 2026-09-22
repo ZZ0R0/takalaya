@@ -46,9 +46,10 @@ pub struct Memory {
     motifs: FxHashMap<(Vec<NodeId>, Option<NodeId>), f32>,
     // ── la confiance d'un dérivé (étape 8) : la couverture d'un schéma — un flottant DÉRIVÉ
     confidence: FxHashMap<NodeId, f32>,
-    // ── étape 10 : le PMI VIVANT (D38.5) — z_alpha entretenu par différence, Edge.pmi rempli à l'écriture
-    live_pmi: bool,
+    // ── z_alpha (D53.2) : Σ marge^α sur tous les nœuds, entretenu PAR DIFFÉRENCE à chaque écriture de profil,
+    //    resynchronisé par global_pmi_update ; live_pmi (étape 10) : Edge.pmi rempli à l'écriture
     z_alpha: f64,
+    live_pmi: bool,
     // ── colonnes de VALEURS (étape 4) : le défaut n'est jamais stocké ──────────────
     numbers: FxHashMap<NodeId, f64>,                            // la valeur d'une notion-nombre
     seen: FxHashMap<NodeId, (u32, u32)>,                        // premier / dernier jour, par composé
@@ -207,10 +208,9 @@ impl Memory {
         }
         Ok(())
     }
-    /// Activer le PMI vivant : un recomptage complet de z_alpha (une fois), puis chaque écriture l'entretient.
+    /// Activer le PMI vivant : z_alpha est déjà entretenu (D53.2) ; on resynchronise une fois et on pose tous les PMI.
     pub fn enable_live_pmi(&mut self) {
         self.live_pmi = true;
-        self.z_alpha = self.z_alpha_recount();
         self.global_pmi_update();
     }
     pub fn z_alpha(&self) -> f64 {

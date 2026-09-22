@@ -15,6 +15,7 @@ impl Memory {
                 + node.r#in.family(PROFIL).map(|(_, edge)| edge.count as u64).sum::<u64>();
             self.nodes.get_mut(node_id).unwrap().margin = margin;
         }
+        self.z_alpha = self.z_alpha_recount(); // les marges ont changé en bloc : z_alpha aussi
     }
     pub(crate) fn pmi_value(count: Count, m_source: u64, m_target: u64, z_alpha: f64) -> PMI {
         if count == 0 || m_source == 0 || m_target == 0 || z_alpha <= 0.0 {
@@ -26,7 +27,7 @@ impl Memory {
     pub fn update_pmi(&mut self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId) -> Result<(), MemoryError> {
         let count = self.weight(source_node_id, role_node_id, target_node_id).ok_or(MemoryError::NENode)?;
         let (m_source, m_target) = (self.margin(source_node_id), self.margin(target_node_id));
-        let z_alpha = self.z_alpha_recount();
+        let z_alpha = self.z_alpha; // entretenu par différence (D53.2) ; resynchronisé par global_pmi_update
         let pmi = Self::pmi_value(count, m_source, m_target, z_alpha);
         self.nodes.get_mut(source_node_id).unwrap().out.get_mut(Key::new(PROFIL, role_node_id, target_node_id)).ok_or(MemoryError::NENode)?.pmi = pmi;
         Ok(())

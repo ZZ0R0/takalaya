@@ -47,13 +47,12 @@ Le cours complet : `../cours/09-pmi.md`. Depuis l'étape 1, `pmi_value`, `update
 `global_pmi_update` et `Edge.pmi` existent ; la marge de profil est **stockée** dans le nœud et entretenue par `accumulate`/`set` (D53). Ce pas
 branche le **vivant** :
 
-- `live_pmi: bool`, `z_alpha: f64` dans `Memory` ; `enable_live_pmi(&mut self)` : un recomptage de
-  `z_alpha` (Σ m^α) et un `global_pmi_update`, une fois ;
+- `live_pmi: bool` dans `Memory` (`z_alpha` y est depuis l'étape 2, entretenu par différence, D53.2) ; `enable_live_pmi(&mut self)` : le drapeau, et un
+  `global_pmi_update` une fois (il resynchronise `z_alpha` et pose tous les PMI) ;
 - dans `accumulate` et `set` (profile.rs — `link`/`set_count` ne connaissent ni les familles ni les marges), si `live_pmi` : lire `m_source_old`, `m_target_old`
-  (`margin(source_node_id)`, `margin(target_node_id)`) **avant** l'écriture, écrire, entretenir la marge, puis `refresh_live_pmi(&mut self, source_node_id: NodeId, role_node_id: NodeId,
-  target_node_id: NodeId, m_source_old: u64, m_target_old: u64)` : `z_alpha += m_new^α − m_old^α`
-  pour les deux nœuds (un `replace` peut **baisser**), et `Edge.pmi` de l'arête écrite depuis
-  les marges vivantes — trois logarithmes, pas de passe globale ;
+  (`margin(source_node_id)`, `margin(target_node_id)`) **avant** l'écriture, écrire, entretenir la marge et `z_alpha` (déjà là depuis l'étape 2), puis
+  `refresh_live_pmi(&mut self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId)` : `Edge.pmi` de l'arête écrite depuis les marges
+  vivantes et le `z_alpha` entretenu — trois logarithmes, pas de passe globale ;
 - `z_alpha(&self) -> f64` et `z_alpha_recount(&self) -> f64` pour vérifier l'entretien par différence ;
   façade : `enable_live_pmi(&mut self)`, `z_alpha(&self) -> (f64, f64)` (entretenu, recompté).
 
@@ -62,16 +61,15 @@ branche le **vivant** :
 **par différence** au lieu de tout recompter. *Exemple* : après `enable_live_pmi()`, `accumulate("chat", "souris", 3)` → `pmi("chat", "souris")` est déjà juste (T10.7 : 0,893) ; sur 200 liens et deux
 `replace`, `z_alpha` entretenu = recompté à 1e-6 près (T10.8).
 
-- **`Memory::enable_live_pmi`** — *À quoi ça sert* : allumer le vivant, une fois. *Ce qu'elle fait* : met le drapeau `live_pmi` à vrai ; calcule `z_alpha` en entier par `z_alpha_recount`
-  et le mémorise ; fait un `global_pmi_update` pour que toutes les arêtes existantes partent d'un PMI juste.
+- **`Memory::enable_live_pmi`** — *À quoi ça sert* : allumer le vivant, une fois. *Ce qu'elle fait* : met le drapeau `live_pmi` à vrai ; fait un `global_pmi_update`, qui resynchronise
+  `z_alpha` et pose un PMI juste sur toutes les arêtes existantes.
 - **`Memory::z_alpha_recount`** — *À quoi ça sert* : le calcul complet, pour l'initialisation et pour vérifier l'entretien. *Ce qu'elle fait* : pour chaque nœud, sa marge PROFIL élevée
   à la puissance `ALPHA` ; la somme. **`z_alpha`** rend la valeur entretenue.
-- `accumulate` et `set` — *ce qui change* : elles lisent déjà les deux marges avant d'écrire (pour les entretenir, étape 2) ; après l'entretien, si `live_pmi`, elles appellent
-  `refresh_live_pmi` avec ces deux anciennes marges. `link` et `set_count` ne changent pas d'une ligne.
-- `refresh_live_pmi` — *Ce qu'elle fait* : lit les deux marges **après** l'écriture ; ajoute à `z_alpha` la différence entre chaque nouvelle marge à la puissance `ALPHA` et
-  l'ancienne à la même puissance (deux nœuds, donc quatre termes) ; copie `z_alpha` dans une variable locale (on va emprunter `self.nodes` en mutable juste après, et on ne
-  peut plus lire `self.z_alpha` pendant cet emprunt) ; prend l'arête écrite par `get_mut` sur la table sortante de la source et pose son `pmi` par `pmi_value` avec son compte,
-  les deux nouvelles marges et `z_alpha`.
+- `accumulate` et `set` — *ce qui change* : une ligne chacune : après l'entretien de la marge et de `z_alpha` (étape 2), si `live_pmi`, appeler `refresh_live_pmi`.
+  `link` et `set_count` ne changent pas d'une ligne.
+- `refresh_live_pmi` — *Ce qu'elle fait* : lit les deux marges (déjà à jour) ; copie `self.z_alpha` dans une variable locale (on va emprunter `self.nodes` en mutable juste après,
+  et on ne peut plus lire un champ de `self` pendant cet emprunt) ; prend l'arête écrite par `get_mut` sur la table sortante de la source et pose son `pmi` par `pmi_value` avec
+  son compte, les deux marges et `z_alpha`.
 - `global_pmi_update` — *ce qui change* : elle mémorise aussi le `z_alpha` qu'elle a calculé : le recomptage complet redevient la valeur entretenue, ce qui efface toute dérive.
 - Façade : `enable_live_pmi` délégué ; `z_alpha` rend la paire (la valeur entretenue, la valeur recomptée) ; `sleep` appelle `global_pmi_update`.
 

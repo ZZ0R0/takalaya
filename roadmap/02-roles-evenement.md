@@ -718,6 +718,7 @@ pub struct Memory {
     collisions: FxHashMap<u64, Vec<NodeId>>,                 // les rares empreintes partagées
     total_count: Count,
     update_count: Count,
+    z_alpha: f64,                                            // Σ marge^α sur tous les nœuds — entretenu PAR DIFFÉRENCE par accumulate/set (D53.2)
 }
 ```
 
@@ -820,12 +821,19 @@ agent vers build, compte 3 ; agent vers attack, compte 1 ; patient vers build, c
 
 - **`accumulate`** — *À quoi ça sert* : l'`accumulate` de l'étape 1, restreint à la famille PROFIL, et le seul endroit (avec `set`) qui entretient la marge (D53).
   *Exemple* : (army, agent, build, 1) sur l'exemple : l'arête passe à 4, la marge de army passe de 10 à 11, celle de build aussi.
-  *Ce qu'elle fait* : appelle `link` avec la famille PROFIL (le refus, s'il y en a un, sort ici, avant toute marge) ; puis ajoute `count` à `margin` de la source et à `margin`
-  de la cible (deux `get_mut` successifs sur `self.nodes`). À l'étape 10 : lit les deux marges **avant** `link`, et appelle `refresh_live_pmi` après, si `live_pmi`.
+  *Ce qu'elle fait* : lit les deux marges (`m_source_old`, `m_target_old`) ; appelle `link` avec la famille PROFIL (le refus, s'il y en a un, sort ici, avant toute marge) ;
+  ajoute `count` à `margin` de la source et à `margin` de la cible (deux `get_mut` successifs sur `self.nodes`) ; appelle `update_z_alpha` avec les deux anciennes marges (D53.2).
+  À l'étape 10 : `refresh_live_pmi` après, si `live_pmi`.
 - **`set`** — *À quoi ça sert* : le `replace` de l'étape 1 sur PROFIL ; comme un `replace` peut baisser, la marge bouge de la **différence**.
   *Exemple* : l'arête (army, agent, build) vaut 3 ; `set` à 5 : la marge de army passe de 10 à 12 ; `set` à 0 : elle repasse à 7.
   *Ce qu'elle fait* : lit l'ancien compte par `weight` (0 si l'arête n'existe pas), `previous_count` ; lit les deux marges ; appelle `set_count` avec la famille PROFIL ;
-  puis pose `margin = m_old + count − previous_count` sur les deux nœuds (en `u64`, l'addition avant la soustraction : jamais négatif). Étape 10 : `refresh_live_pmi` après.
+  puis pose `margin = m_old + count − previous_count` sur les deux nœuds (en `u64`, l'addition avant la soustraction : jamais négatif) ; `update_z_alpha`. Étape 10 : `refresh_live_pmi` après.
+- **`update_z_alpha(&mut self, source_node_id: NodeId, target_node_id: NodeId, m_source_old: u64, m_target_old: u64)`** (privée, D53.2) — *À quoi ça sert* : garder `z_alpha`
+  (la somme, sur tous les nœuds, de leur marge à la puissance `ALPHA` : le terme global du PMI) juste après chaque écriture, sans jamais reparcourir la base.
+  *Exemple* : la marge de army passe de 10 à 11 : `z_alpha` gagne 11^0,75 − 10^0,75 = 0,428 ; celle de build de 40 à 41 : + 0,299.
+  *Ce qu'elle fait* : lit les deux marges nouvelles ; ajoute à `self.z_alpha` la différence (nouvelle^α − ancienne^α) pour la source, puis pour la cible. Deux `powf` par écriture ;
+  mesuré : aucun ralentissement visible de l'ingestion (T2.19 : 180 ms pour 100 000 événements). Les micro-écarts flottants qui s'accumulent sont effacés par `global_pmi_update`
+  (cours `10-z-alpha-entretenu.md`).
 - **`weight`** — *À quoi ça sert* : « combien de fois cette source a-t-elle eu ce rôle vers cette cible ? »
   *Exemple* : (army, agent, build) donne 3 ; (army, lieu, build) donne rien.
   *Ce qu'elle fait* : prend la table sortante de la source (rien si le nœud n'existe pas), y cherche l'arête (PROFIL, rôle, cible) par `get`, rend son compte.
@@ -855,8 +863,10 @@ impl Memory {
     pub(crate) fn margin(&self, node_id: NodeId) -> u64;                           // une lecture de champ : Node.margin (0 si le nœud n'existe pas)
     pub(crate) fn recompute_margins(&mut self);                                     // Σ des tranches PROFIL de out + in, pour chaque nœud — après un rejeu brut (étape 8)
     pub(crate) fn pmi_value(count: Count, m_source: u64, m_target: u64, z_alpha: f64) -> PMI;   // inchangée
+    pub fn z_alpha(&self) -> f64;                                                  // la valeur entretenue (D53.2)
+    pub fn z_alpha_recount(&self) -> f64;                                          // Σ margin(id)^α sur tous les ids — la valeur exacte, pour resynchroniser et vérifier
     pub fn update_pmi(&mut self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId) -> Result<(), MemoryError>;
-    pub fn global_pmi_update(&mut self);                                           // deux passes : les marges de tous les ids, z_alpha, puis chaque arête PROFIL
+    pub fn global_pmi_update(&mut self);                                           // deux passes : z_alpha resynchronisé (recount), puis chaque arête PROFIL
     /// Voisins communs dans le MÊME (famille, rôle), harmonique (D21), sur les familles choisies.
     pub fn closests(&self, source_node_id: NodeId, families: &[u8]) -> Vec<(NodeId, f32)>;
 }
@@ -872,17 +882,20 @@ impl Memory {
   *Ce qu'elle fait* : `self.nodes.get(node_id).map(|node| node.margin).unwrap_or(0)`.
 - **`recompute_margins`** — *À quoi ça sert* : les écritures brutes de l'étape 8 (`link_raw`, `set_raw`, `clone_all` par `entry`) rejouent des arêtes PROFIL sans passer par
   `accumulate` : après une consolidation ou une fusion d'alias, on recalcule toutes les marges une fois, depuis les arêtes. Une passe sur la base.
-  *Ce qu'elle fait* : pour chaque id, la somme des comptes de la tranche PROFIL de sa table sortante plus ceux de sa table entrante ; posée dans `margin`.
+  *Ce qu'elle fait* : pour chaque id, la somme des comptes de la tranche PROFIL de sa table sortante plus ceux de sa table entrante ; posée dans `margin` ; puis `z_alpha` resynchronisé
+  par `z_alpha_recount` (les marges ont changé en bloc).
 - **`pmi_value`** — *À quoi ça sert* : la formule du cours 09, inchangée depuis l'étape 1.
   *Ce qu'elle fait* : si le compte, une des deux marges ou `z_alpha` est nul, rend 0 ; sinon calcule le logarithme du compte, plus celui de `z_alpha`, moins celui de la marge source,
   moins `ALPHA` fois celui de la marge cible ; rend le résultat, ramené à 0 s'il est négatif.
 - **`update_pmi`** — *À quoi ça sert* : recalculer le PMI d'une seule arête (le test T2.15 et le cours).
-  *Ce qu'elle fait* : lit le compte de l'arête par `weight` (refus `NENode` si elle n'existe pas) ; lit les deux marges ; calcule `z_alpha` par `z_alpha_recount`
-  (la somme sur tous les nœuds de leur marge élevée à la puissance `ALPHA`) ; calcule la valeur ; l'écrit dans le champ `pmi` de l'arête, prise par `get_mut` sur la table sortante.
+  *Ce qu'elle fait* : lit le compte de l'arête par `weight` (refus `NENode` si elle n'existe pas) ; lit les deux marges ; lit `self.z_alpha` (entretenu, D53.2 — plus aucun parcours) ;
+  calcule la valeur ; l'écrit dans le champ `pmi` de l'arête, prise par `get_mut` sur la table sortante.
+- **`z_alpha`** et **`z_alpha_recount`** — *À quoi ça sert* : la valeur entretenue, et la valeur exacte recomptée (une passe sur tous les nœuds) ; les deux doivent coïncider à
+  1e-6 près (T10.8). *Ce qu'elles font* : rendre le champ ; sommer `margin(id)` à la puissance `ALPHA` sur `nodes.ids()`.
 - **`global_pmi_update`** — *À quoi ça sert* : le « sommeil » : recalculer les PMI de toutes les arêtes PROFIL, en deux passes, en temps proportionnel au nombre d'arêtes.
   C'est `sleep()` côté façade.
-  *Ce qu'elle fait* : première passe : la liste de tous les ids ; une table `margins` qui donne la marge PROFIL de chaque id ; `z_alpha` comme la somme de ces marges à la puissance `ALPHA`
-  (et, à l'étape 10, la mémoriser dans le champ `z_alpha`). Seconde passe : pour chaque source, sa marge `m_source` lue dans la table ; son nœud pris en mutable ; **la liste de ses clés PROFIL
+  *Ce qu'elle fait* : première passe : la liste de tous les ids ; une table `margins` qui donne la marge de chaque id ; `z_alpha` recalculé comme la somme de ces marges à la puissance
+  `ALPHA`, **et posé dans le champ** : c'est la resynchronisation qui efface les micro-écarts de l'entretien par différence. Seconde passe : pour chaque source, sa marge `m_source` lue dans la table ; son nœud pris en mutable ; **la liste de ses clés PROFIL
   copiée d'abord** (on ne peut pas parcourir la table et la modifier en même temps) ; puis pour chaque clé, l'arête par `get_mut`, et son `pmi` recalculé avec sa marge, la marge de sa cible
   lue dans `margins`, et `z_alpha`.
 - **`closests`** — *À quoi ça sert* : « qui ressemble à ce nœud ? » : les nœuds qui partagent ses voisins dans le même rôle (D21). Décrite plus bas.

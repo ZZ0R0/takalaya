@@ -919,6 +919,19 @@ Les rejeux bruts de l'étape 8 (`link_raw`, `set_raw`, `clone_all`) finissent pa
 Vérifié sur la référence : 118 tests + 9 perfs, inchangés. (Roadmap 02 pas 2.3/3.2/3.3,
 08 pas 2, 10 pas 1 ; REALISATION §1.2 ; résumé.)
 
+**D53.2 — `z_alpha` entretenu dès l'étape 2** (22 septembre, sur remarque de l'utilisateur :
+« le recalculer à chaque fois n'est ni idéal ni élégant »). `Memory.z_alpha: f64` (la somme,
+sur tous les nœuds, de leur marge^α — le terme global du PMI) est entretenu **par
+différence** dans `accumulate` et `set`, juste après la marge : `z_alpha += m_new^α −
+m_old^α` pour les deux nœuds (`update_z_alpha`, profile.rs). `update_pmi` lit le champ (plus
+aucun parcours). `global_pmi_update` et `recompute_margins` le **resynchronisent** par
+`z_alpha_recount` : l'entretien flottant dérive de quelques 1e-12 par écriture, la nuit remet
+la valeur exacte ; T10.8 vérifie entretenu = recompté à 1e-6 près. L'étape 10 n'a plus
+qu'à poser `Edge.pmi` à l'écriture (`live_pmi`). Coût mesuré : aucun ralentissement visible
+(T2.19 : 180 ms / 100 000 événements). Le monde « entretenu seulement si `live_pmi` » est
+écarté : il laissait `update_pmi` avec une valeur périmée ou un parcours complet. Cours :
+`cours/10-z-alpha-entretenu.md`.
+
 ---
 
 # 9. Ce que la référence compilée a corrigé (5 septembre 2026, étapes 2 → 10)
