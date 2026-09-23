@@ -237,6 +237,9 @@ mouse}` → un id, compte 2, occurrences réunies, projection sommée).
   **DERIVE** ; `rayon::par_iter` sur les notions.
 - Façade : `compute_aliases(&mut self, threshold: f32) -> usize` (gardés pour le jour), `resolve(&self, node_id: NodeId) -> NodeId`,
   et **`night(&mut self) -> NightReport`**.
+- Façade, pour les tests des vues : `into_memory(self) -> Memory` (consomme la façade, rend la base : `View::new(Arc::new(t.into_memory()))`) et
+  `ids_clone(&self) -> IdSpace` (`IdSpace::starting_at(self.ids.allocated())` : un compteur qui continue au même point, pour `View::compound` et `night::schemas`).
+  `Takalaya` gagne le champ `alias: FxHashMap<NodeId, NodeId>` (les alias du jour) et la struct `NightReport { aliases, similar_edges, schemas, exceptions, motifs }`.
 
 **Ce que chaque fonction réalise :**
 

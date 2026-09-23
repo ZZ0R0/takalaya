@@ -968,8 +968,54 @@ impl Takalaya {
     pub fn links_role(&self, source_symbol: &str, role_symbol: &str) -> Vec<(&str, Count)>;                            // tri D19
     pub fn find_id(&self, text: &str) -> Option<NodeId>;                                                                 // = symbols.id
     pub fn allocated(&self) -> u32;                                                                                      // = ids.allocated — pour les tests
+    pub fn memory(&self) -> &Memory;                                                                                     // les tests d'intégration lisent la couche du dessous
+    /// Le « sommeil » : recalculer tous les PMI du profil (T2.15).
+    pub fn sleep(&mut self);                                                                                             // self.memory.global_pmi_update(PROFIL)
 }
 ```
+
+**L'état de `lib.rs` à la fin de ce pas — ce qui existe, d'où ça vient, ce qui manque encore.** Rien d'autre que ceci n'est attendu ; si ton
+fichier a une fonction qui n'est pas dans cette liste, elle vient de l'étape 1 et doit être réécrite ou retirée.
+
+```rust
+pub mod ids;  pub mod memory;  pub mod reserved;  pub mod symbols;          // reserved : D54, pas 2.1
+
+use ids::IdSpace;
+use memory::{Memory, MemoryError, Skeleton};                                 // Skeleton : à partir du pas 5
+pub use reserved::*;                                                          // PROFIL, KIND, ROLE, LAYOUT, RESERVED_COUNT… — la façade les écrit dans ses appels
+use symbols::{LangId, SymbolError, Symbols};
+
+pub type NodeId = u32;  pub type Count = u32;  pub type PMI = f32;  pub type Depth = u32;   // inchangés depuis l'étape 1
+pub const ALPHA: f64 = 0.75;
+pub const RESERVED: [&str; 55] = [ … ];                                       // pas 4
+pub const QUALIFIERS: [NodeId; 5] = [ATTRIBUT, QUANT, VALEUR, CMP, CONTEXTE]; // étape 3
+
+#[derive(Debug, Error, PartialEq)]
+pub enum TakalayaError { Symbol(#[from] SymbolError), Memory(#[from] MemoryError), Io(String), Corrupt(String) }   // inchangée ; NotANumber : étape 4
+
+#[derive(Archive, Serialize, Deserialize)]                                    // pas de Default dérivé : impl Default = new() (pas 9)
+pub struct Takalaya { ids: IdSpace, symbols: Symbols, memory: Memory }        // pas 1.4 ; le champ `alias` : étape 8
+
+impl Takalaya {
+    pub fn new() -> Takalaya                                                  // pas 1.4 ; les 55 réservés : pas 4 ; Memory::new(LAYOUT) : D54
+    fn notion_in(…) / fn notion(…)                                            // pas 1.4 (la ligne declare(NOTION) : pas 4)
+    fn role(…) / fn role_name(…)                                              // pas 3.4 ; la ligne has_nature/declare de role : pas 4
+    pub fn accumulate / replace / weight / pmi / links / closests / notion_count / global_links_count / to_text / save / load   // étape 1, réécrits au pas 3.4 (PROFIL dans chaque appel)
+    pub fn accumulate_role / replace_role / weight_role / weight_role_id / pmi_role / pmi_role_id / links_role / find_id / allocated / memory / sleep   // pas 3.4
+    fn declare / has_nature / nature_members ; pub fn is / is_id / members / role_count   // pas 4
+    pub fn compound / compound_ids / event / event_ids / group / find / compound_count / is_compound / skeleton_of / is_top_level / render / participants / occurrences_of   // pas 7
+    pub fn matching                                                           // pas 8
+}
+```
+
+**Deux points d'ordre, pour que rien ne paraisse manquer :**
+
+- **`ids.rs` et `symbols.rs` ne changent plus dans cette étape** après le pas 1. Tout ce que la façade leur demande aux pas 3 à 9 (`ids.next`,
+  `ids.allocated`, `symbols.id`, `id_in`, `bind`, `name`, `notions`, `notion_count`) est écrit au pas 1. `Symbols::redirect` et `IdSpace::starting_at`
+  ne servent qu'à l'étape 8.
+- **`role` s'écrit en deux temps.** Au pas 3.4, `role` = `self.notion(text)` — un rôle est une notion, rien de plus — et les 20 tests de l'étape 1 passent.
+  Au pas 4, il gagne la déclaration `rôle` (`if !self.has_nature(node_id, ROLE) { self.declare(node_id, ROLE)?; }`) : `has_nature` et `declare` n'existent
+  qu'à ce pas, et les tests `roles.rs` (T2.1–T2.7) n'attendent qu'eux.
 
 **Ce que chaque fonction réalise.** Deux règles de la façade. Une **écriture** passe par le tampon (`notion`, `role` créent
 ce qui manque) ; une **lecture** passe par `symbols.id`, qui ne crée rien : `weight("licorne", "x")` rend rien, et `notion_count` n'a pas bougé. Et **c'est la façade
@@ -1009,6 +1055,8 @@ qui écrit `PROFIL`** dans chaque appel à `Memory` (D54) : `self.memory.link(so
 - **`find_id`** — *À quoi ça sert* : les tests (« `kind` est bien l'id 1 ? »). *Ce qu'elle fait* : `symbols.id`.
 - **`allocated`** — *À quoi ça sert* : les tests (« une partie invalide n'a pas consommé d'id »). *Ce qu'elle fait* : `allocated` de l'`IdSpace`.
 - **`memory(&self) -> &Memory`** — *À quoi ça sert* : les tests d'intégration lisent la couche du dessous par ce chemin. *Ce qu'elle fait* : rend une référence sur `self.memory`.
+- **`sleep`** — *À quoi ça sert* : le « sommeil » de D38 : recalculer tous les PMI des arêtes de profil (T2.15 le vérifie sur les quatre valeurs du cours 09).
+  *Ce qu'elle fait* : `self.memory.global_pmi_update(PROFIL)` — la façade dit quelle famille est la statistique.
 
 **Vert quand :** **`cargo test --test takalaya` → 20/20**, `cargo test --lib` (tes tests de
 memory adaptés : une aide `base(count: NodeId) -> Memory` qui `touch` `1..=count` ; rôle `ASSOC` ;
