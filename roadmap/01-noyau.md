@@ -1,5 +1,10 @@
 # ÉTAPE 1 — Le noyau lisible et éditable
 
+> **⚠️ Étape terminée, API remplacée à l'étape 2.** Ce document décrit l'étape 1 telle qu'elle a été codée. Depuis, les tests
+> `code/tests/takalaya.rs` construisent la base par `Takalaya::new("fr")` (D55 : la langue des textes est dite une fois, à la
+> construction), `Symbols` n'a plus de fonction `id` (on écrit `symbols.id_in(self.lang, text)`), et les ids partent de 1
+> (`IdSpace`). La version à jour : roadmap 02, pas 1 et §3.4. Ne recode rien ici.
+
 > **Note du 5 septembre 2026 — l'étape 1 est finie (24/24) et ne change pas.** Ce que
 > l'étape 2 fera à ses structures (D51, `REALISATION-FINALE.md` §1.2) : `Edge` devient
 > `{ count, pmi }` ; `outbound`/`inbound` deviennent **deux tables d'arêtes uniformes**

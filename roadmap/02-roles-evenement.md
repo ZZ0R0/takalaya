@@ -136,10 +136,10 @@ cette variable « prochain numéro libre », sortie du Vec des noms.
 
 ```
                         ┌──── le tampon d'unification : Takalaya::notion_in + IdSpace ────┐
-« army » ─────────────► │ symbols.id_in(0, "army") ?   Some(node_id) → node_id            │
+« army » ─────────────► │ symbols.id_in(lang, "army") ? Some(node_id) → node_id           │
                         │                              None → node_id = ids.next()        │
                         │                                     memory.touch(node_id)       ← injecté
-                        │                                     symbols.bind(0, "army", node_id) ← relié
+                        │                                     symbols.bind(lang, "army", node_id) ← relié
                         │                                     memory.declare(node_id, NOTION) │
 un composé (sans nom) ─►│ node_id = ids.next() ; memory.touch(node_id) ; memory.insert_compound(…)   (Symbols n'est pas appelé)
                         └──────────────────────────────────────────────────────────────────┘
@@ -179,10 +179,14 @@ impl IdSpace {
 
 **Le mécanisme (ta structure, 6 septembre).** Une langue est une struct `Language` : ses
 étiquettes, sa porte `by_string`, et (étape 7) son index par longueur et ses formes. `Symbols`
-regroupe les langues dans un `Vec<Language>` (`LangId` = l'index, `"fr"` = 0) et garde **un**
+regroupe les langues dans un `Vec<Language>` (`LangId` = l'index, dans l'ordre de création) et garde **un**
 index inverse global, `of_notion` : notion → `[(langue, étiquette)]`. Un `LabelId` est l'index
 d'une étiquette **dans sa langue** : `(lang_id, label_id)` désigne une étiquette ; `label_id`
 seul ne veut rien dire.
+
+**`Symbols` ne crée aucune langue (D55).** C'est la façade qui crée ses tables : `Takalaya::new("fr")` crée d'abord la table 0,
+« vocabulaire » (les 55 réservés et les noms de rôles), puis la table 1, « fr », la langue des textes. Les exemples de ce pas
+travaillent sur `Symbols` seul : la langue 0 y est « fr », créée à la main par `lang_id_or_create("fr")`.
 
 **« Dénoter »**, le mot qui porte tout le fichier. Une étiquette est une chaîne dans une langue :
 `(fr, "souris")`. Une notion est un numéro : 56. *L'étiquette dénote la notion* = quand on lit cette
@@ -262,23 +266,17 @@ pub struct Language {
     pub(crate) forms: FxHashMap<Box<str>, Vec<Form>>,        // les formes fléchies — vide jusqu'à l'étape 7
 }
 
-#[derive(Archive, Serialize, Deserialize)]                   // PAS de Default dérivé : langs doit contenir "fr" (D55, pas 3.4.3 : Default dérivé, langs vide)
+#[derive(Archive, Serialize, Deserialize, Default)]          // Default dérivé : langs part VIDE — Symbols ne choisit aucune langue (D55)
 pub struct Symbols {
-    pub(crate) langs: Vec<Language>,                                 // LangId = l'index ; "fr" = 0
+    pub(crate) langs: Vec<Language>,                                 // LangId = l'index, dans l'ordre de création
     pub(crate) of_notion: FxHashMap<NodeId, Vec<(LangId, LabelId)>>, // L'INVERSE, global : notion → ses étiquettes, toutes langues
-}
-
-impl Default for Symbols {
-    fn default() -> Self {
-        Symbols { langs: vec![Language { name: "fr".to_string(), ..Language::default() }], of_notion: FxHashMap::default() }
-    }
 }
 ```
 
 `pub(crate)` sur les champs : `export.rs` (étape 9) et `archive.rs` (étape 8) les lisent ;
 personne d'autre. **Pourquoi `Box<str>` en clé et non `(LangId, Box<str>)`** : avec la table par
 langue, la porte se lit avec un `&str` nu (`by_string.get(text)`, par `Borrow<str>`) — zéro
-allocation par lecture ; l'ancienne clé composée en imposait une à chaque `id()`.
+allocation par lecture ; l'ancienne clé composée en imposait une à chaque lecture.
 
 ### 1.3 — `src/symbols.rs` : les fonctions (signatures complètes)
 
@@ -304,9 +302,8 @@ impl Symbols {
     pub fn denotes_of(&self, lang_id: LangId, label_id: LabelId) -> &[(NodeId, Count)];
     pub fn candidates(&self, lang_id: LangId, text: &str) -> &[(NodeId, Count)];  // vide si inconnue
     pub fn id_in(&self, lang_id: LangId, text: &str) -> Option<NodeId>;          // candidates(…)[0] : la plus comptée
-    pub fn id(&self, text: &str) -> Option<NodeId>;                              // = id_in(0, text)
     pub fn name_in(&self, node_id: NodeId, lang_id: LangId) -> Option<&str>;      // la première étiquette de cette langue
-    pub fn name(&self, node_id: NodeId) -> Option<&str>;                         // = name_in(node_id, 0)
+    pub fn name(&self, node_id: NodeId) -> Option<&str>;                         // la PREMIÈRE étiquette, toutes langues
     pub fn labels_of(&self, node_id: NodeId) -> &[(LangId, LabelId)];            // toutes langues
     pub fn notions(&self) -> impl Iterator<Item = (NodeId, &str)> + '_;          // les notions NOMMÉES — pour to_text
     pub fn notion_count(&self) -> usize;                                         // = of_notion.len() — un composé n'y est pas
@@ -320,13 +317,12 @@ en français. La base de l'exemple : la langue 0 est « fr » ; elle contient `"
 et `"souris"` (étiquette 3, qui désigne 57 vue 940 fois puis 56 vue 900 fois) ; la langue 1 est « en » ; elle contient
 `"cat"` (étiquette 0, qui désigne 56 vue 10 fois).
 
-> **⚠️ Amendé par D55 au pas 3.4 (§3.4.3).** `Symbols::new()` ne crée plus aucune table ; `id` disparaît ; `name` rend la première
-> étiquette du nœud, toutes tables confondues ; `notions()` aussi. Ce qui suit décrit le pas 1 tel que tu l'as codé ; les retouches sont au §3.4.3.
+> **Si tu as codé ce pas avant le 5 octobre 2026 (D55)**, ton `symbols.rs` a encore l'ancienne version (une langue « fr » créée par
+> `new`, une fonction `id`, `name` en langue 0). Les quatre retouches sont listées au §3.4.3 : tu les fais là, pas ici.
 
-- **`new`** — *À quoi ça sert* : construire la table vide. Elle n'est pas tout à fait vide : la langue 0, « fr », existe
-  déjà, parce que l'étape 1 ne nomme jamais de langue et travaille toujours dans celle-là.
-  *Ce qu'elle fait* : appelle `Default`, que tu écris à la main : la liste des langues contient une seule `Language` nommée « fr »,
-  tous ses autres champs vides ; l'index inverse `of_notion` est vide.
+- **`new`** — *À quoi ça sert* : construire la table vide, **sans aucune langue** : c'est la façade qui crée ses tables, dans l'ordre
+  qu'elle choisit (D55). *Exemple* : `Symbols::new().lang_id("fr")` rend rien ; puis `lang_id_or_create("vocabulaire")` rend 0 et
+  `lang_id_or_create("fr")` rend 1. *Ce qu'elle fait* : appelle `Default`, dérivé : la liste des langues et `of_notion` sont vides.
 - **`lang_id`** — *À quoi ça sert* : retrouver le numéro d'une langue depuis son nom, sans rien créer. Les lectures de la
   façade (`name_in`, `candidates`) passent par là.
   *Exemple* : « en » donne 1 ; « ja » donne rien.
@@ -368,12 +364,13 @@ et `"souris"` (étiquette 3, qui désigne 57 vue 940 fois puis 56 vue 900 fois) 
   C'est ce que le tampon `notion_in` demande avant de décider de créer.
   *Exemple* : (0, « souris ») donne 57 ; (0, « licorne ») donne rien.
   *Ce qu'elle fait* : prend la première paire de `candidates` et rend sa notion.
-- **`id`** — *À quoi ça sert* : `id_in` en langue 0. Toutes les lectures de la façade (`weight`, `links`…) l'appellent,
-  parce qu'une lecture ne doit rien créer. *Ce qu'elle fait* : appelle `id_in` avec la langue 0.
 - **`name_in`** — *À quoi ça sert* : le nom d'une notion dans une langue, pour rendre et afficher. Décrite plus bas.
   *Exemple* : (56, 0) donne « chat » ; (56, 1) donne « cat » ; (57, 1) donne rien.
-- **`name`** — *À quoi ça sert* : `name_in` en langue 0 : le nom que `render`, `links`, `to_text` affichent.
-  *Ce qu'elle fait* : appelle `name_in` avec la langue 0.
+- **`name`** — *À quoi ça sert* : un nom pour un nœud, quelle que soit la langue : sa **première** étiquette, celle de la langue où il
+  a été créé. La façade s'en sert quand le nœud n'a pas de nom dans la langue des textes (un rôle n'a qu'un nom, dans le vocabulaire).
+  *Exemple* : 56 donne « chat » ; un nœud créé en « en » sous « cat » puis nommé « chat » en fr donne « cat » ; un composé donne rien.
+  *Ce qu'elle fait* : prend la liste `of_notion` du nœud (rien si elle manque) ; prend sa première paire (langue, étiquette) (rien si la
+  liste est vide) ; rend `label_text` de cette paire.
 - **`labels_of`** — *À quoi ça sert* : toutes les étiquettes d'une notion, dans toutes les langues. `sounds_like`
   (étape 7) y filtre la langue « phon ».
   *Exemple* : 56 donne `(0, 0), (1, 0)` : l'étiquette 0 de fr et l'étiquette 0 de en ; un composé donne une liste vide.
@@ -425,8 +422,7 @@ d'étiquette) ; y cherche la première paire dont la langue est `lang_id` ; rend
 Une notion sans étiquette dans cette langue donne rien.
 
 **`notions()`** — *Ce qu'elle fait* : parcourt les clés de `of_notion` (toutes les notions qui ont au moins une étiquette)
-et rend, pour chacune, la paire (id, son nom en langue 0). Une notion qui n'aurait pas de nom en langue 0 est sautée.
-*(D55, pas 3.4 : comme `name` y devient « la première étiquette, toutes tables », `notions()` rend chaque nœud étiqueté, sans en sauter aucun.)*
+et rend, pour chacune, la paire (id, `name`) : chaque nœud étiqueté, sans en sauter aucun.
 
 ### 1.4 — `src/lib.rs` : la façade et le tampon
 
@@ -434,14 +430,22 @@ et rend, pour chacune, la paire (id, son nom en langue 0). Une notion qui n'aura
 pub mod ids;
 use ids::IdSpace;
 
-#[derive(Archive, Serialize, Deserialize)]           // plus de Default dérivé : Default = new()
+#[derive(Archive, Serialize, Deserialize)]           // pas de Default : une base n'a pas de langue par défaut (D55)
 pub struct Takalaya {
     ids: IdSpace,
     symbols: Symbols,
     memory: Memory,
+    lang: LangId,                                    // la langue des textes : la table où une chaîne nue est cherchée (D55)
 }
 
 impl Takalaya {
+    /// Une base neuve : la table 0 « vocabulaire » (vide jusqu'au pas 4), puis la table 1, la langue des textes.
+    pub fn new(lang_name: &str) -> Takalaya {
+        let mut symbols = Symbols::new();
+        symbols.lang_id_or_create("vocabulaire");            // 0 — au pas 3.4, la constante VOCABULARY_NAME
+        let lang = symbols.lang_id_or_create(lang_name);     // 1
+        Takalaya { ids: IdSpace::new(), symbols, memory: Memory::default(), lang }   // Memory::new(LAYOUT) : pas 2.4
+    }
     /// LE TAMPON D'UNIFICATION. Chaîne connue → son id, rien consommé. Inconnue → un id neuf,
     /// injecté dans Memory, relié dans Symbols, déclaré notion (la ligne declare : au pas 4).
     fn notion_in(&mut self, lang_id: LangId, text: &str) -> Result<NodeId, TakalayaError> {
@@ -452,15 +456,20 @@ impl Takalaya {
         self.symbols.bind(lang_id, text, node_id)?;
         Ok(node_id)
     }
-    fn notion(&mut self, text: &str) -> Result<NodeId, TakalayaError> { self.notion_in(0, text) }   // D55, pas 3.4 : self.notion_in(self.lang, text)
+    fn notion(&mut self, text: &str) -> Result<NodeId, TakalayaError> { self.notion_in(self.lang, text) }
 }
 ```
+
+Les tests de l'étape 1 construisent la base par `Takalaya::new("fr")` : c'est la seule fois où la langue est dite. Une lecture
+(`weight`, `links`) traduit ses chaînes par `self.symbols.id_in(self.lang, text)`, qui ne crée rien. Une base reste **un** graphe pour
+toutes les langues : `lang` dit seulement dans quelle table chercher une chaîne nue (§3.4.2).
 
 - `accumulate` et `replace` de l'étape 1 : `let source_node_id = self.notion(source_symbol)?;
   let target_node_id = self.notion(target_symbol)?;` puis la délégation, comme avant.
 - **`to_text` change dès ce pas** : les ids ne sont plus `0..len` —
   `let mut names: Vec<(NodeId, &str)> = self.symbols.notions().collect(); names.sort_by_key(|&(_, name)| name);`
   puis la même boucle.
+- `weight`, `pmi`, `links`, `closests` : chaque `self.symbols.id(x)` de l'étape 1 devient `self.symbols.id_in(self.lang, x)`.
 
 ### 1.5 — Les tests unitaires de `symbols.rs`
 
@@ -468,11 +477,16 @@ Les 7 tests existants gardent leur sens ; ils passent par une aide qui rejoue le
 miniature (la façade n'est pas visible depuis `symbols.rs`) :
 
 ```rust
-    fn fresh() -> (IdSpace, Symbols) { (IdSpace::new(), Symbols::new()) }
+    /// Symbols::new() ne crée aucune langue : la langue 0 est créée ici, à la main.
+    fn fresh() -> (IdSpace, Symbols) {
+        let mut symbols = Symbols::new();
+        assert_eq!(symbols.lang_id_or_create("fr"), 0);
+        (IdSpace::new(), symbols)
+    }
     /// Le tampon d'unification, en miniature : connu → son id ; sinon un id neuf, relié.
     fn intern(ids: &IdSpace, symbols: &mut Symbols, text: &str) -> Result<NodeId, SymbolError> {
         if text.is_empty() { return Err(SymbolError::EmptyName); }
-        if let Some(node_id) = symbols.id(text) { return Ok(node_id); }
+        if let Some(node_id) = symbols.id_in(0, text) { return Ok(node_id); }
         let node_id = ids.next();
         symbols.bind(0, text, node_id)?;
         Ok(node_id)
@@ -481,7 +495,7 @@ miniature (la façade n'est pas visible depuis `symbols.rs`) :
 
 **Les ids partent de 1** : `ids_are_contiguous_from_one` (1, 2, 1 ; `ids.allocated() == 3`),
 `ten_thousand_distinct_symbols` (`i + 1`) ; `empty_name_rejected` vérifie aussi
-`symbols.bind(0, "", 7) == Err(EmptyName)` et `ids.allocated() == 1`. Le 8ᵉ :
+`symbols.bind(0, "", 7) == Err(EmptyName)`, `symbols.id_in(0, "") == None` et `ids.allocated() == 1`. Le 8ᵉ :
 
 ```rust
     #[test]
@@ -497,14 +511,37 @@ miniature (la façade n'est pas visible depuis `symbols.rs`) :
         symbols.bind(en_lang_id, "cat", cat_node_id).unwrap();      // deux langues, deux notions…
         assert_ne!(cat_node_id, chat_node_id);
         symbols.denote(0, 0, cat_node_id, 5);                       // …jusqu'à ce que la nuit fasse dénoter (fr, "chat") → cat, plus fort
-        assert_eq!(symbols.id("chat"), Some(cat_node_id));
+        assert_eq!(symbols.id_in(0, "chat"), Some(cat_node_id));
         assert_eq!(symbols.name_in(cat_node_id, en_lang_id), Some("cat"));
     }
 ```
 
-*(D55, pas 3.4.3 : `fresh()` créera la table 0 elle-même et `symbols.id(x)` deviendra `symbols.id_in(0, x)`.)*
+Et les deux tests de D55 :
 
-**Vert quand :** `cargo test --lib` → 11 passés (8 symbols + tes 3 de memory), et
+```rust
+    #[test]
+    fn new_creates_no_language() {
+        let mut symbols = Symbols::new();
+        assert_eq!(symbols.lang_id("fr"), None);
+        assert_eq!(symbols.lang_id_or_create("vocabulaire"), 0); // l'ordre de création fait les numéros
+        assert_eq!(symbols.lang_id_or_create("fr"), 1);
+        assert_eq!(symbols.lang_id_or_create("vocabulaire"), 0);
+    }
+
+    #[test]
+    fn name_is_the_first_label_any_language() {
+        let (ids, mut symbols) = fresh();
+        let en_lang_id = symbols.lang_id_or_create("en");
+        let node_id = ids.next();
+        symbols.bind(en_lang_id, "cat", node_id).unwrap();
+        assert_eq!(symbols.name(node_id), Some("cat"));          // aucune étiquette en langue 0 : la première, en « en »
+        symbols.bind(0, "chat", node_id).unwrap();
+        assert_eq!(symbols.name(node_id), Some("cat"));          // la première reste la première
+        assert_eq!(symbols.name_in(node_id, 0), Some("chat"));
+    }
+```
+
+**Vert quand :** `cargo test --lib` → 13 passés (10 symbols + tes 3 de memory), et
 **`cargo test --test takalaya` → 20/20** — l'étape 1 ne voit pas la différence.
 
 ---
@@ -958,6 +995,10 @@ chaque famille), `closest_is_harmonic`.
 Ce pas a deux parties. La première (3.4.1 à 3.4.4) décide **dans quelle table de `Symbols` chaque chaîne est cherchée** ; elle retouche
 `symbols.rs`, `reserved.rs` et le début de `lib.rs`. La seconde (3.4.5) réécrit les fonctions de l'étape 1 et ajoute le profil par rôle.
 
+**Si ton pas 1 suit déjà la version D55** (`Symbols::new()` sans langue, `Takalaya::new(lang_name)` et le champ `lang` au §1.4),
+3.4.3 est déjà fait et `new`/`notion` de 3.4.4 aussi : il te reste `reserved.rs`, `TakalayaError::NotInVocabulary` et les six autres
+fonctions de traduction. **Sinon** (ton cas, codé avant le 5 octobre), tout 3.4.3 et 3.4.4 est à faire.
+
 #### 3.4.1 — Le problème : une seule table pour le vocabulaire et les mots
 
 Au pas 1, `Symbols::new()` crée une table nommée « fr » à l'index 0, et `Symbols::id(text)` cherche dans la table 0. Au pas 4, `new()` y range
@@ -1006,7 +1047,7 @@ la table 0 et donne 40. `notion_count()` compte « temps » ; `to_text()` l'affi
 Un document dans une autre langue, ou mêlant deux langues, passe par l'étape 7 : `intern_in("en", "cat")` interne dans la table « en » et rend un id,
 puis les fonctions par id (`weight_role_id`, `compound_ids`, `event_ids`) travaillent sans chaîne. C'est Cortex qui décide la langue de chaque mot.
 
-#### 3.4.3 — Ce qui change dans `symbols.rs` (quatre retouches du pas 1)
+#### 3.4.3 — Ce qui change dans `symbols.rs` (quatre retouches, si ton pas 1 date d'avant D55)
 
 1. **`Symbols::new()` ne crée aucune table.** Supprime ton `impl Default for Symbols` écrit à la main et ajoute `Default` à la liste des `derive`
    de `Symbols` : la liste `langs` part vide. *Exemple* : `Symbols::new().lang_id("fr")` rend rien ; puis `lang_id_or_create("vocabulaire")` rend 0
@@ -1226,10 +1267,10 @@ pub const QUALIFIERS: [NodeId; 5] = [ATTRIBUT, QUANT, VALEUR, CMP, CONTEXTE]; //
 pub enum TakalayaError { Symbol(#[from] SymbolError), Memory(#[from] MemoryError), Io(String), Corrupt(String), NotInVocabulary(String) }   // NotANumber : étape 4
 
 #[derive(Archive, Serialize, Deserialize)]                                    // pas de Default : une base n'a pas de langue par défaut (D55)
-pub struct Takalaya { ids: IdSpace, symbols: Symbols, memory: Memory, lang: LangId }   // lang : pas 3.4 ; le champ `alias` : étape 8
+pub struct Takalaya { ids: IdSpace, symbols: Symbols, memory: Memory, lang: LangId }   // lang : pas 1.4 (D55), ou 3.4 si ton pas 1 est d'avant ; `alias` : étape 8
 
 impl Takalaya {
-    pub fn new(lang_name: &str) -> Takalaya                                   // pas 3.4 (les deux tables) ; les 55 réservés : pas 4 ; Memory::new(LAYOUT) : D54
+    pub fn new(lang_name: &str) -> Takalaya                                   // les deux tables : pas 1.4 (ou 3.4) ; les 55 réservés : pas 4 ; Memory::new(LAYOUT) : D54
     fn notion_in(…)                                                           // pas 1.4 (la ligne declare(NOTION) : pas 4)
     fn notion / word / role / vocabulary / value / value_id / name / role_name   // pas 3.4 ; la ligne has_nature/declare de role : pas 4
     pub fn accumulate / replace / weight / pmi / links / closests / notion_count / global_links_count / to_text / save / load   // étape 1, réécrits au pas 3.4
