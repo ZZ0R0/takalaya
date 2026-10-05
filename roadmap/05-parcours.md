@@ -167,7 +167,7 @@ pub fn motifs(&self) -> Vec<(Vec<&str>, Option<&str>, f32)>                     
 - `Memory::motifs` — *Ce qu'elle fait* : rend toute la table en liste de (rôles, tête, confiance).
 - `Takalaya::set_motif` — *Ce qu'elle fait* : interne chaque rôle par `role` ; appelle `set_motif` de `Memory` sans tête.
 - `Takalaya::set_motif_for` — *Ce qu'elle fait* : pareil, avec la tête internée par `notion`.
-- `Takalaya::motifs` — *Ce qu'elle fait* : rend la table avec les rôles et la tête traduits en noms, triée par la liste des rôles.
+- `Takalaya::motifs` — *Ce qu'elle fait* : rend la table avec les rôles et la tête traduits en noms (`role_name`, `name`), triée par la liste des rôles.
 
 `to_text` gagne une section finale `motifs:` — une ligne par motif : `≈ agent 0.8`,
 `is_a kind [manger] 0.9`. rkyv archive `FxHashMap<(Vec<u32>, Option<u32>), f32>` tel quel.
@@ -237,13 +237,13 @@ si on a lu 800 fois `manger{renard, souris, polarité: non}` → `No`. Les étap
 Les fonctions de la façade autour de `fill` :
 
 - `question(&self, head_symbol: &str, parts: &[(&str, &str)]) -> Option<Skeleton>` — *À quoi ça sert* : le squelette d'une question, sans rien créer : un nom inconnu donne rien.
-  *Ce qu'elle fait* : traduit la tête, chaque rôle et chaque partie par `symbols.id` ; rend le squelette canonique.
+  *Ce qu'elle fait* : traduit la tête par `word`, chaque rôle par `vocabulary`, chaque partie par `value_id(rôle, partie)` (D55) ; rend le squelette canonique.
 - `link_derived(&mut self, source_symbol: &str, role_symbol: &str, target_symbol: &str, confidence: f32) -> Result<(), TakalayaError>` — *À quoi ça sert* : écrire à la main
   une arête de la famille DÉRIVÉ (ce que la nuit fera à l'étape 8) : « chat ≈ renard à 0,82 ». Le compte stocké est la confiance multipliée par 1000, tronquée.
-  *Ce qu'elle fait* : interne la source, le rôle, la cible ; appelle `link` de `Memory` avec la famille DERIVE et ce compte.
+  *Ce qu'elle fait* : interne la source par `notion`, le rôle par `role`, la cible par `value(rôle, cible)` ; appelle `link` de `Memory` avec la famille DERIVE et ce compte.
 - `link_derived_ids(&mut self, source_node_id: NodeId, role_symbol: &str, target_node_id: NodeId, confidence: f32) -> Result<(), TakalayaError>` — la même chose avec des ids,
   pour relier des composés (« ce composé nié est une exception à ce schéma »).
-- `derived(&self, source_symbol: &str, role_symbol: &str) -> Vec<(String, f32)>` — *Ce qu'elle fait* : traduit les noms ; prend `derived` de `Memory` ; rend chaque cible rendue
+- `derived(&self, source_symbol: &str, role_symbol: &str) -> Vec<(String, f32)>` — *Ce qu'elle fait* : traduit la source par `word` et le rôle par `vocabulary` ; prend `derived` de `Memory` ; rend chaque cible rendue
   par `render` avec son compte divisé par 1000 ; trie par confiance décroissante.
 - `derived_ids(&self, source_node_id: NodeId, role_symbol: &str) -> Vec<(NodeId, f32)>` — la même chose, avec les ids au lieu des rendus.
 - `confidence(&self, node_id: NodeId) -> Option<f32>` — *À quoi ça sert* : la confiance d'un schéma (sa couverture, étape 8). *Ce qu'elle fait* : lit la colonne `confidence`

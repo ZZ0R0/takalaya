@@ -303,7 +303,7 @@ pub struct Language {                                    // UNE TABLE PAR LANGUE
     forms:     FxHashMap<Box<str>, Vec<Form>>,           // étape 7 : les formes fléchies
 }
 pub struct Symbols {
-    langs:     Vec<Language>,                            // LangId = l'index ; "fr" = 0
+    langs:     Vec<Language>,                            // LangId = l'index ; 0 = "vocabulaire", 1 = la langue des textes (D55)
     of_notion: FxHashMap<NodeId, Vec<(LangId, LabelId)>>, // l'inverse, global : les étiquettes d'une notion, toutes langues
 }
 pub struct IdSpace { next: AtomicU32 }    // L'UNIQUE allocateur : notions, composés, tous les calques — dans ids.rs
@@ -324,6 +324,11 @@ même tampon (`ids.next()`, `touch`, `insert_compound`) sans toucher `Symbols`.
   `1..=20` (`kind, assoc, is_a, est, dénote, de, traduit, ≈, instance, exception, polarité,
   modalité, temps, aspect, quant, valeur, cmp, contexte, tête, attribut`), natures `21..=35`,
   portée `36..=46`, comparateurs `47..=52`, `supérieur, inférieur, axe` `53..=55`.
+- **Deux tables à la construction (D55)** : `Takalaya::new(lang_name)` crée la table 0,
+  « vocabulaire » (les 55 réservés et les noms de rôles créés au run), puis la table 1, la
+  langue des textes, gardée dans `Takalaya.lang` et sauvée avec la base. Un mot du texte égal
+  à un nom du vocabulaire (« temps », « de », « non ») est une notion à part ; la valeur d'un
+  rôle de portée ou de comparaison se cherche dans le vocabulaire et n'est jamais créée.
 
 ### 3.2 — Lire et écrire
 

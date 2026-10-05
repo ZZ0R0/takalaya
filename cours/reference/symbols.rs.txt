@@ -42,16 +42,11 @@ pub struct Language {
     pub(crate) forms: FxHashMap<Box<str>, Vec<Form>>,        // les formes fléchies : une chaîne peut avoir plusieurs analyses
 }
 
-#[derive(Archive, Serialize, Deserialize)]
+/// Agnostique (D55) : `new` ne crée AUCUNE langue — c'est la façade qui crée ses tables, dans l'ordre qu'elle choisit.
+#[derive(Archive, Serialize, Deserialize, Default)]
 pub struct Symbols {
-    pub(crate) langs: Vec<Language>,                                // LangId = l'index ; "fr" = 0
+    pub(crate) langs: Vec<Language>,                                // LangId = l'index, dans l'ordre de création
     pub(crate) of_notion: FxHashMap<NodeId, Vec<(LangId, LabelId)>>, // L'INVERSE, global : notion → ses étiquettes, toutes langues
-}
-
-impl Default for Symbols {
-    fn default() -> Self {
-        Symbols { langs: vec![Language { name: "fr".to_string(), ..Language::default() }], of_notion: FxHashMap::default() }
-    }
 }
 
 /// La distance d'édition (Levenshtein) sur les caractères — deux lignes de programmation dynamique.
@@ -148,15 +143,14 @@ impl Symbols {
     pub fn id_in(&self, lang_id: LangId, text: &str) -> Option<NodeId> {
         self.candidates(lang_id, text).first().map(|&(node_id, _)| node_id)
     }
-    pub fn id(&self, text: &str) -> Option<NodeId> {
-        self.id_in(0, text)
-    }
     /// Le nom d'une notion dans une langue : sa première étiquette de cette langue.
     pub fn name_in(&self, node_id: NodeId, lang_id: LangId) -> Option<&str> {
         self.of_notion.get(&node_id)?.iter().find(|&&(label_lang_id, _)| label_lang_id == lang_id).map(|&(_, label_id)| self.label_text(lang_id, label_id))
     }
+    /// Le nom d'une notion dans n'importe quelle langue : sa PREMIÈRE étiquette (la langue où elle a été créée).
     pub fn name(&self, node_id: NodeId) -> Option<&str> {
-        self.name_in(node_id, 0)
+        let &(lang_id, label_id) = self.of_notion.get(&node_id)?.first()?;
+        Some(self.label_text(lang_id, label_id))
     }
     /// Les étiquettes d'une notion, toutes langues.
     pub fn labels_of(&self, node_id: NodeId) -> &[(LangId, LabelId)] {
@@ -250,15 +244,18 @@ impl Symbols {
 mod tests {
     use super::*;
 
+    /// Une table vide, puis la langue 0 créée à la main : `Symbols::new()` n'en crée aucune (D55).
     fn fresh() -> (IdSpace, Symbols) {
-        (IdSpace::new(), Symbols::new())
+        let mut symbols = Symbols::new();
+        assert_eq!(symbols.lang_id_or_create("fr"), 0);
+        (IdSpace::new(), symbols)
     }
     /// Le tampon d'unification, en miniature (ce que fait Takalaya::notion_in) : connu → son id ; sinon un id neuf, relié.
     fn intern(ids: &IdSpace, symbols: &mut Symbols, text: &str) -> Result<NodeId, SymbolError> {
         if text.is_empty() {
             return Err(SymbolError::EmptyName);
         }
-        if let Some(node_id) = symbols.id(text) {
+        if let Some(node_id) = symbols.id_in(0, text) {
             return Ok(node_id);
         }
         let node_id = ids.next();
@@ -321,8 +318,29 @@ mod tests {
         assert_eq!(intern(&ids, &mut symbols, ""), Err(SymbolError::EmptyName));
         assert_eq!(symbols.bind(0, "", 7), Err(SymbolError::EmptyName));
         assert_eq!(symbols.len(), 0);
-        assert_eq!(symbols.id(""), None);
+        assert_eq!(symbols.id_in(0, ""), None);
         assert_eq!(ids.allocated(), 1); // rien n'a été alloué
+    }
+
+    #[test]
+    fn new_creates_no_language() {
+        let mut symbols = Symbols::new();
+        assert_eq!(symbols.lang_id("fr"), None);
+        assert_eq!(symbols.lang_id_or_create("vocabulaire"), 0); // l'ordre de création fait les numéros
+        assert_eq!(symbols.lang_id_or_create("fr"), 1);
+        assert_eq!(symbols.lang_id_or_create("vocabulaire"), 0);
+    }
+
+    #[test]
+    fn name_is_the_first_label_any_language() {
+        let (ids, mut symbols) = fresh();
+        let en_lang_id = symbols.lang_id_or_create("en");
+        let node_id = ids.next();
+        symbols.bind(en_lang_id, "cat", node_id).unwrap();
+        assert_eq!(symbols.name(node_id), Some("cat"));          // aucune étiquette en langue 0 : la première, en « en »
+        symbols.bind(0, "chat", node_id).unwrap();
+        assert_eq!(symbols.name(node_id), Some("cat"));          // la première reste la première
+        assert_eq!(symbols.name_in(node_id, 0), Some("chat"));
     }
 
     #[test]
@@ -338,7 +356,7 @@ mod tests {
         symbols.bind(en_lang_id, "cat", cat_node_id).unwrap(); // deux langues, deux notions…
         assert_ne!(cat_node_id, chat_node_id);
         symbols.denote(0, 0, cat_node_id, 5); // …jusqu'à ce que la nuit fasse dénoter "chat" → cat, plus fort
-        assert_eq!(symbols.id("chat"), Some(cat_node_id));
+        assert_eq!(symbols.id_in(0, "chat"), Some(cat_node_id));
         assert_eq!(symbols.name_in(cat_node_id, en_lang_id), Some("cat"));
     }
 }

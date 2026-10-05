@@ -9,7 +9,7 @@ fn c(width: usize, max_depth: u32, threshold: f32) -> Cursors { Cursors { width,
 /// T5.1 — le cas chiffré de 3.5.3.2 : seuil 5 → science (8) reste, physique (3) tombe.
 #[test]
 fn t5_01_follow_with_threshold() {
-    let mut t = Takalaya::new();
+    let mut t = Takalaya::new("fr");
     t.accumulate("math", "science", 8).unwrap();
     t.accumulate("math", "physique", 3).unwrap();
     let f = step(t.memory(), &Frontier::start(t.find_id("math").unwrap()), &Operation::Follow(None), &c(10, 3, 5.0));
@@ -22,7 +22,7 @@ fn t5_01_follow_with_threshold() {
 /// T5.2 — la série : a →2→ b →4→ c → c à 1,333.
 #[test]
 fn t5_02_series() {
-    let mut t = Takalaya::new();
+    let mut t = Takalaya::new("fr");
     t.accumulate("a", "b", 2).unwrap();
     t.accumulate("b", "c", 4).unwrap();
     let f1 = step(t.memory(), &Frontier::start(t.find_id("a").unwrap()), &Operation::Follow(None), &c(10, 3, 0.0));
@@ -35,7 +35,7 @@ fn t5_02_series() {
 /// T5.3 — le parallèle : a→b→d (1,333) et a→c→d (0,75) → d à 2,083 (T1.8 rejoué en deux pas).
 #[test]
 fn t5_03_parallel_sums() {
-    let mut t = Takalaya::new();
+    let mut t = Takalaya::new("fr");
     t.accumulate("a", "b", 2).unwrap(); t.accumulate("b", "d", 4).unwrap();
     t.accumulate("a", "c", 3).unwrap(); t.accumulate("c", "d", 1).unwrap();
     let f1 = step(t.memory(), &Frontier::start(t.find_id("a").unwrap()), &Operation::Follow(None), &c(10, 3, 0.0));
@@ -47,7 +47,7 @@ fn t5_03_parallel_sums() {
 /// T5.4 — les curseurs : profondeur 1 → plus rien au second pas ; largeur 1 → un seul partiel.
 #[test]
 fn t5_04_cursors() {
-    let mut t = Takalaya::new();
+    let mut t = Takalaya::new("fr");
     t.accumulate("a", "b", 2).unwrap(); t.accumulate("a", "c", 3).unwrap(); t.accumulate("b", "d", 4).unwrap();
     let a = t.find_id("a").unwrap();
     let f1 = step(t.memory(), &Frontier::start(a), &Operation::Follow(None), &c(10, 1, 0.0));
@@ -60,7 +60,7 @@ fn t5_04_cursors() {
 }
 
 fn lynx_base() -> Takalaya {
-    let mut t = Takalaya::new();
+    let mut t = Takalaya::new("fr");
     for (s, o, w) in [("lynx", "forest", 3), ("lynx", "prey", 2), ("lynx", "fur", 4), ("lynx", "claw", 2),
                       ("cat", "fur", 5), ("cat", "claw", 3), ("cat", "mouse", 4),
                       ("wolf", "forest", 4), ("wolf", "prey", 5), ("wolf", "pack", 3)] {
@@ -89,7 +89,7 @@ fn t5_05_closest_operation() {
 fn t5_06_lynx_hunts() {
     let t = lynx_base();
     let f1 = step(t.memory(), &Frontier::start(t.find_id("lynx").unwrap()), &Operation::Closest(2), &c(2, 3, 0.0));
-    let agent = t.find_id("agent").unwrap();
+    let agent = t.vocabulary_id("agent").unwrap();
     let f2 = step(t.memory(), &f1, &Operation::Follow(Some(agent)), &c(2, 3, 0.0));
     let hunt = t.find_id("hunt").unwrap();
     let p = f2.partials.iter().find(|p| p.node == hunt).expect("hunt atteint");
@@ -101,7 +101,7 @@ fn t5_06_lynx_hunts() {
 #[test]
 #[ignore]
 fn t5_07_perf_step() {
-    let mut t = Takalaya::new();
+    let mut t = Takalaya::new("fr");
     let names: Vec<String> = (0..100_000).map(|i| format!("n{i}")).collect();
     for i in 0..100_000usize { for j in 1..=20usize { let k = (i * 7919 + j * 104_729) % 100_000; let k = if k == i { (k + 1) % 100_000 } else { k };
         t.accumulate(&names[i], &names[k], ((i + j) % 97) as u32 + 1).unwrap(); } }
@@ -117,7 +117,7 @@ fn t5_07_perf_step() {
 #[test]
 fn t5_08_trace() {
     let t = lynx_base();
-    let (lynx, cat, hunt, agent) = (t.find_id("lynx").unwrap(), t.find_id("cat").unwrap(), t.find_id("hunt").unwrap(), t.find_id("agent").unwrap());
+    let (lynx, cat, hunt, agent) = (t.find_id("lynx").unwrap(), t.find_id("cat").unwrap(), t.find_id("hunt").unwrap(), t.vocabulary_id("agent").unwrap());
     let f1 = step(t.memory(), &Frontier::start(lynx), &Operation::Closest(2), &c(2, 3, 0.0));
     let f2 = step(t.memory(), &f1, &Operation::Follow(Some(agent)), &c(2, 3, 0.0));
     assert_eq!(trace(&f2, hunt), vec![lynx, cat, hunt]);
@@ -127,7 +127,7 @@ fn t5_08_trace() {
 /// T5.9 — la proximité à une région.
 #[test]
 fn t5_09_proximity() {
-    let mut t = Takalaya::new();
+    let mut t = Takalaya::new("fr");
     for (s, o, w) in [("paris", "capital", 5), ("paris", "france", 6), ("paris", "seine", 2), ("lyon", "france", 3), ("lyon", "rhone", 2), ("guitar", "string", 4)] {
         t.accumulate(s, o, w).unwrap();
     }
@@ -145,7 +145,7 @@ fn t5_10_motifs_reorder() {
     t.accumulate("lynx", "forest", 27).unwrap();                    // forest 30
     t.accumulate("forest", "hunter", 30).unwrap();
     t.accumulate_role("hunter", "agent", "hunt", 30).unwrap();      // le chemin brut : 30, 30, 30 → 10 ; le chemin ≈ : ~4,5
-    let (lynx, hunt, agent) = (t.find_id("lynx").unwrap(), t.find_id("hunt").unwrap(), t.find_id("agent").unwrap());
+    let (lynx, hunt, agent) = (t.find_id("lynx").unwrap(), t.find_id("hunt").unwrap(), t.vocabulary_id("agent").unwrap());
     let raw = |t: &Takalaya| -> (f32, f32) {
         let m = t.memory();
         let fa = step(m, &step(m, &step(m, &Frontier::start(lynx), &Operation::Follow(None), &c(50, 5, 0.0)), &Operation::Follow(None), &c(50, 5, 0.0)), &Operation::Follow(Some(agent)), &c(50, 5, 0.0));
@@ -163,7 +163,7 @@ fn t5_10_motifs_reorder() {
 /// T5.11 — un motif inconnu vaut 1,0 et n'est pas dans la table ; 1,0 retire.
 #[test]
 fn t5_11_motif_defaults() {
-    let mut t = Takalaya::new();
+    let mut t = Takalaya::new("fr");
     assert_eq!(t.memory().motif_confidence(&[ASSOC, IS_A], None), 1.0);
     t.set_motif(&["assoc", "is_a"], 0.5).unwrap();
     assert_eq!(t.motifs().len(), 1);
@@ -174,7 +174,7 @@ fn t5_11_motif_defaults() {
 /// T5.12 — persistance et texte de la table.
 #[test]
 fn t5_12_motifs_persist() {
-    let mut t = Takalaya::new();
+    let mut t = Takalaya::new("fr");
     t.set_motif(&["≈", "agent"], 0.8).unwrap();
     t.set_motif_for(&["is_a", "kind"], "manger", 0.9).unwrap();
     assert!(t.to_text().contains("motifs:\n"));
@@ -182,19 +182,19 @@ fn t5_12_motifs_persist() {
     t.save(&p).unwrap();
     let back = Takalaya::load(&p).unwrap();
     assert_eq!(back.motifs().len(), 2);
-    assert_eq!(back.memory().motif_confidence(&[SIMILAIRE, back.find_id("agent").unwrap()], None), 0.8);
+    assert_eq!(back.memory().motif_confidence(&[SIMILAIRE, back.vocabulary_id("agent").unwrap()], None), 0.8);
     std::fs::remove_file(&p).ok();
 }
 
 /// T5.13 — compare par les quantités : lynx 20 kg < cheetah 50 kg.
 #[test]
 fn t5_13_compare_quantities() {
-    let mut t = Takalaya::new();
+    let mut t = Takalaya::new("fr");
     let q20 = t.quantity("kg", "20", None).unwrap();
     let q50 = t.quantity("kg", "50", None).unwrap();
     t.accumulate_quantity("lynx", "weight", q20, 1).unwrap();
     t.accumulate_quantity("cheetah", "weight", q50, 1).unwrap();
-    let (m, w) = (t.memory(), t.find_id("weight").unwrap());
+    let (m, w) = (t.memory(), t.vocabulary_id("weight").unwrap());
     assert_eq!(compare(m, t.find_id("lynx").unwrap(), t.find_id("cheetah").unwrap(), w, 3), Ordering3::Less);
     assert_eq!(compare(m, t.find_id("cheetah").unwrap(), t.find_id("lynx").unwrap(), w, 3), Ordering3::Greater);
 }
@@ -202,7 +202,7 @@ fn t5_13_compare_quantities() {
 /// T5.14 — compare par un composé de comparaison, via is_a et ≈ ; sans lui : Unknown.
 #[test]
 fn t5_14_compare_by_order_path() {
-    let mut t = Takalaya::new();
+    let mut t = Takalaya::new("fr");
     t.accumulate_role("claw", "is_a", "blade", 3).unwrap();
     t.link_derived("blade", "≈", "knife", 0.7).unwrap();
     let (gun, claw, leth) = (t.find_id("gun").unwrap_or(0), 0, 0); let _ = (gun, claw, leth);
@@ -218,14 +218,14 @@ fn t5_14_compare_by_order_path() {
 /// T5.15 — le plan « moyenne CSV » (3.6.1) : l'arbre attendu ; un cycle ne boucle pas.
 #[test]
 fn t5_15_plan_tree() {
-    let mut t = Takalaya::new();
+    let mut t = Takalaya::new("fr");
     for (a, r, b, w) in [("mean_col", "requires", "read_rows", 5), ("mean_col", "requires", "sum", 4), ("mean_col", "requires", "divide", 3),
                          ("read_rows", "sequence", "open", 3), ("read_rows", "sequence", "read_line", 2), ("read_rows", "sequence", "parse_field", 1),
                          ("sum", "sequence", "add", 2), ("divide", "requires", "count", 1),
                          ("open", "requires", "mean_col", 1)] {                              // ← un cycle
         t.accumulate_role(a, r, b, w).unwrap();
     }
-    let roles = [t.find_id("requires").unwrap(), t.find_id("sequence").unwrap()];
+    let roles = [t.vocabulary_id("requires").unwrap(), t.vocabulary_id("sequence").unwrap()];
     let tree = plan(t.memory(), t.find_id("mean_col").unwrap(), &roles, 4);
     assert_eq!(tree.children.len(), 3);
     assert_eq!(tree.children[0].node, t.find_id("read_rows").unwrap());          // par compte décroissant
@@ -238,7 +238,7 @@ fn t5_15_plan_tree() {
 /// T5.16 — combler un trou (REALISATION §5) : « le renard mange-t-il la souris ? »
 #[test]
 fn t5_16_fill_a_hole() {
-    let mut t = Takalaya::new();
+    let mut t = Takalaya::new("fr");
     for _ in 0..340 { t.event("manger", &[("agent", "chat"), ("patient", "souris")]).unwrap(); }
     for _ in 0..80 { t.event("manger", &[("agent", "renard"), ("patient", "lapin")]).unwrap(); }
     for _ in 0..25 { t.event("manger", &[("agent", "carnivore"), ("patient", "rongeur")]).unwrap(); }   // « les carnivores mangent des rongeurs », lu

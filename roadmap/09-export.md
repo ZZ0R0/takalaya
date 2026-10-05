@@ -69,6 +69,7 @@ pub type SnapshotLabel = (u16, String, Vec<(u32, u32)>);
 #[derive(Archive, Serialize, Deserialize)]
 pub struct Snapshot {
     pub langs: Vec<String>,                                // les noms : langs[lang_index].name
+    pub text_lang: String,                                 // la langue des textes (D55) : l'import reconstruit la base avec elle
     pub labels: Vec<SnapshotLabel>,                        // construites en parcourant chaque Language — triées
     pub heads: Vec<(u32, u32, u32)>,                       // (composé, tête, compte) — par composé
     pub parts: Vec<(u32, u32, u32)>,                       // (composé, rôle, partie) — triées
@@ -85,11 +86,11 @@ Tout **trié** ; ni `pmi`, ni `confidence`, ni miroirs.
   copiée) ; la liste triée. Les tables du graphe : pour chaque nœud, pour chaque arête de sa table sortante : si c'est (STRUCTURE, kind), un triplet dans `heads` (composé, tête, compte) ;
   si c'est une autre arête STRUCTURE, un triplet dans `parts` (composé, rôle, partie) ; si la famille est PROFIL, NATURE ou DERIVE, un quintuplet dans `edges` (famille, source, rôle,
   cible, compte) ; les tables entrantes ne sont jamais lues (ce sont des miroirs). Les trois listes triées. `numbers` : chaque nœud qui a une valeur numérique, avec elle, trié par id.
-  `langs` : les noms des langues, dans l'ordre.
+  `langs` : les noms des langues, dans l'ordre (« vocabulaire » d'abord). `text_lang` : `text_lang()`, le nom de la langue des textes.
 - `export_snapshot(&self, path: &Path) -> Result<(), TakalayaError>` — *À quoi ça sert* : écrire la Snapshot. *Ce qu'elle fait* : sérialise `snapshot()` avec rkyv et écrit les octets.
 - `import_snapshot(path: &Path) -> Result<Takalaya, TakalayaError>` — *sert à* : reconstruire une base **par l'API** depuis une Snapshot : les ids sont recréés (pas conservés),
   toutes les vérifications des couches rejouent. *Exemple* : `import_snapshot(export_snapshot(base))` répond comme `base` (`weight`, `weight_role`, compte des composés, `mean_quantity`, `notion_count`) avec d'autres ids.
-  *Ce qu'elle fait* : lit le fichier et désérialise une `Snapshot` (dans un tampon aligné, comme `load`). Part d'un `Takalaya::new()`, et d'une table `id_map` d'ancien id vers nouvel id,
+  *Ce qu'elle fait* : lit le fichier et désérialise une `Snapshot` (dans un tampon aligné, comme `load`). Part d'un `Takalaya::new(&snapshot.text_lang)` — la même langue des textes que la base exportée (D55) —, et d'une table `id_map` d'ancien id vers nouvel id,
   où les 55 réservés sont déjà associés à eux-mêmes. Puis rejoue, dans cet ordre :
   1. Les étiquettes, dans l'ordre trié. Pour chaque étiquette et chaque notion qu'elle désigne : si l'ancien id a déjà un nouvel id (une notion vue sous une autre étiquette), on ne crée
      rien : l'étiquette existe dans cette langue → `denote` avec le nouvel id et le compte ; sinon `bind`. Si l'ancien id est nouveau : si la chaîne existe déjà dans cette langue, le

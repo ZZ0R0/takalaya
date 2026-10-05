@@ -6,7 +6,7 @@ use takalaya::reserved::{ASSOC, KIND, LAYOUT, PROFIL};
 use takalaya::Takalaya;
 
 fn base() -> (Takalaya, u32, u32, u32, u32) {
-    let mut t = Takalaya::new();
+    let mut t = Takalaya::new("fr");
     t.accumulate("guitare", "corde", 12_400).unwrap();
     t.accumulate("luthier", "bois", 1).unwrap();
     t.accumulate("micro", "son", 1).unwrap();
@@ -68,7 +68,7 @@ fn t8_04_two_contexts() {
 /// T8.5 — closests sur la vue : un voisin commun apporté par un calque compte.
 #[test]
 fn t8_05_closests_through_layers() {
-    let mut t = Takalaya::new();
+    let mut t = Takalaya::new("fr");
     t.accumulate("math", "science", 2).unwrap(); t.accumulate("math", "calcul", 3).unwrap();
     t.accumulate("physique", "science", 4).unwrap();
     let (math, physique, calcul) = (t.find_id("math").unwrap(), t.find_id("physique").unwrap(), t.find_id("calcul").unwrap());
@@ -95,7 +95,7 @@ fn t8_06_freeze_consumes() {
 #[ignore]
 fn t8_07_fold_cost() {
     use std::time::Instant;
-    let mut t = Takalaya::new();
+    let mut t = Takalaya::new("fr");
     let names: Vec<String> = (0..20_000).map(|i| format!("n{i}")).collect();
     for i in 0..20_000usize { for j in 1..=20usize { let k = (i * 7 + j * 13) % 20_000; if k != i { t.accumulate(&names[i], &names[k], 1).unwrap(); } } }
     let ids: Vec<u32> = (0..20_000).map(|i| t.find_id(&names[i]).unwrap()).collect();
@@ -130,7 +130,7 @@ fn t8_08_consolidate_equals_view() {
 /// T8.9 — un composé dit en calque, versé dans la base → fusionné au squelette existant.
 #[test]
 fn t8_09_compound_merges_into_base() {
-    let mut t = Takalaya::new();
+    let mut t = Takalaya::new("fr");
     let e = t.event("eat", &[("agent", "cat"), ("patient", "mouse")]).unwrap();
     let sk = t.skeleton_of(e).unwrap();
     let ids = t.ids_clone();
@@ -181,9 +181,9 @@ fn t8_11_set_conflicts_are_reported() {
 /// T8.14 — le hash-consing à la consolidation : deux calques créent le même composé → un id.
 #[test]
 fn t8_14_hash_consing_at_consolidation() {
-    let mut t = Takalaya::new();
+    let mut t = Takalaya::new("fr");
     t.accumulate_role("cat", "agent", "eat", 0).unwrap(); t.accumulate_role("mouse", "patient", "eat", 0).unwrap();
-    let (eat, cat, mouse, agent, patient) = (t.find_id("eat").unwrap(), t.find_id("cat").unwrap(), t.find_id("mouse").unwrap(), t.find_id("agent").unwrap(), t.find_id("patient").unwrap());
+    let (eat, cat, mouse, agent, patient) = (t.find_id("eat").unwrap(), t.find_id("cat").unwrap(), t.find_id("mouse").unwrap(), t.vocabulary_id("agent").unwrap(), t.vocabulary_id("patient").unwrap());
     let ids = t.ids_clone();
     let base = Arc::new(t.into_memory());
     let sk = Skeleton::canonical(&LAYOUT, eat, &[(agent, cat), (patient, mouse)]);

@@ -7,7 +7,7 @@ use takalaya::Takalaya;
 /// T8.12 — ouverture < 10 ms ; lectures identiques à la base vivante (par id ET par nom).
 #[test]
 fn t8_12_archived_reads_match_live() {
-    let mut t = Takalaya::new();
+    let mut t = Takalaya::new("fr");
     let names: Vec<String> = (0..2_000).map(|i| format!("n{i}")).collect();
     for i in 0..2_000usize { for j in 1..=20usize { let k = (i * 7919 + j * 104_729) % 2_000; if k != i { t.accumulate(&names[i], &names[k], ((i + j) % 97) as u32 + 1).unwrap(); } } }
     let e = t.event("build", &[("agent", "n5"), ("patient", "n36")]).unwrap();
@@ -44,7 +44,7 @@ fn t8_13_fallback_when_missing_or_corrupt() {
     std::fs::write(&p, b"ceci n'est pas une base").unwrap();
     assert!(ArchivedView::check(&p).is_err());
     assert!(Takalaya::open_or_rebuild(&p).is_err());                        // ni cache, ni canonique lisible : erreur propre
-    let mut t = Takalaya::new(); t.accumulate("a", "b", 1).unwrap(); t.save(&p).unwrap();
+    let mut t = Takalaya::new("fr"); t.accumulate("a", "b", 1).unwrap(); t.save(&p).unwrap();
     let v = Takalaya::open_or_rebuild(&p).unwrap();
     assert_eq!(v.weight_by_name("a", "b"), Some(1));
     std::fs::remove_file(&p).ok();

@@ -262,7 +262,7 @@ pub struct Language {
     pub(crate) forms: FxHashMap<Box<str>, Vec<Form>>,        // les formes fléchies — vide jusqu'à l'étape 7
 }
 
-#[derive(Archive, Serialize, Deserialize)]                   // PAS de Default dérivé : langs doit contenir "fr"
+#[derive(Archive, Serialize, Deserialize)]                   // PAS de Default dérivé : langs doit contenir "fr" (D55, pas 3.4.3 : Default dérivé, langs vide)
 pub struct Symbols {
     pub(crate) langs: Vec<Language>,                                 // LangId = l'index ; "fr" = 0
     pub(crate) of_notion: FxHashMap<NodeId, Vec<(LangId, LabelId)>>, // L'INVERSE, global : notion → ses étiquettes, toutes langues
@@ -319,6 +319,9 @@ impl Symbols {
 en français. La base de l'exemple : la langue 0 est « fr » ; elle contient `"chat"` (étiquette 0, qui désigne la notion 56)
 et `"souris"` (étiquette 3, qui désigne 57 vue 940 fois puis 56 vue 900 fois) ; la langue 1 est « en » ; elle contient
 `"cat"` (étiquette 0, qui désigne 56 vue 10 fois).
+
+> **⚠️ Amendé par D55 au pas 3.4 (§3.4.3).** `Symbols::new()` ne crée plus aucune table ; `id` disparaît ; `name` rend la première
+> étiquette du nœud, toutes tables confondues ; `notions()` aussi. Ce qui suit décrit le pas 1 tel que tu l'as codé ; les retouches sont au §3.4.3.
 
 - **`new`** — *À quoi ça sert* : construire la table vide. Elle n'est pas tout à fait vide : la langue 0, « fr », existe
   déjà, parce que l'étape 1 ne nomme jamais de langue et travaille toujours dans celle-là.
@@ -423,6 +426,7 @@ Une notion sans étiquette dans cette langue donne rien.
 
 **`notions()`** — *Ce qu'elle fait* : parcourt les clés de `of_notion` (toutes les notions qui ont au moins une étiquette)
 et rend, pour chacune, la paire (id, son nom en langue 0). Une notion qui n'aurait pas de nom en langue 0 est sautée.
+*(D55, pas 3.4 : comme `name` y devient « la première étiquette, toutes tables », `notions()` rend chaque nœud étiqueté, sans en sauter aucun.)*
 
 ### 1.4 — `src/lib.rs` : la façade et le tampon
 
@@ -448,7 +452,7 @@ impl Takalaya {
         self.symbols.bind(lang_id, text, node_id)?;
         Ok(node_id)
     }
-    fn notion(&mut self, text: &str) -> Result<NodeId, TakalayaError> { self.notion_in(0, text) }
+    fn notion(&mut self, text: &str) -> Result<NodeId, TakalayaError> { self.notion_in(0, text) }   // D55, pas 3.4 : self.notion_in(self.lang, text)
 }
 ```
 
@@ -498,6 +502,8 @@ miniature (la façade n'est pas visible depuis `symbols.rs`) :
     }
 ```
 
+*(D55, pas 3.4.3 : `fresh()` créera la table 0 elle-même et `symbols.id(x)` deviendra `symbols.id_in(0, x)`.)*
+
 **Vert quand :** `cargo test --lib` → 11 passés (8 symbols + tes 3 de memory), et
 **`cargo test --test takalaya` → 20/20** — l'étape 1 ne voit pas la différence.
 
@@ -528,7 +534,7 @@ pub const STRUCTURE: u8 = 0;   pub const PROFIL: u8 = 1;   pub const NATURE: u8 
 /// quel rôle en est la tête, dans quelle famille la projection écrit.
 pub const LAYOUT: crate::memory::Layout = crate::memory::Layout { structure: STRUCTURE, kind: KIND, projection: PROFIL };
 
-// ── les réservés : ids PAR CONSTRUCTION (Takalaya::new() les interne en premier, dans cet ordre)
+// ── les réservés : ids PAR CONSTRUCTION (Takalaya::new les interne en premier, dans cet ordre, dans la table VOCABULARY — D55, pas 3.4)
 // rôles 1..=20
 pub const KIND: NodeId = 1;      pub const ASSOC: NodeId = 2;     pub const IS_A: NodeId = 3;     pub const EST: NodeId = 4;
 pub const DENOTE: NodeId = 5;    pub const DE: NodeId = 6;        pub const TRADUIT: NodeId = 7;  pub const SIMILAIRE: NodeId = 8;
@@ -555,7 +561,8 @@ pub fn is_reserved_role(node_id: NodeId) -> bool { (1..=ROLE_COUNT).contains(&no
 ```
 
 `LAYOUT` est une constante **de type `memory::Layout`** (défini au §2.4) : c'est la façade qui remplit une struct que `memory/`
-déclare sans en connaître les valeurs. `Takalaya::new()` la passe à `Memory::new(LAYOUT)`.
+déclare sans en connaître les valeurs. `Takalaya::new` la passe à `Memory::new(LAYOUT)`. Au pas 3.4, D55 ajoute à ce fichier
+`VOCABULARY`, `VOCABULARY_NAME` et `takes_vocabulary_value` (§3.4.4).
 
 ### 2.2 — `memory/adj.rs` : l'arête et sa table
 
@@ -946,16 +953,189 @@ statistique est une décision de l'appelant, la façade, qui écrit `global_pmi_
 `memory/`) : `link_adds_up_and_roles_are_slices`, `margins_and_z_alpha_follow_every_family` (une marge par famille ; `z_alpha(f)` égal à `z_alpha_recount(f)` à 1e-9 pour
 chaque famille), `closest_is_harmonic`.
 
-### 3.4 — `lib.rs` : l'étape 1 sur `PROFIL ‖ assoc`, et le profil par rôle — c'est ICI que la famille est nommée
+### 3.4 — `lib.rs` : les deux tables (D55), puis l'étape 1 sur `PROFIL ‖ assoc` et le profil par rôle — c'est ICI que la famille et la langue sont nommées
+
+Ce pas a deux parties. La première (3.4.1 à 3.4.4) décide **dans quelle table de `Symbols` chaque chaîne est cherchée** ; elle retouche
+`symbols.rs`, `reserved.rs` et le début de `lib.rs`. La seconde (3.4.5) réécrit les fonctions de l'étape 1 et ajoute le profil par rôle.
+
+#### 3.4.1 — Le problème : une seule table pour le vocabulaire et les mots
+
+Au pas 1, `Symbols::new()` crée une table nommée « fr » à l'index 0, et `Symbols::id(text)` cherche dans la table 0. Au pas 4, `new()` y range
+les 55 réservés (les rôles `kind`, `de`, `est`, `temps`…, les natures `nom`, `verbe`…, les valeurs de portée `non`, `passé`, `tous`…). Les mots
+des textes vont dans la même table. Une chaîne de texte égale à un nom réservé **tombe donc sur le nœud réservé**.
+
+Le cas. Une base neuve, puis Cortex envoie « le temps est beau » (l'événement être, agent temps, attribut beau). Dans la table 0, « temps » existe
+déjà : c'est l'id 13, le rôle de temporalité. Le tampon le trouve et ne crée rien. Conséquences visibles :
+
+- `notion_count()` ne compte pas le mot « temps » : il n'a jamais été créé.
+- `to_text()` ne l'affiche pas : elle saute les ids 1 à 55.
+- `is("temps", "rôle")` rend vrai ; le rôle 13 reçoit des liens de texte.
+- « de », « est », « non », « tous » — les mots les plus fréquents du français — ont le même sort.
+
+Et `id(text)` = `id_in(0, text)` décidait, sans le dire, que la langue de la façade était la table 0 nommée « fr » : `symbols.rs` choisissait une
+langue, comme `memory/` choisissait une famille avant D54.
+
+#### 3.4.2 — La décision (D55) : deux tables, la langue des textes fixée à la construction
+
+`Takalaya::new` prend le nom de la langue des textes : `Takalaya::new("fr")`. Il crée **deux tables** dans `Symbols`, dans cet ordre :
+
+- la **table 0**, nommée « vocabulaire » : les 55 réservés, et les noms de rôles créés au run (« agent », « patient »). Ce sont les mots du
+  schéma de la base, ceux qui arrivent comme *nom de rôle* ou *nom de nature* dans un appel ;
+- la **table 1**, nommée par l'appelant (« fr ») : les mots des textes. Son numéro est gardé dans un champ `lang` de `Takalaya`.
+
+Le même cas, après `new("fr")`, « le temps est beau », puis « il est parti » (événement partir, agent il, temps passé) :
+
+```
+langs[0] = Language "vocabulaire" : by_string { "kind"→…, "temps"→…, "passé"→…, …, "agent"→…, "attribut"→… }   ← ids 1..=55, puis agent
+langs[1] = Language "fr"          : by_string { "être"→…, "temps"→…, "beau"→…, "partir"→…, "il"→… }
+Takalaya.lang = 1
+```
+
+Le mot « temps » est une notion neuve (57) ; le rôle `temps` reste 13 et ne reçoit aucun lien de texte. Dans « il est parti », « temps » est à la
+place d'un **nom de rôle** : il est cherché dans la table 0 et donne 13 ; « passé » est la **valeur** du rôle `temps` : il est cherché aussi dans
+la table 0 et donne 40. `notion_count()` compte « temps » ; `to_text()` l'affiche.
+
+**Pourquoi une langue par base, fixée à la construction.** Trois façons de donner la langue ont été comparées :
+
+- *Une langue à chaque appel* : `accumulate("fr", "math", "science", 2)`. La quarantaine de fonctions par chaînes prend un paramètre de plus. Cortex
+  répète « fr » à chaque appel d'un document de 10 000 phrases. Une faute de frappe (« Fr ») crée une table vide, et toutes les lectures rendent rien.
+- *Une langue courante modifiable* (`set_lang("en")`) : `weight("chat", "souris")` répond selon le dernier `set_lang` appelé avant lui, n'importe où
+  dans le programme.
+- *Une langue par base, fixée par `new`* : retenue. Elle est sauvée avec la base ; `load` la restaure. Rien ne la change.
+
+Un document dans une autre langue, ou mêlant deux langues, passe par l'étape 7 : `intern_in("en", "cat")` interne dans la table « en » et rend un id,
+puis les fonctions par id (`weight_role_id`, `compound_ids`, `event_ids`) travaillent sans chaîne. C'est Cortex qui décide la langue de chaque mot.
+
+#### 3.4.3 — Ce qui change dans `symbols.rs` (quatre retouches du pas 1)
+
+1. **`Symbols::new()` ne crée aucune table.** Supprime ton `impl Default for Symbols` écrit à la main et ajoute `Default` à la liste des `derive`
+   de `Symbols` : la liste `langs` part vide. *Exemple* : `Symbols::new().lang_id("fr")` rend rien ; puis `lang_id_or_create("vocabulaire")` rend 0
+   et `lang_id_or_create("fr")` rend 1 : c'est l'ordre de création qui fait les numéros.
+2. **`id(text)` disparaît.** Elle valait `id_in(0, text)`. La façade appelle `id_in` avec la table qu'elle choisit (3.4.4).
+3. **`name(node_id)` change de sens.** Avant : `name_in(node_id, 0)`. Maintenant : **la première étiquette du nœud, quelle que soit sa table**.
+   *Exemple* : le rôle 13 a une seule étiquette, (0, « temps ») : `name(13)` donne « temps ». Une notion créée par `intern_in("en", "cat")` puis
+   nommée « chat » en fr : `name` donne « cat », sa première étiquette. Un composé n'a pas d'étiquette : rien.
+   *Ce qu'elle fait* : prend la liste `of_notion` du nœud (rien si elle manque) ; prend sa première paire (langue, étiquette) (rien si la liste est
+   vide) ; rend `label_text` de cette paire.
+4. **Les tests unitaires.** `fresh()` crée la table 0 avant de rendre : `let mut symbols = Symbols::new(); assert_eq!(symbols.lang_id_or_create("fr"), 0);`.
+   Dans `intern`, `empty_name_rejected` et `labels_are_not_nodes`, chaque `symbols.id(x)` devient `symbols.id_in(0, x)`. Deux tests de plus :
+
+```rust
+    #[test]
+    fn new_creates_no_language() {
+        let mut symbols = Symbols::new();
+        assert_eq!(symbols.lang_id("fr"), None);
+        assert_eq!(symbols.lang_id_or_create("vocabulaire"), 0); // l'ordre de création fait les numéros
+        assert_eq!(symbols.lang_id_or_create("fr"), 1);
+        assert_eq!(symbols.lang_id_or_create("vocabulaire"), 0);
+    }
+
+    #[test]
+    fn name_is_the_first_label_any_language() {
+        let (ids, mut symbols) = fresh();
+        let en_lang_id = symbols.lang_id_or_create("en");
+        let node_id = ids.next();
+        symbols.bind(en_lang_id, "cat", node_id).unwrap();
+        assert_eq!(symbols.name(node_id), Some("cat"));          // aucune étiquette en langue 0 : la première, en « en »
+        symbols.bind(0, "chat", node_id).unwrap();
+        assert_eq!(symbols.name(node_id), Some("cat"));          // la première reste la première
+        assert_eq!(symbols.name_in(node_id, 0), Some("chat"));
+    }
+```
+
+Rien d'autre ne change dans `symbols.rs`, ni dans cette étape ni après.
+
+#### 3.4.4 — `reserved.rs` et le début de `lib.rs` : les tables, la règle, les sept fonctions de traduction
+
+**Dans `src/reserved.rs`**, sous l'import de `NodeId` (`LangId` vient de `crate::symbols`) :
+
+```rust
+pub const VOCABULARY: LangId = 0;              // la table du vocabulaire : la première créée par Takalaya::new
+pub const VOCABULARY_NAME: &str = "vocabulaire";
+/// Les rôles dont la VALEUR est un mot du vocabulaire : la portée et le comparateur.
+pub fn takes_vocabulary_value(role_node_id: NodeId) -> bool;   // matches!(role_node_id, POLARITE | MODALITE | TEMPS | ASPECT | QUANT | CMP)
+```
+
+**`takes_vocabulary_value`** — *À quoi ça sert* : décider où chercher la **valeur** d'un rôle, c'est-à-dire la partie ou la cible qui l'accompagne.
+Six rôles ont des valeurs fixées par le schéma : `polarité` (non), `modalité` (possible, obligatoire, souhaitable), `temps` (passé, futur), `aspect`
+(en_cours), `quant` (tous, certains, aucun, la_plupart), `cmp` (=, >, <, ~, >=, <=). Ces valeurs sont les réservés 36 à 52. Pour tous les autres
+rôles, la valeur est un mot du texte. *Exemple* : (POLARITE) vrai, donc dans `("polarité", "non")`, « non » se cherche dans le vocabulaire ;
+(un id de « agent ») faux, donc dans `("agent", "non")`, « non » est un mot du texte. *Ce qu'elle fait* : vrai si l'id est l'un des six.
+
+**Dans `lib.rs`** :
+
+```rust
+#[derive(Debug, Error, PartialEq)]
+pub enum TakalayaError { …, #[error("absent du vocabulaire : {0}")] NotInVocabulary(String) }   // une valeur de portée inconnue
+
+#[derive(Archive, Serialize, Deserialize)]                 // pas de Default : une base n'a pas de langue par défaut
+pub struct Takalaya { ids: IdSpace, symbols: Symbols, memory: Memory, lang: LangId }   // lang : la langue des textes, sauvée avec la base
+
+impl Takalaya {
+    pub fn new(lang_name: &str) -> Takalaya;
+    fn notion(&mut self, text: &str) -> Result<NodeId, TakalayaError>;                  // un mot, écrit
+    fn word(&self, text: &str) -> Option<NodeId>;                                          // un mot, lu
+    fn role(&mut self, text: &str) -> Result<NodeId, TakalayaError>;                      // un nom de rôle, écrit
+    fn vocabulary(&self, text: &str) -> Option<NodeId>;                                    // un nom du vocabulaire, lu
+    fn value(&mut self, role_node_id: NodeId, text: &str) -> Result<NodeId, TakalayaError>; // la valeur d'un rôle, écrite
+    fn value_id(&self, role_node_id: NodeId, text: &str) -> Option<NodeId>;                // la valeur d'un rôle, lue
+    fn name(&self, node_id: NodeId) -> Option<&str>;                                       // le nom affiché
+    fn role_name(&self, role_node_id: NodeId) -> &str;
+}
+```
+
+Les exemples supposent la base complète du pas 4 (les 55 réservés aux ids 1 à 55) : `new("fr")`, puis « army », « build » écrits comme mots
+(ids 56, 57), puis le rôle « agent » créé (58). À ce pas-ci, sans les réservés, les mêmes appels donnent 1, 2, 3.
+
+- **`new`** — *À quoi ça sert* : une base neuve dont les textes sont dans la langue `lang_name`. *Exemple* : `new("fr")` : table 0 « vocabulaire »,
+  table 1 « fr », `lang` = 1. `new("vocabulaire")` est une erreur de programmation : le programme s'arrête.
+  *Ce qu'elle fait* : vérifie que `lang_name` n'est pas `VOCABULARY_NAME` (`assert_ne!`) ; crée un `Symbols` vide ; y crée la table du vocabulaire
+  par `lang_id_or_create(VOCABULARY_NAME)` (c'est la première : elle reçoit 0, que `debug_assert_eq!(…, VOCABULARY)` vérifie), puis la table de
+  `lang_name` (elle reçoit 1) ; construit le `Takalaya` avec un `IdSpace` neuf, ce `Symbols`, `Memory::new(LAYOUT)` et `lang` = 1. Les 55 réservés
+  s'y ajoutent au pas 4.
+  *Le piège d'emprunt* : crée les deux tables sur une variable locale `symbols` **avant** de construire la struct ; sinon il faut écrire
+  `takalaya.symbols.lang_id_or_create(…)` puis `takalaya.lang = …`, ce qui marche aussi mais oblige à donner une valeur provisoire à `lang`.
+- **`notion`** — *À quoi ça sert* : écrire un mot du texte. *Exemple* : « army » donne 56 la première fois, 56 ensuite.
+  *Ce qu'elle fait* : `notion_in` avec la table `self.lang`. (Au pas 1.4, c'était `notion_in(0, …)`.)
+- **`word`** — *À quoi ça sert* : lire un mot du texte, sans rien créer. *Exemple* : « army » donne 56 ; « licorne » donne rien, et rien n'est créé.
+  *Ce qu'elle fait* : `id_in` de `Symbols` avec la table `self.lang`.
+- **`role`** — *À quoi ça sert* : écrire un nom de rôle. *Exemple* : « agent » donne 58 la première fois ; « kind » donne 1 ; « temps » donne 13,
+  même si le mot « temps » existe dans la table des textes.
+  *Ce qu'elle fait*, **à ce pas** : `notion_in` avec la table `VOCABULARY`. Au pas 4, elle gagne la déclaration de la nature `rôle`.
+- **`vocabulary`** — *À quoi ça sert* : lire un nom de rôle, de nature ou une valeur de portée, sans rien créer. *Exemple* : « kind » donne 1 ;
+  « verbe » donne 33 ; « army » donne rien (c'est un mot, pas un nom du vocabulaire).
+  *Ce qu'elle fait* : `id_in` de `Symbols` avec la table `VOCABULARY`.
+- **`value`** — *À quoi ça sert* : écrire la valeur qui accompagne un rôle : la cible d'un lien de profil, une partie d'un composé.
+  *Exemple* : (`POLARITE`, « non ») donne 36 ; (`POLARITE`, « nn ») est refusé par `NotInVocabulary("nn")` et ne crée rien ;
+  (agent, « army ») donne 56.
+  *Ce qu'elle fait* : si `takes_vocabulary_value(role_node_id)`, rend `vocabulary(text)`, et l'erreur `NotInVocabulary` avec le texte si elle rend
+  rien (`ok_or_else`) ; sinon rend `notion(text)`.
+- **`value_id`** — *À quoi ça sert* : la même règle, en lecture, sans rien créer. *Exemple* : (`POLARITE`, « nn ») donne rien.
+  *Ce qu'elle fait* : si `takes_vocabulary_value(role_node_id)`, `vocabulary(text)` ; sinon `word(text)`.
+- **`name`** — *À quoi ça sert* : le nom qu'affichent `links`, `closests`, `render`, `to_text`. *Exemple* : 56 donne « army » ; 13 donne « temps »
+  (sa seule étiquette, dans le vocabulaire) ; un composé donne rien.
+  *Ce qu'elle fait* : `name_in(node_id, self.lang)` de `Symbols` ; si elle rend rien, `name(node_id)` de `Symbols`, la première étiquette (`or_else`).
+- **`role_name`** — *À quoi ça sert* : afficher un rôle (`render`, `to_text`). *Ce qu'elle fait* : `name`, ou « ? » s'il rend rien ; un rôle vient
+  toujours d'un internement, le « ? » ne se voit jamais.
+
+**La règle, résumée.** Chaque paramètre chaîne d'une fonction publique dit, par sa place, quelle table il vise :
+
+| le paramètre | exemples | table | écrit par | lu par |
+|---|---|---|---|---|
+| un mot | `source_symbol`, `target_symbol` d'`accumulate`, `head_symbol`, `verb_symbol`, `noun_symbol` | `self.lang` | `notion` | `word` |
+| un nom de rôle | `role_symbol` | `VOCABULARY` | `role` | `vocabulary` |
+| un nom de nature | `nature_symbol` | `VOCABULARY` | (jamais créé) | `vocabulary` |
+| la valeur d'un rôle | la cible d'`accumulate_role`, la partie d'un `(rôle, partie)` | le vocabulaire pour les six rôles fermés, sinon `self.lang` | `value` | `value_id` |
+
+Les tests changent en conséquence : ils construisent par `Takalaya::new("fr")`, et cherchent un nom de rôle par `vocabulary_id` (3.4.5), pas par `find_id`.
+
+#### 3.4.5 — L'étape 1 et le profil par rôle
 
 ```rust
 impl Takalaya {
-    /// Un rôle : une notion, déclarée `rôle` à sa première utilisation (declare : pas 4).
-    fn role(&mut self, text: &str) -> Result<NodeId, TakalayaError>;
-
     pub fn accumulate(&mut self, source_symbol: &str, target_symbol: &str, count: Count) -> Result<(), TakalayaError>;   // = accumulate_role(s, "assoc", t, count)
     pub fn replace(&mut self, source_symbol: &str, target_symbol: &str, count: Count) -> Result<(), TakalayaError>;
-    pub fn weight(&self, source_symbol: &str, target_symbol: &str) -> Option<Count>;                                     // weight_all
+    pub fn weight(&self, source_symbol: &str, target_symbol: &str) -> Option<Count>;                                     // word, weight_all
     pub fn pmi(&self, source_symbol: &str, target_symbol: &str) -> Option<PMI>;                                          // rôle ASSOC
     pub fn links(&self, source_symbol: &str) -> Vec<(&str, Count)>;                                                     // links_all, puis tri D19
     pub fn closests(&self, source_symbol: &str) -> Vec<(&str, f32)>;                                                    // closests(id, &[PROFIL]), filter_map(name), total_cmp
@@ -964,9 +1144,14 @@ impl Takalaya {
 
     pub fn accumulate_role(&mut self, source_symbol: &str, role_symbol: &str, target_symbol: &str, count: Count) -> Result<(), TakalayaError>;
     pub fn replace_role(&mut self, source_symbol: &str, role_symbol: &str, target_symbol: &str, count: Count) -> Result<(), TakalayaError>;
-    pub fn weight_role(&self, source_symbol: &str, role_symbol: &str, target_symbol: &str) -> Option<Count>;            // symbols.id : ne crée rien
+    pub fn weight_role(&self, source_symbol: &str, role_symbol: &str, target_symbol: &str) -> Option<Count>;            // ne crée rien
+    pub fn weight_role_id(&self, source_node_id: NodeId, role_symbol: &str, target_symbol: &str) -> Option<Count>;
+    pub fn pmi_role(&self, source_symbol: &str, role_symbol: &str, target_symbol: &str) -> Option<PMI>;
+    pub fn pmi_role_id(&self, source_node_id: NodeId, role_symbol: &str, target_symbol: &str) -> Option<PMI>;
     pub fn links_role(&self, source_symbol: &str, role_symbol: &str) -> Vec<(&str, Count)>;                            // tri D19
-    pub fn find_id(&self, text: &str) -> Option<NodeId>;                                                                 // = symbols.id
+    pub fn find_id(&self, text: &str) -> Option<NodeId>;                                                                 // = word
+    pub fn vocabulary_id(&self, text: &str) -> Option<NodeId>;                                                           // = vocabulary
+    pub fn text_lang(&self) -> &str;                                                                                     // le nom de la langue des textes
     pub fn allocated(&self) -> u32;                                                                                      // = ids.allocated — pour les tests
     pub fn memory(&self) -> &Memory;                                                                                     // les tests d'intégration lisent la couche du dessous
     /// Le « sommeil » : recalculer tous les PMI du profil (T2.15).
@@ -974,15 +1159,62 @@ impl Takalaya {
 }
 ```
 
+**Ce que chaque fonction réalise.** Deux règles de la façade. Une **écriture** passe par le tampon (`notion`, `role`, `value` créent ce qui manque,
+sauf une valeur de portée) ; une **lecture** passe par `word`, `vocabulary`, `value_id`, qui ne créent rien : `weight("licorne", "x")` rend rien, et
+`notion_count` n'a pas bougé. Et **c'est la façade qui écrit `PROFIL`** dans chaque appel à `Memory` (D54) : `self.memory.link(source_node_id, PROFIL,
+role_node_id, target_node_id, count)`, `self.memory.weight(…, PROFIL, …)`, `self.memory.global_pmi_update(PROFIL)`. `Memory` ne sait pas que la
+famille 1 est le profil ; la façade le sait, une fois, dans `src/reserved.rs`.
+
+- **`accumulate`** et **`replace`** — *À quoi ça sert* : l'API de l'étape 1, inchangée : le rôle est « assoc ».
+  *Ce qu'elles font* : appellent `accumulate_role`, respectivement `replace_role`, avec le rôle « assoc ».
+- **`weight`** — *À quoi ça sert* : l'étape 1 : le compte tous rôles confondus. *Exemple* : (« army », « build ») donne 5.
+  *Ce qu'elle fait* : traduit les deux mots par `word` (rien si l'un manque) ; rend `weight_all(source, PROFIL, cible)` de `Memory`.
+- **`pmi`** — *À quoi ça sert* : l'étape 1, rôle « assoc ». *Ce qu'elle fait* : traduit les deux mots par `word` ; rend `pmi` de `Memory` avec le rôle `ASSOC`.
+- **`links`** — *À quoi ça sert* : l'étape 1 : les voisins, par compte décroissant puis par nom (D19). *Exemple* : « army » donne (« build », 5), (« attack », 1).
+  *Ce qu'elle fait* : traduit le mot par `word` (liste vide s'il est inconnu) ; prend `links_all` de `Memory` ; remplace chaque id de cible par son
+  `name` ; trie par compte décroissant, puis par nom croissant à compte égal.
+- **`closests`** — *À quoi ça sert* : l'étape 1, sur la famille PROFIL. *Ce qu'elle fait* : traduit le mot par `word` ; prend `closests` de `Memory` ;
+  ne garde que les candidats qui ont un `name` (un composé n'en a pas : il est ignoré) ; trie par score décroissant avec `total_cmp` (un `f32` n'a pas
+  d'ordre total), puis par nom.
+- **`notion_count`** — *À quoi ça sert* : l'étape 1 : les nœuds nommés, sans les 55 réservés. Un rôle créé au run (« agent ») compte : c'est une
+  notion du vocabulaire. *Ce qu'elle fait* : `notion_count` de `Symbols` moins la longueur de `RESERVED`.
+- **`global_links_count`** — *Ce qu'elle fait* : `self.memory.global_links_count(PROFIL)`.
+- **`accumulate_role`** — *À quoi ça sert* : le profil par rôle, la nouveauté de l'étape. *Exemple* : (« army », « agent », « build », 1).
+  *Ce qu'elle fait* : écrit la source par `notion`, le rôle par `role`, la cible par `value(rôle, cible)` ; appelle `link(source, PROFIL, rôle,
+  cible, count)` de `Memory`. D37 : les trois internements précèdent le refus réflexif. Après (« x », « assoc », « x », 1), l'appel est refusé, mais
+  « x » existe. Après (« manchot », « polarité », « nn », 1), l'appel est refusé par `NotInVocabulary`, mais « manchot » existe.
+- **`replace_role`** — *Ce qu'elle fait* : la même chose avec `set(…, PROFIL, …)` de `Memory`.
+- **`weight_role_id`** — *À quoi ça sert* : lire un rôle précis quand la source est un composé, qui n'a pas de nom mais un id.
+  *Exemple* : (63, « agent », « army »). *Ce qu'elle fait* : traduit le rôle par `vocabulary` (rien s'il manque) ; traduit la cible par
+  `value_id(rôle, cible)` ; rend `weight(source, PROFIL, rôle, cible)` de `Memory`.
+- **`weight_role`** — *À quoi ça sert* : la même lecture par le nom de la source. *Exemple* : (« army », « agent », « build ») donne 3.
+  *Ce qu'elle fait* : traduit la source par `word` ; appelle `weight_role_id`.
+- **`pmi_role_id`** et **`pmi_role`** — *À quoi ça sert* : le PMI d'un rôle précis (tests T2.15, T10). *Ce qu'elles font* : comme `weight_role_id`
+  et `weight_role`, avec `pmi` de `Memory`.
+- **`links_role`** — *À quoi ça sert* : les cibles d'un rôle, par compte. *Exemple* : (« army », « agent ») donne (« build », 3), (« attack », 1).
+  *Ce qu'elle fait* : traduit la source par `word` et le rôle par `vocabulary` ; prend `links` de `Memory` ; remplace les ids par leur `name` ;
+  trie comme `links`.
+- **`find_id`** — *À quoi ça sert* : les tests, pour un mot (« quel est l'id de army ? »). *Ce qu'elle fait* : `word`.
+- **`vocabulary_id`** — *À quoi ça sert* : les tests, pour un nom du vocabulaire (« `kind` est bien l'id 1 ? », « quel id a reçu le rôle agent ? »).
+  *Ce qu'elle fait* : `vocabulary`.
+- **`text_lang`** — *À quoi ça sert* : savoir dans quelle langue la base attend ses textes (T2.8 vérifie qu'elle survit à `save`/`load`).
+  *Exemple* : une base créée par `new("fr")` donne « fr ». *Ce qu'elle fait* : `lang_name(self.lang)` de `Symbols`.
+- **`allocated`** — *À quoi ça sert* : les tests (« une partie invalide n'a pas consommé d'id »). *Ce qu'elle fait* : `allocated` de l'`IdSpace`.
+- **`memory(&self) -> &Memory`** — *À quoi ça sert* : les tests d'intégration lisent la couche du dessous par ce chemin. *Ce qu'elle fait* : rend une référence sur `self.memory`.
+- **`sleep`** — *À quoi ça sert* : le « sommeil » de D38 : recalculer tous les PMI des arêtes de profil (T2.15 le vérifie sur les quatre valeurs du cours 09).
+  *Ce qu'elle fait* : `self.memory.global_pmi_update(PROFIL)` — la façade dit quelle famille est la statistique.
+
+`to_text` (étape 1) : la liste des notions vient toujours de `notions()` de `Symbols`, mais chaque nom affiché passe par `name` de la façade.
+
 **L'état de `lib.rs` à la fin de ce pas — ce qui existe, d'où ça vient, ce qui manque encore.** Rien d'autre que ceci n'est attendu ; si ton
 fichier a une fonction qui n'est pas dans cette liste, elle vient de l'étape 1 et doit être réécrite ou retirée.
 
 ```rust
-pub mod ids;  pub mod memory;  pub mod reserved;  pub mod symbols;          // reserved : D54, pas 2.1
+pub mod ids;  pub mod memory;  pub mod reserved;  pub mod symbols;          // reserved : D54, pas 2.1 ; VOCABULARY… : D55, pas 3.4
 
 use ids::IdSpace;
-use memory::{Memory, MemoryError, Skeleton};                                 // Skeleton : à partir du pas 5
-pub use reserved::*;                                                          // PROFIL, KIND, ROLE, LAYOUT, RESERVED_COUNT… — la façade les écrit dans ses appels
+use memory::{Memory, MemoryError, Skeleton};                                 // Skeleton : à partir du pas 5 — retire-le d'ici là
+pub use reserved::*;                                                          // PROFIL, KIND, ROLE, LAYOUT, VOCABULARY… — la façade les écrit dans ses appels
 use symbols::{LangId, SymbolError, Symbols};
 
 pub type NodeId = u32;  pub type Count = u32;  pub type PMI = f32;  pub type Depth = u32;   // inchangés depuis l'étape 1
@@ -991,17 +1223,17 @@ pub const RESERVED: [&str; 55] = [ … ];                                       
 pub const QUALIFIERS: [NodeId; 5] = [ATTRIBUT, QUANT, VALEUR, CMP, CONTEXTE]; // étape 3
 
 #[derive(Debug, Error, PartialEq)]
-pub enum TakalayaError { Symbol(#[from] SymbolError), Memory(#[from] MemoryError), Io(String), Corrupt(String) }   // inchangée ; NotANumber : étape 4
+pub enum TakalayaError { Symbol(#[from] SymbolError), Memory(#[from] MemoryError), Io(String), Corrupt(String), NotInVocabulary(String) }   // NotANumber : étape 4
 
-#[derive(Archive, Serialize, Deserialize)]                                    // pas de Default dérivé : impl Default = new() (pas 9)
-pub struct Takalaya { ids: IdSpace, symbols: Symbols, memory: Memory }        // pas 1.4 ; le champ `alias` : étape 8
+#[derive(Archive, Serialize, Deserialize)]                                    // pas de Default : une base n'a pas de langue par défaut (D55)
+pub struct Takalaya { ids: IdSpace, symbols: Symbols, memory: Memory, lang: LangId }   // lang : pas 3.4 ; le champ `alias` : étape 8
 
 impl Takalaya {
-    pub fn new() -> Takalaya                                                  // pas 1.4 ; les 55 réservés : pas 4 ; Memory::new(LAYOUT) : D54
-    fn notion_in(…) / fn notion(…)                                            // pas 1.4 (la ligne declare(NOTION) : pas 4)
-    fn role(…) / fn role_name(…)                                              // pas 3.4 ; la ligne has_nature/declare de role : pas 4
-    pub fn accumulate / replace / weight / pmi / links / closests / notion_count / global_links_count / to_text / save / load   // étape 1, réécrits au pas 3.4 (PROFIL dans chaque appel)
-    pub fn accumulate_role / replace_role / weight_role / weight_role_id / pmi_role / pmi_role_id / links_role / find_id / allocated / memory / sleep   // pas 3.4
+    pub fn new(lang_name: &str) -> Takalaya                                   // pas 3.4 (les deux tables) ; les 55 réservés : pas 4 ; Memory::new(LAYOUT) : D54
+    fn notion_in(…)                                                           // pas 1.4 (la ligne declare(NOTION) : pas 4)
+    fn notion / word / role / vocabulary / value / value_id / name / role_name   // pas 3.4 ; la ligne has_nature/declare de role : pas 4
+    pub fn accumulate / replace / weight / pmi / links / closests / notion_count / global_links_count / to_text / save / load   // étape 1, réécrits au pas 3.4
+    pub fn accumulate_role / replace_role / weight_role / weight_role_id / pmi_role / pmi_role_id / links_role / find_id / vocabulary_id / text_lang / allocated / memory / sleep   // pas 3.4
     fn declare / has_nature / nature_members ; pub fn is / is_id / members / role_count   // pas 4
     pub fn compound / compound_ids / event / event_ids / group / find / compound_count / is_compound / skeleton_of / is_top_level / render / participants / occurrences_of   // pas 7
     pub fn matching                                                           // pas 8
@@ -1010,57 +1242,16 @@ impl Takalaya {
 
 **Deux points d'ordre, pour que rien ne paraisse manquer :**
 
-- **`ids.rs` et `symbols.rs` ne changent plus dans cette étape** après le pas 1. Tout ce que la façade leur demande aux pas 3 à 9 (`ids.next`,
-  `ids.allocated`, `symbols.id`, `id_in`, `bind`, `name`, `notions`, `notion_count`) est écrit au pas 1. `Symbols::redirect` et `IdSpace::starting_at`
-  ne servent qu'à l'étape 8.
-- **`role` s'écrit en deux temps.** Au pas 3.4, `role` = `self.notion(text)` — un rôle est une notion, rien de plus — et les 20 tests de l'étape 1 passent.
-  Au pas 4, il gagne la déclaration `rôle` (`if !self.has_nature(node_id, ROLE) { self.declare(node_id, ROLE)?; }`) : `has_nature` et `declare` n'existent
-  qu'à ce pas, et les tests `roles.rs` (T2.1–T2.7) n'attendent qu'eux.
+- **`ids.rs` ne change plus dans cette étape** après le pas 1 ; **`symbols.rs` reçoit les quatre retouches de 3.4.3, puis plus rien**. Tout ce que la
+  façade leur demande aux pas 3 à 9 (`ids.next`, `ids.allocated`, `id_in`, `bind`, `name`, `name_in`, `lang_id_or_create`, `lang_name`, `notions`,
+  `notion_count`) existe alors. `Symbols::redirect` et `IdSpace::starting_at` ne servent qu'à l'étape 8.
+- **`role` s'écrit en deux temps.** Au pas 3.4, `role` = `self.notion_in(VOCABULARY, text)` — un rôle est une notion du vocabulaire, rien de plus — et
+  les 20 tests de l'étape 1 passent. Au pas 4, il gagne la déclaration `rôle` (`if !self.has_nature(node_id, ROLE) { self.declare(node_id, ROLE)?; }`) :
+  `has_nature` et `declare` n'existent qu'à ce pas, et les tests `roles.rs` (T2.1–T2.9) n'attendent qu'eux.
 
-**Ce que chaque fonction réalise.** Deux règles de la façade. Une **écriture** passe par le tampon (`notion`, `role` créent
-ce qui manque) ; une **lecture** passe par `symbols.id`, qui ne crée rien : `weight("licorne", "x")` rend rien, et `notion_count` n'a pas bougé. Et **c'est la façade
-qui écrit `PROFIL`** dans chaque appel à `Memory` (D54) : `self.memory.link(source_node_id, PROFIL, role_node_id, target_node_id, count)`, `self.memory.weight(…, PROFIL, …)`,
-`self.memory.global_pmi_update(PROFIL)`. `Memory` ne sait pas que la famille 1 est le profil ; la façade le sait, une fois, dans `src/reserved.rs`.
-
-- **`role`** — *À quoi ça sert* : interner un rôle. Un rôle est une notion comme une autre, déclarée `rôle` la première fois qu'on la voit à cette place.
-  *Exemple* : « agent » donne 57, et désormais `is("agent", "rôle")` est vrai.
-  *Ce qu'elle fait* : interne le texte par `notion` ; si la notion n'a pas encore la nature `ROLE`, la déclare (pas 4) ; rend l'id.
-- **`role_name(&self, role_node_id: NodeId) -> &str`** (privée) — *À quoi ça sert* : afficher un rôle (`render`, `to_text`).
-  *Ce qu'elle fait* : le nom de la notion, ou « ? » si elle n'en a pas ; un rôle vient toujours d'un internement, le « ? » ne se voit jamais.
-- **`accumulate`** et **`replace`** — *À quoi ça sert* : l'API de l'étape 1, inchangée : le rôle est « assoc ».
-  *Ce qu'elles font* : appellent `accumulate_role`, respectivement `replace_role`, avec le rôle « assoc ».
-- **`weight`** — *À quoi ça sert* : l'étape 1 : le compte tous rôles confondus. *Exemple* : (« army », « build ») donne 5.
-  *Ce qu'elle fait* : traduit les deux noms en ids par `symbols.id` (rien si l'un manque) ; rend `weight_all(source, PROFIL, cible)` de `Memory`.
-- **`pmi`** — *À quoi ça sert* : l'étape 1, rôle « assoc ». *Ce qu'elle fait* : traduit les deux noms ; rend `pmi` de `Memory` avec le rôle `ASSOC`.
-- **`links`** — *À quoi ça sert* : l'étape 1 : les voisins, par compte décroissant puis par nom (D19). *Exemple* : « army » donne (« build », 5), (« attack », 1).
-  *Ce qu'elle fait* : traduit le nom (liste vide s'il est inconnu) ; prend `links_all` de `Memory` ; remplace chaque id de cible par son nom ; trie par compte décroissant,
-  puis par nom croissant à compte égal.
-- **`closests`** — *À quoi ça sert* : l'étape 1, sur la famille PROFIL. *Ce qu'elle fait* : traduit le nom ; prend `closests` de `Memory` ; ne garde que les candidats qui ont un nom
-  (un composé n'en a pas : il est ignoré) ; trie par score décroissant avec `total_cmp` (un `f32` n'a pas d'ordre total), puis par nom.
-- **`notion_count`** — *À quoi ça sert* : l'étape 1 : les notions nommées, sans les 55 réservés. *Ce qu'elle fait* : `notion_count` de `Symbols` moins la longueur de `RESERVED`.
-- **`global_links_count`** — *Ce qu'elle fait* : `self.memory.global_links_count(PROFIL)`.
-- **`accumulate_role`** — *À quoi ça sert* : le profil par rôle, la nouveauté de l'étape. *Exemple* : (« army », « agent », « build », 1).
-  *Ce qu'elle fait* : interne la source par `notion`, le rôle par `role`, la cible par `notion` ; appelle `link(source, PROFIL, rôle, cible, count)` de `Memory`.
-  D37 : les trois internements précèdent le refus réflexif. Après (« x », « assoc », « x », 1), l'appel est refusé, mais « x » existe.
-- **`replace_role`** — *Ce qu'elle fait* : la même chose avec `set(…, PROFIL, …)` de `Memory`.
-- **`weight_role`** — *À quoi ça sert* : lire un rôle précis. *Exemple* : (« army », « agent », « build ») donne 3.
-  *Ce qu'elle fait* : traduit les trois noms ; rend `weight(source, PROFIL, rôle, cible)` de `Memory`.
-- **`weight_role_id(&self, source_node_id: NodeId, role_symbol: &str, target_symbol: &str) -> Option<Count>`** — *À quoi ça sert* : la même lecture quand la source est un
-  composé, qui n'a pas de nom mais un id. *Ce qu'elle fait* : traduit le rôle et la cible ; rend `weight` de `Memory`.
-- **`pmi_role(&self, source_symbol: &str, role_symbol: &str, target_symbol: &str) -> Option<PMI>`** et
-  **`pmi_role_id(&self, source_node_id: NodeId, role_symbol: &str, target_symbol: &str) -> Option<PMI>`** — *À quoi ça sert* : le PMI d'un rôle précis (tests T2.15, T10).
-  *Ce qu'elles font* : traduisent les noms ; rendent `pmi` de `Memory`.
-- **`links_role`** — *À quoi ça sert* : les cibles d'un rôle, par compte. *Exemple* : (« army », « agent ») donne (« build », 3), (« attack », 1).
-  *Ce qu'elle fait* : traduit les deux noms ; prend `links` de `Memory` ; remplace les ids par les noms ; trie comme `links`.
-- **`find_id`** — *À quoi ça sert* : les tests (« `kind` est bien l'id 1 ? »). *Ce qu'elle fait* : `symbols.id`.
-- **`allocated`** — *À quoi ça sert* : les tests (« une partie invalide n'a pas consommé d'id »). *Ce qu'elle fait* : `allocated` de l'`IdSpace`.
-- **`memory(&self) -> &Memory`** — *À quoi ça sert* : les tests d'intégration lisent la couche du dessous par ce chemin. *Ce qu'elle fait* : rend une référence sur `self.memory`.
-- **`sleep`** — *À quoi ça sert* : le « sommeil » de D38 : recalculer tous les PMI des arêtes de profil (T2.15 le vérifie sur les quatre valeurs du cours 09).
-  *Ce qu'elle fait* : `self.memory.global_pmi_update(PROFIL)` — la façade dit quelle famille est la statistique.
-
-**Vert quand :** **`cargo test --test takalaya` → 20/20**, `cargo test --lib` (tes tests de
-memory adaptés : une aide `base(count: NodeId) -> Memory` qui `touch` `1..=count` ; rôle `ASSOC` ;
-`NENode` sur un id inconnu ; le miroir lu dans `in`), et :
+**Vert quand :** **`cargo test --test takalaya` → 20/20** (les tests construisent par `Takalaya::new("fr")`), `cargo test --lib` (les tests de
+`symbols.rs` adaptés en 3.4.3, deux de plus ; tes tests de memory adaptés : une aide `base(count: NodeId) -> Memory` qui `touch` `1..=count` ;
+rôle `ASSOC` ; `NENode` sur un id inconnu ; le miroir lu dans `in`), et :
 
 ```rust
     #[test]
@@ -1124,8 +1315,9 @@ pub const RESERVED: [&str; 55] = [
 ];
 
 impl Takalaya {
-    pub fn new() -> Takalaya;      // pour chaque nom de RESERVED : ids.next() ; memory.touch ; symbols.bind(0, name, id) ; puis
-                                   // pour id in 1..=55 : declare(id, RESERVE) sauf id == RESERVE (réflexif !) ; declare(id, ROLE) si is_reserved_role(id)
+    pub fn new(lang_name: &str) -> Takalaya;   // les deux tables (pas 3.4) ; puis pour chaque nom de RESERVED : ids.next() ; memory.touch ;
+                                               // symbols.bind(VOCABULARY, name, id) ; puis pour id in 1..=55 : declare(id, RESERVE) sauf
+                                               // id == RESERVE (réflexif !) ; declare(id, ROLE) si is_reserved_role(id)
     pub fn is(&self, symbol: &str, nature_symbol: &str) -> bool;
     pub fn is_id(&self, node_id: NodeId, nature_symbol: &str) -> bool;
     pub fn members(&self, nature_symbol: &str) -> Vec<&str>;        // trié
@@ -1137,15 +1329,16 @@ impl Takalaya {
 
 - **`new`** — *À quoi ça sert* : la base neuve, avec ses 55 réservés aux ids 1 à 55 par construction. C'est l'ordre du tableau `RESERVED` qui fixe les ids ; les constantes de
   `src/reserved.rs` doivent lui correspondre exactement.
-  *Ce qu'elle fait* : construit un `Takalaya` avec un `IdSpace` neuf, un `Symbols` neuf, et `Memory::new(LAYOUT)` — c'est ici que la disposition est décidée (D54). Pour chaque nom du tableau, dans l'ordre : demande un id à l'`IdSpace`,
-  le fait exister dans `Memory` par `touch`, le relie au nom dans `Symbols` par `bind` en langue 0. Puis, **une fois que tous existent** (une déclaration exige que la cible existe),
+  *Ce qu'elle fait* : ce qu'elle faisait au pas 3.4 — les deux tables, `Memory::new(LAYOUT)` (D54), `lang` — puis, pour chaque nom du tableau, dans l'ordre : demande un id à l'`IdSpace`,
+  le fait exister dans `Memory` par `touch`, le relie au nom dans `Symbols` par `bind` **dans la table `VOCABULARY`** (D55 : jamais dans la langue des textes). Puis, **une fois que tous existent** (une déclaration exige que la cible existe),
   pour chaque id de 1 à 55 : le déclare `réservé`, sauf `réservé` lui-même (ce serait réflexif) ; et s'il est un rôle réservé (`is_reserved_role`), le déclare `rôle`.
-- **`is`** — *À quoi ça sert* : `is("build", "verbe")` par les noms ; un nom inconnu donne faux, rien n'est créé.
-  *Ce qu'elle fait* : traduit les deux noms par `symbols.id` ; si les deux existent, rend `has_nature` ; sinon faux.
-- **`is_id`** — *À quoi ça sert* : la même question pour un composé, qui n'a pas de nom (`is_id(63, "événement")`).
-  *Ce qu'elle fait* : traduit le nom de la nature ; rend `has_nature`, faux si la nature est inconnue.
-- **`members`** — *À quoi ça sert* : `members("verbe")` donne « build », « eat », trié.
-  *Ce qu'elle fait* : traduit le nom ; prend `nature_members` ; garde ceux qui ont un nom ; trie.
+- **`is`** — *À quoi ça sert* : `is("build", "verbe")` : un **mot** a-t-il cette nature ? Un nom inconnu donne faux, rien n'est créé.
+  *Ce qu'elle fait* : traduit le mot par `word` et la nature par `vocabulary` ; si les deux existent, rend `has_nature` ; sinon faux.
+  Un nom du vocabulaire n'est pas un mot : pour « le rôle agent est-il un rôle ? », c'est `is_id(vocabulary_id("agent"), "rôle")`.
+- **`is_id`** — *À quoi ça sert* : la même question par un id : un composé, qui n'a pas de nom (`is_id(63, "événement")`), ou un nom du vocabulaire
+  (`is_id(1, "rôle")`). *Ce qu'elle fait* : traduit la nature par `vocabulary` ; rend `has_nature`, faux si la nature est inconnue.
+- **`members`** — *À quoi ça sert* : `members("verbe")` donne « build », « eat », trié ; `members("rôle")` donne les rôles, « agent » compris.
+  *Ce qu'elle fait* : traduit la nature par `vocabulary` ; prend `nature_members` ; garde ceux qui ont un `name` (le nom affiché, 3.4.4) ; trie.
 - **`role_count`** — *À quoi ça sert* : T2.6. *Ce qu'elle fait* : la longueur de `nature_members(ROLE)`.
 
 Et `notion_in` gagne sa dernière ligne : `self.declare(node_id, NOTION)?;` ; `role` :
@@ -1153,11 +1346,16 @@ Et `notion_in` gagne sa dernière ligne : `self.declare(node_id, NOTION)?;` ; `r
 rôle de quantité s'appelle `valeur` (la chaîne "nombre" est la nature) ; `réservé` ne peut pas
 se déclarer lui-même (`declare(21, 21)` = réflexif) — on le saute.
 
-**Vert quand :** `cargo test --test roles` → **7/7** : T2.1 (`find_id("kind") == Some(1)` …
-`find_id("axe") == Some(55)` ; `is("kind", "rôle")` ; `notion_count() == 0` ;
-`global_links_count() == 0`), T2.2–T2.4, T2.5 (`closests` par rôle : `renard` à 1,2, pas
-`souris`), T2.6 (`role_count() == 23 + 1`), T2.7 (les erreurs des couches ; `save`/`load` ;
-`IdSpace` restauré ; **D37** : le refus réflexif laisse `x` interné).
+**Vert quand :** `cargo test --test roles` → **9/9** : T2.1 (`vocabulary_id("kind") == Some(1)` …
+`vocabulary_id("axe") == Some(55)` ; `is_id(kind, "rôle")` ; `find_id("kind") == None` : un nom du
+vocabulaire n'est pas un mot ; `notion_count() == 0` ; `global_links_count() == 0`), T2.2–T2.4,
+T2.5 (`closests` par rôle : `renard` à 1,2, pas `souris`), T2.6 (`role_count() == 23 + 1` ;
+`is_id(vocabulary_id("agent"), "rôle")`), T2.7 (les erreurs des couches ; `save`/`load` ;
+`IdSpace` restauré ; **D37** : le refus réflexif laisse `x` interné), **T2.8** (D55 : le mot
+« temps » ≠ le rôle `TEMPS` ; la valeur « non » de `polarité` vient du vocabulaire et n'est pas un
+mot ; « nn » est refusé par `NotInVocabulary` et seul « manchot » est interné ; `text_lang()`
+survit à `save`/`load` ; `new("en")` a le même vocabulaire aux mêmes ids), **T2.9** (`new("vocabulaire")`
+s'arrête).
 
 ---
 
@@ -1338,7 +1536,8 @@ impl Takalaya {
 
 - **`compound`** — *À quoi ça sert* : une structure donnée par ses noms : l'interner, ou la retrouver, et rendre (id, créé).
   *Exemple* : (« build », [(« agent », « army »), (« patient », « dam »)], 1) rend (63, vrai) ; le même appel rend (63, faux) et le compte du composé passe à 2.
-  *Ce qu'elle fait* : interne la tête par `notion` ; pour chaque (rôle, partie), interne le rôle par `role` et la partie par `notion` ; appelle `compound_ids`.
+  *Ce qu'elle fait* : interne la tête par `notion` ; pour chaque (rôle, partie), interne le rôle par `role`, puis la partie par `value(rôle, partie)` (D55 :
+  dans `("polarité", "non")`, « non » vient du vocabulaire ; dans `("agent", "army")`, « army » est un mot) ; appelle `compound_ids`.
 - **`event`** — *À quoi ça sert* : une phrase : la tête est un verbe. *Exemple* : (« build », …) rend 63 ; « build » est un verbe, donc 63 est un événement.
   *Ce qu'elle fait* : interne le verbe ; s'il n'a pas encore la nature `verbe` (`has_nature`), la déclare (`declare`, sur la tête, D52.3) ; appelle `compound` avec un compte de 1 et rend l'id seul.
 - **`event_ids`** — *À quoi ça sert* : une phrase dont un participant est un composé (étape 3 : « Chrystelle voit que [le chat court] »).
@@ -1347,16 +1546,18 @@ impl Takalaya {
   *Ce qu'elle fait* : comme `event` avec la nature `nom`.
 - **`find`** — *À quoi ça sert* : chercher sans créer. *Exemple* : (« build », [(« agent », « army »), (« patient », « dam »)]) rend 63 ; (« build », [(« agent », « licorne »)])
   rend rien, et « licorne » n'existe toujours pas.
-  *Ce qu'elle fait* : traduit la tête, chaque rôle et chaque partie par `symbols.id` (rien dès qu'un nom manque) ; construit le squelette canonique ; rend `find` de `Memory`.
+  *Ce qu'elle fait* : traduit la tête par `word`, chaque rôle par `vocabulary`, chaque partie par `value_id(rôle, partie)` (rien dès qu'un nom manque) ; construit le
+  squelette canonique ; rend `find` de `Memory`.
 - **`compound_count`**, **`is_compound`**, **`skeleton_of`**, **`is_top_level`** — délégués à `Memory`, même nom (ils lisent `layout`, la façade n'a rien à passer).
 - **`render`** — *À quoi ça sert* : la forme lisible d'un id : un nom, ou `tête{rôle: partie, …}`, récursivement. *Exemple* : 63 donne « build{agent: army, patient: dam} » ;
   army donne « army » ; un id sans nom ni tête donne « #63 ».
-  *Ce qu'elle fait* : si la notion a un nom, le rend. Sinon prend sa tête : s'il n'y en a pas, rend « # » suivi de l'id. Sinon, pour chaque (rôle, partie) de `parts`, fabrique
+  *Ce qu'elle fait* : si le nœud a un `name` (3.4.4), le rend. Sinon prend sa tête : s'il n'y en a pas, rend « # » suivi de l'id. Sinon, pour chaque (rôle, partie) de `parts`, fabrique
   « nom du rôle: rendu de la partie » (un appel récursif) ; rend le rendu de la tête, suivi de ces morceaux entre accolades, séparés par des virgules.
 - **`participants`** — *À quoi ça sert* : les parties, lisibles. *Exemple* : 63 donne (« agent », « army »), (« patient », « dam »).
   *Ce qu'elle fait* : pour chaque (rôle, partie) de `parts`, rend (nom du rôle, rendu de la partie).
-- **`occurrences_of`** — *À quoi ça sert* : `occurrences` par les noms. *Exemple* : (« army », « agent ») donne 63.
-  *Ce qu'elle fait* : traduit les deux noms ; si les deux existent, rend `occurrences` de `Memory` ; sinon une liste vide.
+- **`occurrences_of`** — *À quoi ça sert* : `occurrences` par les noms. *Exemple* : (« army », « agent ») donne 63 ; (« non », « polarité ») donne les
+  composés niés.
+  *Ce qu'elle fait* : traduit le rôle par `vocabulary`, puis le nom par `value_id(rôle, nom)` ; si les deux existent, rend `occurrences` de `Memory` ; sinon une liste vide.
 
 **`compound_ids`** — *À quoi ça sert* : le tampon d'unification pour un composé : la version de `notion_in` où la clé n'est pas une chaîne mais un squelette.
 *Ce qu'elle fait* : construit le squelette canonique (`Skeleton::canonical(&LAYOUT, head_node_id, &parts)`) de la tête et des parties. Le cherche par `find` : s'il existe, `bump` de `count` dessus et rend (id, faux). Sinon, **avant
@@ -1394,9 +1595,10 @@ impl Takalaya {
 2. Trier les ensembles par taille ; partir du plus petit ; garder les ids présents dans tous les
    autres (`binary_search`).
 3. Filtrer par `forbidden` : aucune (rôle, nœud) interdite dans la structure du candidat (`has_part`).
-4. Rendre les ids (la façade trie par `compound_count` décroissant). Façade : `head_symbol` →
-   `(STRUCTURE, KIND, head_node_id)` ; chaque nature → `(NATURE, EST, nature_node_id)` ; un nom
-   inconnu → `Vec::new()`, rien créé. Les contraintes portent la famille en clair : `matching` est générique, c'est la façade qui
+4. Rendre les ids (la façade trie par `compound_count` décroissant). Façade : `head_symbol` (par `word`) →
+   `(STRUCTURE, KIND, head_node_id)` ; chaque (rôle, partie) : le rôle par `vocabulary`, la partie par
+   `value_id(rôle, partie)` (D55), y compris dans `forbidden` ; chaque nature (par `vocabulary`) →
+   `(NATURE, EST, nature_node_id)` ; un nom inconnu → `Vec::new()`, rien créé. Les contraintes portent la famille en clair : `matching` est générique, c'est la façade qui
    dit « structure » et « nature » (D54) ; seule l'extension aux groupes de tête (point 1) lit `self.layout.structure` et `self.layout.kind`.
 
 **Piège :** une nature seule (`natures = ["événement"]`, sans tête) ne rend **rien** : la nature
@@ -1412,18 +1614,19 @@ release `t2_19`.
 `save`/`load` ne changent pas (D18 bis) ; les derives posés aux pas 1 et 2 suffisent ; `IdSpace`
 est restauré (T2.7), `skeletons` aussi (T2.12). Pour mémoire, **`save`** sérialise tout le `Takalaya` en octets avec rkyv (une erreur devient `Corrupt`) et les écrit dans le
 fichier (une erreur devient `Io`). **`load`** lit le fichier en octets, les recopie dans un tampon aligné sur 16 octets (rkyv l'exige ; un `Vec<u8>` ordinaire ne le garantit pas),
-puis désérialise un `Takalaya` depuis ce tampon (une erreur devient `Corrupt`). `Takalaya` n'a plus `#[derive(Default)]` :
-`impl Default { fn default() -> Self { Takalaya::new() } }`.
+puis désérialise un `Takalaya` depuis ce tampon (une erreur devient `Corrupt`). Le champ `lang` est sauvé comme les autres : `load` rend une base
+qui attend toujours la même langue de textes (T2.8). `Takalaya` n'a **pas** d'`impl Default` (D55) : une valeur par défaut choisirait une langue en
+silence, c'est exactement ce que D55 retire.
 
-**Vert quand :** `cargo test` complet — `--lib` 14, `takalaya` 20, `roles` 7, `compounds` 11 —
+**Vert quand :** `cargo test` complet — `--lib` 16, `takalaya` 20, `roles` 9, `compounds` 11 —
 puis en release les 4 perfs de l'étape 1 et T2.19. **L'étape 2 est finie.**
 
 ---
 
 ## Fin d'étape
 
-- [ ] `takalaya` 20/20 + 4 perfs · `roles` 7/7 · `compounds` 11/11 + T2.19 · `--lib` 14 · `cargo clippy`
-- [ ] `SPECS-A-CADRER.md` : D42, D44, D47, D48, D51, D52 marqués « codés »
+- [ ] `takalaya` 20/20 + 4 perfs · `roles` 9/9 · `compounds` 11/11 + T2.19 · `--lib` 16 · `cargo clippy`
+- [ ] `SPECS-A-CADRER.md` : D42, D44, D47, D48, D51, D52, D54, D55 marqués « codés »
 - [ ] **`git add -A && git commit && git push` — deux dépôts.**
 
 ---
@@ -1435,7 +1638,7 @@ puis en release les 4 perfs de l'étape 1 et T2.19. **L'étape 2 est finie.**
 | **3** | `depth`, `detours`, `has_part`, `part` (compound.rs) | `top_level(verb_symbol)` |
 | **4** | des natures réservées de plus ; `columns.rs` (numbers, seen, provenance, surface, traits) | `number`, `quantity` |
 | **5** | `walk.rs` lit `matching`, les tranches, `closests(node_id, families)` | la trace |
-| **7** | rien | `intern_in(lang, text)`, `langs` s'allonge |
+| **7** | rien | `intern_in(lang, text)` : d'autres langues que celle des textes, après les tables 0 et 1 ; `langs` s'allonge |
 | **8** | `NodeStore::Sparse` pour un calque ; `Adj::freeze` ; la nuit écrit `DERIVE` | `resolve` |
 
 **Le vocabulaire de l'étape** : *arête* = `(famille ‖ rôle, cible) → {count, pmi}` ; *famille* =

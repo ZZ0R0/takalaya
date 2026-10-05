@@ -100,7 +100,7 @@ pub fn part(&self, compound_node_id: NodeId, role_node_id: NodeId) -> Option<Nod
 ## Pas 2 — `lib.rs` : `top_level`, `depth`, `detours`, et la question qui teste l'absence
 
 - `top_level(&self, verb_symbol: &str) -> Vec<NodeId>` — *À quoi ça sert* : les phrases de premier plan dont c'est le verbe, les plus lues d'abord.
-  *Ce qu'elle fait* : traduit le verbe (liste vide s'il est inconnu) ; prend ses occurrences au rôle `kind` (tous les composés dont il est la tête) ; ne garde que ceux
+  *Ce qu'elle fait* : traduit le verbe par `word` (D55 ; liste vide s'il est inconnu) ; prend ses occurrences au rôle `kind` (tous les composés dont il est la tête) ; ne garde que ceux
   qui sont de premier plan ; trie par compte décroissant.
 - `depth(&self, compound_node_id: NodeId) -> Option<usize>` — délégué à `Memory`.
   `detours(&self, compound_node_id: NodeId) -> Vec<(&str, String)>` — *Ce qu'elle fait* : prend `detours` de `Memory` avec la constante `QUALIFIERS` ; rend chaque paire sous

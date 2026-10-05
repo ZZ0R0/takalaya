@@ -19,15 +19,21 @@ avec `by_len` et `forms` déjà déclarés) ; `traits` et `surface` par langue d
 ## L'architecture — une langue est une table de plus, pas un type de plus
 
 ```
-symbols.langs[0] = Language "fr"   : by_string {"chat" → 0, "chats" → 1}     labels [ L0 { "chat", denotes [(4711, 12 400)] }, L1 { "chats", … } ]
+symbols.langs[0] = Language "vocabulaire" : les 55 réservés et les noms de rôles (D55) — jamais un mot de texte
+symbols.langs[1] = Language "fr"   : by_string {"chat" → 0, "chats" → 1}     labels [ L0 { "chat", denotes [(4711, 12 400)] }, L1 { "chats", … } ]
                                      by_len {4 → [0], 5 → [1]}              ← l'index par longueur (mots inconnus, pas 2)
                                      forms {"chats" → [Form { lemma_label_id: 0, traits: [(Number, plural)] }]}   ← pas 3
-symbols.langs[1] = Language "en"   : by_string {"cat" → 0, "chat" → 1}      labels [ L0 { "cat",  denotes [(4711, 9 800)] },   ← la MÊME notion : traduction = partage
+symbols.langs[2] = Language "en"   : by_string {"cat" → 0, "chat" → 1}      labels [ L0 { "cat",  denotes [(4711, 9 800)] },   ← la MÊME notion : traduction = partage
                                                                                      L1 { "chat", denotes [(9034, 7 200)] } ]  ← homonymie inter-langues : autre langue, autre étiquette
-symbols.langs[2] = Language "phon" : by_string {"/vɛʁ/" → 0}               labels [ L0 { "/vɛʁ/", denotes [(verre, 5), (vert, 4), (ver, 3)] } ]   ← homophones
-symbols.of_notion : 4711 → [(0, 0), (1, 0)]                                ← (langue, étiquette) : chat et cat
+symbols.langs[3] = Language "phon" : by_string {"/vɛʁ/" → 0}               labels [ L0 { "/vɛʁ/", denotes [(verre, 5), (vert, 4), (ver, 3)] } ]   ← homophones
+symbols.of_notion : 4711 → [(1, 0), (2, 0)]                                ← (langue, étiquette) : chat et cat
 ```
-`LangId` 0, 1, 2 : créés à la demande par `lang_id_or_create`. Un `LabelId` ne vaut que dans sa langue.
+`LangId` 0 et 1 : créés par `Takalaya::new("fr")` (le vocabulaire, puis la langue des textes, D55) ; 2, 3… : créés à la demande par
+`lang_id_or_create`. Un `LabelId` ne vaut que dans sa langue.
+
+**Les appels par chaînes de l'étape 1 à 6 restent dans la langue des textes** (`accumulate("chat", …)` cherche « chat » dans « fr ») : c'est la langue
+de la base, fixée par `new`, sans setter. Les fonctions de cette étape nomment leur langue à chaque appel (`intern_in("en", "cat")`) et rendent des ids ;
+un document anglais dans une base « fr » passe par elles, puis par les fonctions par id (`weight_role_id`, `compound_ids`, `event_ids`).
 
 - **Traduire = partager une notion** : pas d'arête `traduit`. Le partage vient de l'ingestion
   (un dictionnaire, un lien interlangue) ou de la nuit (l'alignement, D49) — par `denote`.
@@ -54,7 +60,7 @@ symbols.of_notion : 4711 → [(0, 0), (1, 0)]                                ←
 
 **Ce que chaque fonction de la façade réalise.** L'exemple : `chat` = 56 interné en fr ; puis `intern_in("en", "cat")` → 57 ; puis `denote("en", "cat", 56, 10)`.
 
-- **`lang`** — *À quoi ça sert* : obtenir, ou créer, l'index d'une langue, pour les appels qui prennent un `LangId` (`add_trait`). *Exemple* : « en » donne 1.
+- **`lang`** — *À quoi ça sert* : obtenir, ou créer, l'index d'une langue, pour les appels qui prennent un `LangId` (`add_trait`). *Exemple* : dans une base `new("fr")`, « fr » donne 1 et « en », la première fois, 2 (la table 0 est le vocabulaire, D55).
   *Ce qu'elle fait* : `lang_id_or_create` de `Symbols`.
 - **`intern_in`** — *À quoi ça sert* : interner une chaîne dans une langue donnée : le tampon `notion_in`, langue choisie. Une étiquette neuve fait une notion neuve :
   « cat » n'est pas « chat » tant que rien ne les a liés. *Exemple* : (« en », « cat ») donne 57, différent de 56 ; le même appel donne 57 encore.
@@ -90,7 +96,7 @@ La ligne précédente commence à 0, 1, 2… jusqu'à la longueur de la seconde 
 l'index plus un ; chaque case suivante est le minimum de trois valeurs : la case en diagonale de la ligne précédente plus le coût de substitution (0 si les deux caractères sont
 égaux, 1 sinon), la case du dessus plus un, la case de gauche plus un. La ligne courante devient la précédente. Le résultat est la dernière case de la dernière ligne.
 
-**`nearest`** — *sert à* : un mot inconnu ou mal orthographié → les étiquettes proches de la même langue (Cortex choisit ensuite). *Exemple* : `nearest(0, "chattes", 2)` sur
+**`nearest`** — *sert à* : un mot inconnu ou mal orthographié → les étiquettes proches de la même langue (Cortex choisit ensuite). *Exemple* : `nearest(1, "chattes", 2)` (1 = « fr ») sur
 `chat, chats, chien, chatte, chapeau` → `[(id de "chatte", 1), (id de "chats", 2)]` — `chien` (4) et `chapeau` (4) sont écartés, et seules les longueurs 5 à 9 ont été regardées.
 *Ce qu'elle fait* : prend la langue (liste vide si l'index est inconnu) ; compte les caractères du texte ; pour chaque longueur candidate entre cette longueur moins la distance
 maximale (bornée à 0) et cette longueur plus la distance maximale, prend dans `by_len` les étiquettes de cette longueur, et pour chacune calcule `levenshtein` avec le texte ;
@@ -114,10 +120,10 @@ pub fn form_of(&self, lang_id: LangId, lemma_label_id: LabelId, traits: &[(u8, u
 ```
 
 **`add_form`** — *sert à* : enregistrer « `chats` est la forme de `chat` avec le trait (Number, plural) » — la morphologie, par langue, dans `Symbols` et pas dans le graphe.
-*Exemple* : `add_form(0, "chats", label de "chat", vec![(1, 1)])` ; `add_form(0, "court", label de "courir", …)` puis `add_form(0, "court", label de "court", …)` : deux analyses pour une chaîne.
+*Exemple* (1 = « fr ») : `add_form(1, "chats", label de "chat", vec![(1, 1)])` ; `add_form(1, "court", label de "courir", …)` puis `add_form(1, "court", label de "court", …)` : deux analyses pour une chaîne.
 *Ce qu'elle fait* : dans la table `forms` de la langue, prend la liste des analyses de cette chaîne, créée vide si elle manque, et y ajoute une `Form` avec ce lemme et ces traits.
-**`lemma_of`** — *À quoi ça sert* : « de quel lemme cette forme vient-elle, avec quels traits ? » (la lecture). *Exemple* : (0, « chats ») donne une `Form` dont le lemme est l'étiquette
-de « chat » et les traits (1, 1) ; (0, « court ») donne deux `Form`. *Ce qu'elle fait* : prend la langue (rien si l'index est inconnu), la liste des analyses de la chaîne dans `forms`,
+**`lemma_of`** — *À quoi ça sert* : « de quel lemme cette forme vient-elle, avec quels traits ? » (la lecture). *Exemple* : (1, « chats ») donne une `Form` dont le lemme est l'étiquette
+de « chat » et les traits (1, 1) ; (1, « court ») donne deux `Form`. *Ce qu'elle fait* : prend la langue (rien si l'index est inconnu), la liste des analyses de la chaîne dans `forms`,
 et la rend en références ; une liste vide si la chaîne n'a pas de forme.
 **`form_of`** — *À quoi ça sert* : l'inverse, la génération (SPEC 3.6.5) : « le lemme chat au pluriel ? » donne « chats ». *Exemple* : (0, l'étiquette de « chat », (1, 1)) donne « chats ».
 *Ce qu'elle fait* : parcourt toutes les entrées de `forms` de la langue et rend la première chaîne dont une analyse a exactement ce lemme et ces traits. Un parcours linéaire de
@@ -136,9 +142,11 @@ langue et dans `Symbols`** — jamais dans `Memory` (D33).
 ## Pas 4 — Le son
 
 Rien à coder : `denote("phon", "/vɛʁ/", ver, 3)` etc. `sounds_like(&self, symbol: &str) -> Vec<&str>` =
-les autres notions dénotées par les étiquettes `phon` de cette notion : `labels_of(node_id)`
+les autres notions dénotées par les étiquettes `phon` de cette notion : la notion par `word` ; `labels_of(node_id)`
 filtré sur `lang_id == lang_id("phon")`, puis `denotes_of(lang_id, label_id)` sans `node_id`
-lui-même ; triées, dédoublonnées.
+lui-même, **chacune nommée par `name_in(…, self.lang)`** — un homophone est un mot de la langue des textes ; triées, dédoublonnées.
+**Piège (D55)** : avec `name` (la première étiquette, toutes tables), la notion fantôme que `denote` crée pour l'étiquette « /vɛʁ/ » s'afficherait
+« /vɛʁ/ » et entrerait dans la liste ; `name_in(…, self.lang)` l'écarte : elle n'a pas d'étiquette en « fr ».
 
 **Vert quand :** `t7_06` (`sounds_like("ver") == ["verre", "vert"]` ; `closests("ver")` vide :
 rien à polluer). **L'étape 7 est finie.**

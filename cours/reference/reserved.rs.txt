@@ -1,6 +1,12 @@
 //! Le VOCABULAIRE de la façade (le « run ») : les quatre familles et les 55 réservés — ids par construction (D51, D52, D54).
 //! `memory/` ne connaît rien de tout ça : il reçoit des numéros.
 use crate::NodeId;
+use crate::symbols::LangId;
+
+// ── les tables de Symbols (D55) : la table 0 est le VOCABULAIRE de la base — les 55 réservés et les
+// noms de rôles créés au run. La langue des textes est la table suivante, choisie par Takalaya::new.
+pub const VOCABULARY: LangId = 0;
+pub const VOCABULARY_NAME: &str = "vocabulaire";
 
 // ── les familles (8 bits hauts de la clé) — des numéros CHOISIS ICI, pas dans memory/ (D54)
 pub const STRUCTURE: u8 = 0;
@@ -76,4 +82,10 @@ pub const RESERVED_COUNT: NodeId = 55;
 
 pub fn is_reserved_role(node_id: NodeId) -> bool {
     (1..=ROLE_COUNT).contains(&node_id) || (SUPERIEUR..=AXE).contains(&node_id)
+}
+
+/// Les rôles dont la VALEUR est un mot du vocabulaire (D55) : la portée (non, possible, passé, tous…)
+/// et le comparateur (=, >, <…). Leur valeur se cherche dans VOCABULARY et n'est jamais créée.
+pub fn takes_vocabulary_value(role_node_id: NodeId) -> bool {
+    matches!(role_node_id, POLARITE | MODALITE | TEMPS | ASPECT | QUANT | CMP)
 }

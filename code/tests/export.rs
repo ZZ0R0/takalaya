@@ -5,7 +5,7 @@ use takalaya::Takalaya;
 fn braces_balanced(s: &str) -> bool { let (mut a, mut b) = (0i32, 0i32); for c in s.chars() { match c { '{' => a += 1, '}' => a -= 1, '[' => b += 1, ']' => b -= 1, _ => {} } if a < 0 || b < 0 { return false; } } a == 0 && b == 0 }
 
 fn perf_base() -> Takalaya {
-    let mut t = Takalaya::new();
+    let mut t = Takalaya::new("fr");
     let names: Vec<String> = (0..5_000).map(|i| format!("n{i}")).collect();
     for i in 0..5_000usize { for j in 1..=20usize { let k = (i * 7919 + j * 104_729) % 5_000; if k != i { t.accumulate(&names[i], &names[k], ((i + j) % 97) as u32 + 1).unwrap(); } } }
     t
@@ -36,10 +36,10 @@ fn t9_02_k_zero() {
 /// T9.3 — la trace du déroulé lynx : ordre, motif, score.
 #[test]
 fn t9_03_trace_json() {
-    let mut t = Takalaya::new();
+    let mut t = Takalaya::new("fr");
     for (s, o, w) in [("lynx", "fur", 4), ("lynx", "claw", 2), ("cat", "fur", 5), ("cat", "claw", 3)] { t.accumulate(s, o, w).unwrap(); }
     for _ in 0..6 { t.event("hunt", &[("agent", "cat"), ("patient", "mouse")]).unwrap(); }
-    let (lynx, hunt, agent) = (t.find_id("lynx").unwrap(), t.find_id("hunt").unwrap(), t.find_id("agent").unwrap());
+    let (lynx, hunt, agent) = (t.find_id("lynx").unwrap(), t.find_id("hunt").unwrap(), t.vocabulary_id("agent").unwrap());
     let c = Cursors { width: 2, max_depth: 3, threshold: 0.0 };
     let f = step(t.memory(), &step(t.memory(), &Frontier::start(lynx), &Operation::Closest(2), &c), &Operation::Follow(Some(agent)), &c);
     let j = t.trace_to_json(&f, hunt);

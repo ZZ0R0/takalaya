@@ -1,12 +1,12 @@
 //! Étape 4, T4.1–T4.13 : la portée (des parties), les nombres, les traits, le temps, la provenance, la surface.
-use takalaya::{Takalaya, TakalayaError};
+use takalaya::{Takalaya, TakalayaError, TEMPS};
 
 /// T4.1 — « No dog can fly » : nié, possible, quantifié ; et la question affirmative ne le trouve pas.
 #[test]
 fn t4_01_no_dog_can_fly() {
-    let mut t = Takalaya::new();
+    let mut t = Takalaya::new("fr");
     let dogs = t.group("dog", &[("quant", "aucun")]).unwrap();
-    let e = t.event_ids("fly", &[("agent", dogs), ("modalité", t.find_id("possible").unwrap()), ("polarité", t.find_id("non").unwrap())]).unwrap();
+    let e = t.event_ids("fly", &[("agent", dogs), ("modalité", t.vocabulary_id("possible").unwrap()), ("polarité", t.vocabulary_id("non").unwrap())]).unwrap();
     assert!(t.is_negated(e));
     assert_eq!(t.modality(e), Some("possible"));
     assert_eq!(t.quantifier(dogs), Some("aucun"));
@@ -20,7 +20,7 @@ fn t4_01_no_dog_can_fly() {
 /// T4.2 — « Robert can swim » : une possibilité, pas un fait.
 #[test]
 fn t4_02_robert_can_swim() {
-    let mut t = Takalaya::new();
+    let mut t = Takalaya::new("fr");
     let e = t.event("swim", &[("agent", "robert"), ("modalité", "possible")]).unwrap();
     assert_eq!(t.modality(e), Some("possible"));
     assert!(!t.is_negated(e));
@@ -30,7 +30,7 @@ fn t4_02_robert_can_swim() {
 /// T4.3 — « All cats hunt » ≠ « Some cats hunt » : la quantification est dans l'empreinte (ex-D27, tranché).
 #[test]
 fn t4_03_all_vs_some_are_two_compounds() {
-    let mut t = Takalaya::new();
+    let mut t = Takalaya::new("fr");
     let all = t.group("cat", &[("quant", "tous")]).unwrap();
     let some = t.group("cat", &[("quant", "certains")]).unwrap();
     assert_ne!(all, some);
@@ -46,7 +46,7 @@ fn t4_03_all_vs_some_are_two_compounds() {
 /// T4.4 — « Rome was the capital » : passé ; le neutre n'a pas de partie temps.
 #[test]
 fn t4_04_past_tense_is_a_part() {
-    let mut t = Takalaya::new();
+    let mut t = Takalaya::new("fr");
     let was = t.event("be", &[("agent", "rome"), ("identité", "capital"), ("temps", "passé")]).unwrap();
     let is = t.event("be", &[("agent", "rome"), ("identité", "capital")]).unwrap();
     assert_ne!(was, is);
@@ -58,7 +58,7 @@ fn t4_04_past_tense_is_a_part() {
 /// T4.5 — persistance : les parties sont dans le squelette, rien à faire.
 #[test]
 fn t4_05_scope_survives_save_load() {
-    let mut t = Takalaya::new();
+    let mut t = Takalaya::new("fr");
     let e = t.event("fly", &[("agent", "dog"), ("polarité", "non")]).unwrap();
     let p = std::env::temp_dir().join("takalaya_t4_05.rkyv");
     t.save(&p).unwrap();
@@ -71,7 +71,7 @@ fn t4_05_scope_survives_save_load() {
 /// T4.6 — les nombres sont des nœuds ; deux fois la même quantité → même id.
 #[test]
 fn t4_06_numbers_are_nodes() {
-    let mut t = Takalaya::new();
+    let mut t = Takalaya::new("fr");
     let q1 = t.quantity("kg", "20", None).unwrap();
     let q2 = t.quantity("kg", "20", None).unwrap();
     assert_eq!(q1, q2);
@@ -84,7 +84,7 @@ fn t4_06_numbers_are_nodes() {
 /// T4.7 — « plus d'une heure » : le comparateur est une partie ; trois ids distincts.
 #[test]
 fn t4_07_comparator_is_a_part() {
-    let mut t = Takalaya::new();
+    let mut t = Takalaya::new("fr");
     let a = t.quantity("heure", "1", Some(">")).unwrap();
     let b = t.quantity("heure", "1", None).unwrap();
     let c = t.quantity("heure", "2", None).unwrap();
@@ -95,7 +95,7 @@ fn t4_07_comparator_is_a_part() {
 /// T4.8 — la moyenne pondérée est une LECTURE (D23).
 #[test]
 fn t4_08_mean_quantity_is_a_reading() {
-    let mut t = Takalaya::new();
+    let mut t = Takalaya::new("fr");
     let q20 = t.quantity("kg", "20", None).unwrap();
     let q25 = t.quantity("kg", "25", None).unwrap();
     t.accumulate_quantity("lynx", "weight", q20, 3).unwrap();
@@ -108,7 +108,7 @@ fn t4_08_mean_quantity_is_a_reading() {
 /// T4.9 — `to_text` montre la quantité ; `numbers` survit à save/load.
 #[test]
 fn t4_09_text_and_persistence_of_numbers() {
-    let mut t = Takalaya::new();
+    let mut t = Takalaya::new("fr");
     let q = t.quantity("kg", "20", None).unwrap();
     t.accumulate_quantity("lynx", "weight", q, 1).unwrap();
     let text = t.to_text();
@@ -124,21 +124,22 @@ fn t4_09_text_and_persistence_of_numbers() {
 /// T4.10 — les traits de surface : un histogramme par (cible, langue, trait).
 #[test]
 fn t4_10_surface_traits_histogram() {
-    let mut t = Takalaya::new();
+    let mut t = Takalaya::new("fr");
     let e = t.event("run", &[("agent", "cat")]).unwrap();
     const NUMBER: u8 = 0; const PLURAL: u8 = 1; const SINGULAR: u8 = 0;
-    for _ in 0..10 { t.add_trait(e, 0, NUMBER, PLURAL); }
-    for _ in 0..3 { t.add_trait(e, 0, NUMBER, SINGULAR); }
-    let h = t.traits(e, 0, NUMBER).unwrap();
+    let fr = t.lang("fr");                                            // la langue des textes : la table 1 (D55)
+    for _ in 0..10 { t.add_trait(e, fr, NUMBER, PLURAL); }
+    for _ in 0..3 { t.add_trait(e, fr, NUMBER, SINGULAR); }
+    let h = t.traits(e, fr, NUMBER).unwrap();
     assert_eq!((h[&PLURAL], h[&SINGULAR]), (10, 3));
     let e2 = t.event("sleep", &[("agent", "cat")]).unwrap();
-    assert!(t.traits(e2, 0, NUMBER).is_none());                       // un composé neutre n'a rien
+    assert!(t.traits(e2, fr, NUMBER).is_none());                       // un composé neutre n'a rien
 }
 
 /// T4.11 — le timecode : deux composés (le nié est un autre squelette), le récent gagne.
 #[test]
 fn t4_11_recency_and_negation_over_time() {
-    let mut t = Takalaya::new();
+    let mut t = Takalaya::new("fr");
     let old = t.event("be", &[("agent", "pluto"), ("identité", "planet")]).unwrap();
     for _ in 0..49_999 { t.event("be", &[("agent", "pluto"), ("identité", "planet")]).unwrap(); }
     t.mark_seen(old, 1000);
@@ -155,7 +156,7 @@ fn t4_11_recency_and_negation_over_time() {
 /// T4.12 — la provenance est bornée à 8 documents.
 #[test]
 fn t4_12_provenance_bounded() {
-    let mut t = Takalaya::new();
+    let mut t = Takalaya::new("fr");
     let e = t.event("eat", &[("agent", "cat"), ("patient", "mouse")]).unwrap();
     for i in 0..20 { t.add_provenance(e, &format!("doc{i}.txt")).unwrap(); }
     assert_eq!(t.provenance(e).len(), 8);
@@ -165,7 +166,7 @@ fn t4_12_provenance_bounded() {
 /// T4.13 — la surface, par langue ; la première gagne.
 #[test]
 fn t4_13_surface_per_language() {
-    let mut t = Takalaya::new();
+    let mut t = Takalaya::new("fr");
     let e = t.event("open", &[("patient", "file")]).unwrap();
     t.set_surface(e, "rust", "let f = File::open(path)?;");
     t.set_surface(e, "rust", "std::fs::File::open(path)?");              // ignorée : la première gagne
@@ -176,4 +177,22 @@ fn t4_13_surface_per_language() {
     let back = Takalaya::load(&p).unwrap();
     assert_eq!(back.surface(e, "rust"), Some("let f = File::open(path)?;"));
     std::fs::remove_file(&p).ok();
+}
+
+/// T4.14 — D55 : dans un événement, le mot « temps » et le rôle « temps » ne se confondent pas ;
+/// la valeur d'un rôle de portée vient du vocabulaire, à l'écriture comme à la lecture.
+#[test]
+fn t4_14_scope_values_come_from_the_vocabulary() {
+    let mut t = Takalaya::new("fr");
+    let beau = t.event("être", &[("agent", "temps"), ("attribut", "beau")]).unwrap();   // « le temps est beau »
+    let parti = t.event("partir", &[("agent", "il"), ("temps", "passé")]).unwrap();     // « il est parti »
+    assert_ne!(t.find_id("temps"), Some(TEMPS));
+    assert_eq!(t.render(beau), "être{attribut: beau, agent: temps}");                   // les parties, par id de rôle : attribut (20) avant agent
+    assert_eq!(t.tense(parti), Some("passé"));
+    assert_eq!(t.tense(beau), None);
+    assert_eq!(t.find_id("passé"), None);                                                // rien créé dans la langue des textes
+    assert_eq!(t.find("partir", &[("agent", "il"), ("temps", "passé")]), Some(parti));
+    assert_eq!(t.matching(Some("partir"), &[("temps", "passé")], &[], &[]), vec![parti]);
+    assert!(t.event("voler", &[("polarité", "nn")]).is_err());                          // une valeur hors vocabulaire est refusée
+    assert_eq!(t.find_id("nn"), None);
 }

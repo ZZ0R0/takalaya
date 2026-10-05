@@ -3,7 +3,9 @@
 > **Vérifiée sur l'implémentation de référence le 5 septembre 2026** (`code/tests/scope.rs`
 > 13/13). Les colonnes `negated`/`tense`/… de l'ancienne version sont remplacées par des
 > **parties** (D45) ; les notions de portée et les comparateurs sont **réservés depuis
-> l'étape 2** (ids 36..=52) : cette étape n'ajoute aucun réservé.
+> l'étape 2** (ids 36..=52) : cette étape n'ajoute aucun réservé. **D55** : ces valeurs vivent
+> dans la table du vocabulaire ; dans `("polarité", "non")`, « non » y est cherché, jamais créé
+> (02 §3.4.4, `value` / `value_id`).
 
 **Objectif :** le graphe cesse d'apprendre **le contraire** de ce qu'il lit. La thèse en
 miniature : *« No dog can fly » est stocké, et « les chiens volent-ils ? » répond non.*
@@ -14,7 +16,7 @@ d'origine, la date et la provenance.
 
 | Commande | Quoi |
 |---|---|
-| `cargo test --test scope` | les 13 tests de l'étape |
+| `cargo test --test scope` | les 14 tests de l'étape (T4.14 : D55) |
 | `cargo test` | tout |
 
 ---
@@ -62,7 +64,7 @@ Rien dans `Memory` (elle a `has_part` et `part` depuis l'étape 3). Dans la faç
 
 ```rust
 pub fn is_negated(&self, compound_node_id: NodeId) -> bool          { self.memory.has_part(compound_node_id, POLARITE, NON) }
-pub fn modality(&self, compound_node_id: NodeId) -> Option<&str>    { self.symbols.name(self.memory.part(compound_node_id, MODALITE)?) }
+pub fn modality(&self, compound_node_id: NodeId) -> Option<&str>    { self.name(self.memory.part(compound_node_id, MODALITE)?) }   // name : le nom affiché (02 §3.4.4)
 pub fn tense(&self, compound_node_id: NodeId) -> Option<&str>       // TEMPS
 pub fn aspect(&self, compound_node_id: NodeId) -> Option<&str>      // ASPECT
 pub fn quantifier(&self, group_node_id: NodeId) -> Option<&str>     // QUANT
@@ -74,7 +76,7 @@ pub fn quantifier(&self, group_node_id: NodeId) -> Option<&str>     // QUANT
 - **`is_negated`** — *À quoi ça sert* : « cette phrase dit-elle le contraire ? » `fill` (étape 5) exclut les niés de la lecture et les compte comme des « non ».
   *Exemple* : `e` donne vrai ; un `fly{agent: bird}` donne faux. *Ce qu'elle fait* : `has_part` de `Memory` avec le rôle polarité et la partie `non`.
 - **`part_name(&self, compound_node_id: NodeId, role_node_id: NodeId) -> Option<&str>`** (privée) — *À quoi ça sert* : la partie d'un rôle, rendue par son nom ; les quatre lecteurs
-  suivants s'en servent. *Ce qu'elle fait* : prend `part` de `Memory` (rien s'il n'y a pas de partie à ce rôle) ; rend le nom de cette notion.
+  suivants s'en servent. *Ce qu'elle fait* : prend `part` de `Memory` (rien s'il n'y a pas de partie à ce rôle) ; rend son `name` (« possible » : son étiquette du vocabulaire).
 - **`modality`** — *À quoi ça sert* : « possible, obligatoire, souhaitable, ou rien ». *Exemple* : `e` donne « possible ». *Ce qu'elle fait* : `part_name` avec le rôle modalité.
 - **`tense`** — *Exemple* : `e` donne rien : le présent est l'absence. *Ce qu'elle fait* : `part_name` avec le rôle temps.
 - **`aspect`** — *Ce qu'elle fait* : `part_name` avec le rôle aspect.
@@ -107,15 +109,15 @@ parties) ; T4.5 (persistance : rien à faire).
   un composé `unité{valeur: n, cmp: c}`. Sa tête est l'unité, donc sa nature `quantité` se déduit.
   *Exemple* : (« kg », « 20 », rien) donne 72, `kg{valeur: 20}` ; le même appel donne 72 encore (hash-consing) ; (« heure », « 1 », « > ») donne `heure{valeur: 1, cmp: >}`, un autre id.
   *Ce qu'elle fait* : interne l'unité par `notion` et la déclare `unité` si elle ne l'est pas ; interne la valeur par `number` ; construit les parties : (valeur, l'id du nombre),
-  et, si un comparateur est donné, (cmp, l'id du comparateur, interné par `notion`) ; appelle `compound_ids` avec la tête unité, ces parties et un compte de 1 ; rend l'id seul.
+  et, si un comparateur est donné, (cmp, l'id du comparateur, pris par `value(CMP, …)` : dans le vocabulaire, jamais créé — « >> » est refusé par `NotInVocabulary`, D55) ; appelle `compound_ids` avec la tête unité, ces parties et un compte de 1 ; rend l'id seul.
 - `accumulate_quantity(&mut self, source_symbol: &str, role_symbol: &str, quantity_node_id: NodeId, count: Count) -> Result<(), TakalayaError>` — *À quoi ça sert* :
   « le lynx pèse 20 kg » : un lien de profil de la source vers le composé-quantité. *Ce qu'elle fait* : interne la source par `notion` et le rôle par `role` ; appelle
   `accumulate` de `Memory` avec l'id de la quantité comme cible.
-- `numeric(&self, text: &str) -> Option<f64>` — *Ce qu'elle fait* : traduit le texte par `symbols.id` ; rend `numeric` de `Memory`.
+- `numeric(&self, text: &str) -> Option<f64>` — *Ce qu'elle fait* : traduit le texte par `word` (un nombre est un mot du texte) ; rend `numeric` de `Memory`.
 - `quantities_of(&self, source_symbol: &str, role_symbol: &str) -> Vec<(f64, &str, Option<&str>, Count)>` — *À quoi ça sert* : « qu'a-t-on lu comme poids du lynx ? » :
   chaque quantité atteinte par ce rôle, avec sa valeur, son unité, son comparateur éventuel et le nombre de fois où on l'a lue.
   *Exemple* : (« lynx », « weight ») après trois lectures de 20 kg et une de 25 kg donne (20.0, « kg », rien, 3) et (25.0, « kg », rien, 1).
-  *Ce qu'elle fait* : traduit les deux noms (liste vide si l'un manque) ; pour chaque (cible, compte) de `links` de `Memory` : la cible doit avoir une tête (l'unité) qui a un nom,
+  *Ce qu'elle fait* : traduit la source par `word` et le rôle par `vocabulary` (liste vide si l'un manque) ; pour chaque (cible, compte) de `links` de `Memory` : la cible doit avoir une tête (l'unité) qui a un nom,
   et une partie au rôle valeur qui a une valeur numérique ; sinon on la saute (ce n'est pas une quantité). Le comparateur est le nom de la partie au rôle cmp, s'il y en a une.
   Rend (valeur, nom de l'unité, nom du comparateur ou rien, compte).
 - `mean_quantity(&self, source_symbol: &str, role_symbol: &str) -> Option<(f64, &str)>` — *À quoi ça sert* : la moyenne pondérée par les comptes, sur la première unité rencontrée.
@@ -140,7 +142,7 @@ parties) ; T4.5 (persistance : rien à faire).
 trait_id: u8, category: u8)` — *À quoi ça sert* : compter, pour une notion, dans une langue, combien de fois chaque valeur d'un trait a été vue (« chat » : le trait
 nombre, vu 10 fois au pluriel et 3 fois au singulier). *Ce qu'elle fait* : prend l'histogramme de la clé (notion, langue, trait), créé vide s'il manque ; y ajoute 1 à la catégorie donnée, créée à 0 si elle manque.
 `traits(&self, node_id: NodeId, lang_id: u16, trait_id: u8) -> Option<&FxHashMap<u8, Count>>` — *Ce qu'elle fait* : rend l'histogramme de cette clé, ou rien.
-Façade : les deux mêmes signatures, déléguées. La langue est `0` ici ; l'étape 7 en ajoute sans toucher à la clé.
+Façade : les deux mêmes signatures, déléguées. La langue est celle des textes, dont le numéro se lit par `lang("fr")` : 1, parce que la table 0 est le vocabulaire (D55) ; l'étape 7 en ajoute sans toucher à la clé.
 
 **Vert quand :** `t4_10` (10× pluriel, 3× singulier → `{1: 10, 0: 3}` ; un composé neutre → `None`).
 
@@ -179,13 +181,15 @@ langue est une chaîne (`set_surface(&mut self, compound_node_id: NodeId, lang_n
 (déjà là depuis l'étape 2 : `langs.push(Language { name, ..Default::default() })`).
 
 **Vert quand :** `t4_13` (`set_surface(e, "rust", …)` deux fois → la première ; `surface(e,
-"python") == None` ; survit à `save`/`load`). **L'étape 4 est finie.**
+"python") == None` ; survit à `save`/`load`), et **`t4_14`** (D55 : dans `être{agent: temps, attribut: beau}`, le mot « temps » n'est pas le
+rôle `TEMPS` ; dans `partir{agent: il, temps: passé}`, « passé » vient du vocabulaire — `tense` le lit, `find_id("passé")` rend rien ; `find` et `matching`
+appliquent la même règle en lecture ; `("polarité", "nn")` est refusé). **L'étape 4 est finie.**
 
 ---
 
 ## Fin d'étape
 
-- [ ] `scope` 13/13 · étapes 1–3 vertes · `cargo clippy`
+- [ ] `scope` 14/14 · étapes 1–3 vertes · `cargo clippy`
 - [ ] `SPECS-A-CADRER.md` : ex-D27 tranché (quantification = partie), D28/D29 « par composé »,
       D23 « moyenne = lecture », D25 « par langue »
 - [ ] **commit + push, deux dépôts.**

@@ -25,8 +25,8 @@ takalaya/
 │   ├── src/
 │   │   ├── lib.rs            ← la FAÇADE `Takalaya` : le tampon d'unification (notion_in), traduit, délègue, présente
 │   │   ├── ids.rs            ← `IdSpace` : le compteur « prochain numéro libre », un seul pour tout
-│   │   ├── symbols.rs        ← les chaînes : une `Language` par langue (labels, by_string, by_len, forms), `Symbols` = langs + of_notion ; bind, denote, candidates, nearest
-│   │   ├── reserved.rs       ← le VOCABULAIRE de la façade (D54) : les 4 familles, la disposition `LAYOUT`, les 55 réservés
+│   │   ├── symbols.rs        ← les chaînes : une `Language` par langue (labels, by_string, by_len, forms), `Symbols` = langs + of_notion ; bind, denote, candidates, nearest — AGNOSTIQUE : ne crée aucune langue (D55)
+│   │   ├── reserved.rs       ← le VOCABULAIRE de la façade (D54) : les 4 familles, la disposition `LAYOUT`, les 55 réservés ; la table 0 `VOCABULARY` et `takes_vocabulary_value` (D55)
 │   │   ├── memory/           ← le graphe en ENTIERS, AGNOSTIQUE (D54) : il reçoit des numéros de famille, jamais un sens :
 │   │   │   ├── mod.rs        ←   `Memory`, `MemoryError`, `link` (l'unique écriture), le PMI vivant
 │   │   │   ├── adj.rs        ←   `Key`, `Edge`, `Adj` — la forme unique de l'arête, les tranches

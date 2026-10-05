@@ -35,7 +35,7 @@ fn temp_file(name: &str) -> PathBuf {
 /// T1.1 — accumuler deux fois additionne les comptes.
 #[test]
 fn t1_01_accumulate_adds_up() {
-    let mut m = Takalaya::new();
+    let mut m = Takalaya::new("fr");
     m.accumulate("math", "science", 2).unwrap();
     m.accumulate("math", "science", 3).unwrap();
     assert_eq!(m.weight("math", "science"), Some(5));
@@ -44,7 +44,7 @@ fn t1_01_accumulate_adds_up() {
 /// T1.2 — remplacer écrase. C'est la thèse : on modifie, la valeur change.
 #[test]
 fn t1_02_replace_overwrites() {
-    let mut m = Takalaya::new();
+    let mut m = Takalaya::new("fr");
     m.accumulate("math", "science", 5).unwrap();
     m.replace("math", "science", 0).unwrap();
     assert_eq!(m.weight("math", "science"), Some(0));
@@ -53,7 +53,7 @@ fn t1_02_replace_overwrites() {
 /// T1.3 — accumuler et remplacer ne se confondent pas : 1 → 10 → 11.
 #[test]
 fn t1_03_accumulate_and_replace_do_not_mix() {
-    let mut m = Takalaya::new();
+    let mut m = Takalaya::new("fr");
     m.accumulate("a", "b", 1).unwrap();
     m.replace("a", "b", 10).unwrap();
     m.accumulate("a", "b", 1).unwrap();
@@ -67,7 +67,7 @@ fn t1_03_accumulate_and_replace_do_not_mix() {
 /// T1.4 — lire le compte d'un lien existant.
 #[test]
 fn t1_04_weight_of_existing_link() {
-    let mut m = Takalaya::new();
+    let mut m = Takalaya::new("fr");
     m.accumulate("math", "science", 5).unwrap();
     assert_eq!(m.weight("math", "science"), Some(5));
 }
@@ -75,7 +75,7 @@ fn t1_04_weight_of_existing_link() {
 /// T1.5 — un lien inexistant rend None : ni erreur, ni 0.
 #[test]
 fn t1_05_weight_of_missing_link_is_none() {
-    let mut m = Takalaya::new();
+    let mut m = Takalaya::new("fr");
     // base vide : ni la source ni la cible n'existent
     assert_eq!(m.weight("math", "science"), None);
     // les deux notions existent, mais pas ce lien-là
@@ -90,7 +90,7 @@ fn t1_05_weight_of_missing_link_is_none() {
 /// T1.6 — lister les liens d'une notion, triés par compte décroissant.
 #[test]
 fn t1_06_links_sorted_by_weight_desc() {
-    let mut m = Takalaya::new();
+    let mut m = Takalaya::new("fr");
     m.accumulate("math", "science", 2).unwrap();
     m.accumulate("math", "calcul", 3).unwrap();
     m.accumulate("math", "physique", 1).unwrap();
@@ -103,7 +103,7 @@ fn t1_06_links_sorted_by_weight_desc() {
 /// T1.6 bis — à compte égal, l'ordre est alphabétique (déterministe, lisible).
 #[test]
 fn t1_06b_links_tie_broken_by_name() {
-    let mut m = Takalaya::new();
+    let mut m = Takalaya::new("fr");
     m.accumulate("x", "zebre", 1).unwrap();
     m.accumulate("x", "abeille", 1).unwrap();
     m.accumulate("x", "mouton", 1).unwrap();
@@ -116,10 +116,10 @@ fn t1_06b_links_tie_broken_by_name() {
 /// T1.7 — les liens d'une notion inconnue : liste vide, pas d'erreur.
 #[test]
 fn t1_07_links_of_unknown_notion_is_empty() {
-    let m = Takalaya::new();
+    let m = Takalaya::new("fr");
     assert!(m.links("math").is_empty());
     // une notion connue mais sans lien sortant (elle n'est que cible) : vide aussi
-    let mut m = Takalaya::new();
+    let mut m = Takalaya::new("fr");
     m.accumulate("math", "science", 1).unwrap();
     assert!(m.links("science").is_empty());
 }
@@ -144,7 +144,7 @@ fn close_to(got: &[(&str, f32)], expected: &[(&str, f32)]) -> bool {
 /// un lien à compte 0 (`math → zero`) ne contribue rien.
 #[test]
 fn t1_08_closest_exact_score() {
-    let mut m = Takalaya::new();
+    let mut m = Takalaya::new("fr");
     m.accumulate("math", "science", 2).unwrap();
     m.accumulate("math", "calcul", 3).unwrap();
     m.accumulate("physique", "science", 4).unwrap();
@@ -160,7 +160,7 @@ fn t1_08_closest_exact_score() {
 /// T1.8 bis — une notion sans voisin, ou inconnue, n'a aucune proche.
 #[test]
 fn t1_08b_closest_of_isolated_or_unknown_is_empty() {
-    let mut m = Takalaya::new();
+    let mut m = Takalaya::new("fr");
     m.accumulate("math", "science", 2).unwrap();
     assert!(m.closests("inconnue").is_empty());
     assert!(m.closests("science").is_empty()); // science n'a pas de lien sortant
@@ -177,7 +177,7 @@ fn t1_08b_closest_of_isolated_or_unknown_is_empty() {
 /// score(o_i) = 2(i+1)/(i+2). Croissant en i : le meilleur est o49 (1,9608), puis o48, …
 #[test]
 fn t1_09_closests_all_sorted_caller_truncates() {
-    let mut m = Takalaya::new();
+    let mut m = Takalaya::new("fr");
     for j in 0..100 {
         m.accumulate("a", &format!("n{j}"), 1).unwrap();
     }
@@ -210,7 +210,7 @@ fn t1_09_closests_all_sorted_caller_truncates() {
 /// T1.10 — 4 notions (les cibles comptent), 3 liens.
 #[test]
 fn t1_10_counts() {
-    let mut m = Takalaya::new();
+    let mut m = Takalaya::new("fr");
     assert_eq!(m.notion_count(), 0);
     assert_eq!(m.global_links_count(), 0);
     m.accumulate("math", "science", 1).unwrap();
@@ -231,7 +231,7 @@ fn t1_10_counts() {
 /// T1.11 — écrire puis relire donne une base identique, au bit près.
 #[test]
 fn t1_11_save_then_load_is_identical() {
-    let mut m = Takalaya::new();
+    let mut m = Takalaya::new("fr");
     let notions = [
         "math", "science", "calcul", "physique", "histoire", "guerre", "art", "musique",
         "guitare", "corde",
@@ -275,7 +275,7 @@ fn t1_11b_load_missing_or_corrupt_file_is_an_error() {
 /// T1.12 — la forme texte reflète le contenu, triée par compte décroissant.
 #[test]
 fn t1_12_text_form_is_readable() {
-    let mut m = Takalaya::new();
+    let mut m = Takalaya::new("fr");
     m.accumulate("math", "science", 2).unwrap();
     m.accumulate("math", "calcul", 3).unwrap();
     let text = m.to_text();
@@ -294,7 +294,7 @@ fn t1_12_text_form_is_readable() {
 /// T1.13 — un nom vide est rejeté par `Symbols` ; aucun lien n'est créé (D37).
 #[test]
 fn t1_13_empty_name_rejected() {
-    let mut m = Takalaya::new();
+    let mut m = Takalaya::new("fr");
     // la source vide échoue avant toute création : rien du tout
     assert_eq!(m.accumulate("", "science", 1), Err(TakalayaError::Symbol(SymbolError::EmptyName)));
     assert_eq!(m.notion_count(), 0);
@@ -311,7 +311,7 @@ fn t1_13_empty_name_rejected() {
 /// (Le nom "math" a été interné avant le refus — bénin, D37 : un nom sans lien.)
 #[test]
 fn t1_14_reflexive_link_rejected() {
-    let mut m = Takalaya::new();
+    let mut m = Takalaya::new("fr");
     assert_eq!(m.accumulate("math", "math", 1), Err(TakalayaError::Memory(MemoryError::Reflexive)));
     assert_eq!(m.replace("math", "math", 1), Err(TakalayaError::Memory(MemoryError::Reflexive)));
     assert_eq!(m.global_links_count(), 0);
@@ -322,7 +322,7 @@ fn t1_14_reflexive_link_rejected() {
 /// T1.15 — remplacer un lien inexistant le crée (décision D14).
 #[test]
 fn t1_15_replace_missing_link_creates_it() {
-    let mut m = Takalaya::new();
+    let mut m = Takalaya::new("fr");
     m.replace("math", "science", 5).unwrap();
     assert_eq!(m.weight("math", "science"), Some(5));
     assert_eq!(m.notion_count(), 2);
@@ -333,7 +333,7 @@ fn t1_15_replace_missing_link_creates_it() {
 /// Le négatif et NaN n'ont pas de test : le compte est un `u32`, ils ne compilent pas.
 #[test]
 fn t1_16_zero_is_a_valid_count() {
-    let mut m = Takalaya::new();
+    let mut m = Takalaya::new("fr");
     m.accumulate("math", "calcul", 0).unwrap();
     assert_eq!(m.weight("math", "calcul"), Some(0)); // le lien existe, à 0
     assert_eq!(m.global_links_count(), 1);
@@ -347,7 +347,7 @@ fn t1_16_zero_is_a_valid_count() {
 /// T1.17 — unicode préservé ; la casse distingue (takalaya ne normalise rien, D16).
 #[test]
 fn t1_17_unicode_and_case() {
-    let mut m = Takalaya::new();
+    let mut m = Takalaya::new("fr");
     m.accumulate("mémoire", "entrée", 1).unwrap();
     m.accumulate("café", "thé", 1).unwrap();
     assert_eq!(m.weight("mémoire", "entrée"), Some(1));
@@ -369,7 +369,7 @@ const PERF_LINKS_PER_NOTION: usize = 20;
 
 /// Une base de 100 000 notions × 20 liens (≈ 2 M liens), déterministe, sans dépendance.
 fn perf_base() -> Takalaya {
-    let mut m = Takalaya::new();
+    let mut m = Takalaya::new("fr");
     let names: Vec<String> = (0..PERF_NOTIONS).map(|i| format!("n{i}")).collect();
     for i in 0..PERF_NOTIONS {
         for j in 1..=PERF_LINKS_PER_NOTION {

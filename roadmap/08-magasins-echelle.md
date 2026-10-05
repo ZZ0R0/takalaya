@@ -378,8 +378,8 @@ vole pas » → `pingouin →exception→ S` ; puis `night()` entière : `schema
   T` ne se parse pas — lier d'abord la référence. `check(path: &Path) -> Result<(), TakalayaError>` valide tout.
 - Les lectures dans l'archive : `weight(&self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId) -> Option<Count>`
   (une recherche binaire dans le tableau archivé ; chaque entier archivé se relit par `to_native` ; un tuple archivé est un `ArchivedTuple2` dont on lit les champs `.0` et `.1`,
-  sans motif), `weight_all`, `links_all`, `compound_count`, `name(&self, node_id: NodeId) -> Option<&str>` (par la table `of_notion` archivée, puis la langue 0 archivée),
-  **`id(&self, text: &str) -> Option<NodeId>`** (par le `by_string` archivé de la langue 0, consulté avec `get_with`, puis la première notion de `denotes`) : les lectures par nom
+  sans motif), `weight_all`, `links_all`, `compound_count`, `name(&self, node_id: NodeId) -> Option<&str>` (par la table `of_notion` archivée : l'étiquette dans la langue des textes, sinon la première — la règle de la façade, D55),
+  **`id(&self, text: &str) -> Option<NodeId>`** (par le `by_string` archivé de la langue des textes, dont le numéro est le champ `lang` archivé, consulté avec `get_with`, puis la première notion de `denotes`) : les lectures par nom
   sans reconstruire `Symbols`. Le détail de chacune est dans la liste plus bas.
 - `Takalaya::open_or_rebuild(path: &Path) -> Result<ArchivedView, TakalayaError>` : le cache, sinon `load` + `save`.
 
@@ -405,8 +405,9 @@ vole pas » → `pingouin →exception→ S` ; puis `night()` entière : `schema
 - `weight` — `get` avec la clé (PROFIL, rôle, cible). `weight_all` — parcourt la table sortante, somme les arêtes PROFIL vers cette cible, rien s'il n'y en a aucune. `links_all` — les sommes
   par cible. `compound_count` — le compte de l'entrée (STRUCTURE, kind).
 - **`name`** et **`id`** — *À quoi ça sert* : les lectures par nom dans l'archive, sans reconstruire `Symbols` (T8.12 : identiques à la base vivante).
-  *Ce qu'elles font* : `name` prend la liste `of_notion` archivée de la notion, y cherche la première paire dont la langue (`.0`, reconvertie) est 0, et rend le texte de l'étiquette
-  à cet index dans la langue 0 archivée. `id` prend la langue 0 archivée, cherche la chaîne dans son `by_string` archivé par `get_with` (une table archivée ne se consulte pas avec
+  *Ce qu'elles font* : `name` lit le numéro de la langue des textes dans le champ `lang` de la racine archivée (reconverti par `to_native`) ; prend la liste `of_notion`
+  archivée de la notion (rien si elle manque) ; y cherche la première paire dont la langue (`.0`, reconvertie) est ce numéro, sinon prend la première paire (un rôle n'a
+  qu'une étiquette, dans le vocabulaire) ; rend le texte de l'étiquette `.1` dans la langue `.0` archivée. `id` prend la langue archivée à l'index `lang` (rien si elle manque), cherche la chaîne dans son `by_string` archivé par `get_with` (une table archivée ne se consulte pas avec
   `get` : il faut lui donner la clé et une fonction de comparaison entre la clé cherchée et une clé archivée), puis rend la première notion de la liste `denotes` de cette étiquette.
 - `weight_by_name(&self, source_symbol, target_symbol)` — `weight_all` sur les deux ids trouvés par `id`.
 - `open_or_rebuild` — *Ce qu'elle fait* : essaie `ArchivedView::open` ; si ça échoue, charge le canonique par `load`, le réécrit par `save`, et rouvre.

@@ -103,13 +103,13 @@ vivant : référence **0,46 s** ; 1 000 lectures `pmi` < 1 ms).
 - Sans maturin : `cargo build --release --features python`, copier `libtakalaya.so` en
   `takalaya.so` à côté du test, `sys.path.insert`.
 
-**Ce que le pont réalise** — *sert à* : Cortex (Python) appelle takalaya comme un module natif : `import takalaya; t = takalaya.Takalaya(); t.accumulate("math", "science", 2)`.
+**Ce que le pont réalise** — *sert à* : Cortex (Python) appelle takalaya comme un module natif : `import takalaya; t = takalaya.Takalaya("fr"); t.accumulate("math", "science", 2)` — la langue des textes est le seul argument (D55).
 Chaque méthode `#[pymethods]` traduit les types Python et délègue à `self.0` (la façade) — aucune logique ici ;
 une aide `as_str_pairs(pairs: &[(String, String)]) -> Vec<(&str, &str)>` transforme les listes de couples venues de Python :
 
 | méthode Python | délégation |
 |---|---|
-| `Takalaya()` (`#[new] fn new() -> Self`) | `PyTakalaya(Takalaya::new())` |
+| `Takalaya(lang_name)` (`#[new] fn new(lang_name: &str) -> Self`) | `PyTakalaya(Takalaya::new(lang_name))` |
 | `accumulate(source_symbol, target_symbol, count)`, `replace(…)` | `Ok(self.0.accumulate(…)?)` — le `?` convertit `TakalayaError` en `TakalayaException` |
 | `weight`, `pmi`, `notion_count`, `global_links_count`, `to_text`, `weight_role`, `render(node_id)`, `resolve(node_id)` | délégation directe |
 | `links(source_symbol) -> Vec<(String, u32)>`, `closests -> Vec<(String, f32)>` | `.map(\|(name, count)\| (name.to_string(), count))` — Python veut des `String` |

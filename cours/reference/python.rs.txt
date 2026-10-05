@@ -23,8 +23,8 @@ fn as_str_pairs(pairs: &[(String, String)]) -> Vec<(&str, &str)> {
 #[pymethods]
 impl PyTakalaya {
     #[new]
-    fn new() -> Self {
-        PyTakalaya(Takalaya::new())
+    fn new(lang_name: &str) -> Self {
+        PyTakalaya(Takalaya::new(lang_name))
     }
     fn accumulate(&mut self, source_symbol: &str, target_symbol: &str, count: u32) -> PyResult<()> {
         Ok(self.0.accumulate(source_symbol, target_symbol, count)?)

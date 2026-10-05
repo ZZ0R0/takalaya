@@ -98,22 +98,20 @@ impl ArchivedView {
         let adjacency = self.node_out(compound_node_id)?;
         self.iter(adjacency).find(|(key, _)| key.famrole == Key::famrole(STRUCTURE, KIND)).map(|(_, count)| count)
     }
-    /// Le nom d'une notion, lu dans les symboles archivés (langue 0).
+    /// Le nom d'une notion, lu dans les symboles archivés : son étiquette dans la langue des textes,
+    /// sinon sa première étiquette (D55 — la même règle que la façade).
     pub fn name(&self, node_id: NodeId) -> Option<&str> {
-        let symbols = &self.root().symbols;
-        let labels = symbols.of_notion.get(&u32_le::from_native(node_id))?;
-        for label_ref in labels.iter() {
-            let (lang_id, label_id) = (label_ref.0.to_native(), label_ref.1.to_native());
-            if lang_id == 0 {
-                return Some(&symbols.langs[0].labels[label_id as usize].text);
-            }
-        }
-        None
+        let root = self.root();
+        let text_lang_id = root.lang.to_native();
+        let labels = root.symbols.of_notion.get(&u32_le::from_native(node_id))?;
+        let label_ref = labels.iter().find(|label_ref| label_ref.0.to_native() == text_lang_id).or_else(|| labels.first())?;
+        let (lang_id, label_id) = (label_ref.0.to_native(), label_ref.1.to_native());
+        Some(&root.symbols.langs[lang_id as usize].labels[label_id as usize].text)
     }
-    /// L'id d'une chaîne (langue 0), par la porte archivée — sans reconstruction.
+    /// L'id d'un mot (la langue des textes), par la porte archivée — sans reconstruction.
     pub fn id(&self, text: &str) -> Option<NodeId> {
-        let symbols = &self.root().symbols;
-        let language = symbols.langs.first()?;
+        let root = self.root();
+        let language = root.symbols.langs.get(root.lang.to_native() as usize)?;
         let label_id = language.by_string.get_with(text, |query, archived_key| &**archived_key == query)?;
         language.labels[label_id.to_native() as usize].denotes.first().map(|entry| entry.0.to_native())
     }

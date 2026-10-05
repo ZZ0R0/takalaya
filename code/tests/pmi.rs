@@ -5,7 +5,7 @@ use takalaya::Takalaya;
 /// T10.7 — les quatre valeurs du cours 09 §7 (g→c 12, c→g 3, g→m 2, p→m 8) : 0,893 / 0 / 0 / 1,545.
 #[test]
 fn t10_07_pmi_matches_the_course() {
-    let mut t = Takalaya::new();
+    let mut t = Takalaya::new("fr");
     t.accumulate("guitare", "corde", 12).unwrap();
     t.accumulate("corde", "guitare", 3).unwrap();
     t.accumulate("guitare", "musique", 2).unwrap();
@@ -17,7 +17,7 @@ fn t10_07_pmi_matches_the_course() {
     assert!((p("guitare", "musique") - 0.0).abs() < 1e-6);
     assert!((p("piano", "musique") - 1.545).abs() < 1e-3, "{}", p("piano", "musique"));
     // le PMI vivant donne les MÊMES valeurs, sans passe globale
-    let mut u = Takalaya::new();
+    let mut u = Takalaya::new("fr");
     u.enable_live_pmi();
     u.accumulate("guitare", "corde", 12).unwrap(); u.accumulate("corde", "guitare", 3).unwrap();
     u.accumulate("guitare", "musique", 2).unwrap(); u.accumulate("piano", "musique", 8).unwrap();
@@ -31,7 +31,7 @@ fn t10_07_pmi_matches_the_course() {
 /// T10.8 — après un replace à la baisse, z_alpha entretenu par différence = z_alpha recompté.
 #[test]
 fn t10_08_z_alpha_stays_exact() {
-    let mut t = Takalaya::new();
+    let mut t = Takalaya::new("fr");
     t.enable_live_pmi();
     for i in 0..200u32 { t.accumulate(&format!("a{i}"), &format!("b{}", i % 17), i % 9 + 1).unwrap(); }
     t.replace("a5", "b5", 1).unwrap();
@@ -45,7 +45,7 @@ fn t10_08_z_alpha_stays_exact() {
 #[test]
 #[ignore]
 fn t10_09_pmi_read_speed() {
-    let mut t = Takalaya::new();
+    let mut t = Takalaya::new("fr");
     let names: Vec<String> = (0..20_000).map(|i| format!("n{i}")).collect();
     t.enable_live_pmi();
     let tt = Instant::now();

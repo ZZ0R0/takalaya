@@ -791,6 +791,8 @@ un rôle est une notion (étiquetée par langue). Réservés : `0 = kind`, `1 = 
 `is_a`, `dénote`, `de`, `traduit`, `≈`, `instance`, `exception`, `polarité`, `modalité`,
 `temps`, `aspect`, `quant`, `nombre`, `cmp`, `contexte`, `tête`. API : `candidates(lang,
 texte)`. L'étape 1 = une langue par défaut, une étiquette ↔ une notion à la création.
+*(Amendé le 5 octobre 2026 par D55 : pas de langue par défaut cachée — la table 0 est le vocabulaire,
+la langue des textes est nommée par `Takalaya::new(lang_name)`.)*
 Étend SPEC 2.6.5 (monde B de 2.6.6). (REALISATION §3)
 
 ## D49 — L'alias : fusion et scission `✅`
@@ -969,6 +971,49 @@ famille et jamais de composé : le même moteur, sans code mort.
 Ingestion : 179 ms pour 100 000 événements — identique — grâce à `pow_alpha` (m^0,75 = √m·√√m, deux
 racines au lieu d'un `powf` : avec `powf`, 336 ms). Nuit : 2,4 s. PMI vivant : 400 000 liens en 167 ms.
 (Roadmap 00, 02 pas 2–8, 03, 08 ; REALISATION §1.2 ; résumé ; `short-updates/02-MISE-A-JOUR-D54.md`.)
+
+## D55 — Deux tables : le vocabulaire, et la langue des textes fixée à la construction `✅` (5 octobre 2026, validé)
+
+**⚠️ Amende D48 (« l'étape 1 = une langue par défaut », la langue 0 nommée « fr » par `Symbols::new`).**
+Question de l'utilisateur : « comment obtenir l'id sans préciser le langage ? ». `Symbols::id(text)` était
+`id_in(0, text)` : la façade travaillait dans la langue 0 sans le dire, et `symbols.rs` décidait que cette
+langue s'appelait « fr ».
+
+**Le défaut montré sur un cas.** Une seule table contenait les 55 réservés et les mots des textes. La
+phrase « le temps est beau » donnait au mot « temps » l'id 13, qui est le rôle `temps` : rien n'était
+créé, `notion_count` ne comptait pas le mot, `to_text` ne l'affichait pas (filtre id > 55), la nuit ne
+pouvait pas l'aligner. « de », « est », « non », « nom », « tous » : les mots les plus fréquents du
+français tombaient sur des nœuds du schéma.
+
+**La règle.**
+1. `Symbols::new()` ne crée aucune table (comme `memory/` ne connaît aucune famille, D54). `Symbols::id`
+   disparaît ; `Symbols::name(node)` = la première étiquette du nœud, toutes tables confondues.
+2. `Takalaya::new(lang_name)` crée la table 0, `VOCABULARY_NAME` = « vocabulaire » : les 55 réservés et
+   les noms de rôles créés au run (« agent », « patient »…). Puis la table 1, `lang_name` : la langue
+   des textes. `new("vocabulaire")` panique.
+3. La langue des textes est un champ `lang: LangId` de `Takalaya`, sauvé avec la base, sans setter : une
+   lecture par chaînes ne dépend d'aucun appel précédent. Une autre langue passe par l'étape 7
+   (`intern_in(lang, text)`, `candidates`) et les fonctions par id.
+4. La table d'une chaîne est fixée par la place du paramètre : un mot (source, cible, tête, verbe,
+   partie) → `lang` ; un nom de rôle ou de nature → `VOCABULARY` ; la valeur des six rôles fermés
+   (`polarité`, `modalité`, `temps`, `aspect`, `quant`, `cmp`, prédicat `takes_vocabulary_value` dans
+   `reserved.rs`) → `VOCABULARY`, jamais créée : absente = `TakalayaError::NotInVocabulary`.
+5. L'affichage d'un nœud : son étiquette dans `lang`, sinon sa première étiquette (un rôle s'affiche
+   par son nom du vocabulaire).
+6. `find_id(text)` cherche un mot ; `vocabulary_id(text)` un nom du vocabulaire ; `text_lang()` rend le
+   nom de la langue des textes.
+
+**Ce qui a été écarté, et pourquoi.** La langue à chaque appel (`accumulate("fr", "math", "science", 2)`) :
+un paramètre de plus sur la quarantaine de fonctions par chaînes, répété à l'identique sur chaque appel
+d'un document, et une faute de frappe (« Fr ») crée une table vide où toutes les lectures échouent. Une
+langue courante modifiable (`set_lang`) : `weight("chat", "souris")` répondrait selon le dernier appel
+fait avant lui. Une table unique avec une langue nommée par l'appelant : règle le nom caché, laisse la
+collision mot/rôle.
+
+**Coût.** Aucun sur `Memory`. Les tests appellent `Takalaya::new("fr")` ; les noms de rôles s'y
+cherchent par `vocabulary_id`. Référence : 124 tests + 9 perfs + pont Python verts, clippy 0 ; T2.8,
+T2.9, T4.14 et deux tests unitaires de `symbols.rs` sont le contrat de D55. (Roadmap 02 §1.2–1.5 notes,
+§3.4, pas 4, 7, 8, 9 ; 04, 05, 07, 08, 09, 10 ; REALISATION §3 ; `short-updates/02-MISE-A-JOUR-D55.md`.)
 
 ---
 
