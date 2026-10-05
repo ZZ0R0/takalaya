@@ -997,7 +997,8 @@ Ce pas a deux parties. La première (3.4.1 à 3.4.4) décide **dans quelle table
 
 **Si ton pas 1 suit déjà la version D55** (`Symbols::new()` sans langue, `Takalaya::new(lang_name)` et le champ `lang` au §1.4),
 3.4.3 est déjà fait et `new`/`notion` de 3.4.4 aussi : il te reste `reserved.rs`, `TakalayaError::NotInVocabulary` et les six autres
-fonctions de traduction. **Sinon** (ton cas, codé avant le 5 octobre), tout 3.4.3 et 3.4.4 est à faire.
+fonctions de traduction. **C'est ton cas depuis le 5 octobre** : ton `symbols.rs` et le début de ton `lib.rs` (`lang`, `new(lang_name)`,
+`notion`) ont été mis à jour pour toi.
 
 #### 3.4.1 — Le problème : une seule table pour le vocabulaire et les mots
 
