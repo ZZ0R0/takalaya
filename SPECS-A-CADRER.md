@@ -1010,6 +1010,14 @@ langue courante modifiable (`set_lang`) : `weight("chat", "souris")` répondrait
 fait avant lui. Une table unique avec une langue nommée par l'appelant : règle le nom caché, laisse la
 collision mot/rôle.
 
+**Ce que `lang` n'est pas.** Une base reste UN graphe pour toutes les langues : les nœuds n'ont pas de langue, chaque
+table de `Symbols` étiquette les mêmes nœuds (`of_notion[4711] = [(en, "cat"), (fr, "chat")]`). `lang` dit seulement dans
+quelle table chercher une chaîne nue.
+
+**Ouvert, à trancher à l'étape 7.** Les fonctions par chaînes ne lisent que `lang` ; une seconde langue passe aujourd'hui par
+`intern_in` puis les fonctions par id. Deux mondes : la langue en argument de chaque fonction par chaînes, ou une vue
+`t.in_lang("fr")` qui emprunte la base et offre les mêmes fonctions. Rien ne change au graphe ni à `Symbols` dans les deux.
+
 **Coût.** Aucun sur `Memory`. Les tests appellent `Takalaya::new("fr")` ; les noms de rôles s'y
 cherchent par `vocabulary_id`. Référence : 124 tests + 9 perfs + pont Python verts, clippy 0 ; T2.8,
 T2.9, T4.14 et deux tests unitaires de `symbols.rs` sont le contrat de D55. (Roadmap 02 §1.2–1.5 notes,
