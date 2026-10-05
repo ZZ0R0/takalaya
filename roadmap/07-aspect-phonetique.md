@@ -1,5 +1,8 @@
 # ÉTAPE 7 — Les langues (dont le son)
 
+> **Lecture des « Vert quand » (D56).** Les tests citent les aides `*_s` de `code/tests/common/mod.rs` (`assoc_s`, `link_s`, `event_s`, `weight_s`…) :
+> elles jouent Cortex — résolvent les chaînes (`intern`, `role`, `vocabulary_id`), puis appellent l'API par ids. takalaya n'a pas d'API par chaînes.
+
 > **Vérifiée sur l'implémentation de référence le 5 septembre 2026** (`code/tests/languages.rs`
 > 6/6). D48 amendée : les étiquettes vivent dans `Symbols`, par langue. L'ancienne « colonne
 > `aspect` » et le « calque phonétique » sont deux cas de la même chose : **une langue de
@@ -31,9 +34,9 @@ symbols.of_notion : 4711 → [(1, 0), (2, 0)]                                ←
 `LangId` 0 et 1 : créés par `Takalaya::new("fr")` (le vocabulaire, puis la langue des textes, D55) ; 2, 3… : créés à la demande par
 `lang_id_or_create`. Un `LabelId` ne vaut que dans sa langue.
 
-**Les appels par chaînes de l'étape 1 à 6 restent dans la langue des textes** (`accumulate("chat", …)` cherche « chat » dans « fr ») : c'est la langue
-de la base, fixée par `new`, sans setter. Les fonctions de cette étape nomment leur langue à chaque appel (`intern_in("en", "cat")`) et rendent des ids ;
-un document anglais dans une base « fr » passe par elles, puis par les fonctions par id (`weight_role_id`, `compound_ids`, `event_ids`).
+**Seule la résolution voit la langue** (D56) : `intern("chat")` et `id("chat")` cherchent dans la langue des textes, fixée par `new` ; les fonctions de
+cette étape nomment leur langue (`intern_in("en", "cat")`, `candidates("en", "cat")`) et rendent des ids. Tout le reste de l'API (`link`, `event`,
+`weight`…) travaille sur des ids : un document anglais dans une base « fr » s'écrit exactement comme un document français, une fois ses mots résolus.
 
 - **Traduire = partager une notion** : pas d'arête `traduit`. Le partage vient de l'ingestion
   (un dictionnaire, un lien interlangue) ou de la nuit (l'alignement, D49) — par `denote`.
@@ -141,14 +144,14 @@ langue et dans `Symbols`** — jamais dans `Memory` (D33).
 
 ## Pas 4 — Le son
 
-Rien à coder : `denote("phon", "/vɛʁ/", ver, 3)` etc. `sounds_like(&self, symbol: &str) -> Vec<&str>` =
-les autres notions dénotées par les étiquettes `phon` de cette notion : la notion par `word` ; `labels_of(node_id)`
-filtré sur `lang_id == lang_id("phon")`, puis `denotes_of(lang_id, label_id)` sans `node_id`
-lui-même, **chacune nommée par `name_in(…, self.lang)`** — un homophone est un mot de la langue des textes ; triées, dédoublonnées.
-**Piège (D55)** : avec `name` (la première étiquette, toutes tables), la notion fantôme que `denote` crée pour l'étiquette « /vɛʁ/ » s'afficherait
-« /vɛʁ/ » et entrerait dans la liste ; `name_in(…, self.lang)` l'écarte : elle n'a pas d'étiquette en « fr ».
+Rien à coder : `denote("phon", "/vɛʁ/", ver, 3)` etc. `sounds_like(&self, node_id: NodeId) -> Vec<NodeId>` =
+les autres notions dénotées par les étiquettes `phon` de ce nœud : `labels_of(node_id)` filtré sur `lang_id == lang_id("phon")`, puis
+`denotes_of(lang_id, label_id)` sans `node_id` lui-même, **gardées seulement si elles ont un nom dans la langue des textes** (`name_in(…, self.lang)`
+rend quelque chose) ; triées par id, dédoublonnées.
+**Piège (D55)** : la notion fantôme que `denote` crée pour l'étiquette « /vɛʁ/ » n'a d'étiquette qu'en « phon » ; sans le filtre, elle entrerait
+dans la liste.
 
-**Vert quand :** `t7_06` (`sounds_like("ver") == ["verre", "vert"]` ; `closests("ver")` vide :
+**Vert quand :** `t7_06` (`sounds_like_s("ver") == ["verre", "vert"]` ; `closests_s("ver")` vide :
 rien à polluer). **L'étape 7 est finie.**
 
 ---

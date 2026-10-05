@@ -1,4 +1,6 @@
 //! Étape 8, T8.1–T8.11 et T8.14 : les calques, le pli, la consolidation (hash-consing compris).
+mod common;
+use common::Texte;
 use std::sync::Arc;
 use takalaya::layer::{consolidate, consolidate_into_base, set_conflicts, freeze, Layer, Read, View};
 use takalaya::memory::Skeleton;
@@ -7,10 +9,10 @@ use takalaya::Takalaya;
 
 fn base() -> (Takalaya, u32, u32, u32, u32) {
     let mut t = Takalaya::new("fr");
-    t.accumulate("guitare", "corde", 12_400).unwrap();
-    t.accumulate("luthier", "bois", 1).unwrap();
-    t.accumulate("micro", "son", 1).unwrap();
-    let (g, c, l, m) = (t.find_id("guitare").unwrap(), t.find_id("corde").unwrap(), t.find_id("luthier").unwrap(), t.find_id("micro").unwrap());
+    t.assoc_s("guitare", "corde", 12_400).unwrap();
+    t.assoc_s("luthier", "bois", 1).unwrap();
+    t.assoc_s("micro", "son", 1).unwrap();
+    let (g, c, l, m) = (t.id("guitare").unwrap(), t.id("corde").unwrap(), t.id("luthier").unwrap(), t.id("micro").unwrap());
     (t, g, c, l, m)
 }
 
@@ -69,9 +71,9 @@ fn t8_04_two_contexts() {
 #[test]
 fn t8_05_closests_through_layers() {
     let mut t = Takalaya::new("fr");
-    t.accumulate("math", "science", 2).unwrap(); t.accumulate("math", "calcul", 3).unwrap();
-    t.accumulate("physique", "science", 4).unwrap();
-    let (math, physique, calcul) = (t.find_id("math").unwrap(), t.find_id("physique").unwrap(), t.find_id("calcul").unwrap());
+    t.assoc_s("math", "science", 2).unwrap(); t.assoc_s("math", "calcul", 3).unwrap();
+    t.assoc_s("physique", "science", 4).unwrap();
+    let (math, physique, calcul) = (t.id("math").unwrap(), t.id("physique").unwrap(), t.id("calcul").unwrap());
     let mut v = View::new(Arc::new(t.into_memory()));
     let before = v.closests(math, &[PROFIL]);
     assert!((before[0].1 - 4.0 / 3.0).abs() < 1e-5);                       // science seule
@@ -97,8 +99,8 @@ fn t8_07_fold_cost() {
     use std::time::Instant;
     let mut t = Takalaya::new("fr");
     let names: Vec<String> = (0..20_000).map(|i| format!("n{i}")).collect();
-    for i in 0..20_000usize { for j in 1..=20usize { let k = (i * 7 + j * 13) % 20_000; if k != i { t.accumulate(&names[i], &names[k], 1).unwrap(); } } }
-    let ids: Vec<u32> = (0..20_000).map(|i| t.find_id(&names[i]).unwrap()).collect();
+    for i in 0..20_000usize { for j in 1..=20usize { let k = (i * 7 + j * 13) % 20_000; if k != i { t.assoc_s(&names[i], &names[k], 1).unwrap(); } } }
+    let ids: Vec<u32> = (0..20_000).map(|i| t.id(&names[i]).unwrap()).collect();
     let base = Arc::new(t.into_memory());
     let tt = Instant::now(); let mut s = 0u64;
     for i in 0..20_000 { s += base.weight(ids[i], PROFIL, ASSOC, ids[(i * 7 + 13) % 20_000]).unwrap_or(0) as u64; }
@@ -131,7 +133,7 @@ fn t8_08_consolidate_equals_view() {
 #[test]
 fn t8_09_compound_merges_into_base() {
     let mut t = Takalaya::new("fr");
-    let e = t.event("eat", &[("agent", "cat"), ("patient", "mouse")]).unwrap();
+    let e = t.event_s("eat", &[("agent", "cat"), ("patient", "mouse")]).unwrap();
     let sk = t.skeleton_of(e).unwrap();
     let ids = t.ids_clone();
     let base = Arc::new(t.into_memory());
@@ -182,8 +184,8 @@ fn t8_11_set_conflicts_are_reported() {
 #[test]
 fn t8_14_hash_consing_at_consolidation() {
     let mut t = Takalaya::new("fr");
-    t.accumulate_role("cat", "agent", "eat", 0).unwrap(); t.accumulate_role("mouse", "patient", "eat", 0).unwrap();
-    let (eat, cat, mouse, agent, patient) = (t.find_id("eat").unwrap(), t.find_id("cat").unwrap(), t.find_id("mouse").unwrap(), t.vocabulary_id("agent").unwrap(), t.vocabulary_id("patient").unwrap());
+    t.link_s("cat", "agent", "eat", 0).unwrap(); t.link_s("mouse", "patient", "eat", 0).unwrap();
+    let (eat, cat, mouse, agent, patient) = (t.id("eat").unwrap(), t.id("cat").unwrap(), t.id("mouse").unwrap(), t.vocabulary_id("agent").unwrap(), t.vocabulary_id("patient").unwrap());
     let ids = t.ids_clone();
     let base = Arc::new(t.into_memory());
     let sk = Skeleton::canonical(&LAYOUT, eat, &[(agent, cat), (patient, mouse)]);

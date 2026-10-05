@@ -18,11 +18,11 @@ fn json_string(text: &str) -> String {
 
 impl Takalaya {
     /// Le voisinage à `hops` sauts, borné par `max_nodes` (arrêt strict : un hub ferait exploser l'export).
-    pub fn neighborhood(&self, symbol: &str, hops: usize, max_nodes: usize) -> Subgraph {
+    pub fn neighborhood(&self, start_node_id: NodeId, hops: usize, max_nodes: usize) -> Subgraph {
         let mut nodes: Vec<(NodeId, String)> = Vec::new();
         let mut visited: FxHashSet<NodeId> = FxHashSet::default();
         let mut edges = Vec::new();
-        let Some(start_node_id) = self.find_id(symbol) else { return Subgraph { nodes, edges } };
+        if !self.memory.exists(start_node_id) { return Subgraph { nodes, edges } }
         let mut frontier = vec![start_node_id];
         visited.insert(start_node_id);
         nodes.push((start_node_id, self.render(start_node_id)));
@@ -163,7 +163,7 @@ impl Takalaya {
             let part_node_ids: Vec<(u32, u32)> = snapshot.parts.iter()
                 .filter(|(compound_node_id, _, _)| compound_node_id == old_compound_node_id)
                 .map(|(_, role_node_id, part_node_id)| (id_map[role_node_id], id_map[part_node_id])).collect();
-            let (new_compound_node_id, _) = takalaya.compound_ids(id_map[old_head_node_id], part_node_ids, *count)?;
+            let (new_compound_node_id, _) = takalaya.compound(id_map[old_head_node_id], &part_node_ids, *count)?;
             id_map.insert(*old_compound_node_id, new_compound_node_id);
         }
         // 3. les autres arêtes (la projection a déjà écrit le profil des composés : on n'écrit que ce qui manque)

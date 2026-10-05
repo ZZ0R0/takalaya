@@ -1,5 +1,8 @@
 # ÉTAPE 3 — La réification : une partie est un composé
 
+> **Lecture des « Vert quand » (D56).** Les tests citent les aides `*_s` de `code/tests/common/mod.rs` (`assoc_s`, `link_s`, `event_s`, `weight_s`…) :
+> elles jouent Cortex — résolvent les chaînes (`intern`, `role`, `vocabulary_id`), puis appellent l'API par ids. takalaya n'a pas d'API par chaînes.
+
 > **Vérifiée sur l'implémentation de référence le 5 septembre 2026** (`cours/reference/`,
 > `code/tests/reification.rs` 7/7). Rien à stocker : trois lecteurs, et un test qui prouve
 > qu'un cycle ne peut pas s'écrire.
@@ -22,8 +25,8 @@ vérifiés**. Les tests des étapes 1 et 2 restent verts, inchangés.
 
 ## L'architecture — rien de neuf, une propriété de plus
 
-À l'étape 2, `insert_compound` exige que chaque partie **existe déjà** (I2), et `event_ids`
-prend des ids. Un composé est un id ; donc un composé peut être une partie — c'était vrai
+À l'étape 2, `insert_compound` exige que chaque partie **existe déjà** (I2), et `event`
+prend des ids (D56). Un composé est un id ; donc un composé peut être une partie — c'était vrai
 dès le pas 6 de l'étape 2. Ce que ça donne :
 
 ```
@@ -41,7 +44,7 @@ out[warm] : PROFIL patient believe 1                     ← et sa tête aussi (
   exister avant ; pour que `b` contienne `a`, `a` doit exister avant `b`. Et un composé ne
   se modifie jamais (I1) — il n'existe pas de `add_part`. `MemoryError::Cycle` (ex-D35)
   **n'existe pas**.
-- **PIÈGE vérifié** : `event_ids` exige des ids **existants** — et `0` n'est jamais un nœud
+- **PIÈGE vérifié** : `event` exige des ids **existants** — et `0` n'est jamais un nœud
   (la case 0 du `Vec<Node>` est un trou : `get(0)` rend `None`, D52.1). Un `unwrap_or(0)`
   dans un test crée un composé fantôme si `get(0)` ne garde pas cette règle.
 
@@ -99,22 +102,22 @@ pub fn part(&self, compound_node_id: NodeId, role_node_id: NodeId) -> Option<Nod
 
 ## Pas 2 — `lib.rs` : `top_level`, `depth`, `detours`, et la question qui teste l'absence
 
-- `top_level(&self, verb_symbol: &str) -> Vec<NodeId>` — *À quoi ça sert* : les phrases de premier plan dont c'est le verbe, les plus lues d'abord.
-  *Ce qu'elle fait* : traduit le verbe par `word` (D55 ; liste vide s'il est inconnu) ; prend ses occurrences au rôle `kind` (tous les composés dont il est la tête) ; ne garde que ceux
+- `top_level(&self, verb_node_id: NodeId) -> Vec<NodeId>` — *À quoi ça sert* : les phrases de premier plan dont c'est le verbe, les plus lues d'abord.
+  *Ce qu'elle fait* : prend les occurrences du verbe au rôle `kind` (tous les composés dont il est la tête) ; ne garde que ceux
   qui sont de premier plan ; trie par compte décroissant.
 - `depth(&self, compound_node_id: NodeId) -> Option<usize>` — délégué à `Memory`.
-  `detours(&self, compound_node_id: NodeId) -> Vec<(&str, String)>` — *Ce qu'elle fait* : prend `detours` de `Memory` avec la constante `QUALIFIERS` ; rend chaque paire sous
-  la forme (nom du rôle, rendu de la partie). La constante, dans `lib.rs`, est
+  `detours(&self, compound_node_id: NodeId) -> Vec<(NodeId, NodeId)>` — *Ce qu'elle fait* : `detours` de `Memory` avec la constante `QUALIFIERS` ;
+  rend les paires (rôle, partie) par ids (D56 ; l'affichage est à l'appelant, par `render`). La constante, dans `lib.rs`, est
   **`pub const QUALIFIERS: [NodeId; 5] = [ATTRIBUT, QUANT, VALEUR, CMP, CONTEXTE]`** (des réservés : `attribut`
   est le rôle 20 depuis l'étape 2).
 - La question « la terre se réchauffe-t-elle ? » n'est pas une fonction de plus :
-  `matching(Some("warm"), &[("agent","earth")], &[], &[])` **filtré** par `is_top_level`.
+  `matching_s(Some("warm"), &[("agent","earth")], &[], &[])` **filtré** par `is_top_level`.
   Écris-la dans le test, pas dans la façade — la politique est à Cortex.
 
 **Vert quand :** `cargo test --test reification t3_01 t3_02 t3_03` — T3.1 (`w` enchâssé,
-`b` premier plan, les deux déduits `événement`), T3.2 (`participants(b)` rend
+`b` premier plan, les deux déduits `événement`), T3.2 (`participants_s(b)` rend
 `(patient, warm{agent: earth})` ; `render(b)` = `believe{agent: scientists, patient:
-warm{agent: earth}}`), **T3.3** (la question → vide ; `top_level("warm")` vide ;
+warm{agent: earth}}`), **T3.3** (la question → vide ; `top_level_s("warm")` vide ;
 **relire la même phrase enchâssée ne la met pas au premier plan** — c'est le compte qui
 monte, pas le plan).
 
@@ -125,7 +128,7 @@ monte, pas le plan).
 *« I think that she knows that he lied »* : `lie{agent: he}` d'abord, puis
 `know{agent: she, patient: lie}`, puis `think{agent: i, patient: know}`.
 
-**T3.5 ne teste pas un `Err` mais une impossibilité** : `event_ids("b", [(patient,
+**T3.5 ne teste pas un `Err` mais une impossibilité** : `event_ids_s("b", [(patient,
 id_non_alloué)])` → `Err(Memory(NENode))`, **et `allocated()` n'a pas bougé** (la façade
 vérifie les parties **avant** `ids.next()`, étape 2 pas 7) ; puis le composé valide prend
 exactement le premier id libre. Il n'existe aucune fonction pour ajouter une partie après
@@ -145,13 +148,13 @@ reçoit la projection : `mouse →patient→ eat +1`.
 
 La **relative** (D4) : *« the cat that sleeps »* = `cat{attribut: sleep{agent: cat}}` — un
 groupe dont une partie est un événement dont une partie est la **classe** `cat` : aucun
-cycle (la classe n'est pas le groupe). `matching(Some("eat"), [("agent","cat")])` trouve
+cycle (la classe n'est pas le groupe). `matching_s(Some("eat"), [("agent","cat")])` trouve
 l'événement dont l'agent est ce groupe — via `occurrences(cat, KIND)` (les groupes de
 tête `cat`), déjà dans `matching` depuis l'étape 2.
 
-**Vert quand :** `t3_06` (`detours(g) == [("attribut", "blue")]` ; `participants(eat)`
-contient `mouse{attribut: blue}`, pas `blue` ; `weight_role("mouse","patient","eat") ==
-Some(1)` ; `weight_role("blue","patient","eat") == None` ; **`weight_role("mouse",
+**Vert quand :** `t3_06` (`detours_s(g) == [("attribut", "blue")]` ; `participants_s(eat)`
+contient `mouse{attribut: blue}`, pas `blue` ; `weight_s("mouse","patient","eat") ==
+Some(1)` ; `weight_s("blue","patient","eat") == None` ; **`weight_s("mouse",
 "attribut","blue") == None`** — la classe n'apprend pas l'attribut), `t3_07` (la relative ;
 `depth(sleep) == Some(2)` : sleep ⊂ groupe ⊂ eat). **L'étape 3 est finie.**
 

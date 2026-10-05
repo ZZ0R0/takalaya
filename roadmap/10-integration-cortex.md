@@ -1,5 +1,8 @@
 # ÉTAPE 10 — L'intégration à Cortex
 
+> **Lecture des « Vert quand » (D56).** Les tests citent les aides `*_s` de `code/tests/common/mod.rs` (`assoc_s`, `link_s`, `event_s`, `weight_s`…) :
+> elles jouent Cortex — résolvent les chaînes (`intern`, `role`, `vocabulary_id`), puis appellent l'API par ids. takalaya n'a pas d'API par chaînes.
+
 > **Vérifiée sur l'implémentation de référence le 5 septembre 2026** : le PMI vivant
 > (`code/tests/pmi.rs` 2/2 + T10.9) et le pont PyO3 0.29 (`code/tests/python/test_takalaya.py`
 > T10.1–T10.3, sans maturin). La bascule du POC (`poc/`) reste du travail Cortex.
@@ -32,46 +35,49 @@ poc/penser.py           ──►  les quatre démonstrations, inchangées
 |---|---|
 | `graphe.npz` (CSR numpy) + `vocab` | le fichier `.rkyv` (`save`/`load`), ou l'archive mappée |
 | `graphe.txt` | `to_text()` |
-| `Graphe.lire(forme, limite)` | `links(source)` tronqué par l'appelant |
-| `Graphe.modifier(forme, cible, poids)` | `replace(source, target, count)` |
-| `Graphe.liens(id)` (tableaux bruts) | `links_role`, `step`, `fill` |
+| `Graphe.lire(forme, limite)` | `links_all(id(forme))` tronqué par l'appelant |
+| `Graphe.modifier(forme, cible, poids)` | `replace(source, rôle, cible, count)` |
+| `Graphe.liens(id)` (tableaux bruts) | `links(source, rôle)`, `step`, `fill` |
 | rien | `closests`, `event`/`group`, `matching`, `candidates`, `resolve`, `night` |
 
-Un composé ne traverse le pont que par son **id** ; `render(id)` à la demande.
+**Tout traverse le pont par ids** (D56) : Cortex résout ses mots (`intern`, `role`, `vocabulary_id`, `candidates`), puis écrit et lit par ids ;
+`name(id)` et `render(id)` à la demande, pour afficher.
 
 ---
 
-## Pas 1 — `memory/profile.rs` : le PMI vivant (D38, D38.5)
+## Pas 1 — `memory/mod.rs` : le PMI vivant (D38, D38.5), pour n'importe quelle famille (D54)
 
-Le cours complet : `../cours/09-pmi.md`. Depuis l'étape 1, `pmi_value`, `update_pmi`,
-`global_pmi_update` et `Edge.pmi` existent ; la marge de profil est **stockée** dans le nœud et entretenue par `accumulate`/`set` (D53). Ce pas
-branche le **vivant** :
+Le cours complet : `../cours/09-pmi.md`. Depuis l'étape 2 (D53, D53.2, D54) : `pmi_value`, `update_pmi`, `global_pmi_update(family)` et `Edge.pmi`
+existent ; la marge de chaque famille est **stockée** dans le nœud (`margins[family]`) et `z_alpha[family]` est entretenu par différence, pour toute
+famille, par `link` et `set` — qui appellent tous deux `after_write`. Ce pas branche le **vivant** : un drapeau et quatre lignes dans `after_write`.
 
-- `live_pmi: bool` dans `Memory` (`z_alpha` y est depuis l'étape 2, entretenu par différence, D53.2) ; `enable_live_pmi(&mut self)` : le drapeau, et un
-  `global_pmi_update` une fois (il resynchronise `z_alpha` et pose tous les PMI) ;
-- dans `accumulate` et `set` (profile.rs — `link`/`set_count` ne connaissent ni les familles ni les marges), si `live_pmi` : lire `m_source_old`, `m_target_old`
-  (`margin(source_node_id)`, `margin(target_node_id)`) **avant** l'écriture, écrire, entretenir la marge et `z_alpha` (déjà là depuis l'étape 2), puis
-  `refresh_live_pmi(&mut self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId)` : `Edge.pmi` de l'arête écrite depuis les marges
-  vivantes et le `z_alpha` entretenu — trois logarithmes, pas de passe globale ;
-- `z_alpha(&self) -> f64` et `z_alpha_recount(&self) -> f64` pour vérifier l'entretien par différence ;
-  façade : `enable_live_pmi(&mut self)`, `z_alpha(&self) -> (f64, f64)` (entretenu, recompté).
+```rust
+// Memory (mod.rs)
+live_pmi: bool,                                                     // déclaré à l'étape 2, faux jusqu'ici
+pub fn enable_live_pmi(&mut self);                                  // le drapeau
+fn after_write(&mut self, source_node_id: NodeId, family: u8, role_node_id: NodeId, target_node_id: NodeId, m_source_old: u64, m_target_old: u64);
+pub fn z_alpha(&self, family: u8) -> f64;                           // l'entretenu
+pub fn z_alpha_recount(&self, family: u8) -> f64;                   // le recompté
+// Takalaya
+pub fn enable_live_pmi(&mut self);
+pub fn z_alpha(&self) -> (f64, f64);                                // (entretenu, recompté) sur PROFIL
+```
 
-**Ce que chaque fonction réalise.** *Le problème* : `pmi()` lit un cache `Edge.pmi` rempli par `sleep()` — entre deux nuits, une arête neuve a un PMI à 0. *La solution* : quand
-`live_pmi` est vrai, chaque écriture PROFIL recalcule le PMI de **cette** arête depuis les marges à jour, et entretient `z_alpha` (la somme des marges^α, le terme global de la formule)
-**par différence** au lieu de tout recompter. *Exemple* : après `enable_live_pmi()`, `accumulate("chat", "souris", 3)` → `pmi("chat", "souris")` est déjà juste (T10.7 : 0,893) ; sur 200 liens et deux
-`replace`, `z_alpha` entretenu = recompté à 1e-6 près (T10.8).
+**Ce que chaque fonction réalise.** *Le problème* : `pmi` lit le cache `Edge.pmi` rempli par `sleep()` — entre deux nuits, une arête neuve a un PMI
+à 0. *La solution* : quand `live_pmi` est vrai, chaque écriture recalcule le PMI de **cette** arête depuis les marges à jour et le `z_alpha` entretenu
+(la somme des marges^α, le terme global de la formule) — trois logarithmes, pas de passe globale. *Exemple* : après `enable_live_pmi()`,
+`link(chat, ASSOC, souris, 3)` → `pmi(chat, ASSOC, souris)` est déjà juste (T10.7 : 0,893) ; sur 200 liens et deux `replace`, `z_alpha` entretenu =
+recompté à 1e-6 près (T10.8).
 
-- **`Memory::enable_live_pmi`** — *À quoi ça sert* : allumer le vivant, une fois. *Ce qu'elle fait* : met le drapeau `live_pmi` à vrai ; fait un `global_pmi_update`, qui resynchronise
-  `z_alpha` et pose un PMI juste sur toutes les arêtes existantes.
-- **`Memory::z_alpha_recount`** — *À quoi ça sert* : le calcul complet, pour l'initialisation et pour vérifier l'entretien. *Ce qu'elle fait* : pour chaque nœud, sa marge PROFIL élevée
-  à la puissance `ALPHA` ; la somme. **`z_alpha`** rend la valeur entretenue.
-- `accumulate` et `set` — *ce qui change* : une ligne chacune : après l'entretien de la marge et de `z_alpha` (étape 2), si `live_pmi`, appeler `refresh_live_pmi`.
-  `link` et `set_count` ne changent pas d'une ligne.
-- `refresh_live_pmi` — *Ce qu'elle fait* : lit les deux marges (déjà à jour) ; copie `self.z_alpha` dans une variable locale (on va emprunter `self.nodes` en mutable juste après,
-  et on ne peut plus lire un champ de `self` pendant cet emprunt) ; prend l'arête écrite par `get_mut` sur la table sortante de la source et pose son `pmi` par `pmi_value` avec
-  son compte, les deux marges et `z_alpha`.
-- `global_pmi_update` — *ce qui change* : elle mémorise aussi le `z_alpha` qu'elle a calculé : le recomptage complet redevient la valeur entretenue, ce qui efface toute dérive.
-- Façade : `enable_live_pmi` délégué ; `z_alpha` rend la paire (la valeur entretenue, la valeur recomptée) ; `sleep` appelle `global_pmi_update`.
+- **`Memory::enable_live_pmi`** — *Ce qu'elle fait* : met `live_pmi` à vrai. (Les arêtes écrites avant gardent leur cache jusqu'au prochain `sleep`.)
+- **`Memory::after_write`** — *ce qui change* : après l'entretien de `z_alpha[family]` (étape 2), si `live_pmi` : copie `z_alpha[family]` dans une variable
+  locale (on va emprunter `self.nodes` en mutable juste après, et on ne peut plus lire un champ de `self` pendant cet emprunt) ; prend l'arête écrite par
+  `get_mut` sur la table sortante de la source, clé `Key::new(family, rôle, cible)` ; pose son `pmi` par `pmi_value(compte, marge source, marge cible,
+  z_alpha)`. Aucune constante de famille : la famille est celle de l'écriture (D54).
+- **`Memory::z_alpha`** et **`z_alpha_recount`** — la valeur entretenue de la famille ; la somme, nœud par nœud, de `pow_alpha(margin(node_id, family))`.
+- `global_pmi_update(family)` — *rappel* : elle remet `z_alpha[family]` à la valeur recomptée, ce qui efface toute dérive.
+- Façade : `enable_live_pmi` délégué ; `z_alpha` rend la paire (`memory.z_alpha(PROFIL)`, `memory.z_alpha_recount(PROFIL)`) ; `sleep` appelle
+  `global_pmi_update(PROFIL)`.
 
 La **dérive** de D38.5 : une arête écrite avant que les marges bougent garde un PMI périmé ;
 `sleep()` (= `global_pmi_update`) la remet à zéro chaque nuit (B8.4 #2).
@@ -103,31 +109,40 @@ vivant : référence **0,46 s** ; 1 000 lectures `pmi` < 1 ms).
 - Sans maturin : `cargo build --release --features python`, copier `libtakalaya.so` en
   `takalaya.so` à côté du test, `sys.path.insert`.
 
-**Ce que le pont réalise** — *sert à* : Cortex (Python) appelle takalaya comme un module natif : `import takalaya; t = takalaya.Takalaya("fr"); t.accumulate("math", "science", 2)` — la langue des textes est le seul argument (D55).
-Chaque méthode `#[pymethods]` traduit les types Python et délègue à `self.0` (la façade) — aucune logique ici ;
-une aide `as_str_pairs(pairs: &[(String, String)]) -> Vec<(&str, &str)>` transforme les listes de couples venues de Python :
+**Ce que le pont réalise** — *sert à* : Cortex (Python) appelle takalaya comme un module natif, en trois temps (D56) :
+
+```python
+import takalaya
+t = takalaya.Takalaya("fr")                                   # la langue des textes, une fois
+army, build, dam = t.intern("army"), t.intern("build"), t.intern("dam")
+agent, patient = t.role("agent"), t.role("patient")           # 1. résoudre
+e = t.event(build, [(agent, army), (patient, dam)])           # 2. écrire, par ids
+t.weight(army, agent, build), t.render(e)                     # 3. lire, par ids ; afficher
+```
+
+Chaque méthode `#[pymethods]` traduit les types Python (un `list[tuple[int, int]]` devient un `Vec<(u32, u32)>` sans aide) et délègue à `self.0` (la
+façade) — aucune logique ici :
 
 | méthode Python | délégation |
 |---|---|
 | `Takalaya(lang_name)` (`#[new] fn new(lang_name: &str) -> Self`) | `PyTakalaya(Takalaya::new(lang_name))` |
-| `accumulate(source_symbol, target_symbol, count)`, `replace(…)` | `Ok(self.0.accumulate(…)?)` — le `?` convertit `TakalayaError` en `TakalayaException` |
-| `weight`, `pmi`, `notion_count`, `global_links_count`, `to_text`, `weight_role`, `render(node_id)`, `resolve(node_id)` | délégation directe |
-| `links(source_symbol) -> Vec<(String, u32)>`, `closests -> Vec<(String, f32)>` | `.map(\|(name, count)\| (name.to_string(), count))` — Python veut des `String` |
+| **résoudre** : `intern(text)`, `role(name)`, `intern_in(lang, text)` | `Ok(self.0.intern(text)?)` — le `?` convertit `TakalayaError` en `TakalayaException` |
+| `id(text)`, `vocabulary_id(name)`, `candidates(lang, text)` | délégation ; `candidates` : `.to_vec()` |
+| `name(id) -> Option<str>`, `render(id)` | `self.0.name(id).map(str::to_string)` — Python veut des `String` |
+| **écrire** : `link(s, rôle, c, n)`, `replace(s, rôle, c, n)`, `event(verbe, parts)`, `group(nom, parts)`, `night()` | délégation ; `night` : `format!("{:?}", …)` |
+| **lire** : `weight(s, rôle, c)`, `weight_all(s, c)`, `pmi(s, rôle, c)`, `links(s, rôle)`, `links_all(s)`, `closests(s)` | délégation directe |
+| `matching(tête, parts, interdites, natures)` | `self.0.matching(head, &parts, &forbidden, &natures)` |
+| `has_nature(id, nature)` (`#[pyo3(name = "has_nature")] fn is`) | `self.0.is(node_id, nature)` |
+| `resolve(id)`, `notion_count()`, `global_links_count()`, `to_text()` | délégation directe |
 | `save(path)`, `load(path)` (`#[staticmethod]`) | `std::path::Path::new(path)` ; `load` rend `PyTakalaya(Takalaya::load(…)?)` |
-| `accumulate_role(source_symbol, role_symbol, target_symbol, count)` | délégation |
-| `event(verb_symbol, participants: Vec<(String, String)>) -> u32`, `group(noun_symbol, modifiers)` | `self.0.event(verb_symbol, &as_str_pairs(&participants))?` |
-| `matching(head_symbol: Option<&str>, parts, forbidden, natures: Vec<String>) -> Vec<u32>` | `as_str_pairs` sur `parts` et `forbidden` ; `natures` en `Vec<&str>` |
-| `candidates(lang_name, text) -> Vec<(u32, u32)>` | `self.0.candidates(lang_name, text).to_vec()` |
-| `has_nature(symbol, nature_symbol)` (`#[pyo3(name = "has_nature")] fn is`) | `self.0.is(symbol, nature_symbol)` |
-| `night() -> str` | `format!("{:?}", self.0.night())` — le `NightReport` en texte |
 
 `#[pymodule] fn takalaya(module: &Bound<'_, PyModule>)` — *Ce qu'elle fait* : enregistre la classe `PyTakalaya` dans le module, puis y ajoute, sous le nom `TakalayaError`, le type
 Python de l'exception `TakalayaException` (pris par `module.py().get_type`). C'est tout ce que Python voit.
 
-**Vert quand :** `t10_01` (depuis Python : `accumulate` ×2 → `weight == 5`), `t10_02`
-(`accumulate("", "x", 1)` et le réflexif lèvent `TakalayaError`), `t10_03` (`closests`, les
-comptes, `save`/`load`, `to_text`, `event` + `render` + `has_nature` + `matching` +
-`weight_role`).
+**Vert quand :** `t10_01` (depuis Python : `link(math, assoc, science, …)` ×2 → `weight == 5`,
+`links_all`, `name`), `t10_02` (`intern("")` et le réflexif lèvent `TakalayaError`), `t10_03`
+(`closests`, les comptes, `save`/`load`, `to_text`, `event` par ids + `render` + `has_nature` +
+`matching` + `weight` + `candidates`).
 
 ---
 

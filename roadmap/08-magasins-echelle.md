@@ -1,5 +1,8 @@
 # ÉTAPE 8 — Les calques, la nuit, l'échelle
 
+> **Lecture des « Vert quand » (D56).** Les tests citent les aides `*_s` de `code/tests/common/mod.rs` (`assoc_s`, `link_s`, `event_s`, `weight_s`…) :
+> elles jouent Cortex — résolvent les chaînes (`intern`, `role`, `vocabulary_id`), puis appellent l'API par ids. takalaya n'a pas d'API par chaînes.
+
 > **Vérifiée sur l'implémentation de référence le 5 septembre 2026** (`cours/reference/
 > layer.rs.txt`, `night.rs.txt`, `archive.rs.txt` ; `code/tests/layers.rs`
 > 11/11 + T8.7, `night.rs` 4/4 + T8.19, `archived.rs` 2/2). D39/D40, D49, D50, D52.
@@ -259,7 +262,7 @@ mouse}` → un id, compte 2, occurrences réunies, projection sommée).
   faux, ou si `other` n'est pas riche ; le score retour est celui de `survivor` dans la liste de `other` (0 s'il n'y est pas) ; s'il atteint le seuil aussi, on inscrit `other` vers
   `survivor` dans la table, sans écraser une inscription précédente.
 - **`merge_aliases`** — *sert à* : appliquer la table : une base neuve où `voiture` n'existe plus, ses arêtes sommées sur `auto`, et les composés qui en parlaient réempreints
-  (`conduire{voiture}` et `conduire{auto}` deviennent un seul, compte 2). *Exemple* : après, `weight("auto", "roue") == 20` (10 + 10). Rend aussi la table étendue aux composés fusionnés,
+  (`conduire{voiture}` et `conduire{auto}` deviennent un seul, compte 2). *Exemple* : après, `weight_all_s("auto", "roue") == 20` (10 + 10). Rend aussi la table étendue aux composés fusionnés,
   pour `Symbols::redirect`. *Ce qu'elle fait* : une fonction locale `resolve` suit la chaîne d'alias jusqu'au survivant (avec une garde à 64 pas). Une base neuve, vide ; une table
   `compound_alias` qui part d'une copie de la table d'alias ; tous les ids triés. Puis :
   1. Les notions (pas les composés) : la source résolue, qu'on fait exister ; chaque arête non-STRUCTURE de sa table sortante : la cible résolue, sautée si elle devient égale à la
@@ -286,7 +289,7 @@ mouse}` → un id, compte 2, occurrences réunies, projection sommée).
   *Ce qu'elle fait* : gèle le calque, le consolide dans la base par `consolidate_into_base`, et remplace la base par le résultat.
 
 **Vert quand :** `t8_18` (`auto`/`voiture` à **12 voisins identiques** → un alias ;
-`resolve(voiture) == auto` le jour ; après `night()` : une notion, `weight("auto","roue") ==
+`resolve(voiture) == auto` le jour ; après `night()` : une notion, `weight_all_s("auto","roue") ==
 20`, les deux `conduire{…}` réempreints en un seul, compte 2).
 
 ---
@@ -409,7 +412,7 @@ vole pas » → `pingouin →exception→ S` ; puis `night()` entière : `schema
   archivée de la notion (rien si elle manque) ; y cherche la première paire dont la langue (`.0`, reconvertie) est ce numéro, sinon prend la première paire (un rôle n'a
   qu'une étiquette, dans le vocabulaire) ; rend le texte de l'étiquette `.1` dans la langue `.0` archivée. `id` prend la langue archivée à l'index `lang` (rien si elle manque), cherche la chaîne dans son `by_string` archivé par `get_with` (une table archivée ne se consulte pas avec
   `get` : il faut lui donner la clé et une fonction de comparaison entre la clé cherchée et une clé archivée), puis rend la première notion de la liste `denotes` de cette étiquette.
-- `weight_by_name(&self, source_symbol, target_symbol)` — `weight_all` sur les deux ids trouvés par `id`.
+- Il n'y a pas de `weight_by_name` (D56) : on résout par `id`, puis on lit par ids, `weight_all(view.id("a")?, view.id("b")?)`.
 - `open_or_rebuild` — *Ce qu'elle fait* : essaie `ArchivedView::open` ; si ça échoue, charge le canonique par `load`, le réécrit par `save`, et rouvre.
 
 **Vert quand :** `t8_12` (ouverture < 10 ms — référence < 1 ms ; lectures par id **et par

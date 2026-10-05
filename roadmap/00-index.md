@@ -23,7 +23,7 @@ takalaya/
 ├── code/
 │   ├── Cargo.toml            ← rkyv, rustc-hash, thiserror ; puis rayon + memmap2 (étape 8), pyo3 optionnel (étape 10)
 │   ├── src/
-│   │   ├── lib.rs            ← la FAÇADE `Takalaya` : le tampon d'unification (notion_in), traduit, délègue, présente
+│   │   ├── lib.rs            ← la FAÇADE `Takalaya`, en trois couches (D56) : RÉSOUDRE (intern, role, id, vocabulary_id — la seule entrée des chaînes), ÉCRIRE et LIRE par ids, rôle explicite
 │   │   ├── ids.rs            ← `IdSpace` : le compteur « prochain numéro libre », un seul pour tout
 │   │   ├── symbols.rs        ← les chaînes : une `Language` par langue (labels, by_string, by_len, forms), `Symbols` = langs + of_notion ; bind, denote, candidates, nearest — AGNOSTIQUE : ne crée aucune langue (D55)
 │   │   ├── reserved.rs       ← le VOCABULAIRE de la façade (D54) : les 4 familles, la disposition `LAYOUT`, les 55 réservés ; la table 0 `VOCABULARY` et `takes_vocabulary_value` (D55)
@@ -83,8 +83,14 @@ couche garde sa porte et porte son enum (`SymbolError` : noms ; `MemoryError` : 
 fusionnées dans `TakalayaError` par `#[from]` ; les seules erreurs en propre de la
 façade sont celles du disque (`Io`, `Corrupt`). **Règle des couches pour toutes les
 étapes 2+** : une table en ids et son invariant vivent dans `Memory` (ou `walk.rs`) ;
-un nom dans `Symbols` ; l'enveloppe en chaînes dans `Takalaya`. Les tests du contrat
+un nom dans `Symbols` ; la résolution chaîne → id dans `Takalaya`. Les tests du contrat
 visent toujours la façade.
+
+**Révision du 5 octobre 2026 (D56).** L'API publique est pensée depuis Cortex : Cortex
+**résout** ses mots en ids (`intern`, `role`, `vocabulary_id`, `candidates`), puis **écrit**
+et **lit** par ids, le rôle toujours explicite (`link(s, rôle, c, n)`, `event(verbe,
+parties)`, `weight(s, rôle, c)`, `weight_all(s, c)`). Plus d'`accumulate` à rôle caché,
+plus de paires chaîne/id. Les tests jouent Cortex par `tests/common/mod.rs` (`Texte`).
 
 **Le découpage (6 septembre 2026).** `memory/` est découpé par famille — une famille, un
 fichier, un `impl Memory` — parce que les sous-modules voient les champs privés de
@@ -102,7 +108,7 @@ retiré. Ce qui revient plus tard revient **à son étape** (voir le tableau §3
 
 | Commande | Ce qu'elle fait |
 |---|---|
-| `cargo test --lib` | les tests unitaires **dans** `src/` (10 en fin d'étape 1, 14 en fin d'étape 2) |
+| `cargo test --lib` | les tests unitaires **dans** `src/` (10 en fin d'étape 1, 16 en fin d'étape 2) |
 | `cargo test --test takalaya` | les 20 tests fonctionnels de `tests/takalaya.rs` (T1.1–T1.17) — puis `--test roles`, `compounds`, `reification`, `scope`, `walk`, `languages`, `layers`, `night`, `archived`, `export`, `pmi` |
 | `cargo test --test takalaya t1_06` | un seul test (préfixe du nom) |
 | `cargo test --release --test takalaya -- --ignored` | les 4 tests de performance (T1.18–T1.21) |

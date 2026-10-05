@@ -15,6 +15,8 @@
 //!   cargo test --test takalaya t1_06          → un seul test
 //!   cargo test --release --test takalaya -- --ignored   → les tests de performance (T1.18 – T1.21)
 
+mod common;
+use common::Texte;
 use std::path::PathBuf;
 use std::time::Instant;
 use takalaya::memory::MemoryError;
@@ -36,28 +38,28 @@ fn temp_file(name: &str) -> PathBuf {
 #[test]
 fn t1_01_accumulate_adds_up() {
     let mut m = Takalaya::new("fr");
-    m.accumulate("math", "science", 2).unwrap();
-    m.accumulate("math", "science", 3).unwrap();
-    assert_eq!(m.weight("math", "science"), Some(5));
+    m.assoc_s("math", "science", 2).unwrap();
+    m.assoc_s("math", "science", 3).unwrap();
+    assert_eq!(m.weight_all_s("math", "science"), Some(5));
 }
 
 /// T1.2 — remplacer écrase. C'est la thèse : on modifie, la valeur change.
 #[test]
 fn t1_02_replace_overwrites() {
     let mut m = Takalaya::new("fr");
-    m.accumulate("math", "science", 5).unwrap();
-    m.replace("math", "science", 0).unwrap();
-    assert_eq!(m.weight("math", "science"), Some(0));
+    m.assoc_s("math", "science", 5).unwrap();
+    m.replace_assoc_s("math", "science", 0).unwrap();
+    assert_eq!(m.weight_all_s("math", "science"), Some(0));
 }
 
 /// T1.3 — accumuler et remplacer ne se confondent pas : 1 → 10 → 11.
 #[test]
 fn t1_03_accumulate_and_replace_do_not_mix() {
     let mut m = Takalaya::new("fr");
-    m.accumulate("a", "b", 1).unwrap();
-    m.replace("a", "b", 10).unwrap();
-    m.accumulate("a", "b", 1).unwrap();
-    assert_eq!(m.weight("a", "b"), Some(11));
+    m.assoc_s("a", "b", 1).unwrap();
+    m.replace_assoc_s("a", "b", 10).unwrap();
+    m.assoc_s("a", "b", 1).unwrap();
+    assert_eq!(m.weight_all_s("a", "b"), Some(11));
 }
 
 // ---------------------------------------------------------------------------
@@ -68,8 +70,8 @@ fn t1_03_accumulate_and_replace_do_not_mix() {
 #[test]
 fn t1_04_weight_of_existing_link() {
     let mut m = Takalaya::new("fr");
-    m.accumulate("math", "science", 5).unwrap();
-    assert_eq!(m.weight("math", "science"), Some(5));
+    m.assoc_s("math", "science", 5).unwrap();
+    assert_eq!(m.weight_all_s("math", "science"), Some(5));
 }
 
 /// T1.5 — un lien inexistant rend None : ni erreur, ni 0.
@@ -77,25 +79,25 @@ fn t1_04_weight_of_existing_link() {
 fn t1_05_weight_of_missing_link_is_none() {
     let mut m = Takalaya::new("fr");
     // base vide : ni la source ni la cible n'existent
-    assert_eq!(m.weight("math", "science"), None);
+    assert_eq!(m.weight_all_s("math", "science"), None);
     // les deux notions existent, mais pas ce lien-là
-    m.accumulate("math", "calcul", 1).unwrap();
-    m.accumulate("science", "calcul", 1).unwrap();
-    assert_eq!(m.weight("math", "science"), None);
+    m.assoc_s("math", "calcul", 1).unwrap();
+    m.assoc_s("science", "calcul", 1).unwrap();
+    assert_eq!(m.weight_all_s("math", "science"), None);
     // le lien existe dans l'autre sens seulement : toujours None (lien dirigé, D11)
-    m.accumulate("science", "math", 1).unwrap();
-    assert_eq!(m.weight("math", "science"), None);
+    m.assoc_s("science", "math", 1).unwrap();
+    assert_eq!(m.weight_all_s("math", "science"), None);
 }
 
 /// T1.6 — lister les liens d'une notion, triés par compte décroissant.
 #[test]
 fn t1_06_links_sorted_by_weight_desc() {
     let mut m = Takalaya::new("fr");
-    m.accumulate("math", "science", 2).unwrap();
-    m.accumulate("math", "calcul", 3).unwrap();
-    m.accumulate("math", "physique", 1).unwrap();
+    m.assoc_s("math", "science", 2).unwrap();
+    m.assoc_s("math", "calcul", 3).unwrap();
+    m.assoc_s("math", "physique", 1).unwrap();
     assert_eq!(
-        m.links("math"),
+        m.links_all_s("math"),
         vec![("calcul", 3), ("science", 2), ("physique", 1)]
     );
 }
@@ -104,11 +106,11 @@ fn t1_06_links_sorted_by_weight_desc() {
 #[test]
 fn t1_06b_links_tie_broken_by_name() {
     let mut m = Takalaya::new("fr");
-    m.accumulate("x", "zebre", 1).unwrap();
-    m.accumulate("x", "abeille", 1).unwrap();
-    m.accumulate("x", "mouton", 1).unwrap();
+    m.assoc_s("x", "zebre", 1).unwrap();
+    m.assoc_s("x", "abeille", 1).unwrap();
+    m.assoc_s("x", "mouton", 1).unwrap();
     assert_eq!(
-        m.links("x"),
+        m.links_all_s("x"),
         vec![("abeille", 1), ("mouton", 1), ("zebre", 1)]
     );
 }
@@ -117,11 +119,11 @@ fn t1_06b_links_tie_broken_by_name() {
 #[test]
 fn t1_07_links_of_unknown_notion_is_empty() {
     let m = Takalaya::new("fr");
-    assert!(m.links("math").is_empty());
+    assert!(m.links_all_s("math").is_empty());
     // une notion connue mais sans lien sortant (elle n'est que cible) : vide aussi
     let mut m = Takalaya::new("fr");
-    m.accumulate("math", "science", 1).unwrap();
-    assert!(m.links("science").is_empty());
+    m.assoc_s("math", "science", 1).unwrap();
+    assert!(m.links_all_s("science").is_empty());
 }
 
 // ---------------------------------------------------------------------------
@@ -145,15 +147,15 @@ fn close_to(got: &[(&str, f32)], expected: &[(&str, f32)]) -> bool {
 #[test]
 fn t1_08_closest_exact_score() {
     let mut m = Takalaya::new("fr");
-    m.accumulate("math", "science", 2).unwrap();
-    m.accumulate("math", "calcul", 3).unwrap();
-    m.accumulate("physique", "science", 4).unwrap();
-    m.accumulate("physique", "calcul", 1).unwrap();
-    m.accumulate("histoire", "guerre", 5).unwrap();
-    m.accumulate("math", "zero", 0).unwrap();
-    m.accumulate("physique", "zero", 5).unwrap();
+    m.assoc_s("math", "science", 2).unwrap();
+    m.assoc_s("math", "calcul", 3).unwrap();
+    m.assoc_s("physique", "science", 4).unwrap();
+    m.assoc_s("physique", "calcul", 1).unwrap();
+    m.assoc_s("histoire", "guerre", 5).unwrap();
+    m.assoc_s("math", "zero", 0).unwrap();
+    m.assoc_s("physique", "zero", 5).unwrap();
 
-    let close = m.closests("math");
+    let close = m.closests_s("math");
     assert!(close_to(&close, &[("physique", 4.0 / 3.0 + 0.75)]), "{close:?}");
 }
 
@@ -161,10 +163,10 @@ fn t1_08_closest_exact_score() {
 #[test]
 fn t1_08b_closest_of_isolated_or_unknown_is_empty() {
     let mut m = Takalaya::new("fr");
-    m.accumulate("math", "science", 2).unwrap();
-    assert!(m.closests("inconnue").is_empty());
-    assert!(m.closests("science").is_empty()); // science n'a pas de lien sortant
-    assert!(m.closests("math").is_empty()); // personne d'autre ne pointe vers science
+    m.assoc_s("math", "science", 2).unwrap();
+    assert!(m.closests_s("inconnue").is_empty());
+    assert!(m.closests_s("science").is_empty()); // science n'a pas de lien sortant
+    assert!(m.closests_s("math").is_empty()); // personne d'autre ne pointe vers science
 }
 
 /// T1.9 — TOUS les candidats, triés décroissant ; la limite appartient à l'APPELANT
@@ -179,13 +181,13 @@ fn t1_08b_closest_of_isolated_or_unknown_is_empty() {
 fn t1_09_closests_all_sorted_caller_truncates() {
     let mut m = Takalaya::new("fr");
     for j in 0..100 {
-        m.accumulate("a", &format!("n{j}"), 1).unwrap();
+        m.assoc_s("a", &format!("n{j}"), 1).unwrap();
     }
     for i in 0..50u32 {
-        m.accumulate(&format!("o{i}"), &format!("n{}", 2 * i), i + 1).unwrap();
-        m.accumulate(&format!("o{i}"), &format!("n{}", 2 * i + 1), i + 1).unwrap();
+        m.assoc_s(&format!("o{i}"), &format!("n{}", 2 * i), i + 1).unwrap();
+        m.assoc_s(&format!("o{i}"), &format!("n{}", 2 * i + 1), i + 1).unwrap();
     }
-    let close = m.closests("a");
+    let close = m.closests_s("a");
     assert_eq!(close.len(), 50); // tous les candidats, aucune troncature
     // trié décroissant de bout en bout
     assert!(close.windows(2).all(|w| w[0].1 >= w[1].1), "{close:?}");
@@ -213,13 +215,13 @@ fn t1_10_counts() {
     let mut m = Takalaya::new("fr");
     assert_eq!(m.notion_count(), 0);
     assert_eq!(m.global_links_count(), 0);
-    m.accumulate("math", "science", 1).unwrap();
-    m.accumulate("math", "calcul", 1).unwrap();
-    m.accumulate("physique", "science", 1).unwrap();
+    m.assoc_s("math", "science", 1).unwrap();
+    m.assoc_s("math", "calcul", 1).unwrap();
+    m.assoc_s("physique", "science", 1).unwrap();
     assert_eq!(m.notion_count(), 4);
     assert_eq!(m.global_links_count(), 3);
     // accumuler sur un lien existant ne crée ni notion ni lien
-    m.accumulate("math", "science", 1).unwrap();
+    m.assoc_s("math", "science", 1).unwrap();
     assert_eq!(m.notion_count(), 4);
     assert_eq!(m.global_links_count(), 3);
 }
@@ -240,10 +242,10 @@ fn t1_11_save_then_load_is_identical() {
     for (i, s) in notions.iter().enumerate() {
         for j in 1..=3usize {
             let t = notions[(i + j) % notions.len()];
-            m.accumulate(s, t, ((i * 3 + j * 7) % 50 + 1) as u32).unwrap();
+            m.assoc_s(s, t, ((i * 3 + j * 7) % 50 + 1) as u32).unwrap();
         }
     }
-    m.accumulate("mémoire", "entrée", 125).unwrap(); // un peu d'unicode
+    m.assoc_s("mémoire", "entrée", 125).unwrap(); // un peu d'unicode
 
     let path = temp_file("t1_11");
     m.save(&path).unwrap();
@@ -253,10 +255,10 @@ fn t1_11_save_then_load_is_identical() {
     assert_eq!(back.notion_count(), m.notion_count());
     assert_eq!(back.global_links_count(), m.global_links_count());
     for s in notions.iter().chain(["mémoire", "entrée"].iter()) {
-        assert_eq!(back.links(s), m.links(s), "liens de {s}");
+        assert_eq!(back.links_all_s(s), m.links_all_s(s), "liens de {s}");
     }
     // et la proximité, qui dépend de l'index inversé reconstruit au chargement
-    assert_eq!(back.closests("math"), m.closests("math"));
+    assert_eq!(back.closests_s("math"), m.closests_s("math"));
 }
 
 /// T1.11 bis — charger un fichier absent ou corrompu échoue proprement.
@@ -276,8 +278,8 @@ fn t1_11b_load_missing_or_corrupt_file_is_an_error() {
 #[test]
 fn t1_12_text_form_is_readable() {
     let mut m = Takalaya::new("fr");
-    m.accumulate("math", "science", 2).unwrap();
-    m.accumulate("math", "calcul", 3).unwrap();
+    m.assoc_s("math", "science", 2).unwrap();
+    m.assoc_s("math", "calcul", 3).unwrap();
     let text = m.to_text();
     assert!(text.contains("math"), "{text}");
     assert!(text.contains("calcul 3"), "{text}");
@@ -296,15 +298,15 @@ fn t1_12_text_form_is_readable() {
 fn t1_13_empty_name_rejected() {
     let mut m = Takalaya::new("fr");
     // la source vide échoue avant toute création : rien du tout
-    assert_eq!(m.accumulate("", "science", 1), Err(TakalayaError::Symbol(SymbolError::EmptyName)));
+    assert_eq!(m.assoc_s("", "science", 1), Err(TakalayaError::Symbol(SymbolError::EmptyName)));
     assert_eq!(m.notion_count(), 0);
     // la cible vide échoue après l'internement de la source : "math" peut exister,
     // mais AUCUN lien (c'est le contrat D37 — un appel refusé ne crée jamais de lien)
-    assert_eq!(m.accumulate("math", "", 1), Err(TakalayaError::Symbol(SymbolError::EmptyName)));
-    assert_eq!(m.replace("", "science", 1), Err(TakalayaError::Symbol(SymbolError::EmptyName)));
+    assert_eq!(m.assoc_s("math", "", 1), Err(TakalayaError::Symbol(SymbolError::EmptyName)));
+    assert_eq!(m.replace_assoc_s("", "science", 1), Err(TakalayaError::Symbol(SymbolError::EmptyName)));
     assert_eq!(m.global_links_count(), 0);
-    assert!(m.links("math").is_empty());
-    assert_eq!(m.weight("math", ""), None);
+    assert!(m.links_all_s("math").is_empty());
+    assert_eq!(m.weight_all_s("math", ""), None);
 }
 
 /// T1.14 — un lien réflexif (math → math) est rejeté par `Memory` ; aucun lien créé.
@@ -312,19 +314,19 @@ fn t1_13_empty_name_rejected() {
 #[test]
 fn t1_14_reflexive_link_rejected() {
     let mut m = Takalaya::new("fr");
-    assert_eq!(m.accumulate("math", "math", 1), Err(TakalayaError::Memory(MemoryError::Reflexive)));
-    assert_eq!(m.replace("math", "math", 1), Err(TakalayaError::Memory(MemoryError::Reflexive)));
+    assert_eq!(m.assoc_s("math", "math", 1), Err(TakalayaError::Memory(MemoryError::Reflexive)));
+    assert_eq!(m.replace_assoc_s("math", "math", 1), Err(TakalayaError::Memory(MemoryError::Reflexive)));
     assert_eq!(m.global_links_count(), 0);
-    assert_eq!(m.weight("math", "math"), None);
-    assert!(m.links("math").is_empty());
+    assert_eq!(m.weight_all_s("math", "math"), None);
+    assert!(m.links_all_s("math").is_empty());
 }
 
 /// T1.15 — remplacer un lien inexistant le crée (décision D14).
 #[test]
 fn t1_15_replace_missing_link_creates_it() {
     let mut m = Takalaya::new("fr");
-    m.replace("math", "science", 5).unwrap();
-    assert_eq!(m.weight("math", "science"), Some(5));
+    m.replace_assoc_s("math", "science", 5).unwrap();
+    assert_eq!(m.weight_all_s("math", "science"), Some(5));
     assert_eq!(m.notion_count(), 2);
     assert_eq!(m.global_links_count(), 1);
 }
@@ -334,30 +336,30 @@ fn t1_15_replace_missing_link_creates_it() {
 #[test]
 fn t1_16_zero_is_a_valid_count() {
     let mut m = Takalaya::new("fr");
-    m.accumulate("math", "calcul", 0).unwrap();
-    assert_eq!(m.weight("math", "calcul"), Some(0)); // le lien existe, à 0
+    m.assoc_s("math", "calcul", 0).unwrap();
+    assert_eq!(m.weight_all_s("math", "calcul"), Some(0)); // le lien existe, à 0
     assert_eq!(m.global_links_count(), 1);
-    m.accumulate("math", "science", 5).unwrap();
-    m.replace("math", "science", 0).unwrap(); // « couper » un lien sans le supprimer
-    assert_eq!(m.weight("math", "science"), Some(0));
+    m.assoc_s("math", "science", 5).unwrap();
+    m.replace_assoc_s("math", "science", 0).unwrap(); // « couper » un lien sans le supprimer
+    assert_eq!(m.weight_all_s("math", "science"), Some(0));
     // un lien à 0 reste visible dans links (l'humain le voit dans le texte)
-    assert_eq!(m.links("math"), vec![("calcul", 0), ("science", 0)]);
+    assert_eq!(m.links_all_s("math"), vec![("calcul", 0), ("science", 0)]);
 }
 
 /// T1.17 — unicode préservé ; la casse distingue (takalaya ne normalise rien, D16).
 #[test]
 fn t1_17_unicode_and_case() {
     let mut m = Takalaya::new("fr");
-    m.accumulate("mémoire", "entrée", 1).unwrap();
-    m.accumulate("café", "thé", 1).unwrap();
-    assert_eq!(m.weight("mémoire", "entrée"), Some(1));
-    assert_eq!(m.weight("memoire", "entree"), None);
-    assert_eq!(m.links("café"), vec![("thé", 1)]);
+    m.assoc_s("mémoire", "entrée", 1).unwrap();
+    m.assoc_s("café", "thé", 1).unwrap();
+    assert_eq!(m.weight_all_s("mémoire", "entrée"), Some(1));
+    assert_eq!(m.weight_all_s("memoire", "entree"), None);
+    assert_eq!(m.links_all_s("café"), vec![("thé", 1)]);
 
-    m.accumulate("Math", "science", 1).unwrap();
-    m.accumulate("math", "science", 2).unwrap();
-    assert_eq!(m.weight("Math", "science"), Some(1));
-    assert_eq!(m.weight("math", "science"), Some(2));
+    m.assoc_s("Math", "science", 1).unwrap();
+    m.assoc_s("math", "science", 2).unwrap();
+    assert_eq!(m.weight_all_s("Math", "science"), Some(1));
+    assert_eq!(m.weight_all_s("math", "science"), Some(2));
 }
 
 // ---------------------------------------------------------------------------
@@ -377,7 +379,7 @@ fn perf_base() -> Takalaya {
             let t = (i * 7919 + j * 104_729) % PERF_NOTIONS;
             let t = if t == i { (t + 1) % PERF_NOTIONS } else { t };
             let w = ((i + j) % 97) as u32 + 1;
-            m.accumulate(&names[i], &names[t], w).unwrap();
+            m.assoc_s(&names[i], &names[t], w).unwrap();
         }
     }
     m
@@ -405,7 +407,7 @@ fn t1_19_perf_read_links() {
     let mut total = 0usize;
     for r in 0..1_000usize {
         let i = (r * 6_151) % PERF_NOTIONS;
-        total += m.links(&format!("n{i}")).len();
+        total += m.links_all_s(&format!("n{i}")).len();
     }
     let per_read = t.elapsed() / 1_000;
     println!("T1.19 lecture : {:?} par lecture ({} liens lus)", per_read, total);
@@ -418,7 +420,7 @@ fn t1_19_perf_read_links() {
 fn t1_20_perf_closest() {
     let m = perf_base();
     let t = Instant::now();
-    let close = m.closests("n12345");
+    let close = m.closests_s("n12345");
     let elapsed = t.elapsed();
     println!("T1.20 proximité : {:?} → {} résultats", elapsed, close.len());
     assert!(elapsed.as_millis() < 100, "trop lent : {elapsed:?}");
@@ -443,6 +445,6 @@ fn t1_21_perf_save_load() {
     assert_eq!(back.global_links_count(), m.global_links_count());
     for i in [0usize, 1, 999, 50_000, PERF_NOTIONS - 1] {
         let n = format!("n{i}");
-        assert_eq!(back.links(&n), m.links(&n));
+        assert_eq!(back.links_all_s(&n), m.links_all_s(&n));
     }
 }

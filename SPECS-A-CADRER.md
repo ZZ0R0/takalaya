@@ -1023,6 +1023,56 @@ cherchent par `vocabulary_id`. Référence : 124 tests + 9 perfs + pont Python v
 T2.9, T4.14 et deux tests unitaires de `symbols.rs` sont le contrat de D55. (Roadmap 02 §1.2–1.5 notes,
 §3.4, pas 4, 7, 8, 9 ; 04, 05, 07, 08, 09, 10 ; REALISATION §3 ; `short-updates/02-MISE-A-JOUR-D55.md`.)
 
+
+## D56 — L'API pensée depuis Cortex : résoudre, puis écrire et lire par ids, le rôle toujours explicite `✅` (5 octobre 2026, validé)
+
+**⚠️ Amende l'API publique des étapes 1 à 10 (et D55 : la façade ne traduit plus de chaîne à chaque appel).**
+Remarque de l'utilisateur : « si la seule fonction d'accumulation se fait sur un seul rôle codé en dur, ça n'a pas de
+sens ». L'API avait grandi depuis le contrat de l'étape 1 (des chaînes, un rôle caché) ; chaque étape ajoutait une variante
+à côté. Ce que Cortex fait réellement : il analyse une phrase (verbe, rôles, participants), résout chaque mot en notion
+(en désambiguïsant : « souris » animal ou périphérique), écrit le fait par ids, interroge par ids, et ne repasse au texte
+que pour afficher.
+
+**Les incohérences relevées (et leur sort).**
+1. Deux API pour le profil (`accumulate`/`weight`/`pmi`/`links` au rôle `assoc` caché, et `*_role`), qui ne mesuraient pas
+   la même chose : `weight("army", "build")` sommait tous les rôles (5), `pmi("army", "build")` ne lisait que `assoc`
+   (rien). → **Supprimées** : `weight(s, rôle, c)` lit un rôle, `weight_all(s, c)` les somme, le nom le dit.
+2. Le même fait entrait par deux portes : `event` projette `army →agent→ build` (D44), `accumulate_role` écrivait la
+   même arête → double compte possible. → **Règle** : un fait lu dans une phrase passe par `event`/`group`/`compound` ;
+   `link` sert aux relations hors phrase (la co-occurrence `assoc`, un dictionnaire). La règle est une politique de
+   Cortex, documentée ; takalaya ne peut pas distinguer les deux.
+3. Les écritures par chaînes prenaient en silence la notion la plus comptée (`id_in` = `denotes[0]`), court-circuitant la
+   désambiguïsation de Cortex. → **Supprimées** : une chaîne n'entre que par la couche « résoudre ».
+4. D55 (la langue) était un symptôme du point 3 : la langue n'intervient plus qu'à la résolution.
+5. Sept paires chaîne/id (`weight_role`/`weight_role_id`, `event`/`event_ids`, `compound`/`compound_ids`,
+   `link_derived`/`_ids`, `is`/`is_id`, `derived`/`derived_ids`, `pmi_role`/`_id`). → **Une fonction chacune, par ids.**
+6. Un rôle se crée par n'importe quelle chaîne (« agnet »). → **Gardé, ouvert** : `role(nom)` est un acte explicite de
+   Cortex ; l'inventaire fermé reste une option si l'analyseur de Cortex a une liste fixe.
+7. Marges et `z_alpha` entretenus pour les familles où ils n'ont pas de sens ; `DERIVE` range « confiance × 1000 » dans
+   `count`. → **Notés, non traités** (coût mesuré nul en temps, D54) ; à revoir avec l'étape 8.
+8. Roadmap 10 pas 1 périmée depuis D54 (`profile.rs`, marge sans famille). → **Réécrite.**
+9. Le pont Python n'exposait aucune écriture par ids. → **Le pont expose les trois couches.**
+10. SPEC Cortex 5.10.3 (« des chaînes en entrée et en sortie, les entiers ne sortent jamais ») contredisait 5.10.5 et
+    `candidates`. → **5.10.3 amendé.**
+
+**L'API, en trois couches.**
+1. **Résoudre** — le seul endroit où une chaîne entre : `intern(texte) -> id` (un mot, créé), `id(texte) -> Option<id>`
+   (un mot, lu), `role(nom) -> id` (vocabulaire, créé et déclaré `rôle`), `vocabulary_id(nom)` (lu), `number(texte)`,
+   étape 7 : `intern_in(langue, texte)`, `candidates(langue, texte)`. Sortie : `name(id)`, `render(id)`, `to_text`.
+2. **Écrire, par ids, rôle explicite** : `link(s, rôle, c, n)`, `replace(s, rôle, c, n)`, `compound(tête, parties, n)`,
+   `event(verbe, parties)`, `group(nom, parties)`, `quantity(unité, nombre, cmp?)`, `link_derived(s, rôle, c, confiance)`,
+   `set_motif(rôles, tête?, confiance)`, `add_provenance(composé, doc)`. Une partie est un couple `(rôle, partie)` d'ids.
+   La valeur d'un rôle fermé (portée, comparateur) doit être un mot du vocabulaire : sinon `NotInVocabulary` (D55).
+3. **Lire, par ids** : `weight`, `weight_all`, `pmi`, `links(s, rôle)`, `links_all(s)`, `closests`, `is(id, nature)`,
+   `members(nature)`, `find`, `matching`, `parts`, `head`, `occurrences`, `tense`/`modality`/`aspect`/`quantifier`
+   (rendent un id), `quantities`, `mean_quantity`, `derived`, `motifs`, `sounds_like`… Tri D19 : compte décroissant,
+   puis **id** croissant (le tri par nom est de la présentation, chez l'appelant).
+
+**Les tests** jouent le rôle de Cortex par un module commun (`tests/common/mod.rs`, trait `Texte`) qui résout les
+chaînes puis appelle l'API par ids ; ce n'est pas une couche du moteur. Référence : 125 tests + 9 perfs + pont Python
+verts, clippy 0 ; T2.8 (D55 par ids) et T2.10 (D56) sont le contrat. (Roadmap 02 §3.4.4 et suivants, 03–10 ; SPEC
+Cortex 5.10.3 et 5.10.5 ; `short-updates/02-MISE-A-JOUR-D56.md`.)
+
 ---
 
 # 9. Ce que la référence compilée a corrigé (5 septembre 2026, étapes 2 → 10)

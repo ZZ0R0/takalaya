@@ -1,6 +1,8 @@
 # Mise à jour D55 — deux tables : ce que tu modifies dans tes fichiers, et où reprendre
 
 > Décision : `SPECS-A-CADRER.md` D55. Le détail, avec exemples et rôle de chaque fonction : roadmap 02 §3.4.1 à 3.4.4.
+> **⚠️ La partie `lib.rs` de cette note est remplacée par `02-MISE-A-JOUR-D56.md`** (D56 : `word`, `value`, `value_id` n'existent plus).
+>
 > **Fait dans ton code (5 octobre)** : tout ce qui précède le §3.4 — le point 1 entier (`symbols.rs`, avec ses 10 tests unitaires,
 > verts) et, dans `lib.rs`, le champ `lang`, `new(lang_name)`, `notion` sur `self.lang`, `id_in(self.lang, …)` dans les lectures de
 > l'étape 1, `to_text` sur `notions()`. Il te reste le point 2, et le point 3 à partir de `NotInVocabulary`.

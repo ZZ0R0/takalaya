@@ -1,4 +1,6 @@
 //! Étape 8, T8.15–T8.19 : la nuit — schémas (M1), exceptions, prédiction masquée (M3), alias, perf.
+mod common;
+use common::Texte;
 use std::time::Instant;
 use takalaya::memory::Skeleton;
 use takalaya::reserved::{DERIVE, KIND, LAYOUT};
@@ -9,12 +11,12 @@ fn m1_base(noise: usize) -> Takalaya {
     let mut t = Takalaya::new("fr");
     let carnivores = ["chat", "renard", "chouette", "belette"];
     let rongeurs = ["souris", "mulot", "campagnol"];
-    for c in carnivores { t.accumulate_role(c, "is_a", "carnivore", 50).unwrap(); }
-    for r in rongeurs { t.accumulate_role(r, "is_a", "rongeur", 50).unwrap(); }
-    for c in carnivores { for r in rongeurs { for _ in 0..2 { t.event("manger", &[("agent", c), ("patient", r)]).unwrap(); } } }   // 12 instances, compte 2
+    for c in carnivores { t.link_s(c, "is_a", "carnivore", 50).unwrap(); }
+    for r in rongeurs { t.link_s(r, "is_a", "rongeur", 50).unwrap(); }
+    for c in carnivores { for r in rongeurs { for _ in 0..2 { t.event_s("manger", &[("agent", c), ("patient", r)]).unwrap(); } } }   // 12 instances, compte 2
     for i in 0..noise {                                                                                                   // du bruit : des paires uniques
         let (a, b, v) = (format!("a{i}"), format!("b{i}"), format!("v{}", i % 7));
-        t.event(&v, &[("agent", &a), ("patient", &b)]).unwrap();
+        t.event_s(&v, &[("agent", &a), ("patient", &b)]).unwrap();
     }
     t
 }
@@ -25,8 +27,8 @@ fn t8_15_planted_rule_is_found_and_noise_is_not() {
     let t = m1_base(1000);
     let ids = t.ids_clone();
     let (layer, stats) = night::schemas(t.memory(), &ids, 3, 1.0);
-    let (manger, agent, patient) = (t.find_id("manger").unwrap(), t.vocabulary_id("agent").unwrap(), t.vocabulary_id("patient").unwrap());
-    let (carnivore, rongeur) = (t.find_id("carnivore").unwrap(), t.find_id("rongeur").unwrap());
+    let (manger, agent, patient) = (t.id("manger").unwrap(), t.vocabulary_id("agent").unwrap(), t.vocabulary_id("patient").unwrap());
+    let (carnivore, rongeur) = (t.id("carnivore").unwrap(), t.id("rongeur").unwrap());
     let target = Skeleton::canonical(&LAYOUT, manger, &[(agent, carnivore), (patient, rongeur)]);
     let id = layer.adds.find(&target).expect("le schéma existe dans le calque");
     let st = stats.iter().find(|s| s.id == id).unwrap();
@@ -43,23 +45,23 @@ fn t8_15_planted_rule_is_found_and_noise_is_not() {
 #[test]
 fn t8_16_exceptions() {
     let mut t = Takalaya::new("fr");
-    for b in ["moineau", "merle", "aigle", "mésange", "pingouin"] { t.accumulate_role(b, "is_a", "oiseau", 40).unwrap(); }
-    for b in ["moineau", "merle", "aigle", "mésange"] { for _ in 0..3 { t.event("voler", &[("agent", b)]).unwrap(); } }
-    for _ in 0..5 { t.event("voler", &[("agent", "pingouin"), ("polarité", "non")]).unwrap(); }
+    for b in ["moineau", "merle", "aigle", "mésange", "pingouin"] { t.link_s(b, "is_a", "oiseau", 40).unwrap(); }
+    for b in ["moineau", "merle", "aigle", "mésange"] { for _ in 0..3 { t.event_s("voler", &[("agent", b)]).unwrap(); } }
+    for _ in 0..5 { t.event_s("voler", &[("agent", "pingouin"), ("polarité", "non")]).unwrap(); }
     let ids = t.ids_clone();
     let (sch, stats) = night::schemas(t.memory(), &ids, 3, 1.0);
-    let (voler, agent, oiseau) = (t.find_id("voler").unwrap(), t.vocabulary_id("agent").unwrap(), t.find_id("oiseau").unwrap());
+    let (voler, agent, oiseau) = (t.id("voler").unwrap(), t.vocabulary_id("agent").unwrap(), t.id("oiseau").unwrap());
     let s = sch.adds.find(&Skeleton::canonical(&LAYOUT, voler, &[(agent, oiseau)])).expect("voler{[oiseau]}");
     let st = stats.iter().find(|x| x.id == s).unwrap();
     assert!(st.coverage >= 0.5, "{}", st.coverage);
     let exc = night::exceptions(t.memory(), &sch, &stats, 0.5, 1.0);
-    let pingouin = t.find_id("pingouin").unwrap();
+    let pingouin = t.id("pingouin").unwrap();
     let e = exc.adds.links(pingouin, DERIVE, t.vocabulary_id("exception").unwrap());
     assert_eq!(e, vec![(s, 5)]);
     // via la façade : la nuit entière, puis la lecture du jour
     let report = t.night();
     assert!(report.schemas >= 1 && report.exceptions >= 1, "{report:?}");
-    assert!(!t.derived_ids(pingouin, "exception").is_empty());
+    assert!(!t.derived_ids_s(pingouin, "exception").is_empty());
 }
 
 /// T8.17 — M3 : la prédiction masquée « à la classe près » sur la base M1 : ≥ 60 % pour manger.
@@ -67,7 +69,7 @@ fn t8_16_exceptions() {
 fn t8_17_masked_prediction() {
     let t = m1_base(0);
     let res = night::motifs(t.memory(), 100);
-    let manger = t.find_id("manger").unwrap();
+    let manger = t.id("manger").unwrap();
     let patient = t.vocabulary_id("patient").unwrap();
     let lecture = res.iter().find(|((roles, h), _, _)| *h == manger && roles == &vec![KIND, patient]).expect("motif lecture/patient pour manger");
     assert!(lecture.2 >= 12, "tentatives : {}", lecture.2);
@@ -80,20 +82,20 @@ fn t8_18_alias_then_merge() {
     let mut t = Takalaya::new("fr");
     // deux profils identiques ET riches (≥ 10 voisins : la garde de l'alias, D49)
     for (i, w) in ["roue", "moteur", "route", "volant", "essence", "frein", "phare", "siège", "pneu", "garage", "vitesse", "coffre"].iter().enumerate() {
-        t.accumulate("auto", w, 10 - i as u32 / 2).unwrap(); t.accumulate("voiture", w, 10 - i as u32 / 2).unwrap();
+        t.assoc_s("auto", w, 10 - i as u32 / 2).unwrap(); t.assoc_s("voiture", w, 10 - i as u32 / 2).unwrap();
     }
-    t.accumulate("vélo", "roue", 10).unwrap(); t.accumulate("vélo", "pédale", 9).unwrap();
-    let e1 = t.event("conduire", &[("patient", "auto")]).unwrap();
-    let e2 = t.event("conduire", &[("patient", "voiture")]).unwrap();
-    let (auto, voiture) = (t.find_id("auto").unwrap(), t.find_id("voiture").unwrap());
+    t.assoc_s("vélo", "roue", 10).unwrap(); t.assoc_s("vélo", "pédale", 9).unwrap();
+    let e1 = t.event_s("conduire", &[("patient", "auto")]).unwrap();
+    let e2 = t.event_s("conduire", &[("patient", "voiture")]).unwrap();
+    let (auto, voiture) = (t.id("auto").unwrap(), t.id("voiture").unwrap());
     assert_eq!(t.compute_aliases(0.9), 1);
     assert_eq!(t.resolve(voiture), auto);                                    // le jour : confondues
-    assert_eq!(t.resolve(t.find_id("vélo").unwrap()), t.find_id("vélo").unwrap());
+    assert_eq!(t.resolve(t.id("vélo").unwrap()), t.id("vélo").unwrap());
     let report = t.night();
     assert_eq!(report.aliases, 1);
-    assert_eq!(t.find_id("voiture"), Some(auto));                            // l'étiquette dénote le survivant
-    assert_eq!(t.weight("auto", "roue"), Some(20));                          // comptes sommés (10 + 10)
-    assert_eq!(t.find("conduire", &[("patient", "auto")]), Some(e1));        // les deux composés réempreints : un seul
+    assert_eq!(t.id("voiture"), Some(auto));                            // l'étiquette dénote le survivant
+    assert_eq!(t.weight_all_s("auto", "roue"), Some(20));                          // comptes sommés (10 + 10)
+    assert_eq!(t.find_s("conduire", &[("patient", "auto")]), Some(e1));        // les deux composés réempreints : un seul
     assert_eq!(t.compound_count(e1), Some(2));
     assert!(t.compound_count(e2).is_none() || e2 == e1);
 }
@@ -104,10 +106,10 @@ fn t8_18_alias_then_merge() {
 fn t8_19_perf_night() {
     let mut t = Takalaya::new("fr");
     let names: Vec<String> = (0..20_000).map(|i| format!("n{i}")).collect();
-    for (index, name) in names.iter().enumerate() { t.accumulate_role(name, "is_a", &format!("c{}", index % 200), 5).unwrap(); }
+    for (index, name) in names.iter().enumerate() { t.link_s(name, "is_a", &format!("c{}", index % 200), 5).unwrap(); }
     let verbs = ["build", "eat", "see", "give", "take"];
     for i in 0..100_000usize {
-        t.event(verbs[i % 5], &[("agent", &names[i % 20_000]), ("patient", &names[(i * 7 + 1) % 20_000])]).unwrap();
+        t.event_s(verbs[i % 5], &[("agent", &names[i % 20_000]), ("patient", &names[(i * 7 + 1) % 20_000])]).unwrap();
     }
     let tt = Instant::now();
     let r = t.night();

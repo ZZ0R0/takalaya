@@ -1,5 +1,8 @@
 # ÉTAPE 5 — Le parcours : les primitives du raisonneur
 
+> **Lecture des « Vert quand » (D56).** Les tests citent les aides `*_s` de `code/tests/common/mod.rs` (`assoc_s`, `link_s`, `event_s`, `weight_s`…) :
+> elles jouent Cortex — résolvent les chaînes (`intern`, `role`, `vocabulary_id`), puis appellent l'API par ids. takalaya n'a pas d'API par chaînes.
+
 > **Vérifiée sur l'implémentation de référence le 5 septembre 2026** (`cours/reference/
 > walk.rs.txt`, `code/tests/walk.rs` 15/15 + T5.7). Référence théorique :
 > `../REALISATION-FINALE.md` §5, SPEC 3.5.11.
@@ -152,10 +155,9 @@ motifs: FxHashMap<(Vec<NodeId>, Option<NodeId>), f32>
 pub fn set_motif(&mut self, role_node_ids: Vec<NodeId>, head_node_id: Option<NodeId>, confidence: f32)   // 1,0 = remove
 pub fn motif_confidence(&self, role_node_ids: &[NodeId], head_node_id: Option<NodeId>) -> f32            // tête, sinon None, sinon 1,0
 pub fn motifs(&self) -> Vec<(Vec<NodeId>, Option<NodeId>, f32)>
-// Takalaya
-pub fn set_motif(&mut self, role_symbols: &[&str], confidence: f32) -> Result<(), TakalayaError>                       // role() sur chaque nom
-pub fn set_motif_for(&mut self, role_symbols: &[&str], head_symbol: &str, confidence: f32) -> Result<(), TakalayaError>
-pub fn motifs(&self) -> Vec<(Vec<&str>, Option<&str>, f32)>                                                            // trié par rôles
+// Takalaya — par ids (D56)
+pub fn set_motif(&mut self, role_node_ids: &[NodeId], head_node_id: Option<NodeId>, confidence: f32)
+pub fn motifs(&self) -> Vec<(Vec<NodeId>, Option<NodeId>, f32)>                                                        // trié par rôles
 ```
 
 **Ce que chaque fonction réalise :**
@@ -165,9 +167,9 @@ pub fn motifs(&self) -> Vec<(Vec<&str>, Option<&str>, f32)>                     
 - `Memory::motif_confidence` — *À quoi ça sert* : la confiance à appliquer à un pas. *Ce qu'elle fait* : cherche la clé (rôles, tête) ; si elle manque et qu'une tête était donnée,
   cherche (rôles, aucune tête) ; si rien, 1,0.
 - `Memory::motifs` — *Ce qu'elle fait* : rend toute la table en liste de (rôles, tête, confiance).
-- `Takalaya::set_motif` — *Ce qu'elle fait* : interne chaque rôle par `role` ; appelle `set_motif` de `Memory` sans tête.
-- `Takalaya::set_motif_for` — *Ce qu'elle fait* : pareil, avec la tête internée par `notion`.
-- `Takalaya::motifs` — *Ce qu'elle fait* : rend la table avec les rôles et la tête traduits en noms (`role_name`, `name`), triée par la liste des rôles.
+- `Takalaya::set_motif` — *À quoi ça sert* : la même chose depuis Cortex. *Exemple* : `set_motif(&[SIMILAIRE, agent], None, 0.8)` ; avec une tête,
+  `set_motif(&[SIMILAIRE, agent], Some(manger), 0.5)`. *Ce qu'elle fait* : `set_motif` de `Memory` avec une copie de la liste (`to_vec`).
+- `Takalaya::motifs` — *Ce qu'elle fait* : `motifs` de `Memory`, trié par la liste des rôles. `to_text` affiche les noms (`role_name`, `render`).
 
 `to_text` gagne une section finale `motifs:` — une ligne par motif : `≈ agent 0.8`,
 `is_a kind [manger] 0.9`. rkyv archive `FxHashMap<(Vec<u32>, Option<u32>), f32>` tel quel.
@@ -214,7 +216,7 @@ lui → `Unknown`), `t5_15` (le plan « moyenne CSV » : 3 enfants par compte d�
 `fill<R: Read + ?Sized>(memory: &R, question: &Skeleton, cursors: &Cursors) -> Answer { verdict: Verdict, paths: Vec<Path>, yes: Score, no: Score }`
 (`Verdict = Yes | No | Unknown` ; `Path { edges: Vec<(NodeId, NodeId, NodeId)>, score: Score, polarity: bool }`) — *sert à* : répondre oui/non à une question
 qui n'a **pas** été lue telle quelle, en la comblant par ce qu'on sait : « le renard mange-t-il des souris ? » alors qu'on a lu « le chat mange des souris » ×340,
-« le renard mange des lapins » ×80, « les carnivores mangent des rongeurs » ×25, et les `is_a`. *Exemple* : `fill(&memory, &question("manger", [("agent","renard"), ("patient","souris")]), &cursors)`
+« le renard mange des lapins » ×80, « les carnivores mangent des rongeurs » ×25, et les `is_a`. *Exemple* : `fill(&memory, &question_s("manger", [("agent","renard"), ("patient","souris")]), &cursors)`
 → `Answer { verdict: Yes, paths: [le chemin latéral renard ≈ chat → manger{chat, souris}, le chemin de montée renard is_a carnivore, souris is_a rongeur → manger{carnivore, rongeur}], yes: …, no: 0.0 }` ;
 si on a lu 800 fois `manger{renard, souris, polarité: non}` → `No`. Les étapes :
 
@@ -236,16 +238,14 @@ si on a lu 800 fois `manger{renard, souris, polarité: non}` → `No`. Les étap
 
 Les fonctions de la façade autour de `fill` :
 
-- `question(&self, head_symbol: &str, parts: &[(&str, &str)]) -> Option<Skeleton>` — *À quoi ça sert* : le squelette d'une question, sans rien créer : un nom inconnu donne rien.
-  *Ce qu'elle fait* : traduit la tête par `word`, chaque rôle par `vocabulary`, chaque partie par `value_id(rôle, partie)` (D55) ; rend le squelette canonique.
-- `link_derived(&mut self, source_symbol: &str, role_symbol: &str, target_symbol: &str, confidence: f32) -> Result<(), TakalayaError>` — *À quoi ça sert* : écrire à la main
-  une arête de la famille DÉRIVÉ (ce que la nuit fera à l'étape 8) : « chat ≈ renard à 0,82 ». Le compte stocké est la confiance multipliée par 1000, tronquée.
-  *Ce qu'elle fait* : interne la source par `notion`, le rôle par `role`, la cible par `value(rôle, cible)` ; appelle `link` de `Memory` avec la famille DERIVE et ce compte.
-- `link_derived_ids(&mut self, source_node_id: NodeId, role_symbol: &str, target_node_id: NodeId, confidence: f32) -> Result<(), TakalayaError>` — la même chose avec des ids,
-  pour relier des composés (« ce composé nié est une exception à ce schéma »).
-- `derived(&self, source_symbol: &str, role_symbol: &str) -> Vec<(String, f32)>` — *Ce qu'elle fait* : traduit la source par `word` et le rôle par `vocabulary` ; prend `derived` de `Memory` ; rend chaque cible rendue
-  par `render` avec son compte divisé par 1000 ; trie par confiance décroissante.
-- `derived_ids(&self, source_node_id: NodeId, role_symbol: &str) -> Vec<(NodeId, f32)>` — la même chose, avec les ids au lieu des rendus.
+- **La question** n'est pas une fonction de la façade (D56) : c'est un squelette, `Skeleton::canonical(&LAYOUT, manger, &[(agent, renard), (patient, souris)])`,
+  construit par l'appelant avec des ids résolus. Un mot inconnu n'a pas d'id : la question n'existe pas.
+- `link_derived(&mut self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId, confidence: f32) -> Result<(), TakalayaError>` — *À quoi ça sert* :
+  écrire à la main une arête de la famille DÉRIVÉ (ce que la nuit fera à l'étape 8) : « chat ≈ renard à 0,82 », ou « ce composé nié est une exception
+  à ce schéma » (des composés : ce sont des ids comme les autres). Le compte stocké est la confiance multipliée par 1000, tronquée.
+  *Ce qu'elle fait* : `link` de `Memory` avec la famille DERIVE et ce compte.
+- `derived(&self, source_node_id: NodeId, role_node_id: NodeId) -> Vec<(NodeId, f32)>` — *Ce qu'elle fait* : `links` de `Memory` sur la famille DERIVE ;
+  chaque compte divisé par 1000 ; trié par confiance décroissante, puis par id.
 - `confidence(&self, node_id: NodeId) -> Option<f32>` — *À quoi ça sert* : la confiance d'un schéma (sa couverture, étape 8). *Ce qu'elle fait* : lit la colonne `confidence`
   de `Memory` (`set_confidence(&mut self, node_id: NodeId, confidence: f32)` insère ; `confidence(&self, node_id: NodeId) -> Option<f32>` lit ; toutes deux dans `columns.rs`).
 

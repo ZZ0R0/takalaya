@@ -1,11 +1,14 @@
 # ÉTAPE 4 — La portée (des parties), les nombres, la surface, le temps, la source
 
+> **Lecture des « Vert quand » (D56).** Les tests citent les aides `*_s` de `code/tests/common/mod.rs` (`assoc_s`, `link_s`, `event_s`, `weight_s`…) :
+> elles jouent Cortex — résolvent les chaînes (`intern`, `role`, `vocabulary_id`), puis appellent l'API par ids. takalaya n'a pas d'API par chaînes.
+
 > **Vérifiée sur l'implémentation de référence le 5 septembre 2026** (`code/tests/scope.rs`
 > 13/13). Les colonnes `negated`/`tense`/… de l'ancienne version sont remplacées par des
 > **parties** (D45) ; les notions de portée et les comparateurs sont **réservés depuis
-> l'étape 2** (ids 36..=52) : cette étape n'ajoute aucun réservé. **D55** : ces valeurs vivent
-> dans la table du vocabulaire ; dans `("polarité", "non")`, « non » y est cherché, jamais créé
-> (02 §3.4.4, `value` / `value_id`).
+> l'étape 2** (ids 36..=52) : cette étape n'ajoute aucun réservé. **D55, D56** : ces valeurs vivent
+> dans la table du vocabulaire ; Cortex les résout par `vocabulary_id("non")` (ou la constante `NON`), et takalaya refuse
+> une valeur de rôle fermé qui n'en est pas une (`check_value`, 02 §3.4.4).
 
 **Objectif :** le graphe cesse d'apprendre **le contraire** de ce qu'il lit. La thèse en
 miniature : *« No dog can fly » est stocké, et « les chiens volent-ils ? » répond non.*
@@ -64,10 +67,10 @@ Rien dans `Memory` (elle a `has_part` et `part` depuis l'étape 3). Dans la faç
 
 ```rust
 pub fn is_negated(&self, compound_node_id: NodeId) -> bool          { self.memory.has_part(compound_node_id, POLARITE, NON) }
-pub fn modality(&self, compound_node_id: NodeId) -> Option<&str>    { self.name(self.memory.part(compound_node_id, MODALITE)?) }   // name : le nom affiché (02 §3.4.4)
-pub fn tense(&self, compound_node_id: NodeId) -> Option<&str>       // TEMPS
-pub fn aspect(&self, compound_node_id: NodeId) -> Option<&str>      // ASPECT
-pub fn quantifier(&self, group_node_id: NodeId) -> Option<&str>     // QUANT
+pub fn modality(&self, compound_node_id: NodeId) -> Option<NodeId>  { self.memory.part(compound_node_id, MODALITE) }   // un id (D56)
+pub fn tense(&self, compound_node_id: NodeId) -> Option<NodeId>     // TEMPS
+pub fn aspect(&self, compound_node_id: NodeId) -> Option<NodeId>    // ASPECT
+pub fn quantifier(&self, group_node_id: NodeId) -> Option<NodeId>   // QUANT
 ```
 
 **Ce que chaque fonction réalise.** Rien n'est stocké : la portée **se lit** dans les parties. L'exemple : `e = fly{agent: dog{quant: aucun}, modalité: possible, polarité: non}`
@@ -75,20 +78,21 @@ pub fn quantifier(&self, group_node_id: NodeId) -> Option<&str>     // QUANT
 
 - **`is_negated`** — *À quoi ça sert* : « cette phrase dit-elle le contraire ? » `fill` (étape 5) exclut les niés de la lecture et les compte comme des « non ».
   *Exemple* : `e` donne vrai ; un `fly{agent: bird}` donne faux. *Ce qu'elle fait* : `has_part` de `Memory` avec le rôle polarité et la partie `non`.
-- **`part_name(&self, compound_node_id: NodeId, role_node_id: NodeId) -> Option<&str>`** (privée) — *À quoi ça sert* : la partie d'un rôle, rendue par son nom ; les quatre lecteurs
-  suivants s'en servent. *Ce qu'elle fait* : prend `part` de `Memory` (rien s'il n'y a pas de partie à ce rôle) ; rend son `name` (« possible » : son étiquette du vocabulaire).
-- **`modality`** — *À quoi ça sert* : « possible, obligatoire, souhaitable, ou rien ». *Exemple* : `e` donne « possible ». *Ce qu'elle fait* : `part_name` avec le rôle modalité.
-- **`tense`** — *Exemple* : `e` donne rien : le présent est l'absence. *Ce qu'elle fait* : `part_name` avec le rôle temps.
-- **`aspect`** — *Ce qu'elle fait* : `part_name` avec le rôle aspect.
-- **`quantifier`** — *À quoi ça sert* : « tous, certains, aucun ». Sur le groupe, pas sur l'événement (D2). *Exemple* : `g` donne « aucun ».
-  *Ce qu'elle fait* : `part_name` avec le rôle quant.
+Les quatre lecteurs rendent un **id** (D56) : la valeur est un réservé, que Cortex compare à une constante (`POSSIBLE`, `PASSE`) ou affiche par `name`.
+
+- **`modality`** — *À quoi ça sert* : « possible, obligatoire, souhaitable, ou rien ». *Exemple* : `e` donne `Some(POSSIBLE)` (37).
+  *Ce qu'elle fait* : `part` de `Memory` avec le rôle modalité (rien s'il n'y a pas de partie à ce rôle).
+- **`tense`** — *Exemple* : `e` donne rien : le présent est l'absence. *Ce qu'elle fait* : `part` avec le rôle temps.
+- **`aspect`** — *Ce qu'elle fait* : `part` avec le rôle aspect.
+- **`quantifier`** — *À quoi ça sert* : « tous, certains, aucun ». Sur le groupe, pas sur l'événement (D2). *Exemple* : `g` donne `Some(AUCUN)`.
+  *Ce qu'elle fait* : `part` avec le rôle quant.
 
 **Vert quand :** `cargo test --test scope t4_01 t4_02 t4_03 t4_04 t4_05` — T4.1 (*No dog can
-fly* : `is_negated`, `modality == Some("possible")`, `quantifier(g) == Some("aucun")`,
-`tense == None` ; `matching(Some("fly"), [("agent","dog")], forbidden = [("polarité","non")])`
+fly* : `is_negated`, `modality_s == Some("possible")`, `quantifier_s(g) == Some("aucun")`,
+`tense == None` ; `matching_s(Some("fly"), [("agent","dog")], forbidden = [("polarité","non")])`
 → **vide** — et **sans** l'interdit, la subsomption le trouverait : c'est pour ça que
 `forbidden` existe) ; T4.2 ; T4.3 (*All* ≠ *Some* : deux groupes, deux événements ; la classe
-`cat` reçoit les deux projections) ; T4.4 (`tense == Some("passé")` ; le neutre n'a que 2
+`cat` reçoit les deux projections) ; T4.4 (`tense_s == Some("passé")` ; le neutre n'a que 2
 parties) ; T4.5 (persistance : rien à faire).
 
 ---
@@ -102,36 +106,37 @@ parties) ; T4.5 (persistance : rien à faire).
   *Exemple* : `set_numeric` sur l'id de « 20 » avec 20.0 ; puis `numeric` sur cet id donne 20.0 ; sur l'id de « chat », rien.
   *Ce qu'elles font* : une insertion dans la table `numbers` ; une lecture dans cette table, copiée.
 - `number(&mut self, text: &str) -> Result<NodeId, TakalayaError>` — *À quoi ça sert* : interner un nombre comme une notion (son étiquette est sa chaîne : « 20 », « 20.5 ») et poser sa valeur.
-  *Exemple* : « 20 » donne 71 ; « 20 » est un nombre ; `numeric("20")` donne 20.0. « abc » est refusé avec `NotANumber("abc")` et rien n'est interné.
+  C'est une fonction de la couche **résoudre** (D56) : elle prend une chaîne. *Exemple* : « 20 » donne 71 ; `numeric(71)` donne 20.0. « abc » est refusé
+  avec `NotANumber("abc")` et rien n'est interné.
   *Ce qu'elle fait* : d'abord convertir le texte, sans ses espaces, en `f64` ; si la conversion échoue, refuser avec `NotANumber` **avant** d'avoir interné quoi que ce soit.
-  Puis interner le texte par `notion`. Si la notion n'a pas encore de valeur numérique, poser la valeur par `set_numeric` et la déclarer `nombre`. Rendre l'id.
-- `quantity(&mut self, unit_symbol: &str, value_text: &str, cmp_symbol: Option<&str>) -> Result<NodeId, TakalayaError>` — *À quoi ça sert* : « 20 kg », « plus d'une heure » :
-  un composé `unité{valeur: n, cmp: c}`. Sa tête est l'unité, donc sa nature `quantité` se déduit.
-  *Exemple* : (« kg », « 20 », rien) donne 72, `kg{valeur: 20}` ; le même appel donne 72 encore (hash-consing) ; (« heure », « 1 », « > ») donne `heure{valeur: 1, cmp: >}`, un autre id.
-  *Ce qu'elle fait* : interne l'unité par `notion` et la déclare `unité` si elle ne l'est pas ; interne la valeur par `number` ; construit les parties : (valeur, l'id du nombre),
-  et, si un comparateur est donné, (cmp, l'id du comparateur, pris par `value(CMP, …)` : dans le vocabulaire, jamais créé — « >> » est refusé par `NotInVocabulary`, D55) ; appelle `compound_ids` avec la tête unité, ces parties et un compte de 1 ; rend l'id seul.
-- `accumulate_quantity(&mut self, source_symbol: &str, role_symbol: &str, quantity_node_id: NodeId, count: Count) -> Result<(), TakalayaError>` — *À quoi ça sert* :
-  « le lynx pèse 20 kg » : un lien de profil de la source vers le composé-quantité. *Ce qu'elle fait* : interne la source par `notion` et le rôle par `role` ; appelle
-  `accumulate` de `Memory` avec l'id de la quantité comme cible.
-- `numeric(&self, text: &str) -> Option<f64>` — *Ce qu'elle fait* : traduit le texte par `word` (un nombre est un mot du texte) ; rend `numeric` de `Memory`.
-- `quantities_of(&self, source_symbol: &str, role_symbol: &str) -> Vec<(f64, &str, Option<&str>, Count)>` — *À quoi ça sert* : « qu'a-t-on lu comme poids du lynx ? » :
-  chaque quantité atteinte par ce rôle, avec sa valeur, son unité, son comparateur éventuel et le nombre de fois où on l'a lue.
-  *Exemple* : (« lynx », « weight ») après trois lectures de 20 kg et une de 25 kg donne (20.0, « kg », rien, 3) et (25.0, « kg », rien, 1).
-  *Ce qu'elle fait* : traduit la source par `word` et le rôle par `vocabulary` (liste vide si l'un manque) ; pour chaque (cible, compte) de `links` de `Memory` : la cible doit avoir une tête (l'unité) qui a un nom,
-  et une partie au rôle valeur qui a une valeur numérique ; sinon on la saute (ce n'est pas une quantité). Le comparateur est le nom de la partie au rôle cmp, s'il y en a une.
-  Rend (valeur, nom de l'unité, nom du comparateur ou rien, compte).
-- `mean_quantity(&self, source_symbol: &str, role_symbol: &str) -> Option<(f64, &str)>` — *À quoi ça sert* : la moyenne pondérée par les comptes, sur la première unité rencontrée.
-  D23 : c'est une **lecture**, rien n'est stocké. *Exemple* : sur l'exemple ci-dessus, (20 × 3 + 25 × 1) / 4, soit (21.25, « kg ») ; (« lynx », « height ») donne rien.
-  *Ce qu'elle fait* : prend `quantities_of` ; l'unité de référence est celle de la première quantité (rien s'il n'y en a aucune) ; sur les quantités de cette unité, cumule
-  la somme des valeurs multipliées par leurs comptes, et la somme des comptes ; si la somme des comptes est nulle, rien ; sinon le quotient, avec le nom de l'unité.
+  Puis interner le texte par `intern`. Si la notion n'a pas encore de valeur numérique, poser la valeur par `set_numeric` et la déclarer `nombre`. Rendre l'id.
+- `quantity(&mut self, unit_node_id: NodeId, number_node_id: NodeId, cmp_node_id: Option<NodeId>) -> Result<NodeId, TakalayaError>` — *À quoi ça sert* :
+  « 20 kg », « plus d'une heure » : un composé `unité{valeur: n, cmp: c}`. Sa tête est l'unité, donc sa nature `quantité` se déduit.
+  *Exemple* (`kg` = `intern("kg")`, `n20` = `number("20")`) : (kg, n20, rien) donne 72, `kg{valeur: 20}` ; le même appel donne 72 encore (hash-consing) ;
+  (heure, n1, `Some(SUP)`) donne `heure{valeur: 1, cmp: >}`, un autre id ; (heure, n1, `Some(un mot)`) est refusé par `NotInVocabulary` (02 §3.4.4).
+  *Ce qu'elle fait* : construit les parties (VALEUR, nombre) et, si un comparateur est donné, (CMP, comparateur) ; appelle `head_of_nature(unité, UNITE, parties)`
+  (02 pas 7) : la tête est déclarée `unité`, `compound` vérifie le comparateur et crée ; rend l'id.
+- Un lien vers une quantité, « le lynx pèse 20 kg », est un `link(lynx, weight, q, 1)` ordinaire (D56) : il n'y a plus de fonction à part.
+- `numeric(&self, node_id: NodeId) -> Option<f64>` — *Ce qu'elle fait* : `numeric` de `Memory`.
+- `quantities(&self, source_node_id: NodeId, role_node_id: NodeId) -> Vec<(f64, NodeId, Option<NodeId>, Count)>` — *À quoi ça sert* : « qu'a-t-on lu comme
+  poids du lynx ? » : chaque quantité atteinte par ce rôle, avec sa valeur, son unité, son comparateur éventuel et le nombre de fois où on l'a lue.
+  *Exemple* : (lynx, weight) après trois lectures de 20 kg et une de 25 kg donne (20.0, kg, rien, 3) et (25.0, kg, rien, 1).
+  *Ce qu'elle fait* : pour chaque (cible, compte) de `links` de `Memory` (famille PROFIL) : la cible doit avoir une tête (l'unité) et une partie au rôle
+  valeur qui a une valeur numérique ; sinon on la saute (ce n'est pas une quantité). Le comparateur est la partie au rôle cmp, s'il y en a une.
+  Rend (valeur, unité, comparateur ou rien, compte).
+- `mean_quantity(&self, source_node_id: NodeId, role_node_id: NodeId) -> Option<(f64, NodeId)>` — *À quoi ça sert* : la moyenne pondérée par les comptes,
+  sur la première unité rencontrée. D23 : c'est une **lecture**, rien n'est stocké. *Exemple* : sur l'exemple ci-dessus, (20 × 3 + 25 × 1) / 4, soit
+  (21.25, kg) ; (lynx, height) donne rien.
+  *Ce qu'elle fait* : prend `quantities` ; l'unité de référence est celle de la première quantité (rien s'il n'y en a aucune) ; sur les quantités de cette
+  unité, cumule la somme des valeurs multipliées par leurs comptes, et la somme des comptes ; si la somme des comptes est nulle, rien ; sinon le quotient, avec l'unité.
 - Les comparatifs (C7) : un composé `compare{supérieur: dog, inférieur: cat, axe: speed}` —
   rôles réservés `supérieur` (53), `inférieur` (54), `axe` (55). Rien de neuf.
 
-**Vert quand :** `t4_06` (`quantity("kg","20",None)` deux fois → même id ;
-`numeric("20") == Some(20.0)` ; `is("20","nombre")`, `is("kg","unité")`, `is_id(q,
+**Vert quand :** `t4_06` (`quantity_s("kg","20",None)` deux fois → même id ;
+`numeric_s("20") == Some(20.0)` ; `is_s("20","nombre")`, `is_s("kg","unité")`, `is_id(q,
 "quantité")` — déduite ; `number("abc")` → `Err(NotANumber)` ; `render(q) == "kg{valeur:
 20}"`), `t4_07` (trois ids ; `render(a) == "heure{valeur: 1, cmp: >}"`), `t4_08` (`kg{20}`
-×3 et `kg{25}` ×1 → `mean_quantity == (21.25, "kg")` ; `height` → `None`), `t4_09`
+×3 et `kg{25}` ×1 → `mean_quantity_s == (21.25, "kg")` ; `height` → `None`), `t4_09`
 (`to_text` montre `  --weight--> kg{valeur: 20} 1` ; `numbers` survit à `save`/`load`).
 
 ---
@@ -155,10 +160,10 @@ le jour est un nombre fourni par l'appelant, jamais une horloge. *Ce qu'elle fai
 au minimum, élève le dernier au maximum. `seen(&self, compound_node_id: NodeId) -> Option<(u32, u32)>` — *Ce qu'elle fait* : rend la paire, copiée, ou rien.
 `provenance: FxHashMap<NodeId, Vec<u32>>` bornée à 8 (`Memory::add_provenance(&mut self, compound_node_id: NodeId, doc_node_id: u32)`) ;
 **un document est une notion** (son chemin est son étiquette) : façade
-`add_provenance(&mut self, compound_node_id: NodeId, doc_path: &str) -> Result<(), TakalayaError>` — *À quoi ça sert* : « dans quel document a-t-on lu ça ? », huit documents au plus.
-*Ce qu'elle fait* : côté façade, interne le chemin du document comme une notion (`notion`) et appelle `Memory::add_provenance` avec son id ; côté `Memory`, prend la liste du composé,
+`add_provenance(&mut self, compound_node_id: NodeId, doc_node_id: NodeId)` — *À quoi ça sert* : « dans quel document a-t-on lu ça ? », huit documents au plus.
+*Ce qu'elle fait* : côté façade, appelle `Memory::add_provenance` avec l'id du document (Cortex l'a résolu par `intern(chemin)`, D56) ; côté `Memory`, prend la liste du composé,
 créée vide si elle manque ; si elle a moins de huit entrées et ne contient pas déjà ce document, l'ajoute.
-`Memory::provenance(&self, compound_node_id: NodeId) -> &[u32]` — rend la liste en tranche, ou la tranche vide. Façade `provenance(&self, compound_node_id: NodeId) -> Vec<&str>` — les mêmes, traduits en noms.
+`Memory::provenance(&self, compound_node_id: NodeId) -> &[u32]` — rend la liste en tranche, ou la tranche vide. Façade `provenance(&self, compound_node_id: NodeId) -> &[NodeId]` — la même tranche (l'affichage par `name` est à l'appelant).
 `weight_recent(&self, compound_node_id: NodeId, now_day: u32, half_life_days: u32) -> Option<f32>` — *À quoi ça sert* : un poids qui décroît avec le temps : « pluto is_a planet » lu
 50 000 fois au jour 1000 pèse moins, au jour 9100 avec une demi-vie d'un an, que sa négation lue 200 fois au jour 9000. *Ce qu'elle fait* : prend le compte du composé et son dernier
 jour (rien si l'un manque) ; rend le compte multiplié par 2 à la puissance moins (l'écart de jours entre maintenant et le dernier jour, borné à 0) divisé par la demi-vie.
@@ -182,7 +187,7 @@ langue est une chaîne (`set_surface(&mut self, compound_node_id: NodeId, lang_n
 
 **Vert quand :** `t4_13` (`set_surface(e, "rust", …)` deux fois → la première ; `surface(e,
 "python") == None` ; survit à `save`/`load`), et **`t4_14`** (D55 : dans `être{agent: temps, attribut: beau}`, le mot « temps » n'est pas le
-rôle `TEMPS` ; dans `partir{agent: il, temps: passé}`, « passé » vient du vocabulaire — `tense` le lit, `find_id("passé")` rend rien ; `find` et `matching`
+rôle `TEMPS` ; dans `partir{agent: il, temps: passé}`, « passé » vient du vocabulaire — `tense` le lit, `id("passé")` rend rien ; `find` et `matching`
 appliquent la même règle en lecture ; `("polarité", "nn")` est refusé). **L'étape 4 est finie.**
 
 ---

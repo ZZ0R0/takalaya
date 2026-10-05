@@ -15,34 +15,82 @@ impl From<TakalayaError> for PyErr {
 #[pyclass(name = "Takalaya")]
 pub struct PyTakalaya(Takalaya);
 
-/// Des paires `(String, String)` venues de Python → des paires de `&str` pour la façade.
-fn as_str_pairs(pairs: &[(String, String)]) -> Vec<(&str, &str)> {
-    pairs.iter().map(|(role_symbol, part_symbol)| (role_symbol.as_str(), part_symbol.as_str())).collect()
-}
-
 #[pymethods]
 impl PyTakalaya {
     #[new]
     fn new(lang_name: &str) -> Self {
         PyTakalaya(Takalaya::new(lang_name))
     }
-    fn accumulate(&mut self, source_symbol: &str, target_symbol: &str, count: u32) -> PyResult<()> {
-        Ok(self.0.accumulate(source_symbol, target_symbol, count)?)
+    // ── 1. résoudre : le seul endroit où une chaîne entre ────────────────────────────
+    fn intern(&mut self, text: &str) -> PyResult<u32> {
+        Ok(self.0.intern(text)?)
     }
-    fn replace(&mut self, source_symbol: &str, target_symbol: &str, count: u32) -> PyResult<()> {
-        Ok(self.0.replace(source_symbol, target_symbol, count)?)
+    fn id(&self, text: &str) -> Option<u32> {
+        self.0.id(text)
     }
-    fn weight(&self, source_symbol: &str, target_symbol: &str) -> Option<u32> {
-        self.0.weight(source_symbol, target_symbol)
+    fn role(&mut self, name: &str) -> PyResult<u32> {
+        Ok(self.0.role(name)?)
     }
-    fn pmi(&self, source_symbol: &str, target_symbol: &str) -> Option<f32> {
-        self.0.pmi(source_symbol, target_symbol)
+    fn vocabulary_id(&self, name: &str) -> Option<u32> {
+        self.0.vocabulary_id(name)
     }
-    fn links(&self, source_symbol: &str) -> Vec<(String, u32)> {
-        self.0.links(source_symbol).into_iter().map(|(name, count)| (name.to_string(), count)).collect()
+    fn intern_in(&mut self, lang_name: &str, text: &str) -> PyResult<u32> {
+        Ok(self.0.intern_in(lang_name, text)?)
     }
-    fn closests(&self, source_symbol: &str) -> Vec<(String, f32)> {
-        self.0.closests(source_symbol).into_iter().map(|(name, score)| (name.to_string(), score)).collect()
+    fn candidates(&self, lang_name: &str, text: &str) -> Vec<(u32, u32)> {
+        self.0.candidates(lang_name, text).to_vec()
+    }
+    fn name(&self, node_id: u32) -> Option<String> {
+        self.0.name(node_id).map(str::to_string)
+    }
+    fn render(&self, node_id: u32) -> String {
+        self.0.render(node_id)
+    }
+    // ── 2. écrire, par ids ──────────────────────────────────────────────────────────
+    fn link(&mut self, source: u32, role: u32, target: u32, count: u32) -> PyResult<()> {
+        Ok(self.0.link(source, role, target, count)?)
+    }
+    fn replace(&mut self, source: u32, role: u32, target: u32, count: u32) -> PyResult<()> {
+        Ok(self.0.replace(source, role, target, count)?)
+    }
+    fn event(&mut self, verb: u32, parts: Vec<(u32, u32)>) -> PyResult<u32> {
+        Ok(self.0.event(verb, &parts)?)
+    }
+    fn group(&mut self, noun: u32, parts: Vec<(u32, u32)>) -> PyResult<u32> {
+        Ok(self.0.group(noun, &parts)?)
+    }
+    fn night(&mut self) -> String {
+        format!("{:?}", self.0.night())
+    }
+    // ── 3. lire, par ids ────────────────────────────────────────────────────────────
+    fn weight(&self, source: u32, role: u32, target: u32) -> Option<u32> {
+        self.0.weight(source, role, target)
+    }
+    fn weight_all(&self, source: u32, target: u32) -> Option<u32> {
+        self.0.weight_all(source, target)
+    }
+    fn pmi(&self, source: u32, role: u32, target: u32) -> Option<f32> {
+        self.0.pmi(source, role, target)
+    }
+    fn links(&self, source: u32, role: u32) -> Vec<(u32, u32)> {
+        self.0.links(source, role)
+    }
+    fn links_all(&self, source: u32) -> Vec<(u32, u32)> {
+        self.0.links_all(source)
+    }
+    fn closests(&self, source: u32) -> Vec<(u32, f32)> {
+        self.0.closests(source)
+    }
+    fn matching(&self, head: Option<u32>, parts: Vec<(u32, u32)>, forbidden: Vec<(u32, u32)>, natures: Vec<u32>) -> Vec<u32> {
+        self.0.matching(head, &parts, &forbidden, &natures)
+    }
+    /// PIÈGE : `is` est un mot-clé Python — exposé sous `has_nature`.
+    #[pyo3(name = "has_nature")]
+    fn is(&self, node_id: u32, nature: u32) -> bool {
+        self.0.is(node_id, nature)
+    }
+    fn resolve(&self, node_id: u32) -> u32 {
+        self.0.resolve(node_id)
     }
     fn notion_count(&self) -> usize {
         self.0.notion_count()
@@ -59,40 +107,6 @@ impl PyTakalaya {
     #[staticmethod]
     fn load(path: &str) -> PyResult<Self> {
         Ok(PyTakalaya(Takalaya::load(std::path::Path::new(path))?))
-    }
-    // ── la forme finale (SPEC 5.10.5) : les composés voyagent par leur id ─────────────
-    fn accumulate_role(&mut self, source_symbol: &str, role_symbol: &str, target_symbol: &str, count: u32) -> PyResult<()> {
-        Ok(self.0.accumulate_role(source_symbol, role_symbol, target_symbol, count)?)
-    }
-    fn weight_role(&self, source_symbol: &str, role_symbol: &str, target_symbol: &str) -> Option<u32> {
-        self.0.weight_role(source_symbol, role_symbol, target_symbol)
-    }
-    fn event(&mut self, verb_symbol: &str, participants: Vec<(String, String)>) -> PyResult<u32> {
-        Ok(self.0.event(verb_symbol, &as_str_pairs(&participants))?)
-    }
-    fn group(&mut self, noun_symbol: &str, modifiers: Vec<(String, String)>) -> PyResult<u32> {
-        Ok(self.0.group(noun_symbol, &as_str_pairs(&modifiers))?)
-    }
-    fn render(&self, node_id: u32) -> String {
-        self.0.render(node_id)
-    }
-    fn matching(&self, head_symbol: Option<&str>, parts: Vec<(String, String)>, forbidden: Vec<(String, String)>, natures: Vec<String>) -> Vec<u32> {
-        let nature_symbols: Vec<&str> = natures.iter().map(|nature_symbol| nature_symbol.as_str()).collect();
-        self.0.matching(head_symbol, &as_str_pairs(&parts), &as_str_pairs(&forbidden), &nature_symbols)
-    }
-    fn candidates(&self, lang_name: &str, text: &str) -> Vec<(u32, u32)> {
-        self.0.candidates(lang_name, text).to_vec()
-    }
-    /// PIÈGE : `is` est un mot-clé Python — exposé sous `has_nature`.
-    #[pyo3(name = "has_nature")]
-    fn is(&self, symbol: &str, nature_symbol: &str) -> bool {
-        self.0.is(symbol, nature_symbol)
-    }
-    fn resolve(&self, node_id: u32) -> u32 {
-        self.0.resolve(node_id)
-    }
-    fn night(&mut self) -> String {
-        format!("{:?}", self.0.night())
     }
 }
 

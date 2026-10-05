@@ -115,9 +115,6 @@ impl ArchivedView {
         let label_id = language.by_string.get_with(text, |query, archived_key| &**archived_key == query)?;
         language.labels[label_id.to_native() as usize].denotes.first().map(|entry| entry.0.to_native())
     }
-    pub fn weight_by_name(&self, source_symbol: &str, target_symbol: &str) -> Option<Count> {
-        self.weight_all(self.id(source_symbol)?, self.id(target_symbol)?)
-    }
 }
 
 impl Takalaya {

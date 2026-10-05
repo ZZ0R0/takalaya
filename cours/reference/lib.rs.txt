@@ -2,7 +2,9 @@
 //!
 //! Trois couches, du bas vers le haut : `ids` (le compteur), `symbols` (les chaînes, par langue),
 //! `memory` (le graphe, en entiers uniquement, un fichier par famille) — et `Takalaya` (ici), la
-//! façade MINCE : le tampon d'unification (`notion_in`), la traduction chaîne ↔ id, la délégation,
+//! façade MINCE, en trois couches (D56) : RÉSOUDRE (une chaîne → un id : `intern`, `role`, `id`,
+//! `vocabulary_id` — le seul endroit où une chaîne entre), ÉCRIRE par ids (le rôle toujours explicite),
+//! LIRE par ids ; plus le tampon d'unification (`notion_in`), la délégation,
 //! la présentation (tri, texte, disque). Puis `walk` (étape 5), `layer`/`night`/`archive` (8),
 //! `export` (9), `python` (10).
 pub mod archive;
@@ -118,9 +120,9 @@ impl Takalaya {
         takalaya
     }
 
-    // ── LE TAMPON D'UNIFICATION ───────────────────────────────────────────────────────
-    /// Chaîne connue → son id, rien consommé. Inconnue → un id neuf (IdSpace), injecté dans
-    /// Memory (touch), relié dans Symbols (bind), déclaré notion. Symbols n'attribue rien.
+    // ══ 1. RÉSOUDRE : le SEUL endroit où une chaîne entre (D56) ══════════════════════════
+    /// LE TAMPON D'UNIFICATION. Chaîne connue dans cette table → son id. Inconnue → un id neuf
+    /// (IdSpace), injecté dans Memory (touch), relié dans Symbols (bind), déclaré notion.
     fn notion_in(&mut self, lang_id: LangId, text: &str) -> Result<NodeId, TakalayaError> {
         if text.is_empty() {
             return Err(SymbolError::EmptyName.into());
@@ -134,47 +136,48 @@ impl Takalaya {
         self.declare(node_id, NOTION)?;
         Ok(node_id)
     }
-    // ── D55 : quelle table pour quelle chaîne ──────────────────────────────────────────
-    /// Un MOT (source, cible, verbe, tête…) : la langue des textes. Écrit : le tampon.
-    fn notion(&mut self, text: &str) -> Result<NodeId, TakalayaError> {
+    /// Un MOT de la langue des textes → son id, créé s'il manque.
+    pub fn intern(&mut self, text: &str) -> Result<NodeId, TakalayaError> {
         self.notion_in(self.lang, text)
     }
-    /// Un mot, en lecture : ne crée rien.
-    fn word(&self, text: &str) -> Option<NodeId> {
+    /// Un mot de la langue des textes → son id, sans rien créer.
+    pub fn id(&self, text: &str) -> Option<NodeId> {
         self.symbols.id_in(self.lang, text)
     }
-    /// Un NOM DE RÔLE : la table du vocabulaire. Créé à sa première utilisation, déclaré `rôle`.
-    fn role(&mut self, text: &str) -> Result<NodeId, TakalayaError> {
-        let node_id = self.notion_in(VOCABULARY, text)?;
+    /// Un NOM DE RÔLE → son id dans le vocabulaire, créé et déclaré `rôle` s'il manque.
+    pub fn role(&mut self, name: &str) -> Result<NodeId, TakalayaError> {
+        let node_id = self.notion_in(VOCABULARY, name)?;
         if !self.has_nature(node_id, ROLE) {
             self.declare(node_id, ROLE)?;
         }
         Ok(node_id)
     }
-    /// Un nom de rôle, de nature, une valeur de portée : la table du vocabulaire, en lecture.
-    fn vocabulary(&self, text: &str) -> Option<NodeId> {
-        self.symbols.id_in(VOCABULARY, text)
+    /// Un nom du vocabulaire (rôle, nature, valeur de portée, comparateur) → son id, sans rien créer.
+    pub fn vocabulary_id(&self, name: &str) -> Option<NodeId> {
+        self.symbols.id_in(VOCABULARY, name)
     }
-    /// La VALEUR d'un rôle, en écriture : un mot du vocabulaire si le rôle en prend un (portée,
-    /// comparateur — jamais créé : absent = erreur), sinon un mot du texte (le tampon).
-    fn value(&mut self, role_node_id: NodeId, text: &str) -> Result<NodeId, TakalayaError> {
-        if takes_vocabulary_value(role_node_id) {
-            return self.vocabulary(text).ok_or_else(|| TakalayaError::NotInVocabulary(text.to_string()));
+    /// Un nombre écrit → sa notion (son étiquette est sa chaîne), avec sa valeur.
+    pub fn number(&mut self, text: &str) -> Result<NodeId, TakalayaError> {
+        let value: f64 = text.trim().parse().map_err(|_| TakalayaError::NotANumber(text.to_string()))?;
+        let node_id = self.intern(text)?;
+        if self.memory.numeric(node_id).is_none() {
+            self.memory.set_numeric(node_id, value);
+            self.declare(node_id, NOMBRE)?;
         }
-        self.notion(text)
-    }
-    /// La valeur d'un rôle, en lecture : la même règle, sans rien créer.
-    fn value_id(&self, role_node_id: NodeId, text: &str) -> Option<NodeId> {
-        if takes_vocabulary_value(role_node_id) { self.vocabulary(text) } else { self.word(text) }
+        Ok(node_id)
     }
     /// Le nom affiché d'un nœud : son étiquette dans la langue des textes, sinon sa première étiquette
     /// (un rôle, une valeur de portée : le vocabulaire). Un composé n'en a pas.
-    fn name(&self, node_id: NodeId) -> Option<&str> {
+    pub fn name(&self, node_id: NodeId) -> Option<&str> {
         self.symbols.name_in(node_id, self.lang).or_else(|| self.symbols.name(node_id))
     }
-    /// Le nom d'un rôle, ou "?" — un rôle vient toujours d'un intern, le "?" ne se voit jamais.
+    /// Le nom d'un rôle, ou "?" — un rôle vient toujours de `role`, le "?" ne se voit jamais.
     fn role_name(&self, role_node_id: NodeId) -> &str {
         self.name(role_node_id).unwrap_or("?")
+    }
+    /// Le nom de la langue des textes.
+    pub fn text_lang(&self) -> &str {
+        self.symbols.lang_name(self.lang)
     }
 
     // ── la nature : une arête (NATURE, est, nature) — le SENS est ici, pas dans memory/ (D54, D52.3) ─────
@@ -199,157 +202,36 @@ impl Takalaya {
             None => false,
         }
     }
-    /// Tous les nœuds déclarés de cette nature : la tranche entrante (NATURE, est) de la nature.
-    fn nature_members(&self, nature_node_id: NodeId) -> Vec<NodeId> {
-        self.memory.sources(nature_node_id, NATURE, EST)
+    /// La valeur d'un rôle fermé (portée, comparateur) doit être un mot du vocabulaire (D55).
+    fn check_value(&self, role_node_id: NodeId, value_node_id: NodeId) -> Result<(), TakalayaError> {
+        if takes_vocabulary_value(role_node_id) && self.symbols.lang_of(value_node_id) != Some(VOCABULARY) {
+            let value_text = self.name(value_node_id).map(str::to_string).unwrap_or_else(|| format!("#{value_node_id}"));
+            return Err(TakalayaError::NotInVocabulary(value_text));
+        }
+        Ok(())
     }
 
-    // ── l'étape 1 : la famille PROFIL, rôle assoc ─────────────────────────────────────
-    pub fn accumulate(&mut self, source_symbol: &str, target_symbol: &str, count: Count) -> Result<(), TakalayaError> {
-        self.accumulate_role(source_symbol, "assoc", target_symbol, count)
-    }
-    pub fn replace(&mut self, source_symbol: &str, target_symbol: &str, count: Count) -> Result<(), TakalayaError> {
-        self.replace_role(source_symbol, "assoc", target_symbol, count)
-    }
-    /// Le COMPTE du lien, tous rôles sommés. Une lecture ne crée rien : `id()`, jamais le tampon.
-    pub fn weight(&self, source_symbol: &str, target_symbol: &str) -> Option<Count> {
-        self.memory.weight_all(self.word(source_symbol)?, PROFIL, self.word(target_symbol)?)
-    }
-    pub fn pmi(&self, source_symbol: &str, target_symbol: &str) -> Option<PMI> {
-        self.memory.pmi(self.word(source_symbol)?, PROFIL, ASSOC, self.word(target_symbol)?)
-    }
-    pub fn links(&self, source_symbol: &str) -> Vec<(&str, Count)> {
-        let Some(source_node_id) = self.word(source_symbol) else { return Vec::new() };
-        let mut results: Vec<(&str, Count)> = self.memory.links_all(source_node_id, PROFIL).into_iter()
-            .map(|(target_node_id, count)| (self.name(target_node_id).unwrap(), count)).collect();
-        results.sort_by(|left, right| right.1.cmp(&left.1).then_with(|| left.0.cmp(right.0))); // D19
-        results
-    }
-    /// Tous les candidats, triés — la LIMITE appartient à l'appelant (D20). Un candidat composé n'a pas de nom.
-    pub fn closests(&self, source_symbol: &str) -> Vec<(&str, f32)> {
-        let Some(source_node_id) = self.word(source_symbol) else { return Vec::new() };
-        let mut results: Vec<(&str, f32)> = self.memory.closests(source_node_id, &[PROFIL]).into_iter()
-            .filter_map(|(candidate_node_id, score)| self.name(candidate_node_id).map(|name| (name, score))).collect();
-        results.sort_by(|left, right| right.1.total_cmp(&left.1).then_with(|| left.0.cmp(right.0))); // f32 n'a pas d'Ord : total_cmp
-        results
-    }
-    pub fn notion_count(&self) -> usize {
-        self.symbols.notion_count() - RESERVED.len()
-    }
-    pub fn global_links_count(&self) -> usize {
-        self.memory.global_links_count(PROFIL)
-    }
-    /// L'id d'un mot, dans la langue des textes (ne crée rien).
-    pub fn find_id(&self, text: &str) -> Option<NodeId> {
-        self.word(text)
-    }
-    /// L'id d'un nom du vocabulaire : réservé, rôle (ne crée rien).
-    pub fn vocabulary_id(&self, text: &str) -> Option<NodeId> {
-        self.vocabulary(text)
-    }
-    /// Le nom de la langue des textes.
-    pub fn text_lang(&self) -> &str {
-        self.symbols.lang_name(self.lang)
-    }
-    /// Le prochain id libre — pour les tests d'allocation.
-    pub fn allocated(&self) -> u32 {
-        self.ids.allocated()
-    }
-    pub fn memory(&self) -> &Memory {
-        &self.memory
-    }
-    /// La base, pour une vue (étape 8) : consomme la façade.
-    pub fn into_memory(self) -> Memory {
-        self.memory
-    }
-    /// L'allocateur partagé (étape 8) — une copie qui continue au même point.
-    pub fn ids_clone(&self) -> IdSpace {
-        IdSpace::starting_at(self.ids.allocated())
-    }
-
-    // ── le profil par rôle ─────────────────────────────────────────────────────────────
-    pub fn accumulate_role(&mut self, source_symbol: &str, role_symbol: &str, target_symbol: &str, count: Count) -> Result<(), TakalayaError> {
-        let source_node_id = self.notion(source_symbol)?;
-        let role_node_id = self.role(role_symbol)?;
-        let target_node_id = self.value(role_node_id, target_symbol)?;
+    // ══ 2. ÉCRIRE : par ids, le rôle toujours explicite ══════════════════════════════════
+    /// Un lien de profil `source →rôle→ cible`, +count. Pour une relation qui ne vient pas d'une phrase
+    /// (co-occurrence : le rôle `assoc`, un dictionnaire) ; un fait lu dans une phrase passe par `event`.
+    pub fn link(&mut self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId, count: Count) -> Result<(), TakalayaError> {
+        self.check_value(role_node_id, target_node_id)?;
         self.memory.link(source_node_id, PROFIL, role_node_id, target_node_id, count)?;
         Ok(())
     }
-    pub fn replace_role(&mut self, source_symbol: &str, role_symbol: &str, target_symbol: &str, count: Count) -> Result<(), TakalayaError> {
-        let source_node_id = self.notion(source_symbol)?;
-        let role_node_id = self.role(role_symbol)?;
-        let target_node_id = self.value(role_node_id, target_symbol)?;
+    /// Le compte du lien, remplacé (une correction humaine).
+    pub fn replace(&mut self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId, count: Count) -> Result<(), TakalayaError> {
+        self.check_value(role_node_id, target_node_id)?;
         self.memory.set(source_node_id, PROFIL, role_node_id, target_node_id, count)?;
         Ok(())
     }
-    pub fn weight_role(&self, source_symbol: &str, role_symbol: &str, target_symbol: &str) -> Option<Count> {
-        self.weight_role_id(self.word(source_symbol)?, role_symbol, target_symbol)
-    }
-    pub fn weight_role_id(&self, source_node_id: NodeId, role_symbol: &str, target_symbol: &str) -> Option<Count> {
-        let role_node_id = self.vocabulary(role_symbol)?;
-        self.memory.weight(source_node_id, PROFIL, role_node_id, self.value_id(role_node_id, target_symbol)?)
-    }
-    pub fn pmi_role(&self, source_symbol: &str, role_symbol: &str, target_symbol: &str) -> Option<PMI> {
-        self.pmi_role_id(self.word(source_symbol)?, role_symbol, target_symbol)
-    }
-    pub fn pmi_role_id(&self, source_node_id: NodeId, role_symbol: &str, target_symbol: &str) -> Option<PMI> {
-        let role_node_id = self.vocabulary(role_symbol)?;
-        self.memory.pmi(source_node_id, PROFIL, role_node_id, self.value_id(role_node_id, target_symbol)?)
-    }
-    pub fn links_role(&self, source_symbol: &str, role_symbol: &str) -> Vec<(&str, Count)> {
-        let (Some(source_node_id), Some(role_node_id)) = (self.word(source_symbol), self.vocabulary(role_symbol)) else { return Vec::new() };
-        let mut results: Vec<(&str, Count)> = self.memory.links(source_node_id, PROFIL, role_node_id).into_iter()
-            .map(|(target_node_id, count)| (self.name(target_node_id).unwrap(), count)).collect();
-        results.sort_by(|left, right| right.1.cmp(&left.1).then_with(|| left.0.cmp(right.0)));
-        results
-    }
-    pub fn role_count(&self) -> usize {
-        self.nature_members(ROLE).len()
-    }
-    /// Le « sommeil » : recalcule tous les PMI (étape 10, B8.4 #2).
-    pub fn sleep(&mut self) {
-        self.memory.global_pmi_update(PROFIL)
-    }
-    /// Étape 10 : le PMI vivant — chaque écriture de profil remplit `Edge.pmi` depuis les marges vivantes.
-    pub fn enable_live_pmi(&mut self) {
-        self.memory.enable_live_pmi()
-    }
-    /// (z_alpha entretenu par différence, z_alpha recompté) — pour vérifier l'entretien.
-    pub fn z_alpha(&self) -> (f64, f64) {
-        (self.memory.z_alpha(PROFIL), self.memory.z_alpha_recount(PROFIL))
-    }
-
-    // ── la nature ──────────────────────────────────────────────────────────────────────
-    pub fn is(&self, symbol: &str, nature_symbol: &str) -> bool {
-        match (self.word(symbol), self.vocabulary(nature_symbol)) {
-            (Some(node_id), Some(nature_node_id)) => self.has_nature(node_id, nature_node_id),
-            _ => false,
+    /// Le composé `tête{rôle: partie, …}` : rend (id, créé). Le même squelette rend le même id (hash-consing).
+    /// Une partie invalide ne consomme pas d'id.
+    pub fn compound(&mut self, head_node_id: NodeId, parts: &[(NodeId, NodeId)], count: Count) -> Result<(NodeId, bool), TakalayaError> {
+        for &(role_node_id, part_node_id) in parts {
+            self.check_value(role_node_id, part_node_id)?;
         }
-    }
-    pub fn is_id(&self, node_id: NodeId, nature_symbol: &str) -> bool {
-        self.vocabulary(nature_symbol).map(|nature_node_id| self.has_nature(node_id, nature_node_id)).unwrap_or(false)
-    }
-    pub fn members(&self, nature_symbol: &str) -> Vec<&str> {
-        let Some(nature_node_id) = self.vocabulary(nature_symbol) else { return Vec::new() };
-        let mut results: Vec<&str> = self.nature_members(nature_node_id).into_iter().filter_map(|node_id| self.name(node_id)).collect();
-        results.sort();
-        results
-    }
-
-    // ── le composé ─────────────────────────────────────────────────────────────────────
-    /// Le composé par ses noms : rend (id, créé). Une partie invalide ne consomme pas d'id.
-    pub fn compound(&mut self, head_symbol: &str, parts: &[(&str, &str)], count: Count) -> Result<(NodeId, bool), TakalayaError> {
-        let head_node_id = self.notion(head_symbol)?;
-        let mut part_node_ids = Vec::with_capacity(parts.len());
-        for (role_symbol, part_symbol) in parts {
-            let role_node_id = self.role(role_symbol)?;
-            part_node_ids.push((role_node_id, self.value(role_node_id, part_symbol)?));
-        }
-        self.compound_ids(head_node_id, part_node_ids, count)
-    }
-    /// Le composé par des ids (les parties peuvent être des composés : réification, étape 3).
-    pub fn compound_ids(&mut self, head_node_id: NodeId, parts: Vec<(NodeId, NodeId)>, count: Count) -> Result<(NodeId, bool), TakalayaError> {
-        let skeleton = Skeleton::canonical(&LAYOUT, head_node_id, &parts);
+        let skeleton = Skeleton::canonical(&LAYOUT, head_node_id, parts);
         if let Some(found_node_id) = self.memory.find(&skeleton) {
             self.memory.bump(found_node_id, count)?;
             return Ok((found_node_id, false));
@@ -365,31 +247,114 @@ impl Takalaya {
         self.memory.insert_compound(compound_node_id, skeleton, count)?;
         Ok((compound_node_id, true))
     }
-    pub fn event(&mut self, verb_symbol: &str, participants: &[(&str, &str)]) -> Result<NodeId, TakalayaError> {
-        let verb_node_id = self.notion(verb_symbol)?;
-        if !self.has_nature(verb_node_id, VERBE) {
-            self.declare(verb_node_id, VERBE)?; // la nature va sur la TÊTE (D52.3)
-        }
-        self.compound(verb_symbol, participants, 1).map(|(compound_node_id, _)| compound_node_id)
+    /// Une phrase : la tête est un verbe (déclaré sur la TÊTE, D52.3).
+    pub fn event(&mut self, verb_node_id: NodeId, parts: &[(NodeId, NodeId)]) -> Result<NodeId, TakalayaError> {
+        self.head_of_nature(verb_node_id, VERBE, parts)
     }
-    /// Un événement dont des participants sont des ids (réification, étape 3).
-    pub fn event_ids(&mut self, verb_symbol: &str, participants: &[(&str, NodeId)]) -> Result<NodeId, TakalayaError> {
-        let verb_node_id = self.notion(verb_symbol)?;
-        if !self.has_nature(verb_node_id, VERBE) {
-            self.declare(verb_node_id, VERBE)?;
-        }
-        let mut part_node_ids = Vec::with_capacity(participants.len());
-        for (role_symbol, part_node_id) in participants {
-            part_node_ids.push((self.role(role_symbol)?, *part_node_id));
-        }
-        self.compound_ids(verb_node_id, part_node_ids, 1).map(|(compound_node_id, _)| compound_node_id)
+    /// Un groupe nominal : la tête est un nom.
+    pub fn group(&mut self, noun_node_id: NodeId, parts: &[(NodeId, NodeId)]) -> Result<NodeId, TakalayaError> {
+        self.head_of_nature(noun_node_id, NOM, parts)
     }
-    pub fn group(&mut self, noun_symbol: &str, modifiers: &[(&str, &str)]) -> Result<NodeId, TakalayaError> {
-        let noun_node_id = self.notion(noun_symbol)?;
-        if !self.has_nature(noun_node_id, NOM) {
-            self.declare(noun_node_id, NOM)?;
+    fn head_of_nature(&mut self, head_node_id: NodeId, nature_node_id: NodeId, parts: &[(NodeId, NodeId)]) -> Result<NodeId, TakalayaError> {
+        if !self.memory.exists(head_node_id) {
+            return Err(MemoryError::NENode.into());
         }
-        self.compound(noun_symbol, modifiers, 1).map(|(compound_node_id, _)| compound_node_id)
+        if !self.has_nature(head_node_id, nature_node_id) {
+            self.declare(head_node_id, nature_node_id)?;
+        }
+        self.compound(head_node_id, parts, 1).map(|(compound_node_id, _)| compound_node_id)
+    }
+    /// `unité{valeur: n, cmp: c}` — la tête (l'unité) est déclarée `unité`.
+    pub fn quantity(&mut self, unit_node_id: NodeId, number_node_id: NodeId, cmp_node_id: Option<NodeId>) -> Result<NodeId, TakalayaError> {
+        let mut parts = vec![(VALEUR, number_node_id)];
+        if let Some(cmp_node_id) = cmp_node_id {
+            parts.push((CMP, cmp_node_id));
+        }
+        self.head_of_nature(unit_node_id, UNITE, &parts)
+    }
+    /// Une arête DÉRIVÉE (ce que la nuit écrira) : ≈, instance, exception — compte = ⌊1000·confiance⌋.
+    pub fn link_derived(&mut self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId, confidence: f32) -> Result<(), TakalayaError> {
+        self.memory.link(source_node_id, DERIVE, role_node_id, target_node_id, (confidence * 1000.0) as Count)?;
+        Ok(())
+    }
+    /// Un motif : une liste de rôles, avec ou sans tête, et sa confiance (étape 5).
+    pub fn set_motif(&mut self, role_node_ids: &[NodeId], head_node_id: Option<NodeId>, confidence: f32) {
+        self.memory.set_motif(role_node_ids.to_vec(), head_node_id, confidence);
+    }
+    /// Le « sommeil » : recalcule tous les PMI du profil (D38).
+    pub fn sleep(&mut self) {
+        self.memory.global_pmi_update(PROFIL)
+    }
+    /// Étape 10 : le PMI vivant — chaque écriture de profil remplit `Edge.pmi` depuis les marges vivantes.
+    pub fn enable_live_pmi(&mut self) {
+        self.memory.enable_live_pmi()
+    }
+
+    // ══ 3. LIRE : par ids ════════════════════════════════════════════════════════════════
+    /// Le compte de `source →rôle→ cible`.
+    pub fn weight(&self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId) -> Option<Count> {
+        self.memory.weight(source_node_id, PROFIL, role_node_id, target_node_id)
+    }
+    /// Le compte de `source → cible`, TOUS rôles sommés.
+    pub fn weight_all(&self, source_node_id: NodeId, target_node_id: NodeId) -> Option<Count> {
+        self.memory.weight_all(source_node_id, PROFIL, target_node_id)
+    }
+    /// Le PMI en cache de `source →rôle→ cible`.
+    pub fn pmi(&self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId) -> Option<PMI> {
+        self.memory.pmi(source_node_id, PROFIL, role_node_id, target_node_id)
+    }
+    /// Les cibles d'un rôle, par compte décroissant puis id croissant (D19).
+    pub fn links(&self, source_node_id: NodeId, role_node_id: NodeId) -> Vec<(NodeId, Count)> {
+        sorted_by_count(self.memory.links(source_node_id, PROFIL, role_node_id))
+    }
+    /// Les cibles, TOUS rôles sommés, par compte décroissant puis id croissant.
+    pub fn links_all(&self, source_node_id: NodeId) -> Vec<(NodeId, Count)> {
+        sorted_by_count(self.memory.links_all(source_node_id, PROFIL))
+    }
+    /// Tous les candidats, par score décroissant puis id — la LIMITE appartient à l'appelant (D20).
+    pub fn closests(&self, source_node_id: NodeId) -> Vec<(NodeId, f32)> {
+        let mut results = self.memory.closests(source_node_id, &[PROFIL]);
+        results.sort_by(|left, right| right.1.total_cmp(&left.1).then_with(|| left.0.cmp(&right.0)));
+        results
+    }
+    pub fn notion_count(&self) -> usize {
+        self.symbols.notion_count() - RESERVED.len()
+    }
+    pub fn global_links_count(&self) -> usize {
+        self.memory.global_links_count(PROFIL)
+    }
+    pub fn role_count(&self) -> usize {
+        self.memory.sources(ROLE, NATURE, EST).len()
+    }
+    /// « Ce nœud est-il un … ? » — une notion par son arête, un composé par sa tête (D52.3).
+    pub fn is(&self, node_id: NodeId, nature_node_id: NodeId) -> bool {
+        self.has_nature(node_id, nature_node_id)
+    }
+    /// Les nœuds déclarés de cette nature, par id.
+    pub fn members(&self, nature_node_id: NodeId) -> Vec<NodeId> {
+        let mut results = self.memory.sources(nature_node_id, NATURE, EST);
+        results.sort();
+        results
+    }
+    /// Le composé de cette structure, s'il existe (sans créer).
+    pub fn find(&self, head_node_id: NodeId, parts: &[(NodeId, NodeId)]) -> Option<NodeId> {
+        self.memory.find(&Skeleton::canonical(&LAYOUT, head_node_id, parts))
+    }
+    /// La subsomption (D47) : tête optionnelle, des parties, des parties interdites, des natures ; par compte décroissant.
+    pub fn matching(&self, head_node_id: Option<NodeId>, parts: &[(NodeId, NodeId)], forbidden: &[(NodeId, NodeId)], natures: &[NodeId]) -> Vec<NodeId> {
+        let mut constraints: Vec<(u8, NodeId, NodeId)> = Vec::new();
+        if let Some(head_node_id) = head_node_id {
+            constraints.push((STRUCTURE, KIND, head_node_id));
+        }
+        for &(role_node_id, part_node_id) in parts {
+            constraints.push((STRUCTURE, role_node_id, part_node_id));
+        }
+        for &nature_node_id in natures {
+            constraints.push((NATURE, EST, nature_node_id));
+        }
+        let mut results = self.memory.matching(&constraints, forbidden);
+        results.sort_by_key(|&compound_node_id| std::cmp::Reverse(self.memory.compound_count(compound_node_id).unwrap_or(0)));
+        results
     }
     pub fn compound_count(&self, compound_node_id: NodeId) -> Option<Count> {
         self.memory.compound_count(compound_node_id)
@@ -400,15 +365,19 @@ impl Takalaya {
     pub fn skeleton_of(&self, compound_node_id: NodeId) -> Option<Skeleton> {
         self.memory.skeleton_of(compound_node_id)
     }
-    /// Le composé de cette structure, s'il existe (sans créer).
-    pub fn find(&self, head_symbol: &str, parts: &[(&str, &str)]) -> Option<NodeId> {
-        let head_node_id = self.word(head_symbol)?;
-        let mut part_node_ids = Vec::with_capacity(parts.len());
-        for (role_symbol, part_symbol) in parts {
-            let role_node_id = self.vocabulary(role_symbol)?;
-            part_node_ids.push((role_node_id, self.value_id(role_node_id, part_symbol)?));
-        }
-        self.memory.find(&Skeleton::canonical(&LAYOUT, head_node_id, &part_node_ids))
+    pub fn head(&self, compound_node_id: NodeId) -> Option<NodeId> {
+        self.memory.head(compound_node_id)
+    }
+    /// Les (rôle, partie) d'un composé, hors tête.
+    pub fn parts(&self, compound_node_id: NodeId) -> Vec<(NodeId, NodeId)> {
+        self.memory.parts(compound_node_id)
+    }
+    /// Les composés où ce nœud tient ce rôle.
+    pub fn occurrences(&self, node_id: NodeId, role_node_id: NodeId) -> Vec<NodeId> {
+        self.memory.occurrences(node_id, role_node_id)
+    }
+    pub fn is_top_level(&self, compound_node_id: NodeId) -> bool {
+        self.memory.is_top_level(compound_node_id)
     }
     /// Une notion → son nom ; un composé → `tête{rôle: rendu, …}`, récursif.
     pub fn render(&self, node_id: NodeId) -> String {
@@ -424,133 +393,57 @@ impl Takalaya {
             }
         }
     }
-    pub fn participants(&self, compound_node_id: NodeId) -> Vec<(&str, String)> {
-        self.memory.parts(compound_node_id).into_iter().map(|(role_node_id, part_node_id)| (self.role_name(role_node_id), self.render(part_node_id))).collect()
-    }
-    pub fn occurrences_of(&self, symbol: &str, role_symbol: &str) -> Vec<NodeId> {
-        let Some(role_node_id) = self.vocabulary(role_symbol) else { return Vec::new() };
-        match self.value_id(role_node_id, symbol) {
-            Some(node_id) => self.memory.occurrences(node_id, role_node_id),
-            None => Vec::new(),
-        }
-    }
-    pub fn is_top_level(&self, compound_node_id: NodeId) -> bool {
-        self.memory.is_top_level(compound_node_id)
-    }
-    /// La subsomption (D47) : `head` optionnel, des parties, des parties interdites, des natures.
-    pub fn matching(&self, head_symbol: Option<&str>, parts: &[(&str, &str)], forbidden: &[(&str, &str)], natures: &[&str]) -> Vec<NodeId> {
-        let mut constraints: Vec<(u8, NodeId, NodeId)> = Vec::new();
-        if let Some(head_symbol) = head_symbol {
-            let Some(head_node_id) = self.word(head_symbol) else { return Vec::new() };
-            constraints.push((STRUCTURE, KIND, head_node_id));
-        }
-        for (role_symbol, part_symbol) in parts {
-            let Some(role_node_id) = self.vocabulary(role_symbol) else { return Vec::new() };
-            let Some(part_node_id) = self.value_id(role_node_id, part_symbol) else { return Vec::new() };
-            constraints.push((STRUCTURE, role_node_id, part_node_id));
-        }
-        for nature_symbol in natures {
-            let Some(nature_node_id) = self.vocabulary(nature_symbol) else { return Vec::new() };
-            constraints.push((NATURE, EST, nature_node_id));
-        }
-        let mut forbidden_parts: Vec<(NodeId, NodeId)> = Vec::new();
-        for (role_symbol, part_symbol) in forbidden {
-            if let Some(role_node_id) = self.vocabulary(role_symbol)
-                && let Some(part_node_id) = self.value_id(role_node_id, part_symbol) {
-                forbidden_parts.push((role_node_id, part_node_id));
-            }
-        }
-        let mut results = self.memory.matching(&constraints, &forbidden_parts);
-        results.sort_by_key(|&compound_node_id| std::cmp::Reverse(self.memory.compound_count(compound_node_id).unwrap_or(0)));
-        results
-    }
 
     // ── étape 3 ────────────────────────────────────────────────────────────────────────
     pub fn depth(&self, compound_node_id: NodeId) -> Option<usize> {
         self.memory.depth(compound_node_id)
     }
     /// Les composés de premier plan dont la tête est ce verbe, par compte décroissant.
-    pub fn top_level(&self, verb_symbol: &str) -> Vec<NodeId> {
-        let Some(verb_node_id) = self.word(verb_symbol) else { return Vec::new() };
+    pub fn top_level(&self, verb_node_id: NodeId) -> Vec<NodeId> {
         let mut results: Vec<NodeId> = self.memory.occurrences(verb_node_id, KIND).into_iter().filter(|&compound_node_id| self.memory.is_top_level(compound_node_id)).collect();
         results.sort_by_key(|&compound_node_id| std::cmp::Reverse(self.memory.compound_count(compound_node_id).unwrap_or(0)));
         results
     }
-    pub fn detours(&self, compound_node_id: NodeId) -> Vec<(&str, String)> {
-        self.memory.detours(compound_node_id, &QUALIFIERS).into_iter().map(|(role_node_id, part_node_id)| (self.role_name(role_node_id), self.render(part_node_id))).collect()
+    pub fn detours(&self, compound_node_id: NodeId) -> Vec<(NodeId, NodeId)> {
+        self.memory.detours(compound_node_id, &QUALIFIERS)
     }
 
     // ── étape 4 : la portée se LIT dans les parties ────────────────────────────────────
-    fn part_name(&self, compound_node_id: NodeId, role_node_id: NodeId) -> Option<&str> {
-        self.name(self.memory.part(compound_node_id, role_node_id)?)
-    }
     pub fn is_negated(&self, compound_node_id: NodeId) -> bool {
         self.memory.has_part(compound_node_id, POLARITE, NON)
     }
-    pub fn modality(&self, compound_node_id: NodeId) -> Option<&str> {
-        self.part_name(compound_node_id, MODALITE)
+    pub fn modality(&self, compound_node_id: NodeId) -> Option<NodeId> {
+        self.memory.part(compound_node_id, MODALITE)
     }
-    pub fn tense(&self, compound_node_id: NodeId) -> Option<&str> {
-        self.part_name(compound_node_id, TEMPS)
+    pub fn tense(&self, compound_node_id: NodeId) -> Option<NodeId> {
+        self.memory.part(compound_node_id, TEMPS)
     }
-    pub fn aspect(&self, compound_node_id: NodeId) -> Option<&str> {
-        self.part_name(compound_node_id, ASPECT)
+    pub fn aspect(&self, compound_node_id: NodeId) -> Option<NodeId> {
+        self.memory.part(compound_node_id, ASPECT)
     }
-    pub fn quantifier(&self, group_node_id: NodeId) -> Option<&str> {
-        self.part_name(group_node_id, QUANT)
+    pub fn quantifier(&self, group_node_id: NodeId) -> Option<NodeId> {
+        self.memory.part(group_node_id, QUANT)
     }
 
     // ── étape 4 : les nombres et les quantités ────────────────────────────────────────
-    /// Une notion-nombre : son étiquette est sa chaîne, sa valeur est dans `numbers`.
-    pub fn number(&mut self, text: &str) -> Result<NodeId, TakalayaError> {
-        let value: f64 = text.trim().parse().map_err(|_| TakalayaError::NotANumber(text.to_string()))?;
-        let node_id = self.notion(text)?;
-        if self.memory.numeric(node_id).is_none() {
-            self.memory.set_numeric(node_id, value);
-            self.declare(node_id, NOMBRE)?;
-        }
-        Ok(node_id)
-    }
-    pub fn numeric(&self, text: &str) -> Option<f64> {
-        self.memory.numeric(self.word(text)?)
-    }
-    /// `unité{valeur: n, cmp: c}` — la tête (l'unité) est déclarée `unité`.
-    pub fn quantity(&mut self, unit_symbol: &str, value_text: &str, cmp_symbol: Option<&str>) -> Result<NodeId, TakalayaError> {
-        let unit_node_id = self.notion(unit_symbol)?;
-        if !self.has_nature(unit_node_id, UNITE) {
-            self.declare(unit_node_id, UNITE)?;
-        }
-        let number_node_id = self.number(value_text)?;
-        let mut parts = vec![(VALEUR, number_node_id)];
-        if let Some(cmp_symbol) = cmp_symbol {
-            parts.push((CMP, self.value(CMP, cmp_symbol)?));
-        }
-        self.compound_ids(unit_node_id, parts, 1).map(|(quantity_node_id, _)| quantity_node_id)
-    }
-    /// Un lien de profil vers une quantité : `lynx →weight→ kg{valeur: 20}`.
-    pub fn accumulate_quantity(&mut self, source_symbol: &str, role_symbol: &str, quantity_node_id: NodeId, count: Count) -> Result<(), TakalayaError> {
-        let source_node_id = self.notion(source_symbol)?;
-        let role_node_id = self.role(role_symbol)?;
-        self.memory.link(source_node_id, PROFIL, role_node_id, quantity_node_id, count)?;
-        Ok(())
+    pub fn numeric(&self, node_id: NodeId) -> Option<f64> {
+        self.memory.numeric(node_id)
     }
     /// Les quantités atteintes par `source →rôle→ ·` : (valeur, unité, comparateur, compte).
-    pub fn quantities_of(&self, source_symbol: &str, role_symbol: &str) -> Vec<(f64, &str, Option<&str>, Count)> {
-        let (Some(source_node_id), Some(role_node_id)) = (self.word(source_symbol), self.vocabulary(role_symbol)) else { return Vec::new() };
+    pub fn quantities(&self, source_node_id: NodeId, role_node_id: NodeId) -> Vec<(f64, NodeId, Option<NodeId>, Count)> {
         self.memory.links(source_node_id, PROFIL, role_node_id).into_iter().filter_map(|(quantity_node_id, count)| {
-            let unit_name = self.name(self.memory.head(quantity_node_id)?)?;
+            let unit_node_id = self.memory.head(quantity_node_id)?;
             let value = self.memory.numeric(self.memory.part(quantity_node_id, VALEUR)?)?;
-            let cmp_name = self.memory.part(quantity_node_id, CMP).and_then(|cmp_node_id| self.name(cmp_node_id));
-            Some((value, unit_name, cmp_name, count))
+            Some((value, unit_node_id, self.memory.part(quantity_node_id, CMP), count))
         }).collect()
     }
     /// La moyenne pondérée par les comptes, sur la première unité rencontrée (D23 : une lecture).
-    pub fn mean_quantity(&self, source_symbol: &str, role_symbol: &str) -> Option<(f64, &str)> {
-        let quantities = self.quantities_of(source_symbol, role_symbol);
-        let unit_name = quantities.first()?.1;
-        let (weighted_sum, total_count) = quantities.iter().filter(|quantity| quantity.1 == unit_name)
+    pub fn mean_quantity(&self, source_node_id: NodeId, role_node_id: NodeId) -> Option<(f64, NodeId)> {
+        let quantities = self.quantities(source_node_id, role_node_id);
+        let unit_node_id = quantities.first()?.1;
+        let (weighted_sum, total_count) = quantities.iter().filter(|quantity| quantity.1 == unit_node_id)
             .fold((0.0, 0u32), |(sum, total), quantity| (sum + quantity.0 * quantity.3 as f64, total + quantity.3));
-        if total_count == 0 { None } else { Some((weighted_sum / total_count as f64, unit_name)) }
+        if total_count == 0 { None } else { Some((weighted_sum / total_count as f64, unit_node_id)) }
     }
 
     // ── étape 4 : traits, temps, provenance, surface ──────────────────────────────────
@@ -569,14 +462,12 @@ impl Takalaya {
     pub fn weight_recent(&self, compound_node_id: NodeId, now_day: u32, half_life_days: u32) -> Option<f32> {
         self.memory.weight_recent(compound_node_id, now_day, half_life_days)
     }
-    /// Un document est une notion (son chemin est son étiquette).
-    pub fn add_provenance(&mut self, compound_node_id: NodeId, doc_path: &str) -> Result<(), TakalayaError> {
-        let doc_node_id = self.notion(doc_path)?;
+    /// Un document est une notion (son chemin, interné par `intern`, est son étiquette).
+    pub fn add_provenance(&mut self, compound_node_id: NodeId, doc_node_id: NodeId) {
         self.memory.add_provenance(compound_node_id, doc_node_id);
-        Ok(())
     }
-    pub fn provenance(&self, compound_node_id: NodeId) -> Vec<&str> {
-        self.memory.provenance(compound_node_id).iter().filter_map(|&doc_node_id| self.name(doc_node_id)).collect()
+    pub fn provenance(&self, compound_node_id: NodeId) -> &[NodeId] {
+        self.memory.provenance(compound_node_id)
     }
     pub fn set_surface(&mut self, compound_node_id: NodeId, lang_name: &str, text: &str) {
         let lang_id = self.symbols.lang_id_or_create(lang_name);
@@ -586,73 +477,24 @@ impl Takalaya {
         self.memory.surface(compound_node_id, self.symbols.lang_id(lang_name)?)
     }
 
-    // ── étape 5 : la table des motifs, le comblement ──────────────────────────────────
-    pub fn set_motif(&mut self, role_symbols: &[&str], confidence: f32) -> Result<(), TakalayaError> {
-        let mut role_node_ids = Vec::with_capacity(role_symbols.len());
-        for role_symbol in role_symbols {
-            role_node_ids.push(self.role(role_symbol)?);
-        }
-        self.memory.set_motif(role_node_ids, None, confidence);
-        Ok(())
-    }
-    pub fn set_motif_for(&mut self, role_symbols: &[&str], head_symbol: &str, confidence: f32) -> Result<(), TakalayaError> {
-        let mut role_node_ids = Vec::with_capacity(role_symbols.len());
-        for role_symbol in role_symbols {
-            role_node_ids.push(self.role(role_symbol)?);
-        }
-        let head_node_id = self.notion(head_symbol)?;
-        self.memory.set_motif(role_node_ids, Some(head_node_id), confidence);
-        Ok(())
-    }
-    pub fn motifs(&self) -> Vec<(Vec<&str>, Option<&str>, f32)> {
-        let mut results: Vec<(Vec<&str>, Option<&str>, f32)> = self.memory.motifs().into_iter()
-            .map(|(role_node_ids, head_node_id, confidence)| (
-                role_node_ids.iter().map(|&role_node_id| self.role_name(role_node_id)).collect(),
-                head_node_id.and_then(|head_node_id| self.name(head_node_id)),
-                confidence,
-            )).collect();
+    // ── étape 5 : motifs, dérivé ───────────────────────────────────────────────────────
+    pub fn motifs(&self) -> Vec<(Vec<NodeId>, Option<NodeId>, f32)> {
+        let mut results = self.memory.motifs();
         results.sort_by(|left, right| left.0.cmp(&right.0));
         results
     }
-    /// Le squelette d'une question, sans rien créer (None si un nom est inconnu).
-    pub fn question(&self, head_symbol: &str, parts: &[(&str, &str)]) -> Option<Skeleton> {
-        let head_node_id = self.word(head_symbol)?;
-        let mut part_node_ids = Vec::with_capacity(parts.len());
-        for (role_symbol, part_symbol) in parts {
-            let role_node_id = self.vocabulary(role_symbol)?;
-            part_node_ids.push((role_node_id, self.value_id(role_node_id, part_symbol)?));
-        }
-        Some(Skeleton::canonical(&LAYOUT, head_node_id, &part_node_ids))
-    }
-    /// Une arête DÉRIVÉE (ce que la nuit écrira) : ≈, instance, exception, alias — compte = ⌊1000·confiance⌋.
-    pub fn link_derived(&mut self, source_symbol: &str, role_symbol: &str, target_symbol: &str, confidence: f32) -> Result<(), TakalayaError> {
-        let source_node_id = self.notion(source_symbol)?;
-        let role_node_id = self.role(role_symbol)?;
-        let target_node_id = self.value(role_node_id, target_symbol)?;
-        self.memory.link(source_node_id, DERIVE, role_node_id, target_node_id, (confidence * 1000.0) as Count)?;
-        Ok(())
-    }
-    pub fn link_derived_ids(&mut self, source_node_id: NodeId, role_symbol: &str, target_node_id: NodeId, confidence: f32) -> Result<(), TakalayaError> {
-        let role_node_id = self.role(role_symbol)?;
-        self.memory.link(source_node_id, DERIVE, role_node_id, target_node_id, (confidence * 1000.0) as Count)?;
-        Ok(())
-    }
-    pub fn derived(&self, source_symbol: &str, role_symbol: &str) -> Vec<(String, f32)> {
-        let (Some(source_node_id), Some(role_node_id)) = (self.word(source_symbol), self.vocabulary(role_symbol)) else { return Vec::new() };
-        let mut results: Vec<(String, f32)> = self.memory.links(source_node_id, DERIVE, role_node_id).into_iter()
-            .map(|(target_node_id, count)| (self.render(target_node_id), count as f32 / 1000.0)).collect();
-        results.sort_by(|left, right| right.1.total_cmp(&left.1));
+    /// Les cibles dérivées d'un rôle, avec leur confiance, par confiance décroissante.
+    pub fn derived(&self, source_node_id: NodeId, role_node_id: NodeId) -> Vec<(NodeId, f32)> {
+        let mut results: Vec<(NodeId, f32)> = self.memory.links(source_node_id, DERIVE, role_node_id).into_iter()
+            .map(|(target_node_id, count)| (target_node_id, count as f32 / 1000.0)).collect();
+        results.sort_by(|left, right| right.1.total_cmp(&left.1).then_with(|| left.0.cmp(&right.0)));
         results
-    }
-    pub fn derived_ids(&self, source_node_id: NodeId, role_symbol: &str) -> Vec<(NodeId, f32)> {
-        let Some(role_node_id) = self.vocabulary(role_symbol) else { return Vec::new() };
-        self.memory.links(source_node_id, DERIVE, role_node_id).into_iter().map(|(target_node_id, count)| (target_node_id, count as f32 / 1000.0)).collect()
     }
     pub fn confidence(&self, node_id: NodeId) -> Option<f32> {
         self.memory.confidence(node_id)
     }
 
-    // ── étape 7 : les langues ──────────────────────────────────────────────────────────
+    // ── étape 7 : les autres langues — la résolution, langue nommée ───────────────────
     pub fn lang(&mut self, lang_name: &str) -> LangId {
         self.symbols.lang_id_or_create(lang_name)
     }
@@ -707,24 +549,24 @@ impl Takalaya {
         let lang_id = self.symbols.lang_id(lang_name)?;
         self.symbols.form_of(lang_id, self.symbols.label_of(lang_id, lemma_text)?, traits)
     }
-    /// Le son est une langue : les autres notions dénotées par les étiquettes `phon` de cette notion.
-    pub fn sounds_like(&self, symbol: &str) -> Vec<&str> {
-        let (Some(node_id), Some(phon_lang_id)) = (self.word(symbol), self.symbols.lang_id("phon")) else { return Vec::new() };
-        let mut names: Vec<&str> = Vec::new();
+    /// Le son est une langue : les autres notions dénotées par les étiquettes `phon` de ce nœud,
+    /// gardées si elles sont des mots de la langue des textes (pas la notion fantôme de l'étiquette « son »).
+    pub fn sounds_like(&self, node_id: NodeId) -> Vec<NodeId> {
+        let Some(phon_lang_id) = self.symbols.lang_id("phon") else { return Vec::new() };
+        let mut results: Vec<NodeId> = Vec::new();
         for &(lang_id, label_id) in self.symbols.labels_of(node_id) {
             if lang_id != phon_lang_id {
                 continue;
             }
             for &(other_node_id, _) in self.symbols.denotes_of(lang_id, label_id) {
-                if other_node_id != node_id
-                    && let Some(name) = self.symbols.name_in(other_node_id, self.lang) { // les homophones : des MOTS de la langue des textes
-                        names.push(name);
-                    }
+                if other_node_id != node_id && self.symbols.name_in(other_node_id, self.lang).is_some() {
+                    results.push(other_node_id);
+                }
             }
         }
-        names.sort();
-        names.dedup();
-        names
+        results.sort();
+        results.dedup();
+        results
     }
     /// Le texte dans une langue : les notions sans étiquette y sont marquées [sans nom en L] (3.6.6).
     pub fn to_text_in(&self, lang_name: &str) -> String {
@@ -732,6 +574,27 @@ impl Takalaya {
         let mut node_ids: Vec<NodeId> = self.symbols.notions().map(|(node_id, _)| node_id).filter(|&node_id| node_id > RESERVED_COUNT).collect();
         node_ids.sort();
         node_ids.into_iter().map(|node_id| self.symbols.name_in(node_id, lang_id).map(|name| name.to_string()).unwrap_or_else(|| format!("[sans nom en {lang_name}]")) + "\n").collect()
+    }
+
+    // ── pour les tests et les couches de l'étape 8 ────────────────────────────────────
+    /// Le prochain id libre — pour les tests d'allocation.
+    pub fn allocated(&self) -> u32 {
+        self.ids.allocated()
+    }
+    pub fn memory(&self) -> &Memory {
+        &self.memory
+    }
+    /// La base, pour une vue (étape 8) : consomme la façade.
+    pub fn into_memory(self) -> Memory {
+        self.memory
+    }
+    /// L'allocateur partagé (étape 8) — une copie qui continue au même point.
+    pub fn ids_clone(&self) -> IdSpace {
+        IdSpace::starting_at(self.ids.allocated())
+    }
+    /// (z_alpha entretenu par différence, z_alpha recompté) — pour vérifier l'entretien.
+    pub fn z_alpha(&self) -> (f64, f64) {
+        (self.memory.z_alpha(PROFIL), self.memory.z_alpha_recount(PROFIL))
     }
 
     // ── étape 8 : les alias du jour et la nuit ─────────────────────────────────────────
@@ -822,8 +685,10 @@ impl Takalaya {
         let motifs = self.motifs();
         if !motifs.is_empty() {
             text.push_str("motifs:\n");
-            for (role_names, head_name, confidence) in motifs {
-                text.push_str(&format!("  {} {}{}\n", role_names.join(" "), head_name.map(|head_name| format!("[{head_name}] ")).unwrap_or_default(), confidence));
+            for (role_node_ids, head_node_id, confidence) in motifs {
+                let role_names: Vec<&str> = role_node_ids.iter().map(|&role_node_id| self.role_name(role_node_id)).collect();
+                let head_text = head_node_id.map(|head_node_id| format!("[{}] ", self.render(head_node_id))).unwrap_or_default();
+                text.push_str(&format!("  {} {}{}\n", role_names.join(" "), head_text, confidence));
             }
         }
         text
@@ -840,4 +705,10 @@ impl Takalaya {
         aligned_bytes.extend_from_slice(&raw_bytes);
         from_bytes::<Takalaya, rkyv::rancor::Error>(&aligned_bytes).map_err(|error| TakalayaError::Corrupt(error.to_string()))
     }
+}
+
+/// Le tri D19 : compte décroissant, puis id croissant (le tri par nom est de la présentation : l'appelant).
+fn sorted_by_count(mut results: Vec<(NodeId, Count)>) -> Vec<(NodeId, Count)> {
+    results.sort_by(|left, right| right.1.cmp(&left.1).then_with(|| left.0.cmp(&right.0)));
+    results
 }

@@ -1,4 +1,6 @@
 //! Étape 7, T7.1–T7.6 : plusieurs langues sur les mêmes notions ; les formes ; le son.
+mod common;
+use common::Texte;
 use takalaya::Takalaya;
 
 /// T7.1 — deux langues, deux notions… jusqu'à ce qu'une dénotation les lie.
@@ -74,7 +76,7 @@ fn t7_06_sound_is_a_language() {
     let verre = t.intern_in("fr", "verre").unwrap();
     let vert = t.intern_in("fr", "vert").unwrap();
     for (n, c) in [(ver, 3), (verre, 5), (vert, 4)] { t.denote("phon", "/vɛʁ/", n, c).unwrap(); }
-    assert_eq!(t.sounds_like("ver"), vec!["verre", "vert"]);
-    t.accumulate("ver", "terre", 2).unwrap();
-    assert!(t.closests("ver").is_empty());                         // aucun nœud « son » : rien à polluer
+    assert_eq!(t.sounds_like_s("ver"), vec!["verre", "vert"]);
+    t.assoc_s("ver", "terre", 2).unwrap();
+    assert!(t.closests_s("ver").is_empty());                         // aucun nœud « son » : rien à polluer
 }

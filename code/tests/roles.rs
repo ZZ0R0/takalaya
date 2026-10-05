@@ -1,5 +1,7 @@
 //! Étape 2, T2.1–T2.7 : le profil par rôle et la nature. Le contrat vise la façade.
-use takalaya::{Takalaya, TakalayaError, RESERVED, TEMPS, NON};
+mod common;
+use common::Texte;
+use takalaya::{Takalaya, TakalayaError, RESERVED, TEMPS, NON, ATTRIBUT, NOTION, ROLE, POLARITE, ASSOC, EVENEMENT, VERBE};
 use takalaya::memory::MemoryError;
 use takalaya::symbols::SymbolError;
 
@@ -21,9 +23,9 @@ fn t2_01_reserved_ids_by_construction() {
     assert_eq!(t.vocabulary_id("axe"), Some(55));
     assert_eq!(RESERVED.len(), 55);
     let (kind, verbe) = (t.vocabulary_id("kind").unwrap(), t.vocabulary_id("verbe").unwrap());
-    assert!(t.is_id(kind, "réservé") && t.is_id(kind, "rôle"));
-    assert!(t.is_id(verbe, "réservé") && !t.is_id(verbe, "rôle"));
-    assert_eq!(t.find_id("kind"), None);        // D55 : un nom du vocabulaire n'est pas un mot des textes
+    assert!(t.is_id_s(kind, "réservé") && t.is_id_s(kind, "rôle"));
+    assert!(t.is_id_s(verbe, "réservé") && !t.is_id_s(verbe, "rôle"));
+    assert_eq!(t.id("kind"), None);        // D55 : un nom du vocabulaire n'est pas un mot des textes
     assert_eq!(t.notion_count(), 0);            // les réservés ne comptent pas comme notions de l'utilisateur
     assert_eq!(t.global_links_count(), 0);      // ni leurs natures comme liens de profil
 }
@@ -32,34 +34,34 @@ fn t2_01_reserved_ids_by_construction() {
 #[test]
 fn t2_02_typed_link_is_a_slice() {
     let mut t = Takalaya::new("fr");
-    t.accumulate_role("army", "agent", "build", 1).unwrap();
-    assert_eq!(t.links_role("army", "agent"), vec![("build", 1)]);
-    assert_eq!(t.weight_role("army", "agent", "build"), Some(1));
-    assert_eq!(t.weight_role("army", "patient", "build"), None);
-    assert_eq!(t.weight_role("build", "agent", "army"), None);   // dirigé
+    t.link_s("army", "agent", "build", 1).unwrap();
+    assert_eq!(t.links_s("army", "agent"), vec![("build", 1)]);
+    assert_eq!(t.weight_s("army", "agent", "build"), Some(1));
+    assert_eq!(t.weight_s("army", "patient", "build"), None);
+    assert_eq!(t.weight_s("build", "agent", "army"), None);   // dirigé
 }
 
 /// T2.3 — deux rôles vers la même cible : deux arêtes ; `weight` (étape 1) les somme.
 #[test]
 fn t2_03_two_roles_two_edges_summed_by_weight() {
     let mut t = Takalaya::new("fr");
-    t.accumulate_role("army", "agent", "build", 1).unwrap();
-    t.accumulate_role("army", "patient", "build", 2).unwrap();
+    t.link_s("army", "agent", "build", 1).unwrap();
+    t.link_s("army", "patient", "build", 2).unwrap();
     assert_eq!(t.global_links_count(), 2);
-    assert_eq!(t.weight("army", "build"), Some(3));
-    assert_eq!(t.links("army"), vec![("build", 3)]);
-    assert_eq!(t.links_role("army", "patient"), vec![("build", 2)]);
-    assert!(!t.links_role("build", "agent").iter().any(|(n, _)| *n == "mouse"));
+    assert_eq!(t.weight_all_s("army", "build"), Some(3));
+    assert_eq!(t.links_all_s("army"), vec![("build", 3)]);
+    assert_eq!(t.links_s("army", "patient"), vec![("build", 2)]);
+    assert!(!t.links_s("build", "agent").iter().any(|(n, _)| *n == "mouse"));
 }
 
 /// T2.4 — un rôle inconnu à la lecture ne crée rien.
 #[test]
 fn t2_04_unknown_role_read_creates_nothing() {
     let mut t = Takalaya::new("fr");
-    t.accumulate_role("army", "agent", "build", 1).unwrap();
+    t.link_s("army", "agent", "build", 1).unwrap();
     let (n, r) = (t.notion_count(), t.role_count());
-    assert!(t.links_role("army", "zzz").is_empty());
-    assert_eq!(t.weight_role("army", "zzz", "build"), None);
+    assert!(t.links_s("army", "zzz").is_empty());
+    assert_eq!(t.weight_s("army", "zzz", "build"), None);
     assert_eq!((t.notion_count(), t.role_count()), (n, r));
 }
 
@@ -67,10 +69,10 @@ fn t2_04_unknown_role_read_creates_nothing() {
 #[test]
 fn t2_05_closests_are_per_role() {
     let mut t = Takalaya::new("fr");
-    t.accumulate_role("chat", "agent", "courir", 3).unwrap();
-    t.accumulate_role("renard", "agent", "courir", 2).unwrap();
-    t.accumulate_role("souris", "patient", "courir", 4).unwrap();
-    let c = t.closests("chat");
+    t.link_s("chat", "agent", "courir", 3).unwrap();
+    t.link_s("renard", "agent", "courir", 2).unwrap();
+    t.link_s("souris", "patient", "courir", 4).unwrap();
+    let c = t.closests_s("chat");
     assert!(c.iter().any(|(n, _)| *n == "renard"));
     assert!(!c.iter().any(|(n, _)| *n == "souris"));
     let renard = c.iter().find(|(n, _)| *n == "renard").unwrap().1;
@@ -81,17 +83,17 @@ fn t2_05_closests_are_per_role() {
 #[test]
 fn t2_06_nature_is_read() {
     let mut t = Takalaya::new("fr");
-    t.accumulate_role("army", "agent", "build", 1).unwrap();
-    assert!(t.is("army", "notion") && t.is("build", "notion"));
+    t.link_s("army", "agent", "build", 1).unwrap();
+    assert!(t.is_s("army", "notion") && t.is_s("build", "notion"));
     let agent = t.vocabulary_id("agent").unwrap();             // D55 : un nom de rôle va dans le vocabulaire
-    assert!(t.is_id(agent, "rôle") && t.is_id(agent, "notion"));
-    assert_eq!(t.find_id("agent"), None);
-    assert!(!t.is("army", "rôle"));
+    assert!(t.is_id_s(agent, "rôle") && t.is_id_s(agent, "notion"));
+    assert_eq!(t.id("agent"), None);
+    assert!(!t.is_s("army", "rôle"));
     assert_eq!(t.role_count(), 23 + 1);                       // les 23 rôles réservés + agent
-    assert!(t.members("rôle").contains(&"agent"));
-    assert!(!t.is("army", "zzz"));                             // nature inconnue : faux, rien créé
+    assert!(t.members_s("rôle").contains(&"agent"));
+    assert!(!t.is_s("army", "zzz"));                             // nature inconnue : faux, rien créé
     let n = t.notion_count();
-    assert!(t.members("zzz").is_empty());
+    assert!(t.members_s("zzz").is_empty());
     assert_eq!(t.notion_count(), n);
 }
 
@@ -99,53 +101,54 @@ fn t2_06_nature_is_read() {
 #[test]
 fn t2_07_errors_and_persistence() {
     let mut t = Takalaya::new("fr");
-    assert_eq!(t.accumulate_role("", "agent", "build", 1), Err(TakalayaError::Symbol(SymbolError::EmptyName)));
-    assert_eq!(t.accumulate_role("x", "agent", "x", 1), Err(TakalayaError::Memory(MemoryError::Reflexive)));
-    t.accumulate_role("army", "agent", "build", 1).unwrap();
-    t.accumulate_role("army", "patient", "build", 2).unwrap();
+    assert_eq!(t.link_s("", "agent", "build", 1), Err(TakalayaError::Symbol(SymbolError::EmptyName)));
+    assert_eq!(t.link_s("x", "agent", "x", 1), Err(TakalayaError::Memory(MemoryError::Reflexive)));
+    t.link_s("army", "agent", "build", 1).unwrap();
+    t.link_s("army", "patient", "build", 2).unwrap();
     let path = std::env::temp_dir().join("takalaya_t2_07.rkyv");
     t.save(&path).unwrap();
     let back = Takalaya::load(&path).unwrap();
-    assert_eq!(back.links_role("army", "agent"), vec![("build", 1)]);
-    assert_eq!(back.weight("army", "build"), Some(3));
-    assert!(back.is_id(back.vocabulary_id("agent").unwrap(), "rôle"));
+    assert_eq!(back.links_s("army", "agent"), vec![("build", 1)]);
+    assert_eq!(back.weight_all_s("army", "build"), Some(3));
+    assert!(back.is_id_s(back.vocabulary_id("agent").unwrap(), "rôle"));
     // l'allocateur est restauré : une notion neuve ne réutilise pas un id
     let mut back = back;
-    back.accumulate_role("dam", "patient", "build", 1).unwrap();
+    back.link_s("dam", "patient", "build", 1).unwrap();
     // army, build, dam, les rôles agent/patient — ET « x » : le refus réflexif plus haut a laissé
     // son nom interné (D37 : un appel refusé ne crée jamais de lien, mais peut laisser un nom)
     assert_eq!(back.notion_count(), 6);
-    assert!(back.render(back.find_id("dam").unwrap()) == "dam");
+    assert!(back.render(back.id("dam").unwrap()) == "dam");
     std::fs::remove_file(&path).ok();
 }
 
 /// T2.8 — D55 : deux tables. Le vocabulaire (table 0) et la langue des textes, choisie par `new`.
-/// Un mot du texte égal à un nom du vocabulaire est une notion à part ; une valeur de portée n'est jamais créée.
+/// Un mot du texte égal à un nom du vocabulaire est une notion à part ; la valeur d'un rôle fermé est un mot du vocabulaire.
 #[test]
 fn t2_08_vocabulary_and_text_language_are_two_tables() {
     let mut t = Takalaya::new("fr");
     assert_eq!(t.text_lang(), "fr");
     // « le temps est beau » : le MOT temps n'est pas le RÔLE temps
-    t.accumulate_role("temps", "attribut", "beau", 1).unwrap();
-    let mot_temps = t.find_id("temps").unwrap();
+    let (mot_temps, beau) = (t.intern("temps").unwrap(), t.intern("beau").unwrap());
+    t.link(mot_temps, ATTRIBUT, beau, 1).unwrap();
     assert_ne!(mot_temps, TEMPS);
     assert_eq!(t.vocabulary_id("temps"), Some(TEMPS));
-    assert!(t.is("temps", "notion") && !t.is_id(mot_temps, "rôle") && t.is_id(TEMPS, "rôle"));
-    // la valeur d'un rôle de portée se cherche dans le vocabulaire, sans rien créer
-    t.accumulate_role("pingouin", "polarité", "non", 1).unwrap();
-    assert_eq!(t.weight_role("pingouin", "polarité", "non"), Some(1));
-    assert_eq!(t.find_id("non"), None);                           // « non » n'est pas devenu un mot
-    let n = t.notion_count();
-    assert_eq!(t.accumulate_role("manchot", "polarité", "nn", 1), Err(TakalayaError::NotInVocabulary("nn".to_string())));
-    assert_eq!(t.find_id("nn"), None);
-    assert_eq!(t.notion_count(), n + 1);                          // seul « manchot » a été interné (D37)
+    assert_eq!(t.role("temps").unwrap(), TEMPS);                  // un nom de rôle se résout dans le vocabulaire
+    assert!(t.is(mot_temps, NOTION) && !t.is(mot_temps, ROLE) && t.is(TEMPS, ROLE));
+    // la valeur d'un rôle fermé (portée) est un mot du vocabulaire
+    let pingouin = t.intern("pingouin").unwrap();
+    t.link(pingouin, POLARITE, NON, 1).unwrap();
+    assert_eq!(t.weight(pingouin, POLARITE, NON), Some(1));
+    assert_eq!(t.id("non"), None);                                // « non » n'est pas un mot des textes
+    let nn = t.intern("nn").unwrap();                             // un MOT, pas une valeur de portée
+    assert_eq!(t.link(pingouin, POLARITE, nn, 1), Err(TakalayaError::NotInVocabulary("nn".to_string())));
+    assert_eq!(t.weight(pingouin, POLARITE, nn), None);           // refusé : aucun lien
     // la langue des textes est sauvée avec la base
     let path = std::env::temp_dir().join("takalaya_t2_08.rkyv");
     t.save(&path).unwrap();
     let back = Takalaya::load(&path).unwrap();
     std::fs::remove_file(&path).ok();
     assert_eq!(back.text_lang(), "fr");
-    assert_eq!(back.find_id("temps"), Some(mot_temps));
+    assert_eq!(back.id("temps"), Some(mot_temps));
     // une autre langue de textes : le même vocabulaire, aux mêmes ids
     let en = Takalaya::new("en");
     assert_eq!((en.text_lang(), en.vocabulary_id("temps"), en.vocabulary_id("non")), ("en", Some(TEMPS), Some(NON)));
@@ -156,4 +159,27 @@ fn t2_08_vocabulary_and_text_language_are_two_tables() {
 #[should_panic]
 fn t2_09_vocabulary_is_not_a_text_language() {
     let _ = Takalaya::new("vocabulaire");
+}
+
+/// T2.10 — D56 : l'API par ids, le rôle toujours explicite. Rien n'est caché : `weight` lit UN rôle,
+/// `weight_all` les somme ; un événement nourrit le profil par la projection (D44).
+#[test]
+fn t2_10_ids_api_roles_explicit() {
+    let mut t = Takalaya::new("en");
+    let (army, build) = (t.intern("army").unwrap(), t.intern("build").unwrap());
+    let (agent, patient) = (t.role("agent").unwrap(), t.role("patient").unwrap());
+    t.link(army, agent, build, 3).unwrap();
+    t.link(army, patient, build, 2).unwrap();
+    assert_eq!(t.weight(army, agent, build), Some(3));
+    assert_eq!(t.weight_all(army, build), Some(5));
+    assert_eq!(t.links(army, agent), vec![(build, 3)]);
+    assert_eq!(t.links_all(army), vec![(build, 5)]);
+    assert_eq!(t.pmi(army, ASSOC, build), None);                  // aucun lien `assoc` n'a été écrit
+    assert_eq!(t.id("agent"), None);                              // un nom de rôle n'est pas un mot
+    assert_eq!(t.role("agent").unwrap(), agent);                  // résoudre deux fois rend le même id
+    let dam = t.intern("dam").unwrap();
+    let e = t.event(build, &[(agent, army), (patient, dam)]).unwrap();
+    assert_eq!(t.weight(army, agent, build), Some(4));            // la projection : army →agent→ build, +1
+    assert_eq!(t.render(e), "build{agent: army, patient: dam}");
+    assert!(t.is(e, EVENEMENT) && t.is(build, VERBE));
 }

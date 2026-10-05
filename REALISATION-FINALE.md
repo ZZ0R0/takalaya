@@ -124,7 +124,7 @@ D52.4) ; `parts` = `out.family(STRUCTURE)` ; `occurrences` = `in.family(STRUCTUR
 famille : la façade lui passe `Layout { structure, kind, projection }` à la création et écrit `PROFIL`, `STRUCTURE`… dans ses appels.
 
 **Une seule écriture bas niveau** : `link(src, famille, rôle, dst, +n)` — `out[src]` et
-`in[dst]`, miroir (`Reflexive`, `NENode`). `set`/`accumulate` (profil), `declare`
+`in[dst]`, miroir (`Reflexive`, `NENode`). `set`/`link` de la façade (profil, D56), `declare`
 (nature), `insert_compound`/`bump` (structure + nature + projection), la nuit (dérivé)
 l'appellent toutes ; les invariants de famille sont vérifiés avant.
 
@@ -150,7 +150,7 @@ et `souris →après→ courir` ; `lentement →manière→ courir`. Sur `e2` : 
 `chat` mourrait de faim : la plupart des mentions portent un modificateur.
 
 **Ce qui n'est pas écrit** : l'association entre co-participants (`chat →assoc→ souris`,
-le signal du POC). Elle reste disponible par `accumulate(assoc)` — c'est l'extracteur qui
+le signal du POC). Elle reste disponible par `link(s, ASSOC, c, n)` (D56) — c'est l'extracteur qui
 décide de la poser (SPEC 5.10 : takalaya stocke, Cortex décide).
 
 **Marges et PMI** : sur le profil seul, par construction — la structure n'est pas dans
