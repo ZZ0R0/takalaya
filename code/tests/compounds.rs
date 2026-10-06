@@ -1,9 +1,16 @@
-//! Étape 2, T2.8–T2.19 : le composé (hash-consing), la projection, les occurrences, matching.
-mod common;
-use common::Texte;
+//! Étape 2, T2.8–T2.20 : le composé (hash-consing), la projection, les occurrences, matching (le contrat des pas 7 et 8).
+#[path = "common/profile.rs"]
+mod profile;
+use profile::Profil;
+#[path = "common/nature.rs"]
+mod nature;
+use nature::Nature;
+#[path = "common/compound.rs"]
+mod compound;
+use compound::Composes;
 use std::time::Instant;
 use takalaya::reserved::LAYOUT;
-use takalaya::{Takalaya, TakalayaError};
+use takalaya::{Takalaya, TakalayaError, EVENEMENT, VERBE};
 
 /// T2.8 — même structure, participants dans l'ordre inverse → même id, compte 2.
 #[test]
@@ -148,6 +155,20 @@ fn t2_18_matching_through_head_groups() {
     let e = t.event_ids_s("build", &[("agent", g)]).unwrap();
     assert_eq!(t.matching_s(Some("build"), &[("agent", "army")], &[], &[]), vec![e]);
     assert_eq!(t.matching_s(Some("build"), &[("agent", "united_states")], &[], &[]), Vec::<u32>::new());
+}
+
+/// T2.20 — D56, par ids : un événement nourrit le profil par la projection (D44), en plus des écritures directes.
+#[test]
+fn t2_20_event_feeds_the_profile() {
+    let mut t = Takalaya::new("en");
+    let (army, build, dam) = (t.intern("army").unwrap(), t.intern("build").unwrap(), t.intern("dam").unwrap());
+    let (agent, patient) = (t.role("agent").unwrap(), t.role("patient").unwrap());
+    t.accumulate(army, agent, build, 3).unwrap();
+    let e = t.event(build, &[(agent, army), (patient, dam)]).unwrap();
+    assert_eq!(t.weight(army, agent, build), Some(4));            // la projection : army →agent→ build, +1
+    assert_eq!(t.weight(dam, patient, build), Some(1));
+    assert_eq!(t.render(e), "build{agent: army, patient: dam}");
+    assert!(t.is(e, EVENEMENT) && t.is(build, VERBE));            // la nature de l'événement se déduit de sa tête
 }
 
 /// T2.19 — performance : 100 000 événements à 3 rôles, matching < 1 ms, occurrences < 1 ms.

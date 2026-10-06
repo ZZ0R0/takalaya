@@ -15,8 +15,10 @@
 //!   cargo test --test takalaya t1_06          → un seul test
 //!   cargo test --release --test takalaya -- --ignored   → les tests de performance (T1.18 – T1.21)
 
-mod common;
-use common::Texte;
+// Les aides qui jouent Cortex (résoudre les chaînes, puis appeler l'API par ids) — celles du pas 3.4.5 seulement.
+#[path = "common/profile.rs"]
+mod profile;
+use profile::Profil;
 use std::path::PathBuf;
 use std::time::Instant;
 use takalaya::memory::MemoryError;

@@ -1,6 +1,10 @@
 //! Étape 7, T7.1–T7.6 : plusieurs langues sur les mêmes notions ; les formes ; le son.
-mod common;
-use common::Texte;
+#[path = "common/profile.rs"]
+mod profile;
+use profile::Profil;
+#[path = "common/languages.rs"]
+mod langues;
+use langues::Langues;
 use takalaya::Takalaya;
 
 /// T7.1 — deux langues, deux notions… jusqu'à ce qu'une dénotation les lie.

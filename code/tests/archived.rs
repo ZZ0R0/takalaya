@@ -1,6 +1,10 @@
 //! Étape 8, T8.12–T8.13 : la forme archivée, ouverte par mmap, lue en place.
-mod common;
-use common::Texte;
+#[path = "common/profile.rs"]
+mod profile;
+use profile::Profil;
+#[path = "common/compound.rs"]
+mod compound;
+use compound::Composes;
 use std::time::Instant;
 use takalaya::archive::ArchivedView;
 use takalaya::reserved::PROFIL;

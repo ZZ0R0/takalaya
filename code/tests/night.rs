@@ -1,6 +1,13 @@
 //! Étape 8, T8.15–T8.19 : la nuit — schémas (M1), exceptions, prédiction masquée (M3), alias, perf.
-mod common;
-use common::Texte;
+#[path = "common/profile.rs"]
+mod profile;
+use profile::Profil;
+#[path = "common/compound.rs"]
+mod compound;
+use compound::Composes;
+#[path = "common/walk.rs"]
+mod parcours;
+use parcours::Parcours;
 use std::time::Instant;
 use takalaya::memory::Skeleton;
 use takalaya::reserved::{DERIVE, KIND, LAYOUT};

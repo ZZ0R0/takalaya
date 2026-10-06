@@ -90,7 +90,9 @@ visent toujours la façade.
 **résout** ses mots en ids (`intern`, `role`, `vocabulary_id`, `candidates`), puis **écrit**
 et **lit** par ids, le rôle toujours explicite (`accumulate(s, rôle, c, n)`, `event(verbe,
 parties)`, `weight(s, rôle, c)`, `weight_all(s, c)`). Plus d'`accumulate` à rôle caché,
-plus de paires chaîne/id. Les tests jouent Cortex par `tests/common/mod.rs` (`Texte`).
+plus de paires chaîne/id. Les tests jouent Cortex par les aides de `tests/common/` : un fichier par étape
+(`profile.rs` pour le pas 3.4.5, `nature.rs` pour le pas 4, `compound.rs` pour les pas 7–8, puis `reification.rs`, `scope.rs`,
+`walk.rs`, `languages.rs`, `export.rs`) ; chaque fichier de test n'inclut que ceux de son étape, et compile dès qu'elle est codée.
 
 **Le découpage (6 septembre 2026).** `memory/` est découpé par famille — une famille, un
 fichier, un `impl Memory` — parce que les sous-modules voient les champs privés de

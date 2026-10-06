@@ -1,6 +1,19 @@
 //! Étape 9, T9.1–T9.5 : le voisinage JSON, la trace JSON, la Snapshot déterministe.
-mod common;
-use common::Texte;
+#[path = "common/profile.rs"]
+mod profile;
+use profile::Profil;
+#[path = "common/nature.rs"]
+mod nature;
+use nature::Nature;
+#[path = "common/compound.rs"]
+mod compound;
+use compound::Composes;
+#[path = "common/scope.rs"]
+mod portee;
+use portee::Portee;
+#[path = "common/export.rs"]
+mod export;
+use export::Export;
 use takalaya::walk::{step, Cursors, Frontier, Operation};
 use takalaya::Takalaya;
 

@@ -1,6 +1,16 @@
 //! Étape 5, T5.1–T5.16 : les primitives du raisonneur — step, trace, motifs, compare, plan, fill.
-mod common;
-use common::Texte;
+#[path = "common/profile.rs"]
+mod profile;
+use profile::Profil;
+#[path = "common/compound.rs"]
+mod compound;
+use compound::Composes;
+#[path = "common/scope.rs"]
+mod portee;
+use portee::Portee;
+#[path = "common/walk.rs"]
+mod parcours;
+use parcours::Parcours;
 use std::time::Instant;
 use takalaya::reserved::{ASSOC, IS_A, SIMILAIRE};
 use takalaya::walk::{compare, fill, plan, proximity, step, trace, trace_roles, Cursors, Frontier, Operation, Ordering3, Verdict};

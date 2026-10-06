@@ -43,7 +43,7 @@ pub type RoleId  = NodeId;  // (memory) un rôle EST un nœud (D51)
 ## L'architecture — une seule forme, quatre régimes d'écriture
 
 ```
-        Cortex (les tests jouent son rôle par common::Texte)
+        Cortex (les tests jouent son rôle par les aides de tests/common/)
                  │  1. RÉSOUDRE : army = intern("army"), agent = role("agent"), passe = vocabulary_id("passé")
                  │  2. ÉCRIRE par ids : event(build, &[(agent, army), (patient, dam)]), accumulate(army, ASSOC, war, 1)
                  │  3. LIRE par ids : weight(army, agent, build), matching(…), render(63)
@@ -322,7 +322,7 @@ et `"souris"` (étiquette 3, qui désigne 57 vue 940 fois puis 56 vue 900 fois) 
 > `new`, une fonction `id`, `name` en langue 0). Les quatre retouches sont listées au §3.4.3 : tu les fais là, pas ici.
 
 ```rust
-// dans impl IdSpace
+// dans impl Symbols
 /// À quoi ça sert : construire la table vide, sans aucune langue : c'est la façade qui crée ses tables, dans l'ordre
 /// qu'elle choisit (D55).
 ///
@@ -440,7 +440,7 @@ pub fn id_in(&self, lang_id: LangId, text: &str) -> Option<NodeId> {
     todo!()
 }
 
-// dans impl ArchivedView
+// dans impl Symbols
 /// À quoi ça sert : un nom pour un nœud, quelle que soit la langue : sa première étiquette, celle de la langue où il a
 /// été créé. La façade s'en sert quand le nœud n'a pas de nom dans la langue des textes (un rôle n'a qu'un nom, dans le
 /// vocabulaire).
@@ -823,7 +823,7 @@ pub fn iter(&self) -> Box<dyn Iterator<Item = (&Key, &Edge)> + '_> {
     todo!()
 }
 
-// dans impl Symbols
+// dans impl Adj
 /// À quoi ça sert : `edge_count`, et le test « aucune arête sortante » d'`insert_compound`.
 ///
 /// Ce qu'elle fait : la longueur du tableau ou de l'arbre ; vrai si elle est nulle.
@@ -942,7 +942,7 @@ pub fn contains(&self, node_id: NodeId) -> bool {
     todo!()
 }
 
-// dans impl Memory
+// dans impl NodeStore
 /// À quoi ça sert : faire exister un nœud. Le tampon l'appelle après chaque `ids.next()` ; un calque (étape 8)
 /// l'appelle avant chaque `link`. Un nœud déjà là n'est pas modifié.
 ///
@@ -1594,7 +1594,6 @@ pub fn intern(&mut self, text: &str) -> Result<NodeId, TakalayaError> {
     todo!()
 }
 
-// dans impl ArchivedView
 /// À quoi ça sert : résoudre un mot sans rien créer.
 ///
 /// Exemple : « army » donne 56 ; « licorne » donne rien, et rien n'est créé.
@@ -1623,7 +1622,6 @@ pub fn vocabulary_id(&self, name: &str) -> Option<NodeId> {
     todo!()
 }
 
-// dans impl ArchivedView
 /// À quoi ça sert : le nom d'un nœud, pour afficher.
 ///
 /// Exemple : 56 donne « army » ; 13 donne « temps » (sa seule étiquette, dans le vocabulaire) ; un composé donne rien.
@@ -1740,7 +1738,6 @@ pub fn replace(&mut self, source_node_id: NodeId, role_node_id: NodeId, target_n
     todo!()
 }
 
-// dans impl View
 /// À quoi ça sert : le compte d'un lien pour un rôle précis.
 ///
 /// Exemple : (army, agent, build) donne `Some(3)` ; (army, agent, dam) donne `None`.
@@ -1750,7 +1747,6 @@ pub fn weight(&self, source_node_id: NodeId, role_node_id: NodeId, target_node_i
     todo!()
 }
 
-// dans impl View
 /// À quoi ça sert : le compte d'un lien, tous rôles additionnés — le nom le dit.
 ///
 /// Exemple : (army, build) donne `Some(5)` (3 en agent + 2 en patient) ; (army, dam) donne `None`.
@@ -1779,7 +1775,6 @@ pub fn links(&self, source_node_id: NodeId, role_node_id: NodeId) -> Vec<(NodeId
     todo!()
 }
 
-// dans impl ArchivedView
 /// À quoi ça sert : les cibles, tous rôles additionnés.
 ///
 /// Exemple : army donne `[(57, 5)]`.
@@ -1831,7 +1826,6 @@ pub fn global_links_count(&self) -> usize {
     todo!()
 }
 
-// dans impl IdSpace
 /// À quoi ça sert : le prochain id libre, pour les tests (« une partie invalide n'a pas consommé d'id »).
 ///
 /// Exemple : une base neuve donne 56.
@@ -1863,10 +1857,12 @@ pub fn sleep(&mut self) {
 
 **`to_text`** reste par chaînes, parce que c'est une sortie : la liste vient de `notions()` de `Symbols`, chaque nom affiché passe par `name`.
 
-**Les tests jouent le rôle de Cortex.** `code/tests/common/mod.rs` définit un trait `Texte` implémenté pour `Takalaya` : `t.accumulate_s("army",
-"agent", "build", 1)` résout les trois chaînes (`intern`, `role`, et pour une valeur de rôle fermé `vocabulary_id`), puis appelle `accumulate`.
-`t.assoc_s(s, c, n)` est `accumulate_s(s, "assoc", c, n)`, le rôle écrit en toutes lettres. Ce module n'est pas dans `src/` : takalaya n'a pas d'API par
-chaînes. Tu n'as rien à y écrire.
+**Les tests jouent le rôle de Cortex.** Les tests écrivent avec des chaînes (« army », « agent ») pour rester lisibles ; une aide les résout en
+ids, puis appelle l'API par ids. Ces aides sont dans `code/tests/common/`, un fichier par étape, et chaque fichier de test n'inclut que ceux de son
+étape : il compile dès que les fonctions de son pas existent. Celles du profil sont dans `common/profile.rs` (le trait `Profil`), et
+`tests/takalaya.rs` n'inclut que lui. Exemple : `t.accumulate_s("army", "agent", "build", 1)` appelle `intern("army")`, `role("agent")`,
+`intern("build")`, puis `accumulate(57, 59, 56, 1)`. `t.assoc_s(s, c, n)` est `accumulate_s(s, "assoc", c, n)` : le rôle est écrit en toutes
+lettres. Ces fichiers ne sont pas dans `src/` : takalaya n'a pas d'API par chaînes. Tu n'as rien à y écrire.
 
 **L'état de `lib.rs` à la fin de ce pas.**
 
@@ -1900,7 +1896,7 @@ fn sorted_by_count(…)                                                         
 **`role` s'écrit en deux temps.** Au pas 3.4, `role` = `self.notion_in(VOCABULARY, name)` ; au pas 4, il gagne
 `if !self.has_nature(node_id, ROLE) { self.declare(node_id, ROLE)?; }`.
 
-**Vert quand :** **`cargo test --test takalaya` → 20/20** (les tests passent par `common::Texte`), `cargo test --lib` (10 tests de `symbols.rs` ;
+**Vert quand :** **`cargo test --test takalaya` → 20/20** (les tests passent par `common/profile.rs`), `cargo test --lib` (10 tests de `symbols.rs` ;
 tes tests de memory : une aide `base(count: NodeId) -> Memory` qui `touch` `1..=count` ; rôle `ASSOC` ; `NENode` sur un id inconnu ; le miroir lu
 dans `in`), et :
 
@@ -1920,619 +1916,939 @@ dans `in`), et :
 
 ---
 
-## Pas 4 — `lib.rs` : la nature, et les réservés par construction
+## Pas 4 — `lib.rs` : les natures, et les 55 réservés posés par `new`
 
-**Il n'y a pas de `nature.rs` dans `memory/`** (D54). Une nature est une arête (NATURE, est, nature) comme une autre pour `Memory` ; ce qu'elle *veut dire*, et la règle
-« un composé est un événement si sa tête est un verbe », sont des décisions de Cortex : elles vivent dans la façade, en deux fonctions privées.
+**Ce que tu fais dans ce pas** — tout se passe dans `lib.rs` :
 
-```rust
-impl Takalaya {
-    /// « node_id est un nature_node_id » — monotone : rien ne retire une nature.
-    fn declare(&mut self, node_id: NodeId, nature_node_id: NodeId) -> Result<(), MemoryError>;    // memory.link(node_id, NATURE, EST, nature_node_id, 1)
-    /// Directement par l'arête ; pour un composé, DÉDUIT de sa tête (D52.3).
-    fn has_nature(&self, node_id: NodeId, nature_node_id: NodeId) -> bool;
-}
+1. tu ajoutes le tableau `RESERVED` (les 55 noms du vocabulaire) ;
+2. tu écris deux fonctions privées, `declare` (écrire une nature) et `has_nature` (la lire) ;
+3. tu complètes `new` : elle crée les 55 réservés et leur donne leurs natures ;
+4. tu ajoutes une ligne à `notion_in` et une à `role` ;
+5. tu écris trois fonctions publiques : `is`, `members`, `role_count`.
+
+Rien ne change dans `memory/` : une nature s'écrit avec le `link` que tu as déjà (pas 3.1), et se lit avec `has` et `sources` (pas 3.2).
+
+**La base qui sert d'exemple jusqu'au pas 8.** `let mut t = Takalaya::new("en");` crée les 55 réservés, ids 1 à 55. Puis
+`t.intern("build")` → 56, `t.intern("army")` → 57, `t.intern("dam")` → 58, `t.role("agent")` → 59, `t.role("patient")` → 60.
+
+### 4.1 — Ce qu'est une nature, et où elle est rangée
+
+**Une nature, c'est la catégorie d'un nœud** : « build est un verbe », « army est une notion », « agent est un rôle ». Cortex s'en sert pour
+filtrer : `matching` (pas 8) peut demander « seulement les événements » ; `event` (pas 7) déclare que sa tête est un verbe.
+
+**Une nature est une arête ordinaire**, dans la famille `NATURE` (le numéro 2), avec le rôle `est` (l'id 4), vers le nœud de la nature
+(`verbe` est l'id 33). Après « build est un verbe », sur le disque :
+
+```
+out[56] : (NATURE, est, 33) compte 1      ← dans la table sortante de build : « build est un verbe »
+in[33]  : (NATURE, est, 56) compte 1      ← le miroir, dans la table entrante de verbe
 ```
 
-**Ce que chaque fonction réalise.** Une nature est une notion réservée (`verbe` est l'id 33, `rôle` l'id 28). « build est un verbe » est l'arête (2, est, 33) dans la table sortante
-de build ; son miroir, (2, est, build) dans la table entrante de 33, fait que la table entrante de `verbe` est la liste de tous les verbes.
+Le miroir rend une question gratuite : « quels sont tous les verbes ? » est la tranche `(NATURE, est)` de la table entrante de 33, c'est-à-dire
+`self.memory.sources(VERBE, NATURE, EST)`.
+
+**Pourquoi ces fonctions vont dans `lib.rs` et pas dans un fichier de `memory/`.** Pour `Memory`, `(2, 4, 33)` est un triplet de nombres comme
+un autre : il ne sait pas que 2 veut dire « nature » ni que 4 veut dire « est » (D54). Celui qui le sait, c'est la façade, par les constantes de
+`reserved.rs`. Donc `declare` et `has_nature` sont des méthodes de `Takalaya`, privées : Cortex ne les appelle pas directement.
+
+**Un composé n'a jamais d'arête de nature.** L'événement « l'armée construit le barrage » (le composé 61, créé au pas 7) est un événement
+**parce que sa tête, build, est un verbe**. Rien n'est écrit sur 61 : sa nature se déduit en lisant sa tête. Sur 100 000 phrases, cela fait
+100 000 arêtes de moins. La règle de déduction :
+
+| on demande si le composé est un… | il l'est si sa tête est un… |
+|---|---|
+| événement (24) | verbe (33) |
+| groupe (25) | nom (34) |
+| quantité (26) | unité (35) |
+| composé (23) | (il suffit qu'il ait une tête) |
+
+Les composés n'existent qu'au pas 7. **Au pas 4, `has_nature` ne lit donc que l'arête** ; la déduction par la tête s'ajoute au pas 7
+(`self.memory.head` n'existe qu'au pas 5).
+
+### 4.2 — Les 55 réservés
+
+**Un réservé est un nom dont la base a besoin avant tout texte** : les rôles de structure (`kind`, `assoc`, `est`, `temps`…), les natures
+(`réservé`, `notion`, `verbe`, `rôle`…), les valeurs de portée (`non`, `passé`, `tous`…) et les comparateurs (`=`, `>`…). `new` les crée **en
+premier**, dans l'ordre du tableau `RESERVED` : le premier nom reçoit l'id 1, le dernier 55. C'est ce qui rend vraies les constantes de
+`reserved.rs` : `KIND = 1` parce que « kind » est le premier du tableau, `VERBE = 33` parce que « verbe » est le 33ᵉ. Si tu changes l'ordre du
+tableau, toutes les constantes deviennent fausses.
+
+Chaque réservé reçoit ensuite deux natures possibles : tous sont `réservé` (21), et les 23 qui sont des rôles (1 à 20, puis 53 à 55, ce que dit
+`is_reserved_role`) sont aussi `rôle` (28). **Piège** : `réservé` lui-même ne peut pas être déclaré `réservé`, car ce serait l'arête
+`21 → 21`, refusée par `Memory` (`Reflexive`). On le saute.
+
+À recopier tel quel (ce sont des données, pas du code à inventer) :
 
 ```rust
-/// À quoi ça sert : poser une nature. Monotone : rien ne la retire ; la redéclarer fait monter un compte dont on ne se
-/// sert pas.
+/// Les 55 noms réservés, dans l'ordre de leurs ids : le premier reçoit l'id 1, le dernier l'id 55.
+/// Chaque constante de `reserved.rs` vaut la position de son nom ici (KIND = 1 ↔ "kind", AXE = 55 ↔ "axe").
+pub const RESERVED: [&str; 55] = [
+    // rôles 1..=20
+    "kind", "assoc", "is_a", "est", "dénote", "de", "traduit", "≈", "instance", "exception",
+    "polarité", "modalité", "temps", "aspect", "quant", "valeur", "cmp", "contexte", "tête", "attribut",
+    // natures 21..=35
+    "réservé", "notion", "composé", "événement", "groupe", "quantité", "nombre", "rôle", "individu",
+    "schéma", "motif", "langue", "verbe", "nom", "unité",
+    // valeurs de portée 36..=46 (étape 4)
+    "non", "possible", "obligatoire", "souhaitable", "passé", "futur", "en_cours", "tous", "certains", "aucun", "la_plupart",
+    // comparateurs 47..=52 (étape 4)
+    "=", ">", "<", "~", ">=", "<=",
+    // rôles de comparaison 53..=55
+    "supérieur", "inférieur", "axe",
+];
+```
+
+### 4.3 — Les fonctions
+
+```rust
+/// À quoi ça sert : écrire « ce nœud est un … ». C'est la seule façon de poser une nature. Rien ne la retire :
+/// il n'y a pas de fonction inverse.
 ///
-/// Exemple : (build, VERBE). Attention : (21, 21), c'est-à-dire déclarer `réservé` comme `réservé`, est refusé réflexif
-/// ; c'est le piège de `new()`.
+/// Exemple : `declare(56, VERBE)` écrit (NATURE, est, 33) dans la table sortante de build, et le miroir dans la
+/// table entrante de verbe. L'appeler une seconde fois fait passer le compte de l'arête à 2 : sans effet, puisque
+/// `has_nature` ne regarde que la présence de l'arête. `declare(21, RESERVE)` est refusé par `MemoryError::Reflexive`.
 ///
-/// Ce qu'elle fait : `self.memory.link(node_id, NATURE, EST, nature_node_id, 1)`.
+/// Ce qu'elle fait : une seule ligne, `self.memory.link(node_id, NATURE, EST, nature_node_id, 1)`. L'erreur de
+/// `Memory` (un nœud qui n'existe pas, un lien d'un nœud vers lui-même) est rendue telle quelle.
 fn declare(&mut self, node_id: NodeId, nature_node_id: NodeId) -> Result<(), MemoryError> {
     todo!()
 }
 
-/// À quoi ça sert : « ce nœud est-il un … ? ». Directement par l'arête pour une notion ; pour un composé, déduit de sa
-/// tête (D52.3) : un composé n'a jamais d'arête NATURE.
+/// À quoi ça sert : répondre « ce nœud est-il un … ? ».
 ///
-/// Exemple : (build, VERBE) est vrai ; (63, EVENEMENT) est vrai parce que la tête de 63 est build et que build est un
-/// verbe ; (63, COMPOSE) est vrai parce que 63 a une tête ; (army, EVENEMENT) est faux.
+/// Exemple : `has_nature(56, VERBE)` est vrai après `declare(56, VERBE)` ; `has_nature(57, VERBE)` est faux ;
+/// `has_nature(1, ROLE)` est vrai (posé par `new`).
 ///
-/// Ce qu'elle fait : si `self.memory.has(node_id, NATURE, EST, nature_node_id)`, vrai. Sinon la nature demandée se
-/// traduit en la nature que la tête doit avoir : `événement` demande `verbe`, `groupe` demande `nom`, `quantité`
-/// demande `unité`, `composé` n'exige rien ; toute autre nature n'est pas déductible, faux. Puis
-/// `self.memory.head(node_id)` : pas de tête, faux ; une tête, vrai si la nature demandée est `composé`, sinon
-/// `has_nature(tête, nature traduite)` (récursif).
+/// Ce qu'elle fait, À CE PAS : rend `self.memory.has(node_id, NATURE, EST, nature_node_id)`.
+/// Au pas 7, elle gagne la déduction par la tête pour les composés (le tableau du §4.1).
 fn has_nature(&self, node_id: NodeId, nature_node_id: NodeId) -> bool {
     todo!()
 }
-```
 
-Façade :
-
-```rust
-/// Les 55 réservés, internés EN PREMIER par new() : ids 1..=55 par construction.
-pub const RESERVED: [&str; 55] = [
-    "kind", "assoc", "is_a", "est", "dénote", "de", "traduit", "≈", "instance", "exception",
-    "polarité", "modalité", "temps", "aspect", "quant", "valeur", "cmp", "contexte", "tête", "attribut",
-    "réservé", "notion", "composé", "événement", "groupe", "quantité", "nombre", "rôle", "individu",
-    "schéma", "motif", "langue", "verbe", "nom", "unité",
-    "non", "possible", "obligatoire", "souhaitable", "passé", "futur", "en_cours", "tous", "certains", "aucun", "la_plupart",
-    "=", ">", "<", "~", ">=", "<=",
-    "supérieur", "inférieur", "axe",
-];
-
-impl Takalaya {
-    pub fn new(lang_name: &str) -> Takalaya;   // les deux tables (pas 3.4) ; puis pour chaque nom de RESERVED : ids.next() ; memory.touch ;
-                                               // symbols.bind(VOCABULARY, name, id) ; puis pour id in 1..=55 : declare(id, RESERVE) sauf
-                                               // id == RESERVE (réflexif !) ; declare(id, ROLE) si is_reserved_role(id)
-    pub fn is(&self, node_id: NodeId, nature_node_id: NodeId) -> bool;   // = has_nature
-    pub fn members(&self, nature_node_id: NodeId) -> Vec<NodeId>;        // triés par id
-    pub fn role_count(&self) -> usize;
-}
-```
-
-**Ce que chaque fonction de la façade réalise :**
-
-```rust
-/// À quoi ça sert : la base neuve, avec ses 55 réservés aux ids 1 à 55 par construction. C'est l'ordre du tableau
-/// `RESERVED` qui fixe les ids ; les constantes de `src/reserved.rs` doivent lui correspondre exactement.
+/// À quoi ça sert : créer une base vide, prête à recevoir des textes en `lang_name`, avec ses 55 réservés aux ids
+/// 1 à 55 et leurs natures.
 ///
-/// Ce qu'elle fait : ce qu'elle faisait au pas 3.4 — les deux tables, `Memory::new(LAYOUT)` (D54), `lang` — puis, pour
-/// chaque nom du tableau, dans l'ordre : demande un id à l'`IdSpace`, le fait exister dans `Memory` par `touch`, le
-/// relie au nom dans `Symbols` par `bind` dans la table `VOCABULARY` (D55 : jamais dans la langue des textes). Puis,
-/// une fois que tous existent (une déclaration exige que la cible existe), pour chaque id de 1 à 55 : le déclare
-/// `réservé`, sauf `réservé` lui-même (ce serait réflexif) ; et s'il est un rôle réservé (`is_reserved_role`), le
-/// déclare `rôle`.
+/// Exemple : après `new("en")` : `allocated()` vaut 56 (le prochain id libre) ; `vocabulary_id("kind")` vaut 1 et
+/// `vocabulary_id("axe")` 55 ; `is(1, ROLE)` et `is(1, RESERVE)` sont vrais ; `is(33, ROLE)` est faux (verbe est une
+/// nature, pas un rôle) ; `notion_count()` vaut 0 ; `role_count()` vaut 23.
+///
+/// Ce qu'elle fait :
+///   1. Ce qu'elle fait déjà depuis le pas 3.4 : refuser "vocabulaire", créer les deux tables, construire la struct.
+///      La struct doit être dans une variable mutable (`let mut takalaya = Takalaya { … };`) : on écrit dedans ensuite.
+///   2. Pour chaque nom de `RESERVED`, dans l'ordre : `let node_id = takalaya.ids.next();` ;
+///      `takalaya.memory.touch(node_id);` ; `takalaya.symbols.bind(VOCABULARY, nom, node_id)`.
+///      Pas `notion_in` : elle déclarerait chaque réservé `notion`, alors que le nœud `notion` (22) n'existe pas
+///      encore pendant les 21 premiers tours.
+///   3. Une fois les 55 créés, pour chaque `node_id` de 1 à `RESERVED_COUNT` : si `node_id != RESERVE`,
+///      `declare(node_id, RESERVE)` ; si `is_reserved_role(node_id)`, `declare(node_id, ROLE)`. Cette boucle vient après
+///      la première parce qu'une arête exige que sa cible existe : déclarer `kind` (1) rôle demande que 28 existe.
+///   4. Rend `takalaya`.
+/// Les `unwrap()` sur `bind` et `declare` sont justifiés ici : ces écritures ne peuvent pas échouer (tous les nœuds
+/// existent, aucune n'est réflexive) ; si elles échouaient, ce serait un bug de `new` lui-même.
 pub fn new(lang_name: &str) -> Takalaya {
     todo!()
 }
 
-/// À quoi ça sert : « ce nœud est-il un … ? », par ids (D56). La nature est une constante (`VERBE`, `ROLE`) ou se
-/// résout par `vocabulary_id("verbe")`.
+/// À quoi ça sert : la même question que `has_nature`, pour Cortex. La nature est une constante de `reserved.rs`
+/// (`VERBE`, `ROLE`…) ou un id obtenu par `vocabulary_id("verbe")`.
 ///
-/// Exemple : `is(build, VERBE)` vrai ; `is(63, EVENEMENT)` vrai (déduit de la tête) ; `is(1, ROLE)` vrai.
+/// Exemple : `is(57, NOTION)` est vrai (army a été créé par `intern`) ; `is(59, ROLE)` est vrai ; `is(57, ROLE)` est faux.
 ///
-/// Ce qu'elle fait : `has_nature(node_id, nature_node_id)`.
+/// Ce qu'elle fait : rend `self.has_nature(node_id, nature_node_id)`.
 pub fn is(&self, node_id: NodeId, nature_node_id: NodeId) -> bool {
     todo!()
 }
 
-/// À quoi ça sert : « tous les … ».
+/// À quoi ça sert : la liste de tous les nœuds qui ont cette nature.
 ///
-/// Exemple : `members(VERBE)` donne [57, 63] ; `members(ROLE)` donne les 23 rôles réservés et les rôles créés depuis («
-/// agent »).
+/// Exemple : `members(ROLE)` donne les 23 rôles réservés, puis 59 et 60 (agent, patient) : 25 ids, triés.
+/// `members(VERBE)` donne une liste vide tant qu'aucun `event` n'a déclaré de verbe (pas 7).
 ///
-/// Ce qu'elle fait : `self.memory.sources(nature_node_id, NATURE, EST)`, trié par id (`sort`).
+/// Ce qu'elle fait : prend `self.memory.sources(nature_node_id, NATURE, EST)` (la tranche entrante de la nature) ;
+/// la trie par id (`sort`) ; la rend.
 pub fn members(&self, nature_node_id: NodeId) -> Vec<NodeId> {
     todo!()
 }
 
-/// À quoi ça sert : le nombre de rôles connus (T2.6).
+/// À quoi ça sert : le nombre de rôles connus.
 ///
-/// Exemple : une base neuve donne 23 (les rôles réservés) ; après `role("agent")`, 24.
+/// Exemple : une base neuve donne 23 (les 20 rôles 1 à 20, plus supérieur, inférieur, axe) ; après `role("agent")`, 24.
 ///
-/// Ce qu'elle fait : `self.memory.sources(ROLE, NATURE, EST).len()`.
+/// Ce qu'elle fait : rend `self.memory.sources(ROLE, NATURE, EST).len()`.
 pub fn role_count(&self) -> usize {
     todo!()
 }
 ```
 
-Et `notion_in` gagne sa dernière ligne : `self.declare(node_id, NOTION)?;` ; `role` :
-`if !self.has_nature(node_id, ROLE) { self.declare(node_id, ROLE)?; }`. **Deux pièges** : le
-rôle de quantité s'appelle `valeur` (la chaîne "nombre" est la nature) ; `réservé` ne peut pas
-se déclarer lui-même (`declare(21, 21)` = réflexif) — on le saute.
+**Les deux retouches.**
 
-**Vert quand :** `cargo test --test roles` → **10/10** : T2.1 (`vocabulary_id("kind") == Some(1)` …
-`vocabulary_id("axe") == Some(55)` ; `is(kind, ROLE)` ; `id("kind") == None` : un nom du
-vocabulaire n'est pas un mot ; `notion_count() == 0` ; `global_links_count() == 0`), T2.2–T2.4,
-T2.5 (`closests` par rôle : `renard` à 1,2, pas `souris`), T2.6 (`role_count() == 23 + 1`),
-T2.7 (les erreurs des couches ; `save`/`load` ; `IdSpace` restauré ; **D37** : le refus réflexif
-laisse `x` interné), **T2.8** (D55, par ids : le mot « temps » ≠ le rôle `TEMPS` ; `role("temps")`
-rend 13 ; `accumulate(pingouin, POLARITE, NON, 1)` passe, `accumulate(pingouin, POLARITE, nn, 1)` est refusé
-par `NotInVocabulary` ; `text_lang()` survit à `save`/`load` ; `new("en")` a le même vocabulaire aux
-mêmes ids), **T2.9** (`new("vocabulaire")` s'arrête), **T2.10** (D56 : `weight` lit un rôle,
-`weight_all` les somme, `pmi(army, ASSOC, build)` rend rien, `id("agent")` rend rien, un `event`
-nourrit le profil par la projection).
+- Dans `notion_in`, après le `bind`, ajoute `self.declare(node_id, NOTION)?;` : toute notion créée par le tampon est déclarée `notion`.
+  Exemple : après `intern("army")`, `is(57, NOTION)` est vrai, et `members(NOTION)` contient 57.
+- Dans `role`, après le `notion_in(VOCABULARY, name)`, ajoute
+  `if !self.has_nature(node_id, ROLE) { self.declare(node_id, ROLE)?; }` puis rends `Ok(node_id)`.
+  Exemple : `role("agent")` crée 59 et le déclare rôle ; le rappeler rend 59 sans redéclarer ; `role("kind")` rend 1, déjà rôle.
+
+**Vert quand :** `cargo test --test roles` → **10/10**. Ce que chaque test vérifie :
+
+- **T2.1** — les ids des réservés : `vocabulary_id("kind")` vaut 1 … `vocabulary_id("axe")` vaut 55 ; `kind` est réservé et rôle, `verbe` est
+  réservé mais pas rôle ; `id("kind")` rend rien (un nom du vocabulaire n'est pas un mot des textes) ; `notion_count()` et `global_links_count()`
+  valent 0 (les natures ne sont pas dans le profil).
+- **T2.2 à T2.4** — le profil par rôle (pas 3.4.5) : une tranche par rôle, deux rôles font deux arêtes, un rôle inconnu à la lecture ne crée rien.
+- **T2.5** — `closests` ne compte que les voisins communs dans le même rôle : renard est proche de chat (tous deux agents de courir), pas souris.
+- **T2.6** — les natures se lisent : army et build sont des notions ; agent est un rôle et une notion ; `role_count()` vaut 24.
+- **T2.7** — les erreurs des couches remontent (nom vide, lien réflexif) ; après `save` puis `load`, les liens, les rôles et le compteur d'ids
+  sont restaurés.
+- **T2.8 et T2.9** — les deux tables de D55 (pas 3.4.2).
+- **T2.10** — l'API par ids de D56 : `weight` lit un rôle, `weight_all` les additionne.
 
 ---
 
-## Pas 5 — `memory/compound.rs` : le squelette est une tranche ; l'empreinte
+## Pas 5 — `memory/compound.rs` : le squelette d'un composé, et comment le retrouver
+
+**Ce que tu fais dans ce pas** :
+
+1. dans `memory/compound.rs`, vide jusqu'ici : la struct `Skeleton` et ses quatre fonctions ;
+2. dans le même fichier, un `impl Memory` avec les lectures d'un composé : `kind_famrole`, `head`, `is_compound`, `compound_count`, `parts`,
+   `skeleton_of`, `occurrences`, `is_top_level`, `skeleton_matches`, `find` ;
+3. dans `memory/mod.rs`, dé-commente `mod compound;` et `pub use compound::Skeleton;` ; dans `lib.rs`, remets `Skeleton` dans
+   `use memory::{Memory, MemoryError, Skeleton};`.
+
+Rien n'écrit encore de composé : c'est le pas 6. Ici tu écris seulement de quoi **lire** un composé et de quoi le **retrouver**.
+
+### 5.1 — Ce qu'est un composé, sur le disque
+
+**Un composé est un nœud sans nom qui représente une structure** : une phrase, un groupe nominal, une quantité. « L'armée construit le barrage »
+sera le composé 61. Il n'a pas d'étiquette dans `Symbols` ; tout ce qu'il est tient dans sa table sortante, famille `STRUCTURE` (le numéro 0) :
+
+```
+out[61] : (STRUCTURE, kind,    56) compte 1   ← sa TÊTE : build. Le compte de cette arête = combien de fois la phrase a été lue.
+          (STRUCTURE, agent,   57) compte 1   ← army, en rôle agent
+          (STRUCTURE, patient, 58) compte 1   ← dam, en rôle patient
+in[56]  : (STRUCTURE, kind,    61)            ← les miroirs, dans la table entrante de chaque partie :
+in[57]  : (STRUCTURE, agent,   61)               « army est agent dans 61 »
+in[58]  : (STRUCTURE, patient, 61)
+```
+
+Trois questions se lisent directement sur ces tables :
+
+- **« est-ce un composé ? »** — le nœud a-t-il une arête `(STRUCTURE, kind, ·)` ? 61 oui, army (57) non ;
+- **« combien de fois a-t-il été lu ? »** — le compte de cette arête `kind` ;
+- **« dans quels composés army est-il agent ? »** — la tranche `(STRUCTURE, agent)` de la table **entrante** de 57 : `[61]`.
+
+**`memory/` ne connaît pas les numéros 0 et 1.** La famille de structure et le rôle de tête sont ceux du `Layout` (pas 2.4) :
+`self.layout.structure` et `self.layout.kind`. Tu n'écris jamais `STRUCTURE` ni `KIND` dans ce fichier.
+
+### 5.2 — Le squelette et l'empreinte
+
+**Le problème.** Cortex lit « l'armée construit le barrage » une deuxième fois, et donne les parties dans l'autre ordre : `(patient, dam)` puis
+`(agent, army)`. Ce doit être **le même composé 61**, dont le compte passe à 2, et non un composé 62. Cette règle — un contenu identique, un seul id —
+s'appelle le *hash-consing*. Pour l'appliquer, il faut pouvoir comparer deux structures quel que soit l'ordre de leurs parties.
+
+**Le squelette** est cette forme comparable : la liste des clés du composé (la tête et les parties), **triée**. Les deux lectures donnent la même :
+
+```
+Skeleton::canonical(&LAYOUT, 56, &[(60, 58), (59, 57)])     ← patient d'abord
+Skeleton::canonical(&LAYOUT, 56, &[(59, 57), (60, 58)])     ← agent d'abord
+   → Skeleton([ Key { famrole: (0 << 24) | 1,  node: 56 },   ← la tête : kind vaut 1, le plus petit rôle, donc toujours en premier
+                Key { famrole: (0 << 24) | 59, node: 57 },   ← agent
+                Key { famrole: (0 << 24) | 60, node: 58 } ])  ← patient
+```
+
+Les doublons restent : « le chat et le chien mangent » a deux clés `(agent, ·)`.
+
+**L'empreinte.** Comparer le squelette neuf à chacun des 100 000 composés existants serait trop lent. `Memory` garde donc une table
+`skeletons: FxHashMap<u64, NodeId>` (déclarée au pas 2.4) : **l'empreinte**, un nombre de 64 bits calculé à partir des clés du squelette, donne
+l'id du composé. Retrouver un composé coûte un calcul d'empreinte et une lecture de table. Deux squelettes différents peuvent, rarement, avoir la
+même empreinte. Donc :
+
+- après avoir trouvé un id par l'empreinte, on **vérifie** que ce composé a bien ce squelette (`skeleton_matches`) ;
+- le second composé qui tombe sur une empreinte déjà prise va dans `collisions: FxHashMap<u64, Vec<NodeId>>`, que `find` parcourt aussi.
+
+### 5.3 — Les fonctions
+
+`Skeleton` et ses fonctions, à recopier en tête de `compound.rs` :
 
 ```rust
 use super::*;
 use std::hash::{Hash, Hasher};
 
-/// La tranche « structure » sortante d'un composé, triée — (kind, tête) comprise. Quelle famille et quel rôle : ceux du `Layout` (D54).
+/// Les clés d'un composé (sa tête et ses parties), triées : la forme qui ne dépend pas de l'ordre des parties.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Skeleton(pub Vec<Key>);
 
-impl Skeleton {
-    pub fn canonical(layout: &Layout, head_node_id: NodeId, parts: &[(NodeId, NodeId)]) -> Skeleton {      // parts = (rôle, partie)
-        let mut keys: Vec<Key> = parts.iter().map(|&(role_node_id, part_node_id)| Key::new(layout.structure, role_node_id, part_node_id)).collect();
-        keys.push(Key::new(layout.structure, layout.kind, head_node_id));
-        keys.sort_unstable();                          // les doublons RESTENT (« chat et chien » = deux (agent, ·))
-        Skeleton(keys)
-    }
-    pub fn fingerprint(&self) -> u64;                  // un FxHasher sur les clés triées — VÉRIFIÉ ensuite (D52.5)
-    pub fn head(&self, layout: &Layout) -> Option<NodeId>;              // la clé de famrole == Key::famrole(layout.structure, layout.kind)
-    pub fn parts(&self, layout: &Layout) -> Vec<(NodeId, NodeId)>;      // les autres clés, en (rôle, partie)
-}
-
-impl Memory {
-    fn kind_famrole(&self) -> u32;                                                 // Key::famrole(self.layout.structure, self.layout.kind) — la clé de tête
-    pub fn head(&self, node_id: NodeId) -> Option<NodeId>;                       // la première entrée de out.slice(kind_famrole)
-    pub fn is_compound(&self, node_id: NodeId) -> bool;                          // head(node_id).is_some()
-    pub fn compound_count(&self, node_id: NodeId) -> Option<Count>;              // le compte de l'arête kind (D52.4)
-    pub fn parts(&self, node_id: NodeId) -> Vec<(NodeId, NodeId)>;              // (rôle, partie), sans kind, dans l'ordre trié
-    pub fn skeleton_of(&self, node_id: NodeId) -> Option<Skeleton>;
-    pub fn occurrences(&self, part_node_id: NodeId, role_node_id: NodeId) -> Vec<NodeId>;   // sources(part, layout.structure, rôle) : les composés qui me contiennent
-    pub fn is_top_level(&self, node_id: NodeId) -> bool;                         // composé ET in.family(layout.structure) vide
-    fn skeleton_matches(&self, node_id: NodeId, skeleton: &Skeleton) -> bool;    // out.family(layout.structure) == skeleton.0, clé à clé
-    pub fn find(&self, skeleton: &Skeleton) -> Option<NodeId>;                   // skeletons[fp], puis collisions[fp] ; chacun VÉRIFIÉ
-}
-```
-
-**Ce que chaque fonction réalise.** Tout ce fichier lit `self.layout` : `structure` (la famille du squelette), `kind` (le rôle de tête), `projection` (la famille où
-la projection écrit). Aucune constante. L'exemple : le composé 63, `build{agent: army, patient: dam}` de « L'objet en mémoire », dans une base de disposition `LAYOUT`.
-Sa table sortante contient trois arêtes de la famille 0 :
-(kind, build) compte 1, (agent, army) compte 1, (patient, dam) compte 1.
-
-```rust
 // dans impl Skeleton
-/// À quoi ça sert : la forme unique d'une structure, quel que soit l'ordre dans lequel on a donné les parties. C'est
-/// elle qu'on empreint et qu'on compare. Le corps ci-dessus.
+/// À quoi ça sert : construire le squelette d'une structure donnée par sa tête et ses parties, dans n'importe quel
+/// ordre. C'est lui que `find` cherche et que `insert_compound` (pas 6) range.
 ///
-/// Exemple : (&LAYOUT, build, [(patient, dam), (agent, army)]) et (&LAYOUT, build, [(agent, army), (patient, dam)])
-/// donnent le même `Skeleton`.
+/// Exemple : `canonical(&LAYOUT, 56, &[(60, 58), (59, 57)])` et `canonical(&LAYOUT, 56, &[(59, 57), (60, 58)])`
+/// rendent le même squelette, celui du §5.2.
+///
+/// Ce qu'elle fait :
+///   1. transforme chaque paire (rôle, partie) en `Key::new(layout.structure, rôle, partie)` et les met dans un `Vec` ;
+///   2. y ajoute la clé de la tête, `Key::new(layout.structure, layout.kind, head_node_id)` ;
+///   3. trie le `Vec` (`sort_unstable` : l'ordre des clés égales n'a pas d'importance) ; ne retire pas les doublons ;
+///   4. rend `Skeleton(keys)`.
 pub fn canonical(layout: &Layout, head_node_id: NodeId, parts: &[(NodeId, NodeId)]) -> Skeleton {
     todo!()
 }
 
 // dans impl Skeleton
-/// À quoi ça sert : un résumé sur 64 bits du squelette, la clé de la table `skeletons`. Deux squelettes égaux ont la
-/// même empreinte ; l'inverse n'est pas garanti (deux squelettes différents peuvent en avoir une commune, c'est rare),
-/// d'où la vérification dans `find`.
+/// À quoi ça sert : l'empreinte du squelette, la clé de la table `skeletons`. Deux squelettes égaux ont toujours la
+/// même empreinte ; deux squelettes différents en ont presque toujours une différente.
 ///
-/// Ce qu'elle fait : crée un `FxHasher` ; pour chaque clé, dans l'ordre trié, y verse `famrole` puis `node` ; rend le
-/// condensé.
+/// Exemple : les deux squelettes du §5.2 ont la même empreinte ; celui de « army construit dam » avec les rôles
+/// échangés, `canonical(&LAYOUT, 56, &[(59, 58), (60, 57)])`, en a une autre.
+///
+/// Ce qu'elle fait : crée un `rustc_hash::FxHasher::default()` ; pour chaque clé, dans l'ordre du `Vec`, appelle
+/// `key.famrole.hash(&mut hasher)` puis `key.node.hash(&mut hasher)` ; rend `hasher.finish()`.
+/// (`hash` vient du trait `Hash`, `finish` du trait `Hasher` : d'où le `use std::hash::{Hash, Hasher};`.)
 pub fn fingerprint(&self) -> u64 {
     todo!()
 }
 
 // dans impl Skeleton
-/// Ce qu'elle fait : cherche dans les clés celle dont le `famrole` est (layout.structure, layout.kind) et rend son
-/// nœud. `Skeleton::parts` rend les autres.
+/// À quoi ça sert : la tête d'un squelette.
+///
+/// Exemple : le squelette du §5.2 donne `Some(56)`.
+///
+/// Ce qu'elle fait : calcule `Key::famrole(layout.structure, layout.kind)` ; cherche (`find`) la première clé qui a ce
+/// `famrole` ; rend son `node`.
 pub fn head(&self, layout: &Layout) -> Option<NodeId> {
     todo!()
 }
 
-/// À quoi ça sert : « de quoi ce composé est-il une instance ? », et le test « est-ce un composé ? ».
+// dans impl Skeleton
+/// À quoi ça sert : les parties d'un squelette, sans la tête, en (rôle, partie).
 ///
-/// Exemple : 63 donne build ; army donne rien.
+/// Exemple : le squelette du §5.2 donne `[(59, 57), (60, 58)]`.
 ///
-/// Ce qu'elle fait : prend la table sortante ; prend la tranche `kind_famrole()` ; rend le nœud de sa première arête,
-/// s'il y en a une.
+/// Ce qu'elle fait : garde les clés dont le `famrole` n'est pas celui de la tête ; rend `(key.role(), key.node)` pour
+/// chacune.
+pub fn parts(&self, layout: &Layout) -> Vec<(NodeId, NodeId)> {
+    todo!()
+}
+```
+
+Les lectures de `Memory`, dans un `impl Memory { … }` du même fichier. Les exemples supposent le composé 61 du §5.1 déjà posé (au pas 6).
+
+```rust
+// dans impl Memory
+/// À quoi ça sert : le `famrole` de l'arête de tête, calculé une fois, pour ne pas le réécrire dans chaque fonction.
+///
+/// Exemple : avec `LAYOUT`, rend `(0 << 24) | 1`, c'est-à-dire 1.
+///
+/// Ce qu'elle fait : rend `Key::famrole(self.layout.structure, self.layout.kind)`.
+fn kind_famrole(&self) -> u32 {
+    todo!()
+}
+
+// dans impl Memory
+/// À quoi ça sert : la tête d'un composé. Sert aussi de test « est-ce un composé ? ».
+///
+/// Exemple : `head(61)` rend `Some(56)` ; `head(57)` rend `None` (army n'est pas un composé) ; un id inexistant, `None`.
+///
+/// Ce qu'elle fait : prend la table sortante (`self.out(id)?`) ; prend sa tranche `slice(self.kind_famrole())` ; rend
+/// le `node` de la première arête de la tranche (`next()`), s'il y en a une.
 pub fn head(&self, compound_node_id: NodeId) -> Option<NodeId> {
     todo!()
 }
 
-/// Ce qu'elle fait : vrai si `head` rend quelque chose.
+// dans impl Memory
+/// À quoi ça sert : « ce nœud est-il un composé ? ».
+///
+/// Exemple : 61 vrai ; 57 faux.
+///
+/// Ce qu'elle fait : rend `self.head(node_id).is_some()`.
 pub fn is_compound(&self, node_id: NodeId) -> bool {
     todo!()
 }
 
-// dans impl ArchivedView
-/// À quoi ça sert : « combien de fois cette phrase a-t-elle été lue ? » Le compte vit sur l'arête `kind` (D52.4).
+// dans impl Memory
+/// À quoi ça sert : le nombre de fois où ce composé a été lu. Il est rangé dans le compte de l'arête de tête.
 ///
-/// Exemple : après `bump(63, 2)`, 3.
+/// Exemple : `compound_count(61)` rend `Some(1)` ; après une deuxième lecture de la phrase, `Some(2)` ; `compound_count(57)`, `None`.
 ///
-/// Ce qu'elle fait : la même tranche que `head`, en rendant le compte de la première arête.
+/// Ce qu'elle fait : la même tranche que `head`, mais rend le `count` de la première arête au lieu de son `node`.
 pub fn compound_count(&self, compound_node_id: NodeId) -> Option<Count> {
     todo!()
 }
 
-/// À quoi ça sert : les participants, sans la tête, dans l'ordre des rôles.
+// dans impl Memory
+/// À quoi ça sert : les parties d'un composé, sans la tête : ce que `render` affiche, ce que la projection (pas 6) parcourt.
 ///
-/// Exemple : 63 donne (agent, army), (patient, dam).
+/// Exemple : `parts(61)` rend `[(59, 57), (60, 58)]` ; `parts(57)` rend `[]`.
 ///
-/// Ce qu'elle fait : parcourt la famille `layout.structure` de la table sortante ; saute l'arête dont le rôle est
-/// `layout.kind` ; rend les autres sous la forme (rôle, nœud). Liste vide si le nœud n'existe pas.
+/// Ce qu'elle fait : si la table sortante existe, parcourt sa famille `self.layout.structure` (`family(…)`), écarte
+/// l'arête dont `key.role()` vaut `self.layout.kind`, rend `(key.role(), key.node)` pour les autres ; sinon une liste vide.
 pub fn parts(&self, compound_node_id: NodeId) -> Vec<(NodeId, NodeId)> {
     todo!()
 }
 
-/// À quoi ça sert : relire le squelette d'un composé existant ; la consolidation, la fusion des alias et la Snapshot le
-/// retraduisent.
+// dans impl Memory
+/// À quoi ça sert : relire le squelette d'un composé existant (la nuit et l'export, étapes 8 et 9, s'en servent pour
+/// le reconstruire ailleurs).
 ///
-/// Ce qu'elle fait : copie toutes les clés de la famille `layout.structure` de la table sortante ; rend rien si la
-/// liste est vide, sinon un `Skeleton` de ces clés (déjà triées).
+/// Exemple : `skeleton_of(61)` rend le squelette du §5.2 ; `skeleton_of(57)` rend `None`.
+///
+/// Ce qu'elle fait : copie (`*key`) toutes les clés de la famille `self.layout.structure` de la table sortante dans un
+/// `Vec<Key>` ; s'il est vide, rend `None` ; sinon `Some(Skeleton(keys))`. Les clés sont déjà triées : la table l'est.
 pub fn skeleton_of(&self, compound_node_id: NodeId) -> Option<Skeleton> {
     todo!()
 }
 
 // dans impl Memory
-/// À quoi ça sert : « dans quels composés ce nœud est-il partie, à ce rôle ? » : la tranche structure de la table
-/// entrante. C'est la base de `matching`, `top_level`, `schemas`.
+/// À quoi ça sert : les composés dans lesquels ce nœud tient ce rôle. C'est la lecture de base de `matching` (pas 8).
 ///
-/// Exemple : (army, agent) donne 63 ; (build, kind) donne tous les événements dont la tête est build.
+/// Exemple : `occurrences(57, 59)` (army, agent) rend `[61]` ; `occurrences(56, 1)` (build, kind) rend tous les
+/// composés dont build est la tête.
 ///
-/// Ce qu'elle fait : `self.sources(part_node_id, self.layout.structure, role_node_id)` (la lecture entrante générique
-/// de `reads.rs`).
+/// Ce qu'elle fait : rend `self.sources(part_node_id, self.layout.structure, role_node_id)` (la lecture de la table
+/// entrante écrite au pas 3.2).
 pub fn occurrences(&self, part_node_id: NodeId, role_node_id: NodeId) -> Vec<NodeId> {
     todo!()
 }
 
-/// À quoi ça sert : « ce composé n'est-il contenu par personne ? » (étape 3 : une proposition enchâssée n'est pas un
-/// fait).
+// dans impl Memory
+/// À quoi ça sert : « ce composé est-il un fait de premier plan ? » — c'est-à-dire : n'est-il la partie d'aucun autre
+/// composé ? Dans « les scientifiques croient que la Terre se réchauffe », « la Terre se réchauffe » est une partie : ce
+/// n'est pas un fait affirmé (étape 3).
 ///
-/// Exemple : 63 donne vrai.
+/// Exemple : `is_top_level(61)` rend vrai : aucun composé ne contient 61. `is_top_level(57)` rend faux : army n'est pas
+/// un composé.
 ///
-/// Ce qu'elle fait : vrai si c'est un composé et que la famille `layout.structure` de sa table entrante est vide.
+/// Ce qu'elle fait : vrai si `self.is_compound(id)` ET si la famille `self.layout.structure` de sa table entrante est
+/// vide (`family(…).next().is_none()`) ; une table entrante absente compte comme vide.
 pub fn is_top_level(&self, compound_node_id: NodeId) -> bool {
     todo!()
 }
 
 // dans impl Memory
-/// À quoi ça sert : la vérification après l'empreinte : le composé trouvé a-t-il exactement ce squelette ?
+/// À quoi ça sert : vérifier que le composé trouvé par l'empreinte a bien ce squelette (§5.2).
 ///
-/// Ce qu'elle fait : compare, clé à clé, la famille `layout.structure` de la table sortante du composé avec les clés du
-/// squelette ; les deux sont triées, la comparaison est un simple `eq` d'itérateurs. Faux si le nœud n'existe pas.
+/// Exemple : (61, le squelette du §5.2) rend vrai ; (61, le squelette des rôles échangés) rend faux.
+///
+/// Ce qu'elle fait : prend la table sortante (faux si elle n'existe pas) ; compare les clés de sa famille
+/// `self.layout.structure` aux clés du squelette, une à une, dans l'ordre : les deux listes sont triées, donc
+/// `iterateur_des_clés.eq(skeleton.0.iter().copied())` suffit.
 fn skeleton_matches(&self, compound_node_id: NodeId, skeleton: &Skeleton) -> bool {
     todo!()
 }
 
-// dans impl View
-/// À quoi ça sert : « ce composé existe-t-il déjà ? », le hash-consing.
+// dans impl Memory
+/// À quoi ça sert : « ce composé existe-t-il déjà ? » — le hash-consing, sans rien créer.
 ///
-/// Exemple : le squelette de build avec dam en patient et army en agent donne 63.
+/// Exemple : `find(&canonical(&LAYOUT, 56, &[(60, 58), (59, 57)]))` rend `Some(61)` ;
+/// `find(&canonical(&LAYOUT, 56, &[(59, 57)]))` rend `None` (pas la même structure : une partie de moins).
 ///
-/// Ce qu'elle fait : calcule l'empreinte ; regarde dans `skeletons` ; si un id y est et que `skeleton_matches` le
-/// confirme, le rend ; sinon regarde la liste de `collisions` pour cette empreinte et rend le premier id qui passe
-/// `skeleton_matches` ; sinon rien.
+/// Ce qu'elle fait :
+///   1. calcule `skeleton.fingerprint()` ;
+///   2. si `self.skeletons` contient cette empreinte et que `skeleton_matches` confirme l'id trouvé, rend cet id ;
+///   3. sinon, prend la liste `self.collisions` de cette empreinte (rien si elle n'existe pas) et rend le premier id
+///      qui passe `skeleton_matches` ;
+///   4. sinon `None`.
+/// Idiome : l'étape 2 s'écrit `if let Some(&id) = self.skeletons.get(&fp) && self.skeleton_matches(id, skeleton) { return Some(id); }`.
 pub fn find(&self, skeleton: &Skeleton) -> Option<NodeId> {
     todo!()
 }
 ```
 
-**Piège :** trier **avant** d'empreindre ; comparer **après** — `kind = 1` est le plus petit
-rôle : l'arête de tête est toujours **la première** de la plage.
-
-**Vert quand :**
+**Vert quand :** dans `memory/tests.rs`, ce test (déjà dans la référence, à recopier) passe. Il construit deux fois le même squelette avec les
+parties dans un ordre différent, vérifie qu'ils sont égaux et ont la même empreinte, qu'un squelette aux rôles échangés a une autre empreinte, et
+que la tête est la première clé :
 
 ```rust
-    #[test]
-    fn skeleton_is_order_independent() {
-        let skeleton_a = Skeleton::canonical(&LAYOUT, 34, &[(32, 36), (31, 35)]);   // LAYOUT : la const du fichier de tests
-        let skeleton_b = Skeleton::canonical(&LAYOUT, 34, &[(31, 35), (32, 36)]);
-        assert_eq!(skeleton_a, skeleton_b);
-        assert_eq!(skeleton_a.fingerprint(), skeleton_b.fingerprint());
-        assert_ne!(skeleton_a.fingerprint(), Skeleton::canonical(&LAYOUT, 34, &[(31, 36), (32, 35)]).fingerprint());
-        assert_eq!(skeleton_a.0[0], Key::new(STRUCTURE, KIND, 34));
-        assert_eq!(skeleton_a.head(&LAYOUT), Some(34));
-    }
+#[test]
+fn skeleton_is_order_independent() {
+    let first_skeleton = Skeleton::canonical(&LAYOUT, 34, &[(32, 36), (31, 35)]);
+    let second_skeleton = Skeleton::canonical(&LAYOUT, 34, &[(31, 35), (32, 36)]);
+    assert_eq!(first_skeleton, second_skeleton);
+    assert_eq!(first_skeleton.fingerprint(), second_skeleton.fingerprint());
+    assert_ne!(first_skeleton.fingerprint(), Skeleton::canonical(&LAYOUT, 34, &[(31, 36), (32, 35)]).fingerprint());
+    assert_eq!(first_skeleton.0[0], Key::new(STRUCTURE, KIND, 34)); // kind = 1 : le plus petit rôle, donc premier
+    assert_eq!(first_skeleton.head(&LAYOUT), Some(34));
+}
 ```
 
 ---
 
-## Pas 6 — `memory/compound.rs` : `insert_compound`, `bump`, la projection (D44)
+## Pas 6 — `memory/compound.rs` : poser un composé, compter une lecture de plus, et la projection
 
-```rust
-impl Memory {
-    /// Pose un composé NEUF : la structure (le compte sur kind, 1 sur les parties), l'empreinte, la projection.
-    pub fn insert_compound(&mut self, compound_node_id: NodeId, skeleton: Skeleton, count: Count) -> Result<(), MemoryError>;
-    /// Une occurrence de plus : +count sur kind (deux écritures), puis la projection.
-    pub fn bump(&mut self, compound_node_id: NodeId, count: Count) -> Result<(), MemoryError>;
-    /// Chaque partie, et chaque tête de sa chaîne, reçoit `x →rôle→ tête` dans le profil.
-    fn project(&mut self, compound_node_id: NodeId, count: Count) -> Result<(), MemoryError>;
-}
+**Ce que tu fais dans ce pas** — trois fonctions de plus dans l'`impl Memory` de `compound.rs` :
+
+1. `insert_compound` : poser un composé neuf ;
+2. `bump` : compter une lecture de plus d'un composé déjà posé ;
+3. `project` (privée) : écrire dans le profil ce que le composé apprend sur ses parties.
+
+### 6.1 — Poser un composé
+
+Le composé 61 du pas 5 (« l'armée construit le barrage ») est posé par `insert_compound(61, squelette, 1)`. L'id 61 a été demandé à l'`IdSpace`
+et le nœud créé par `touch` **avant** l'appel : ce sont la façade et son tampon qui allouent (pas 7), `Memory` ne fait que remplir. Poser, c'est
+écrire les trois arêtes du §5.1 : la tête avec le compte (1), chaque partie avec le compte 1. Le compte d'un composé ne vit **que** sur l'arête de
+tête : c'est elle que `compound_count` lit, et elle seule que `bump` augmente.
+
+### 6.2 — La projection
+
+**Le problème.** Le profil (la famille `PROFIL`, celle de `weight` et de `closests`) ne doit pas ignorer les phrases. Après « l'armée construit le
+barrage », `weight(army, agent, build)` doit valoir 1 : army a été agent de build.
+
+**La projection** écrit ces liens à partir du composé. Pour chaque partie, une arête `partie →rôle→ tête` dans la famille `self.layout.projection`
+(`PROFIL` dans `LAYOUT`) :
+
 ```
+après insert_compound(61, …) :   army(57) →agent(59)→ build(56)    compte +1
+                                 dam(58)  →patient(60)→ build(56)  compte +1
+```
+
+**La cible est la tête du composé, pas le composé** : `army →agent→ build`, jamais `army →agent→ 61`. Le profil parle de notions ; 61 n'en est pas une.
+
+**La chaîne des têtes.** Une partie peut être elle-même un composé. Dans « l'armée américaine construit le barrage », l'agent est le groupe 63 =
+`army{attribut: united_states}`. La projection écrit l'arête sur le groupe **et** sur sa tête, army : sinon `weight(army, agent, build)` ignorerait
+toutes les phrases où l'armée est qualifiée. Elle ne l'écrit pas sur `united_states`, qui n'est pas la tête du groupe :
+
+```
+groupe 63 →agent→ build    +1     ← la partie elle-même
+army   57 →agent→ build    +1     ← la tête de la partie
+united_states              rien   ← une partie de la partie, pas sa tête
+```
+
+### 6.3 — Les fonctions
 
 ```rust
 // dans impl Memory
-///   1. `let head_node_id = skeleton.head(&self.layout).ok_or(MemoryError::NENode)?;` Vérifier avant d'écrire :
-///      `compound_node_id` existe ; chaque `key.node` et chaque `key.role()` existent (`NENode`) ; `compound_node_id` n'a
-///      aucune arête sortante (sinon `AlreadyCompound`).
-///   2. `self.link(compound_node_id, self.layout.structure, self.layout.kind, head_node_id, count)?` — le compte vit
-///      ici ; puis, pour chaque `key` de `skeleton.0` avec `key.role() != self.layout.kind` :
-///      `self.link(compound_node_id, self.layout.structure, key.role(), key.node, 1)?`. Les miroirs sont les occurrences.
-///   3. Nature : rien (D52.3).
-///   4. `let fingerprint = skeleton.fingerprint();` — `skeletons.insert(fingerprint, compound_node_id)` si libre,
-///      sinon `collisions.entry(fingerprint).or_default().push(compound_node_id)`.
-///   5. `self.project(compound_node_id, count)`.
+/// À quoi ça sert : poser un composé neuf, dont l'id existe déjà (créé par la façade : `ids.next()` puis `touch`).
+///
+/// Exemple : sur la base du pas 4, après `touch(61)`, `insert_compound(61, canonical(&LAYOUT, 56, &[(59, 57), (60, 58)]), 1)`
+/// écrit les trois arêtes du §5.1, range l'empreinte, et projette : ensuite `compound_count(61)` vaut `Some(1)`,
+/// `weight(57, PROFIL, 59, 56)` vaut `Some(1)`, `find(…le même squelette…)` rend `Some(61)`.
+/// Refus : un nœud du squelette (partie ou rôle) qui n'existe pas → `NENode` ; un id qui a déjà des arêtes sortantes
+/// → `AlreadyCompound`. Dans les deux cas, rien n'est écrit.
+///
+/// Ce qu'elle fait :
+///   1. Vérifier, AVANT toute écriture : `compound_node_id` existe (sinon `NENode`) ; pour chaque clé du squelette,
+///      `key.node` et `key.role()` existent (sinon `NENode`) ; la table sortante de `compound_node_id` est vide
+///      (sinon `AlreadyCompound`). Vérifier d'abord évite de laisser un composé à moitié écrit.
+///   2. Prendre la tête : `skeleton.head(&self.layout)` (sinon `NENode`).
+///   3. Écrire l'arête de tête avec le compte : `self.link(id, self.layout.structure, self.layout.kind, tête, count)?`.
+///   4. Écrire chaque partie avec le compte 1 : pour chaque clé dont `key.role() != self.layout.kind`,
+///      `self.link(id, self.layout.structure, key.role(), key.node, 1)?`. Les miroirs écrits par `link` sont les
+///      occurrences du pas 5.
+///   5. Ranger l'empreinte : `let fingerprint = skeleton.fingerprint();` ; si `self.skeletons` ne la contient pas,
+///      `self.skeletons.insert(fingerprint, id)` ; sinon `self.collisions.entry(fingerprint).or_default().push(id)`.
+///   6. Projeter : `self.project(id, count)`.
+/// Aucune nature n'est écrite : celle d'un composé se déduit de sa tête (pas 4, §4.1).
 pub fn insert_compound(&mut self, compound_node_id: NodeId, skeleton: Skeleton, count: Count) -> Result<(), MemoryError> {
     todo!()
 }
 
 // dans impl Memory
-/// À quoi ça sert : une occurrence de plus d'un composé déjà connu.
+/// À quoi ça sert : compter une lecture de plus d'un composé déjà posé (c'est ce que fait le hash-consing quand `find`
+/// le retrouve), et projeter cette lecture.
 ///
-/// Ce qu'elle fait : prend la tête (refus `NENode` si ce n'est pas un composé) ; ajoute `count` à l'arête
-/// (layout.structure, layout.kind, tête) par `link`, ce qui augmente le compte du composé (D52.4) et son miroir dans la
-/// table entrante de la tête ; puis appelle `project`.
+/// Exemple : `bump(61, 2)` : `compound_count(61)` passe de 1 à 3, et `weight(57, PROFIL, 59, 56)` (army →agent→ build)
+/// passe de 1 à 3. `bump(57, 1)` est refusé par `NENode` : army n'est pas un composé.
+///
+/// Ce qu'elle fait :
+///   1. prend la tête : `self.head(id).ok_or(MemoryError::NENode)?` ;
+///   2. `self.link(id, self.layout.structure, self.layout.kind, tête, count)?` : le compte de l'arête de tête monte ;
+///   3. `self.project(id, count)`.
 pub fn bump(&mut self, compound_node_id: NodeId, count: Count) -> Result<(), MemoryError> {
     todo!()
 }
 
 // dans impl Memory
-/// À quoi ça sert : écrire dans le profil ce que le composé apprend sur ses parties : « army a été agent de build ». Et
-/// pas seulement sur la partie : sur toute sa chaîne de têtes. Si la partie est le groupe `army{attribut:
-/// united_states}`, alors le groupe et `army` reçoivent l'arête.
+/// À quoi ça sert : écrire dans le profil ce que le composé apprend sur ses parties et sur leurs têtes (§6.2).
 ///
-/// Ce qu'elle fait : prend la tête ; pour chaque (rôle, partie) de `parts` : part de la partie ; en boucle, si le nœud
-/// courant n'est pas la tête, écrit `link(courant, self.layout.projection, rôle, tête, count)` ; puis remonte : si le
-/// nœud courant a lui-même une tête (c'est un composé), le nœud courant devient cette tête et on recommence ; sinon la
-/// boucle s'arrête.
+/// Exemple : pour 61, écrit army →agent→ build et dam →patient→ build, chacun avec `count`. Pour un composé dont
+/// l'agent est le groupe 63 = army{attribut: united_states}, écrit 63 →agent→ build ET army →agent→ build.
 ///
-/// Piège : la projection cible la tête du composé, pas le composé : `army →agent→ build`, jamais `army →agent→ 63`.
+/// Ce qu'elle fait :
+///   1. prend la tête du composé (sinon `NENode`) ;
+///   2. pour chaque (rôle, partie) de `self.parts(id)` :
+///        a. `let mut current = partie;`
+///        b. en boucle : si `current != tête`, écrit `self.link(current, self.layout.projection, rôle, tête, count)?` ;
+///           puis, si `current` a une tête (`self.head(current)`), `current` devient cette tête et on recommence ;
+///           sinon on sort de la boucle ;
+///   3. rend `Ok(())`.
+/// Le test `current != tête` évite un lien réflexif quand une partie a la même tête que le composé (un groupe
+/// `build{…}` dans un événement de tête build) : `link` le refuserait.
+/// Idiome : `self.parts(id)` rend un `Vec` (une copie), donc la boucle peut appeler `self.link` (qui emprunte
+/// `self` en mutable) sans conflit d'emprunt.
 fn project(&mut self, compound_node_id: NodeId, count: Count) -> Result<(), MemoryError> {
     todo!()
 }
 ```
 
-**Vert quand :**
+**Vert quand :** dans `memory/tests.rs`, ce test (dans la référence, à recopier) passe. Sur une mémoire où les nœuds 1 à 41 existent, il pose
+le groupe 40 = `army{attribut: united_states}`, puis l'événement 41 = `build{agent: 40, patient: dam}`, et vérifie : la projection sur le groupe
+et sur army, pas sur united_states ; les occurrences ; le compte ; `find` ; puis `bump` ; puis le premier plan. La dernière ligne (`matching`)
+attend le pas 8 : laisse-la en commentaire jusque-là.
 
 ```rust
-    #[test]
-    fn compound_projects_on_head_chain() {
-        let mut memory = base(41);   // 31=agent 32=patient 33=attribut 34=build 35=army 36=dam 37=united_states
-        memory.insert_compound(40, Skeleton::canonical(&LAYOUT, 35, &[(33, 37)]), 1).unwrap();           // army{attribut: united_states}
-        memory.insert_compound(41, Skeleton::canonical(&LAYOUT, 34, &[(31, 40), (32, 36)]), 1).unwrap();  // build{agent: g, patient: dam}
-        assert_eq!(memory.weight(40, PROFIL, 31, 34), Some(1));    // le groupe est agent de build (la projection écrit dans layout.projection = PROFIL)
-        assert_eq!(memory.weight(35, PROFIL, 31, 34), Some(1));    // ET army, sa tête
-        assert_eq!(memory.weight(37, PROFIL, 31, 34), None);       // pas le modificateur
-        assert!(memory.occurrences(36, 32).contains(&41));
-        assert!(memory.is_compound(41) && memory.head(41) == Some(34));   // la nature (événement ↔ tête verbe) se teste côté façade : roles.rs, compounds.rs
-        assert_eq!(memory.compound_count(41), Some(1));
-        assert_eq!(memory.find(&Skeleton::canonical(&LAYOUT, 34, &[(32, 36), (31, 40)])), Some(41));
-        memory.bump(41, 2).unwrap();
-        assert_eq!(memory.compound_count(41), Some(3));
-        assert_eq!(memory.weight(35, PROFIL, 31, 34), Some(3));    // la projection suit
-        assert!(memory.is_top_level(41) && !memory.is_top_level(40));
-    }
-```
-
-`cargo test --lib` → 15 passés ; `cargo test --test takalaya` 20/20.
-
----
-
-## Pas 7 — `lib.rs` : `compound`, `event`, `group`, et les lectures du composé — par ids (D56)
-
-```rust
-impl Takalaya {
-    /// Le composé `tête{rôle: partie, …}` : rend (id, créé). Une partie invalide ne consomme pas d'id.
-    pub fn compound(&mut self, head_node_id: NodeId, parts: &[(NodeId, NodeId)], count: Count) -> Result<(NodeId, bool), TakalayaError>;   // parts = (rôle, partie)
-    pub fn event(&mut self, verb_node_id: NodeId, parts: &[(NodeId, NodeId)]) -> Result<NodeId, TakalayaError>;   // la tête est déclarée VERBE
-    pub fn group(&mut self, noun_node_id: NodeId, parts: &[(NodeId, NodeId)]) -> Result<NodeId, TakalayaError>;   // la tête est déclarée NOM
-    fn head_of_nature(&mut self, head_node_id: NodeId, nature_node_id: NodeId, parts: &[(NodeId, NodeId)]) -> Result<NodeId, TakalayaError>;
-
-    pub fn find(&self, head_node_id: NodeId, parts: &[(NodeId, NodeId)]) -> Option<NodeId>;   // sans créer
-    pub fn compound_count(&self, compound_node_id: NodeId) -> Option<Count>;
-    pub fn is_compound(&self, node_id: NodeId) -> bool;
-    pub fn skeleton_of(&self, compound_node_id: NodeId) -> Option<Skeleton>;
-    pub fn is_top_level(&self, compound_node_id: NodeId) -> bool;
-    pub fn head(&self, compound_node_id: NodeId) -> Option<NodeId>;
-    pub fn parts(&self, compound_node_id: NodeId) -> Vec<(NodeId, NodeId)>;             // (rôle, partie), hors tête
-    pub fn occurrences(&self, node_id: NodeId, role_node_id: NodeId) -> Vec<NodeId>;    // les composés où ce nœud tient ce rôle
-    /// Une notion → son nom ; un composé → `tête{rôle: rendu, …}`, récursif.
-    pub fn render(&self, node_id: NodeId) -> String;
+#[test]
+fn compound_projects_on_head_chain() {
+    let mut m = base(41); // 31=agent 32=patient 33=attribut 34=build 35=army 36=dam 37=united_states
+    m.insert_compound(40, Skeleton::canonical(&LAYOUT, 35, &[(33, 37)]), 1).unwrap(); // army{attribut: united_states}
+    m.insert_compound(41, Skeleton::canonical(&LAYOUT, 34, &[(31, 40), (32, 36)]), 1).unwrap(); // build{agent: 40, patient: dam}
+    assert_eq!(m.weight(40, PROFIL, 31, 34), Some(1)); // le groupe est agent de build
+    assert_eq!(m.weight(35, PROFIL, 31, 34), Some(1)); // ET army, sa tête
+    assert_eq!(m.weight(37, PROFIL, 31, 34), None); // pas le modificateur
+    assert!(m.occurrences(36, 32).contains(&41)); // dam apparaît en patient dans 41
+    assert!(m.is_compound(41) && m.head(41) == Some(34));
+    assert_eq!(m.compound_count(41), Some(1));
+    assert_eq!(m.find(&Skeleton::canonical(&LAYOUT, 34, &[(32, 36), (31, 40)])), Some(41));
+    m.bump(41, 2).unwrap();
+    assert_eq!(m.compound_count(41), Some(3));
+    assert_eq!(m.weight(35, PROFIL, 31, 34), Some(3));
+    assert!(m.is_top_level(41) && !m.is_top_level(40));
+    // assert_eq!(m.matching(&[(STRUCTURE, 31, 35)], &[]), vec![41]); // ← pas 8
 }
 ```
 
-**Ce que chaque fonction réalise.** Exemple : `build` = 57 (verbe), `army` = 56, `dam` = 60, `agent` = 58, `patient` = 59 ; « l'armée construit
-le barrage » est `event(build, &[(agent, army), (patient, dam)])`, l'id 63.
+Et `cargo test --test takalaya` reste à 20/20 : rien de ce que ces tests appellent n'a changé.
+
+---
+
+## Pas 7 — `lib.rs` : créer un composé depuis la façade, et le lire
+
+**Ce que tu fais dans ce pas** — tout dans `lib.rs` :
+
+1. `compound` : le tampon d'unification des composés (trouver le composé s'il existe, sinon l'allouer et le poser) ;
+2. `event`, `group`, et leur corps commun `head_of_nature` ;
+3. `find`, `render`, et sept lectures déléguées à `Memory` ;
+4. la seconde moitié de `has_nature` : la déduction par la tête (§4.1) ;
+5. dans `to_text`, la liste des composés.
+
+### 7.1 — Ce que la façade ajoute au pas 6
+
+`Memory::insert_compound` (pas 6) pose un composé dont l'id existe déjà. Trois choses manquent pour que Cortex puisse écrire « l'armée
+construit le barrage » en un appel :
+
+- **retrouver avant de créer** : si ce squelette existe déjà, c'est une lecture de plus (`bump`), pas un nouveau composé ;
+- **allouer l'id** : `ids.next()` puis `memory.touch`, comme `notion_in` le fait pour une notion — c'est le même tampon d'unification, avec un
+  squelette pour clé au lieu d'une chaîne ;
+- **poser la nature sur la tête** : `event` déclare sa tête `verbe`, `group` la déclare `nom`.
+
+Sur la base du pas 4, `t.event(56, &[(59, 57), (60, 58)])` alloue 61, pose `build{agent: army, patient: dam}`, et déclare build verbe.
+Le même appel, parties dans l'autre ordre, rend encore 61, et `compound_count(61)` passe à 2.
+
+**Une partie invalide ne consomme pas d'id.** Si une partie n'existe pas, `compound` refuse **avant** `ids.next()` : sinon chaque refus ferait
+un trou dans la numérotation (T3.5 à l'étape 3 le vérifie avec `allocated()`).
+
+### 7.2 — Les fonctions
 
 ```rust
-/// À quoi ça sert : le tampon d'unification pour un composé : la version de `notion_in` où la clé n'est pas une chaîne
-/// mais un squelette.
+/// À quoi ça sert : créer ou retrouver le composé `tête{rôle: partie, …}`. Rend (l'id, vrai s'il vient d'être créé).
 ///
-/// Exemple : (57, [(58, 56), (59, 60)], 1) rend (63, vrai) ; le même appel rend (63, faux) et le compte du composé
-/// passe à 2.
+/// Exemple : `compound(56, &[(59, 57), (60, 58)], 1)` rend `(61, true)` ; `compound(56, &[(60, 58), (59, 57)], 1)`
+/// rend ensuite `(61, false)`, et `compound_count(61)` vaut 2. `compound(56, &[(59, 999)], 1)` est refusé par `NENode`
+/// et `allocated()` n'a pas bougé. `compound(56, &[(POLARITE, 57)], 1)` est refusé par `NotInVocabulary("army")` :
+/// la valeur d'une polarité doit être un mot du vocabulaire (pas 3.4.4).
 ///
-/// Ce qu'elle fait : `check_value` sur chaque (rôle, partie) — une partie de rôle fermé hors vocabulaire est refusée
-/// avant tout ; construit le squelette canonique (`Skeleton::canonical(&LAYOUT, head_node_id, parts)`). Le cherche par
-/// `find` de `Memory` : s'il existe, `bump` de `count` dessus et rend (id, faux). Sinon, avant d'allouer un id, vérifie
-/// que chaque nœud et chaque rôle du squelette existent (sinon `NENode`, et aucun id n'a été consommé : T3.5). Puis
-/// demande un id à l'`IdSpace`, le fait exister par `touch`, appelle `insert_compound`, et rend (id, vrai).
+/// Ce qu'elle fait :
+///   1. pour chaque (rôle, partie) : `self.check_value(rôle, partie)?` ;
+///   2. `let skeleton = Skeleton::canonical(&LAYOUT, head_node_id, parts);` ;
+///   3. si `self.memory.find(&skeleton)` rend un id : `self.memory.bump(id, count)?` et rend `Ok((id, false))` ;
+///   4. sinon, AVANT d'allouer : pour chaque clé du squelette, si `key.node` ou `key.role()` n'existe pas
+///      (`self.memory.exists`), rend `Err(MemoryError::NENode.into())` ;
+///   5. `let id = self.ids.next();` ; `self.memory.touch(id);` ; `self.memory.insert_compound(id, skeleton, count)?;` ;
+///   6. rend `Ok((id, true))`.
 pub fn compound(&mut self, head_node_id: NodeId, parts: &[(NodeId, NodeId)], count: Count) -> Result<(NodeId, bool), TakalayaError> {
     todo!()
 }
 
-/// À quoi ça sert : le corps commun de `event`, `group` et `quantity` (étape 4) : poser la nature sur la tête (D52.3),
-/// puis créer le composé.
+/// À quoi ça sert : le corps commun de `event`, `group` et (étape 4) `quantity` : déclarer la nature de la tête, puis
+/// créer le composé avec un compte de 1.
 ///
-/// Ce qu'elle fait : si la tête n'existe pas, `NENode` ; si elle n'a pas encore la nature (`has_nature`), la déclare
-/// (`declare`) ; appelle `compound` avec un compte de 1 et rend l'id seul.
+/// Exemple : `head_of_nature(56, VERBE, &[(59, 57), (60, 58)])` déclare build verbe (s'il ne l'était pas) et rend 61.
+/// `head_of_nature(999, VERBE, …)` est refusé par `NENode` : la tête n'existe pas.
+///
+/// Ce qu'elle fait :
+///   1. si `!self.memory.exists(head_node_id)`, rend `Err(MemoryError::NENode.into())` (sans ce test, `declare`
+///      refuserait aussi, mais l'erreur viendrait d'une écriture de nature, ce qui est moins clair) ;
+///   2. si `!self.has_nature(head_node_id, nature_node_id)`, `self.declare(head_node_id, nature_node_id)?` ;
+///   3. rend l'id de `self.compound(head_node_id, parts, 1)?` (le booléen « créé » est jeté).
 fn head_of_nature(&mut self, head_node_id: NodeId, nature_node_id: NodeId, parts: &[(NodeId, NodeId)]) -> Result<NodeId, TakalayaError> {
     todo!()
 }
 
-/// À quoi ça sert : une phrase.
+/// À quoi ça sert : écrire une phrase : un composé dont la tête est un verbe.
 ///
-/// Exemple : rend 63 ; `build` devient un verbe, donc 63 est un événement.
+/// Exemple : `event(56, &[(59, 57), (60, 58)])` rend 61 ; ensuite `is(56, VERBE)` et `is(61, EVENEMENT)` sont vrais.
+/// Une partie peut être un composé : « les scientifiques croient que [la Terre se réchauffe] » met l'id du composé
+/// intérieur en patient (étape 3).
 ///
-/// Ce qu'elle fait : `head_of_nature(verbe, VERBE, parts)`. Une partie peut être un composé (« Chrystelle voit que [le
-/// chat court] », étape 3) : c'est un id comme un autre.
+/// Ce qu'elle fait : rend `self.head_of_nature(verb_node_id, VERBE, parts)`.
 pub fn event(&mut self, verb_node_id: NodeId, parts: &[(NodeId, NodeId)]) -> Result<NodeId, TakalayaError> {
     todo!()
 }
 
-/// À quoi ça sert : un groupe nominal.
+/// À quoi ça sert : écrire un groupe nominal : un composé dont la tête est un nom.
 ///
-/// Exemple : (mouse, [(ATTRIBUT, blue)]).
+/// Exemple : avec `united_states` = 62, `group(57, &[(ATTRIBUT, 62)])` rend 63 = `army{attribut: united_states}` ;
+/// ensuite `is(57, NOM)` et `is(63, GROUPE)` sont vrais, et 63 peut être agent d'un `event`.
 ///
-/// Ce qu'elle fait : `head_of_nature(nom, NOM, parts)`.
+/// Ce qu'elle fait : rend `self.head_of_nature(noun_node_id, NOM, parts)`.
 pub fn group(&mut self, noun_node_id: NodeId, parts: &[(NodeId, NodeId)]) -> Result<NodeId, TakalayaError> {
     todo!()
 }
 
-/// À quoi ça sert : chercher sans créer.
+/// À quoi ça sert : chercher un composé sans le créer.
 ///
-/// Exemple : (57, [(58, 56), (59, 60)]) rend 63 ; (57, [(58, 61)]) rend rien.
+/// Exemple : `find(56, &[(60, 58), (59, 57)])` rend `Some(61)` ; `find(56, &[(59, 57)])` rend `None` : une partie de
+/// moins, ce n'est pas la même structure (pour « contient au moins », c'est `matching`, au pas 8).
 ///
-/// Ce qu'elle fait : `find` de `Memory` sur le squelette canonique.
+/// Ce qu'elle fait : rend `self.memory.find(&Skeleton::canonical(&LAYOUT, head_node_id, parts))`.
 pub fn find(&self, head_node_id: NodeId, parts: &[(NodeId, NodeId)]) -> Option<NodeId> {
     todo!()
 }
-```
-Sept lectures déléguées à `Memory`, même nom, mêmes arguments (elles lisent `layout`, la façade n'a rien à passer) :
 
-```rust
-// dans impl ArchivedView
-/// À quoi ça sert : combien de fois ce composé a été lu.
+/// À quoi ça sert : la forme lisible d'un nœud, pour afficher et pour les tests : un nom, ou `tête{rôle: partie, …}`.
 ///
-/// Exemple : 63 donne `Some(1)`, puis `Some(2)` après le même `event` ; 56 (army) donne `None`.
+/// Exemple : `render(61)` rend "build{agent: army, patient: dam}" ; `render(57)` rend "army" ; un composé dont une
+/// partie est un groupe rend le groupe entre accolades : "build{agent: army{attribut: united_states}, patient: dam}".
+/// Un id qui n'a ni nom ni tête rend "#" suivi de l'id.
 ///
-/// Ce qu'elle fait : `self.memory.compound_count(…)`.
-pub fn compound_count(&self, compound_node_id: NodeId) -> Option<Count> {
-    todo!()
-}
-
-/// À quoi ça sert : distinguer un composé d'une notion.
-///
-/// Exemple : 63 vrai ; 56 faux.
-///
-/// Ce qu'elle fait : `self.memory.is_compound(node_id)`.
-pub fn is_compound(&self, node_id: NodeId) -> bool {
-    todo!()
-}
-
-/// À quoi ça sert : le squelette d'un composé (tête et parties triées), pour le comparer ou le reconstruire.
-///
-/// Exemple : 63 donne le squelette de `build{agent: army, patient: dam}`.
-///
-/// Ce qu'elle fait : `self.memory.skeleton_of(compound_node_id)`.
-pub fn skeleton_of(&self, compound_node_id: NodeId) -> Option<Skeleton> {
-    todo!()
-}
-
-/// À quoi ça sert : un fait de premier plan, partie d'aucun autre composé (étape 3).
-///
-/// Exemple : 63 vrai.
-///
-/// Ce qu'elle fait : `self.memory.is_top_level(compound_node_id)`.
-pub fn is_top_level(&self, compound_node_id: NodeId) -> bool {
-    todo!()
-}
-
-/// À quoi ça sert : la tête d'un composé.
-///
-/// Exemple : 63 donne `Some(57)` ; 56 donne `None`.
-///
-/// Ce qu'elle fait : `self.memory.head(compound_node_id)`.
-pub fn head(&self, compound_node_id: NodeId) -> Option<NodeId> {
-    todo!()
-}
-
-/// À quoi ça sert : les (rôle, partie), hors tête, par id de rôle.
-///
-/// Exemple : 63 donne `[(58, 56), (59, 60)]`.
-///
-/// Ce qu'elle fait : `self.memory.parts(compound_node_id)`.
-pub fn parts(&self, compound_node_id: NodeId) -> Vec<(NodeId, NodeId)> {
-    todo!()
-}
-
-/// À quoi ça sert : les composés où ce nœud tient ce rôle.
-///
-/// Exemple : (army, agent) donne `[63]` ; (dam, agent) donne `[]`.
-///
-/// Ce qu'elle fait : `self.memory.occurrences(node_id, role_node_id)`.
-pub fn occurrences(&self, node_id: NodeId, role_node_id: NodeId) -> Vec<NodeId> {
-    todo!()
-}
-
-/// À quoi ça sert : la forme lisible d'un id : un nom, ou `tête{rôle: partie, …}`, récursivement.
-///
-/// Exemple : 63 donne « build{agent: army, patient: dam} » ; 56 donne « army » ; un id sans nom ni tête donne « #63 ».
-///
-/// Ce qu'elle fait : si le nœud a un `name`, le rend. Sinon prend sa tête : s'il n'y en a pas, rend « # » suivi de
-/// l'id. Sinon, pour chaque (rôle, partie) de `parts`, fabrique « nom du rôle: rendu de la partie » (`role_name`, puis
-/// un appel récursif) ; rend le rendu de la tête, suivi de ces morceaux entre accolades, séparés par des virgules.
+/// Ce qu'elle fait :
+///   1. si `self.name(node_id)` rend un nom, le rend (en `String`) ;
+///   2. sinon, si `self.memory.head(node_id)` ne rend rien, rend `format!("#{node_id}")` ;
+///   3. sinon, pour chaque (rôle, partie) de `self.memory.parts(node_id)`, fabrique la chaîne
+///      `format!("{}: {}", self.role_name(rôle), self.render(partie))` (un appel récursif : la partie peut être un composé) ;
+///   4. rend `format!("{}{{{}}}", self.render(tête), morceaux.join(", "))` (`{{` et `}}` écrivent une accolade).
 pub fn render(&self, node_id: NodeId) -> String {
     todo!()
 }
 ```
 
-`to_text` : les notions nommées **hors réservés**, triées par nom ; sous chacune, ses arêtes
-PROFIL — `  cible n` pour `assoc` (le format de l'étape 1, **T1.12 reste vert**), `  --rôle-->
-cible n` pour les autres ; puis les composés, par id : `#63 = build{agent: army, lieu: valley,
-patient: dam} 1`.
-
-**Vert quand :** `cargo test --test compounds t2_08` … `t2_16` (T2.8 même id, `créé` vrai/faux,
-compte 2, projection à 2 ; T2.9 trois distinctions ; T2.10 `find`, une partie vide → `Err`
-sans rien créer, le rendu ; T2.11 `to_text` et **`notion_count() == 7`** ; T2.12 persistance ;
-T2.13 projection groupe **et** tête ; T2.14 ; T2.15 `sleep()` = `global_pmi_update` ; T2.16).
-
----
-
-## Pas 8 — `memory/compound.rs` + `lib.rs` : `matching`, la subsomption (D47)
+Sept lectures que la façade passe telles quelles à `Memory` (même nom, mêmes arguments ; `Memory` lit lui-même son `Layout`) :
 
 ```rust
-impl Memory {
-    /// Intersection des tranches `in` des contraintes (famille, rôle, nœud) — et des groupes de tête de chaque nœud ;
-    /// `forbidden` = des (rôle, nœud) que la structure du candidat ne doit PAS contenir.
-    pub fn matching(&self, constraints: &[(u8, NodeId, NodeId)], forbidden: &[(NodeId, NodeId)]) -> Vec<NodeId>;
+/// À quoi ça sert : combien de fois ce composé a été lu. Exemple : 61 rend `Some(1)`, puis `Some(2)` ; 57, `None`.
+/// Ce qu'elle fait : rend `self.memory.compound_count(compound_node_id)`.
+pub fn compound_count(&self, compound_node_id: NodeId) -> Option<Count> {
+    todo!()
 }
-impl Takalaya {
-    pub fn matching(&self, head_node_id: Option<NodeId>, parts: &[(NodeId, NodeId)], forbidden: &[(NodeId, NodeId)], natures: &[NodeId]) -> Vec<NodeId>;
+
+/// À quoi ça sert : distinguer un composé d'une notion. Exemple : 61 vrai ; 57 faux.
+/// Ce qu'elle fait : rend `self.memory.is_compound(node_id)`.
+pub fn is_compound(&self, node_id: NodeId) -> bool {
+    todo!()
+}
+
+/// À quoi ça sert : le squelette d'un composé, pour le comparer ou le reconstruire. Exemple : 61 rend celui du pas 5, §5.2.
+/// Ce qu'elle fait : rend `self.memory.skeleton_of(compound_node_id)`.
+pub fn skeleton_of(&self, compound_node_id: NodeId) -> Option<Skeleton> {
+    todo!()
+}
+
+/// À quoi ça sert : « est-ce un fait de premier plan ? » (pas 5). Exemple : 61 vrai ; le groupe 63, agent d'un événement, faux.
+/// Ce qu'elle fait : rend `self.memory.is_top_level(compound_node_id)`.
+pub fn is_top_level(&self, compound_node_id: NodeId) -> bool {
+    todo!()
+}
+
+/// À quoi ça sert : la tête d'un composé. Exemple : 61 rend `Some(56)` ; 57, `None`.
+/// Ce qu'elle fait : rend `self.memory.head(compound_node_id)`.
+pub fn head(&self, compound_node_id: NodeId) -> Option<NodeId> {
+    todo!()
+}
+
+/// À quoi ça sert : les parties d'un composé, en (rôle, partie), sans la tête. Exemple : 61 rend `[(59, 57), (60, 58)]`.
+/// Ce qu'elle fait : rend `self.memory.parts(compound_node_id)`.
+pub fn parts(&self, compound_node_id: NodeId) -> Vec<(NodeId, NodeId)> {
+    todo!()
+}
+
+/// À quoi ça sert : les composés où ce nœud tient ce rôle. Exemple : `occurrences(57, 59)` rend `[61]` ; `occurrences(58, 59)`, `[]`.
+/// Ce qu'elle fait : rend `self.memory.occurrences(node_id, role_node_id)`.
+pub fn occurrences(&self, node_id: NodeId, role_node_id: NodeId) -> Vec<NodeId> {
+    todo!()
 }
 ```
 
-1. Pour chaque contrainte `(family, role_node_id, part_node_id)` : `sources(part_node_id, family, role_node_id)` en `Vec<NodeId>` ; si `family ==
-   self.layout.structure`, **y ajouter** la même tranche de chaque `group_node_id` de `occurrences(part_node_id,
-   self.layout.kind)` ; trier, dédoublonner.
-2. Trier les ensembles par taille ; partir du plus petit ; garder les ids présents dans tous les
-   autres (`binary_search`).
-3. Filtrer par `forbidden` : aucune (rôle, nœud) interdite dans la structure du candidat (`has_part`).
-4. Rendre les ids (la façade trie par `compound_count` décroissant). Façade, par ids (D56) : la tête →
-   `(STRUCTURE, KIND, head_node_id)` ; chaque (rôle, partie) → `(STRUCTURE, rôle, partie)` ; chaque nature →
-   `(NATURE, EST, nature_node_id)` ; `forbidden` passe tel quel à `Memory`. La résolution des chaînes est
-   faite avant, par l'appelant. Les contraintes portent la famille en clair : `matching` est générique, c'est la façade qui
-   dit « structure » et « nature » (D54) ; seule l'extension aux groupes de tête (point 1) lit `self.layout.structure` et `self.layout.kind`.
+### 7.3 — Les deux retouches
 
-**Piège :** une nature seule (`natures = [EVENEMENT]`, sans tête) ne rend **rien** : la nature
-d'un composé n'est pas une arête (D52.3).
+**`has_nature` gagne la déduction par la tête** (le tableau du pas 4, §4.1). Remplace son corps par :
 
-**Vert quand :** `t2_17`, `t2_18` (« army » trouve l'événement dont l'agent est le groupe), et en
-release `t2_19`.
+```rust
+/// À quoi ça sert : « ce nœud est-il un … ? », pour une notion (par son arête) comme pour un composé (par sa tête).
+///
+/// Exemple : `has_nature(56, VERBE)` vrai (l'arête existe) ; `has_nature(61, EVENEMENT)` vrai : 61 n'a aucune arête de
+/// nature, mais sa tête 56 est un verbe ; `has_nature(61, COMPOSE)` vrai : 61 a une tête ; `has_nature(57, EVENEMENT)`
+/// faux : army n'a pas de tête ; `has_nature(61, ROLE)` faux : rôle ne se déduit pas.
+///
+/// Ce qu'elle fait :
+///   1. si `self.memory.has(node_id, NATURE, EST, nature_node_id)`, rend vrai ;
+///   2. traduit la nature demandée en la nature que la tête doit avoir : EVENEMENT → VERBE, GROUPE → NOM,
+///      QUANTITE → UNITE, COMPOSE → 0 (aucune condition) ; pour toute autre nature, rend faux ;
+///   3. si `self.memory.head(node_id)` ne rend rien, rend faux ;
+///   4. sinon, si la nature demandée est COMPOSE, rend vrai ; sinon rend `self.has_nature(tête, nature traduite)`
+///      (récursif : une tête peut être elle-même un composé).
+/// Idiome : l'étape 2 est un `match nature_node_id { EVENEMENT => VERBE, GROUPE => NOM, QUANTITE => UNITE, COMPOSE => 0,
+/// _ => return false }` ; les constantes de `reserved.rs` sont des `const`, elles s'écrivent dans un motif.
+fn has_nature(&self, node_id: NodeId, nature_node_id: NodeId) -> bool {
+    todo!()
+}
+```
+
+**`to_text` liste les composés.** Après les notions (inchangées depuis le pas 3.4.5 : chaque notion nommée hors réservés, triée par nom, avec
+ses liens du profil — `  cible n` pour le rôle `assoc`, `  --rôle--> cible n` pour les autres), ajoute une ligne par composé, par id croissant :
+`#61 = build{agent: army, patient: dam} 1` (l'id, le `render`, le compte). Pour les trouver : les ids de 1 à `self.ids.allocated() - 1` pour
+lesquels `self.memory.is_compound(id)` est vrai.
+
+**`compounds.rs` appelle aussi `matching`, qui n'arrive qu'au pas 8.** Pour que le fichier compile dès maintenant, ajoute sa signature avec un
+corps provisoire ; tu le remplaceras au pas 8 :
+
+```rust
+pub fn matching(&self, head_node_id: Option<NodeId>, parts: &[(NodeId, NodeId)], forbidden: &[(NodeId, NodeId)], natures: &[NodeId]) -> Vec<NodeId> {
+    todo!() // pas 8
+}
+```
+
+**Vert quand :** `cargo test --test compounds` → **10 verts, 2 en échec** : T2.17 et T2.18 s'arrêtent sur le `todo!()` de `matching`, c'est
+attendu jusqu'au pas 8. Ce que chaque test vérifie :
+
+- **T2.8** — le même squelette, parties dans l'autre ordre, rend le même id ; `créé` vaut vrai puis faux ; le compte vaut 2, et la projection aussi.
+- **T2.9** — trois structures différentes donnent trois ids : rôles échangés ; un groupe et sa classe (`chat{attribut: bleu}` ≠ `chat`) ; une
+  tête sans partie et la notion seule (`pleuvoir{}` ≠ `pleuvoir`).
+- **T2.10** — `find` retrouve sans créer ; `skeleton_of` relit le squelette ; une partie vide est refusée sans rien créer ; `render`.
+- **T2.11** — `render` et `to_text` (avec la ligne `#… = eat{agent: cat, patient: mouse} 1`) ; `notion_count()` vaut 7.
+- **T2.12** — après `save` et `load` : `find`, le compte, les occurrences, et la nature déduite (`événement`).
+- **T2.13** — la projection sur le groupe et sur sa tête, pas sur le modificateur.
+- **T2.14 et T2.15** — `weight_all` et `links` ; les marges suivent la projection (le PMI n'est pas nul après `sleep`).
+- **T2.16** — les occurrences et les parties lisibles.
+- **T2.20** — un `event` nourrit le profil en plus d'un `accumulate` : 3 + 1 = 4 ; la nature de l'événement se déduit de sa tête.
 
 ---
 
-## Pas 9 — La persistance et la performance
+## Pas 8 — `memory/compound.rs` + `lib.rs` : `matching`, chercher les composés qui contiennent au moins une question
 
-`save`/`load` ne changent pas (D18 bis) ; les derives posés aux pas 1 et 2 suffisent ; `IdSpace`
-est restauré (T2.7), `skeletons` aussi (T2.12). Pour mémoire, **`save`** sérialise tout le `Takalaya` en octets avec rkyv (une erreur devient `Corrupt`) et les écrit dans le
-fichier (une erreur devient `Io`). **`load`** lit le fichier en octets, les recopie dans un tampon aligné sur 16 octets (rkyv l'exige ; un `Vec<u8>` ordinaire ne le garantit pas),
-puis désérialise un `Takalaya` depuis ce tampon (une erreur devient `Corrupt`). Le champ `lang` est sauvé comme les autres : `load` rend une base
-qui attend toujours la même langue de textes (T2.8). `Takalaya` n'a **pas** d'`impl Default` (D55) : une valeur par défaut choisirait une langue en
-silence, c'est exactement ce que D55 retire.
+**Ce que tu fais dans ce pas** :
 
-**Vert quand :** `cargo test` complet — `--lib` 16, `takalaya` 20, `roles` 10, `compounds` 11 —
-puis en release les 4 perfs de l'étape 1 et T2.19. **L'étape 2 est finie.**
+1. dans l'`impl Memory` de `compound.rs` : `matching`, sur des contraintes en nombres ;
+2. dans `lib.rs` : remplace le `todo!()` de `matching` (pas 7) par la vraie fonction, qui traduit la question en contraintes ;
+3. dans `memory/tests.rs`, dé-commente la dernière ligne de `compound_projects_on_head_chain`.
+
+### 8.1 — Ce que fait `matching`, et en quoi c'est différent de `find`
+
+La base des exemples : celle du pas 7, plus `united_states` = 62, le groupe 63 = `army{attribut: united_states}`, et l'événement 64 =
+`build{agent: 63, patient: dam}` (« l'armée américaine construit le barrage »). Donc deux événements : 61 (agent army) et 64 (agent le groupe 63).
+
+- `find(56, &[(60, 58)])` cherche **exactement** `build{patient: dam}`, sans autre partie : il rend `None`, car 61 et 64 ont aussi un agent.
+- `matching(Some(56), &[(60, 58)], &[], &[])` cherche les composés de tête build qui **contiennent au moins** `(patient, dam)`, quelles que soient
+  leurs autres parties : il rend `[61, 64]`. C'est la question « qui a construit le barrage ? ». Cette relation « la question est incluse dans le
+  composé » s'appelle la *subsomption*.
+
+**Comment `matching` répond sans parcourir tous les composés.** Chaque condition de la question est une tranche d'une table **entrante** :
+« patient dam » est la tranche `(STRUCTURE, patient)` de `in[58]`, la liste des composés où dam est patient ; « de tête build » est la tranche
+`(STRUCTURE, kind)` de `in[56]`. La réponse est l'intersection de ces listes :
+
+```
+(STRUCTURE, patient, 58)  → in[58] tranche (STRUCTURE, patient) → [61, 64]
+(STRUCTURE, kind,    56)  → in[56] tranche (STRUCTURE, kind)    → [61, 64]
+                                                     intersection → [61, 64]
+```
+
+**Les groupes de tête.** « Où army est-il agent ? » doit trouver 61 **et** 64, car l'agent de 64 est un groupe dont army est la tête. La
+tranche `(STRUCTURE, agent)` de `in[57]` ne contient que 61. On y ajoute donc, pour chaque groupe dont army est la tête (`occurrences(57, kind)`
+= `[63]`), la même tranche de ce groupe (`in[63]` en agent = `[64]`). Résultat : `[61, 64]`. Un seul niveau de groupe est suivi.
+
+**Les parties interdites.** `forbidden` exclut les composés qui contiennent une paire (rôle, partie) donnée. Exemple : `forbidden = [(POLARITE, NON)]`
+écarte « l'armée ne construit pas le barrage » (étape 4) des réponses.
+
+**Les natures.** Une contrainte de nature `(NATURE, est, ÉVÉNEMENT)` lit la tranche entrante de la nature. **Piège** : un composé n'a jamais
+d'arête de nature (pas 4, §4.1), donc `natures = [EVENEMENT]` **seule** ne rend rien. Une nature ne sert qu'à filtrer des notions, ou avec une tête.
+
+**`Memory` reste agnostique** : il reçoit des contraintes `(famille, rôle, nœud)` en nombres, et ne lit `self.layout` que pour l'extension aux
+groupes (la famille de structure et le rôle de tête). C'est la façade qui dit « la tête, c'est `(STRUCTURE, KIND, …)` ».
+
+### 8.2 — Les fonctions
+
+```rust
+// dans impl Memory
+/// À quoi ça sert : les composés qui satisfont toutes les contraintes, et ne contiennent aucune paire interdite.
+/// Une contrainte (famille, rôle, nœud) veut dire « le candidat a l'arête (famille, rôle, nœud) dans sa table sortante » ;
+/// elle se lit dans la table entrante du nœud.
+///
+/// Exemple : `matching(&[(STRUCTURE, 1, 56), (STRUCTURE, 60, 58)], &[])` rend `[61, 64]` ; `matching(&[(STRUCTURE, 59, 57)], &[])`
+/// rend `[61, 64]` (64 par le groupe 63) ; `matching(&[], &[])` rend `[]`.
+///
+/// Ce qu'elle fait :
+///   1. si `constraints` est vide, rend une liste vide ;
+///   2. pour chaque contrainte (famille, rôle, nœud), construit la liste de ses candidats :
+///        a. `self.sources(nœud, famille, rôle)` ;
+///        b. si `famille == self.layout.structure` : pour chaque groupe de `self.occurrences(nœud, self.layout.kind)`,
+///           y ajoute `self.sources(groupe, famille, rôle)` ;
+///        c. trie la liste (`sort_unstable`) et retire les doublons (`dedup`) ;
+///   3. trie les listes par longueur, la plus courte d'abord (`sort_by_key(|liste| liste.len())`) ;
+///   4. garde les ids de la plus courte qui sont présents dans toutes les autres (`binary_search`, les listes sont triées) ;
+///   5. écarte ceux qui contiennent une paire de `forbidden` (`self.has_part(id, rôle, partie)`, écrit à l'étape 3 —
+///      en attendant, `self.has(id, self.layout.structure, rôle, partie)` fait la même chose) ;
+///   6. rend la liste.
+/// Idiome : `let (smallest, others) = candidate_sets.split_first().unwrap();` sépare la plus courte des autres.
+pub fn matching(&self, constraints: &[(u8, NodeId, NodeId)], forbidden: &[(NodeId, NodeId)]) -> Vec<NodeId> {
+    todo!()
+}
+
+/// À quoi ça sert : la même question depuis Cortex : une tête facultative, des parties, des parties interdites, des
+/// natures ; les réponses les plus lues d'abord.
+///
+/// Exemple : `matching(Some(56), &[(60, 58)], &[], &[])` rend `[61, 64]` ; si 61 a été lu 3 fois et 64 une fois, l'ordre
+/// est `[61, 64]` ; `matching(None, &[(59, 57)], &[], &[])` rend aussi les deux ; `matching(Some(56), &[(60, 999)], &[], &[])`
+/// rend `[]` (999 n'existe pas : sa table entrante est vide).
+///
+/// Ce qu'elle fait :
+///   1. construit un `Vec<(u8, NodeId, NodeId)>` de contraintes : si une tête est donnée, `(STRUCTURE, KIND, tête)` ;
+///      pour chaque (rôle, partie), `(STRUCTURE, rôle, partie)` ; pour chaque nature, `(NATURE, EST, nature)` ;
+///   2. `let mut results = self.memory.matching(&contraintes, forbidden);` ;
+///   3. trie par compte décroissant : `results.sort_by_key(|&id| std::cmp::Reverse(self.memory.compound_count(id).unwrap_or(0)))` ;
+///   4. rend `results`.
+pub fn matching(&self, head_node_id: Option<NodeId>, parts: &[(NodeId, NodeId)], forbidden: &[(NodeId, NodeId)], natures: &[NodeId]) -> Vec<NodeId> {
+    todo!()
+}
+```
+
+**Vert quand :** `cargo test --test compounds` → **12/12** (T2.17 : `matching` trouve les composés qui contiennent la question, et seulement
+eux ; T2.18 : army trouve l'événement dont l'agent est le groupe `army{…}`), et `cargo test --lib` avec la ligne dé-commentée de
+`compound_projects_on_head_chain`. En release, `cargo test --release --test compounds -- --ignored` lance T2.19 : 100 000 événements, puis
+`matching` et `occurrences` en moins d'une milliseconde chacun.
+
+---
+
+## Pas 9 — Sauver et recharger : vérifier que tout survit
+
+**Ce que tu fais dans ce pas** : vérifier, rien d'autre. `save` et `load` existent depuis l'étape 1 et ne changent pas. Ils sérialisent la
+struct `Takalaya` entière avec rkyv : tout champ dont le type dérive `Archive, Serialize, Deserialize` est sauvé sans une ligne de plus. Ce qui
+doit survivre, et le test qui le vérifie :
+
+| ce qui doit survivre | où il vit | le test |
+|---|---|---|
+| le compteur d'ids | `Takalaya.ids` (`IdSpace`, pas 1.1) | T2.7 : une notion neuve après `load` ne réutilise pas un id |
+| la langue des textes | `Takalaya.lang` (pas 3.4) | T2.8 : `text_lang()` vaut toujours "fr" |
+| les rôles et leurs natures | les arêtes de `Memory` | T2.7 : agent est toujours un rôle |
+| les composés, leurs comptes, leurs empreintes | les arêtes, `skeletons`, `collisions` | T2.12 : `find` retrouve l'événement, son compte vaut 2 |
+
+Si un `load` échoue à la compilation avec « the trait `Archive` is not implemented », c'est qu'un champ ajouté depuis l'étape 1 n'a pas les
+trois `derive` : ajoute-les sur son type (`Layout`, `Node`, `NodeStore`, `Adj`, `Key`, `Edge`, `Language`, `Label`, `Form`, `IdSpace`).
+
+`Takalaya` n'a pas d'`impl Default` (D55) : une valeur par défaut choisirait une langue en silence. Si ton code de l'étape 1 en a un, retire-le.
+
+**Vert quand :** `cargo test` complet, puis les tests de performance en release :
+
+| commande | attendu |
+|---|---|
+| `cargo test --lib` | 17 : les 10 de `symbols.rs`, les 7 de `memory/tests.rs` de l'étape 2 (le 8ᵉ de la référence, `nesting_is_read_from_in_structure`, est celui de l'étape 3) |
+| `cargo test --test takalaya` | 20 |
+| `cargo test --test roles` | 10 |
+| `cargo test --test compounds` | 12 |
+| `cargo test --release --test takalaya --test compounds -- --ignored` | les 4 tests de performance de l'étape 1, et T2.19 |
+
+**L'étape 2 est finie.**
 
 ---
 
 ## Fin d'étape
 
-- [ ] `takalaya` 20/20 + 4 perfs · `roles` 10/10 · `compounds` 11/11 + T2.19 · `--lib` 16 · `cargo clippy`
+- [ ] `cargo test` : `--lib` 17 · `takalaya` 20 · `roles` 10 · `compounds` 12 ; en release, les 4 perfs de l'étape 1 et T2.19 ; `cargo clippy` sans avertissement
 - [ ] `SPECS-A-CADRER.md` : D42, D44, D47, D48, D51, D52, D54, D55, D56 marqués « codés »
 - [ ] **`git add -A && git commit && git push` — deux dépôts.**
 

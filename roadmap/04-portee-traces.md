@@ -1,6 +1,6 @@
 # ÉTAPE 4 — La portée (des parties), les nombres, la surface, le temps, la source
 
-> **Lecture des « Vert quand » (D56).** Les tests citent les aides `*_s` de `code/tests/common/mod.rs` (`assoc_s`, `accumulate_s`, `event_s`, `weight_s`…) :
+> **Lecture des « Vert quand » (D56).** Les tests citent les aides `*_s` de `code/tests/common/` (`assoc_s`, `accumulate_s`, `event_s`, `weight_s`…), un fichier par étape :
 > elles jouent Cortex — résolvent les chaînes (`intern`, `role`, `vocabulary_id`), puis appellent l'API par ids. takalaya n'a pas d'API par chaînes.
 
 > **Vérifiée sur l'implémentation de référence le 5 septembre 2026** (`code/tests/scope.rs`

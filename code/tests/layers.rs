@@ -1,6 +1,10 @@
 //! Étape 8, T8.1–T8.11 et T8.14 : les calques, le pli, la consolidation (hash-consing compris).
-mod common;
-use common::Texte;
+#[path = "common/profile.rs"]
+mod profile;
+use profile::Profil;
+#[path = "common/compound.rs"]
+mod compound;
+use compound::Composes;
 use std::sync::Arc;
 use takalaya::layer::{consolidate, consolidate_into_base, set_conflicts, freeze, Layer, Read, View};
 use takalaya::memory::Skeleton;

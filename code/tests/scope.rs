@@ -1,6 +1,16 @@
 //! Étape 4, T4.1–T4.13 : la portée (des parties), les nombres, les traits, le temps, la provenance, la surface.
-mod common;
-use common::Texte;
+#[path = "common/profile.rs"]
+mod profile;
+use profile::Profil;
+#[path = "common/nature.rs"]
+mod nature;
+use nature::Nature;
+#[path = "common/compound.rs"]
+mod compound;
+use compound::Composes;
+#[path = "common/scope.rs"]
+mod portee;
+use portee::Portee;
 use takalaya::{Takalaya, TakalayaError, TEMPS, POLARITE};
 
 /// T4.1 — « No dog can fly » : nié, possible, quantifié ; et la question affirmative ne le trouve pas.

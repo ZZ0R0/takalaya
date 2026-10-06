@@ -1,7 +1,11 @@
-//! Étape 2, T2.1–T2.7 : le profil par rôle et la nature. Le contrat vise la façade.
-mod common;
-use common::Texte;
-use takalaya::{Takalaya, TakalayaError, RESERVED, TEMPS, NON, ATTRIBUT, NOTION, ROLE, POLARITE, ASSOC, EVENEMENT, VERBE};
+//! Étape 2, T2.1–T2.10 : le profil par rôle et la nature (le contrat du pas 4). Le contrat vise la façade.
+#[path = "common/profile.rs"]
+mod profile;
+use profile::Profil;
+#[path = "common/nature.rs"]
+mod nature;
+use nature::Nature;
+use takalaya::{Takalaya, TakalayaError, RESERVED, TEMPS, NON, ATTRIBUT, NOTION, ROLE, POLARITE, ASSOC};
 use takalaya::memory::MemoryError;
 use takalaya::symbols::SymbolError;
 
@@ -117,7 +121,7 @@ fn t2_07_errors_and_persistence() {
     // army, build, dam, les rôles agent/patient — ET « x » : le refus réflexif plus haut a laissé
     // son nom interné (D37 : un appel refusé ne crée jamais de lien, mais peut laisser un nom)
     assert_eq!(back.notion_count(), 6);
-    assert!(back.render(back.id("dam").unwrap()) == "dam");
+    assert_eq!(back.name(back.id("dam").unwrap()), Some("dam"));   // `name` (pas 3.4) : `render` n'arrive qu'au pas 7
     std::fs::remove_file(&path).ok();
 }
 
@@ -162,7 +166,7 @@ fn t2_09_vocabulary_is_not_a_text_language() {
 }
 
 /// T2.10 — D56 : l'API par ids, le rôle toujours explicite. Rien n'est caché : `weight` lit UN rôle,
-/// `weight_all` les somme ; un événement nourrit le profil par la projection (D44).
+/// `weight_all` les somme. (La même base nourrie par un `event` : T2.20, dans compounds.rs, au pas 7.)
 #[test]
 fn t2_10_ids_api_roles_explicit() {
     let mut t = Takalaya::new("en");
@@ -177,9 +181,4 @@ fn t2_10_ids_api_roles_explicit() {
     assert_eq!(t.pmi(army, ASSOC, build), None);                  // aucun lien `assoc` n'a été écrit
     assert_eq!(t.id("agent"), None);                              // un nom de rôle n'est pas un mot
     assert_eq!(t.role("agent").unwrap(), agent);                  // résoudre deux fois rend le même id
-    let dam = t.intern("dam").unwrap();
-    let e = t.event(build, &[(agent, army), (patient, dam)]).unwrap();
-    assert_eq!(t.weight(army, agent, build), Some(4));            // la projection : army →agent→ build, +1
-    assert_eq!(t.render(e), "build{agent: army, patient: dam}");
-    assert!(t.is(e, EVENEMENT) && t.is(build, VERBE));
 }

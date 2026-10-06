@@ -1,6 +1,16 @@
 //! Étape 3, T3.1–T3.7 : une partie est un composé ; premier plan ; profondeur ; détours.
-mod common;
-use common::Texte;
+#[path = "common/profile.rs"]
+mod profile;
+use profile::Profil;
+#[path = "common/nature.rs"]
+mod nature;
+use nature::Nature;
+#[path = "common/compound.rs"]
+mod compound;
+use compound::Composes;
+#[path = "common/reification.rs"]
+mod reification;
+use reification::Reification;
 use takalaya::{Takalaya, TakalayaError};
 use takalaya::memory::MemoryError;
 

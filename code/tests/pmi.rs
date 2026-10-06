@@ -1,6 +1,7 @@
 //! Étape 10, T10.7–T10.9 : le PMI — la formule du cours 09, les marges vivantes, la vitesse.
-mod common;
-use common::Texte;
+#[path = "common/profile.rs"]
+mod profile;
+use profile::Profil;
 use std::time::Instant;
 use takalaya::Takalaya;
 

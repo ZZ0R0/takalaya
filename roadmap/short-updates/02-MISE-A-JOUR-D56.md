@@ -26,8 +26,8 @@ Une chaîne n'entre dans takalaya que par la couche **résoudre** (`intern`, `id
    `memory`, `sleep`, et la fonction libre `sorted_by_count` — signatures et étapes au §3.4.5.
 3. `to_text`, `save`, `load` restent.
 
-Vert quand `cargo test --test takalaya` → 20/20. Les tests passent par `tests/common/mod.rs` (le trait `Texte`, qui joue Cortex) : tu n'as rien
-à y écrire.
+Vert quand `cargo test --test takalaya` → 20/20. Les tests passent par `tests/common/profile.rs` (le trait `Profil`, qui joue Cortex pour le
+profil) : tu n'as rien à y écrire.
 
 ## Vérifier à la main
 

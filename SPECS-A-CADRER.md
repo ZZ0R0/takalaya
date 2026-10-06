@@ -1070,9 +1070,9 @@ que pour afficher.
    (rendent un id), `quantities`, `mean_quantity`, `derived`, `motifs`, `sounds_like`… Tri D19 : compte décroissant,
    puis **id** croissant (le tri par nom est de la présentation, chez l'appelant).
 
-**Les tests** jouent le rôle de Cortex par un module commun (`tests/common/mod.rs`, trait `Texte`) qui résout les
-chaînes puis appelle l'API par ids ; ce n'est pas une couche du moteur. Référence : 125 tests + 9 perfs + pont Python
-verts, clippy 0 ; T2.8 (D55 par ids) et T2.10 (D56) sont le contrat. (Roadmap 02 §3.4.4 et suivants, 03–10 ; SPEC
+**Les tests** jouent le rôle de Cortex par des aides (`tests/common/`, un fichier par étape, chacun inclus seulement par les tests de son étape) qui résolvent les
+chaînes puis appellent l'API par ids ; ce n'est pas une couche du moteur. Référence : 126 tests + 9 perfs + pont Python
+verts, clippy 0 ; T2.8 (D55 par ids), T2.10 et T2.20 (D56) sont le contrat. (Roadmap 02 §3.4.4 et suivants, 03–10 ; SPEC
 Cortex 5.10.3 et 5.10.5 ; `short-updates/02-MISE-A-JOUR-D56.md`.)
 
 ---
