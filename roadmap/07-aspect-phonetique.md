@@ -63,17 +63,22 @@ cette étape nomment leur langue (`intern_in("en", "cat")`, `candidates("en", "c
 
 **Ce que chaque fonction de la façade réalise.** L'exemple : `chat` = 56 interné en fr ; puis `intern_in("en", "cat")` → 57 ; puis `denote("en", "cat", 56, 10)`.
 
-- **`lang`** — *À quoi ça sert* : obtenir, ou créer, l'index d'une langue, pour les appels qui prennent un `LangId` (`add_trait`). *Exemple* : dans une base `new("fr")`, « fr » donne 1 et « en », la première fois, 2 (la table 0 est le vocabulaire, D55).
+- **`pub fn lang(&mut self, lang_name: &str) -> LangId`**
+  *À quoi ça sert* : obtenir, ou créer, l'index d'une langue, pour les appels qui prennent un `LangId` (`add_trait`). *Exemple* : dans une base `new("fr")`, « fr » donne 1 et « en », la première fois, 2 (la table 0 est le vocabulaire, D55).
   *Ce qu'elle fait* : `lang_id_or_create` de `Symbols`.
-- **`intern_in`** — *À quoi ça sert* : interner une chaîne dans une langue donnée : le tampon `notion_in`, langue choisie. Une étiquette neuve fait une notion neuve :
+- **`pub fn intern_in(&mut self, lang_name: &str, text: &str) -> Result<NodeId, TakalayaError>`**
+  *À quoi ça sert* : interner une chaîne dans une langue donnée : le tampon `notion_in`, langue choisie. Une étiquette neuve fait une notion neuve :
   « cat » n'est pas « chat » tant que rien ne les a liés. *Exemple* : (« en », « cat ») donne 57, différent de 56 ; le même appel donne 57 encore.
   *Ce qu'elle fait* : traduit ou crée la langue ; appelle `notion_in` avec cet index.
-- **`name_in`** — *À quoi ça sert* : le nom d'une notion dans une langue. *Exemple* : (56, « en ») donne rien avant le `denote`, « cat » après.
+- **`pub fn name_in(&self, node_id: NodeId, lang_name: &str) -> Option<&str>`**
+  *À quoi ça sert* : le nom d'une notion dans une langue. *Exemple* : (56, « en ») donne rien avant le `denote`, « cat » après.
   *Ce qu'elle fait* : traduit la langue sans créer (rien si elle est inconnue) ; `name_in` de `Symbols`.
-- **`candidates`** — *À quoi ça sert* : « à quoi renvoie cette chaîne dans cette langue ? » (§1.2 de l'étape 2). *Exemple* : après le `denote`, (« en », « cat ») donne (56, 10), (57, 1) ;
+- **`pub fn candidates(&self, lang_name: &str, text: &str) -> &[(NodeId, Count)]`**
+  *À quoi ça sert* : « à quoi renvoie cette chaîne dans cette langue ? » (§1.2 de l'étape 2). *Exemple* : après le `denote`, (« en », « cat ») donne (56, 10), (57, 1) ;
   (« ja », « x ») donne une liste vide, sans créer la langue « ja ».
   *Ce qu'elle fait* : traduit la langue sans créer ; si elle existe, `candidates` de `Symbols` ; sinon la tranche vide.
-- **`denote`** — *À quoi ça sert* : « dans cette langue, cette chaîne désigne aussi cette notion » : l'écriture de l'alignement (une traduction, un dictionnaire, la nuit).
+- **`pub fn denote(&mut self, lang_name: &str, text: &str, node_id: NodeId, count: Count) -> Result<(), TakalayaError>`**
+  *À quoi ça sert* : « dans cette langue, cette chaîne désigne aussi cette notion » : l'écriture de l'alignement (une traduction, un dictionnaire, la nuit).
   Après elle, « cat » et « chat » sont la même notion 56 vue depuis deux langues ; 57 reste, moins comptée.
   *Ce qu'elle fait* : traduit ou crée la langue ; cherche l'étiquette par `label_of` ; si elle n'existe pas, la crée en internant le texte par `notion_in` (ce qui crée aussi une
   notion pour elle, c'est accepté), puis la retrouve par `label_of` ; appelle `denote` de `Symbols`.

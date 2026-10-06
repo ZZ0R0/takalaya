@@ -76,15 +76,20 @@ pub fn quantifier(&self, group_node_id: NodeId) -> Option<NodeId>   // QUANT
 **Ce que chaque fonction réalise.** Rien n'est stocké : la portée **se lit** dans les parties. L'exemple : `e = fly{agent: dog{quant: aucun}, modalité: possible, polarité: non}`
 (« No dog can fly »), `g` = son groupe `dog{quant: aucun}`.
 
-- **`is_negated`** — *À quoi ça sert* : « cette phrase dit-elle le contraire ? » `fill` (étape 5) exclut les niés de la lecture et les compte comme des « non ».
+- **`pub fn is_negated(&self, compound_node_id: NodeId) -> bool`**
+  *À quoi ça sert* : « cette phrase dit-elle le contraire ? » `fill` (étape 5) exclut les niés de la lecture et les compte comme des « non ».
   *Exemple* : `e` donne vrai ; un `fly{agent: bird}` donne faux. *Ce qu'elle fait* : `has_part` de `Memory` avec le rôle polarité et la partie `non`.
 Les quatre lecteurs rendent un **id** (D56) : la valeur est un réservé, que Cortex compare à une constante (`POSSIBLE`, `PASSE`) ou affiche par `name`.
 
-- **`modality`** — *À quoi ça sert* : « possible, obligatoire, souhaitable, ou rien ». *Exemple* : `e` donne `Some(POSSIBLE)` (37).
+- **`pub fn modality(&self, compound_node_id: NodeId) -> Option<NodeId>`**
+  *À quoi ça sert* : « possible, obligatoire, souhaitable, ou rien ». *Exemple* : `e` donne `Some(POSSIBLE)` (37).
   *Ce qu'elle fait* : `part` de `Memory` avec le rôle modalité (rien s'il n'y a pas de partie à ce rôle).
-- **`tense`** — *Exemple* : `e` donne rien : le présent est l'absence. *Ce qu'elle fait* : `part` avec le rôle temps.
-- **`aspect`** — *Ce qu'elle fait* : `part` avec le rôle aspect.
-- **`quantifier`** — *À quoi ça sert* : « tous, certains, aucun ». Sur le groupe, pas sur l'événement (D2). *Exemple* : `g` donne `Some(AUCUN)`.
+- **`pub fn tense(&self, compound_node_id: NodeId) -> Option<NodeId>`**
+  *Exemple* : `e` donne rien : le présent est l'absence. *Ce qu'elle fait* : `part` avec le rôle temps.
+- **`pub fn aspect(&self, compound_node_id: NodeId) -> Option<NodeId>`**
+  *Ce qu'elle fait* : `part` avec le rôle aspect.
+- **`pub fn quantifier(&self, group_node_id: NodeId) -> Option<NodeId>`**
+  *À quoi ça sert* : « tous, certains, aucun ». Sur le groupe, pas sur l'événement (D2). *Exemple* : `g` donne `Some(AUCUN)`.
   *Ce qu'elle fait* : `part` avec le rôle quant.
 
 **Vert quand :** `cargo test --test scope t4_01 t4_02 t4_03 t4_04 t4_05` — T4.1 (*No dog can
