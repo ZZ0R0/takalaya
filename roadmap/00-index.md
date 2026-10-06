@@ -132,6 +132,11 @@ Chaque brique de la roadmap est décrite avec le même gabarit :
 - **Validation** — les tests, par numéro, avec leurs valeurs ;
 - **Piège** — l'erreur silencieuse que ce pas attire.
 
+**Chaque fonction est donnée dans un bloc de code à copier** (6 octobre 2026) : sa signature exacte, prise dans la
+référence compilée ; au-dessus, en commentaires `///`, *À quoi ça sert*, *Exemple* (des valeurs réelles) et *Ce qu'elle fait*
+(les étapes, numérotées quand il y en a plusieurs) ; un corps `todo!()` que tu remplaces. Une ligne `// dans impl Memory`
+(ou `View`, `Symbols`…) dit dans quel `impl` la coller ; sans elle, c'est l'`impl Takalaya` du fichier du pas.
+
 Les **noms** de l'API sont fixés (D20) parce que les tests les appellent. La
 **représentation interne** est à toi tant que les tests passent.
 

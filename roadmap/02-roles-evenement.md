@@ -321,128 +321,232 @@ et `"souris"` (étiquette 3, qui désigne 57 vue 940 fois puis 56 vue 900 fois) 
 > **Si tu as codé ce pas avant le 5 octobre 2026 (D55)**, ton `symbols.rs` a encore l'ancienne version (une langue « fr » créée par
 > `new`, une fonction `id`, `name` en langue 0). Les quatre retouches sont listées au §3.4.3 : tu les fais là, pas ici.
 
-- **`pub fn new() -> Self`** (Symbols)
-  *À quoi ça sert* : construire la table vide, **sans aucune langue** : c'est la façade qui crée ses tables, dans l'ordre
-  qu'elle choisit (D55). *Exemple* : `Symbols::new().lang_id("fr")` rend rien ; puis `lang_id_or_create("vocabulaire")` rend 0 et
-  `lang_id_or_create("fr")` rend 1. *Ce qu'elle fait* : appelle `Default`, dérivé : la liste des langues et `of_notion` sont vides.
-- **`pub fn lang_id(&self, lang_name: &str) -> Option<LangId>`** (Symbols)
-  *À quoi ça sert* : retrouver le numéro d'une langue depuis son nom, sans rien créer. Les lectures de la
-  façade (`name_in`, `candidates`) passent par là.
-  *Exemple* : « en » donne 1 ; « ja » donne rien.
-  *Ce qu'elle fait* : parcourt la liste des langues et rend la position de celle dont le nom est égal à `lang_name`, ou rien.
-- **`pub fn lang_id_or_create(&mut self, lang_name: &str) -> LangId`** (Symbols)
-  *À quoi ça sert* : la même chose pour les écritures (`intern_in`, `denote`, `set_surface`) :
-  une langue inconnue est créée au passage.
-  *Exemple* : « ja » n'existe pas ; l'appel ajoute une `Language` nommée « ja » en fin de liste et rend 2.
-  *Ce qu'elle fait* : appelle `lang_id` ; si elle rend un numéro, c'est fini ; sinon pousse une `Language` neuve portant ce nom
-  et rend le dernier index de la liste.
-- **`pub fn lang_name(&self, lang_id: LangId) -> &str`** (Symbols)
-  *À quoi ça sert* : l'inverse, pour afficher. *Exemple* : 1 donne « en ».
-  *Ce qu'elle fait* : rend le champ `name` de la langue à cet index.
-- **`pub fn lang_of(&self, node_id: NodeId) -> Option<LangId>`** (Symbols)
-  *À quoi ça sert* : savoir dans quelle langue une notion a été nommée en premier. La nuit (étape 8) ne
-  fusionne deux notions que si leurs premières étiquettes sont dans la même langue.
-  *Exemple* : 56 donne 0 (nommée « chat » en fr avant « cat » en en) ; un composé, qui n'a pas d'étiquette, donne rien.
-  *Ce qu'elle fait* : prend la liste des étiquettes de la notion dans `of_notion` ; si elle existe, rend la langue de sa
-  première paire.
-- **`pub fn bind(&mut self, lang_id: LangId, text: &str, node_id: NodeId) -> Result<LabelId, SymbolError>`** (Symbols)
-  *À quoi ça sert* : la porte d'écriture : relier une chaîne à un id que le tampon vient de créer.
-  Décrite plus bas, après cette liste.
-- **`pub fn denote(&mut self, lang_id: LangId, label_id: LabelId, node_id: NodeId, count: Count)`** (Symbols)
-  *À quoi ça sert* : dire qu'une étiquette désigne aussi une notion (le tableau de §1.2). Décrite plus bas.
-- **`pub fn label_of(&self, lang_id: LangId, text: &str) -> Option<LabelId>`** (Symbols)
-  *À quoi ça sert* : savoir si une chaîne existe dans une langue, et sous quel numéro d'étiquette.
-  C'est la porte de lecture ; `candidates`, `id_in`, `denote` côté façade passent toutes par elle.
-  *Exemple* : (0, « souris ») donne 3 ; (1, « souris ») donne rien ; (7, « x ») donne rien, sans paniquer, la langue 7 n'existant pas.
-  *Ce qu'elle fait* : prend la langue à cet index avec `get` (pas avec des crochets : un index faux doit rendre rien, pas
-  planter) ; cherche la chaîne dans sa table `by_string` ; rend le numéro trouvé. La table a des clés `Box<str>` mais se
-  consulte avec un `&str` : aucune allocation pour lire.
-- **`pub fn label_text(&self, lang_id: LangId, label_id: LabelId) -> &str`** (Symbols)
-  *À quoi ça sert* : retrouver la chaîne depuis le numéro d'étiquette (`name_in`, `nearest`, `lemma_of`).
-  *Exemple* : (0, 3) donne « souris ».
-  *Ce qu'elle fait* : rend le champ `text` de l'étiquette à cet index dans cette langue. Elle panique sur un numéro faux :
-  on ne l'appelle qu'avec un numéro rendu par `label_of` ou `bind`.
-- **`pub fn denotes_of(&self, lang_id: LangId, label_id: LabelId) -> &[(NodeId, Count)]`** (Symbols)
-  *À quoi ça sert* : lire la liste des notions qu'une étiquette désigne, avec leurs comptes, la plus
-  comptée en premier (§1.2).
-  *Exemple* : (0, 3) donne la liste `(57, 940), (56, 900)`.
-  *Ce qu'elle fait* : rend une tranche empruntée sur le champ `denotes` de l'étiquette, sans copie.
-- **`pub fn candidates(&self, lang_id: LangId, text: &str) -> &[(NodeId, Count)]`** (Symbols)
-  *À quoi ça sert* : la question que Cortex pose : « à quoi peut renvoyer cette chaîne ? » Il reçoit
-  les notions et leurs comptes et choisit selon le contexte (étape 5).
-  *Exemple* : (0, « souris ») donne `(57, 940), (56, 900)` ; (0, « licorne ») donne une liste vide, et rien n'a été créé.
-  *Ce qu'elle fait* : appelle `label_of` ; si une étiquette existe, rend `denotes_of` sur elle ; sinon rend la tranche vide.
-- **`pub fn id_in(&self, lang_id: LangId, text: &str) -> Option<NodeId>`** (Symbols)
-  *À quoi ça sert* : la lecture par défaut d'une chaîne dans une langue : la notion la plus comptée.
-  C'est ce que le tampon `notion_in` demande avant de décider de créer.
-  *Exemple* : (0, « souris ») donne 57 ; (0, « licorne ») donne rien.
-  *Ce qu'elle fait* : prend la première paire de `candidates` et rend sa notion.
-- **`pub fn name_in(&self, node_id: NodeId, lang_id: LangId) -> Option<&str>`** (Symbols)
-  *À quoi ça sert* : le nom d'une notion dans une langue, pour rendre et afficher. Décrite plus bas.
-  *Exemple* : (56, 0) donne « chat » ; (56, 1) donne « cat » ; (57, 1) donne rien.
-- **`pub fn name(&self, node_id: NodeId) -> Option<&str>`** (Symbols)
-  *À quoi ça sert* : un nom pour un nœud, quelle que soit la langue : sa **première** étiquette, celle de la langue où il
-  a été créé. La façade s'en sert quand le nœud n'a pas de nom dans la langue des textes (un rôle n'a qu'un nom, dans le vocabulaire).
-  *Exemple* : 56 donne « chat » ; un nœud créé en « en » sous « cat » puis nommé « chat » en fr donne « cat » ; un composé donne rien.
-  *Ce qu'elle fait* : prend la liste `of_notion` du nœud (rien si elle manque) ; prend sa première paire (langue, étiquette) (rien si la
-  liste est vide) ; rend `label_text` de cette paire.
-- **`pub fn labels_of(&self, node_id: NodeId) -> &[(LangId, LabelId)]`** (Symbols)
-  *À quoi ça sert* : toutes les étiquettes d'une notion, dans toutes les langues. `sounds_like`
-  (étape 7) y filtre la langue « phon ».
-  *Exemple* : 56 donne `(0, 0), (1, 0)` : l'étiquette 0 de fr et l'étiquette 0 de en ; un composé donne une liste vide.
-  *Ce qu'elle fait* : rend la liste de `of_notion` pour cette notion, en tranche, ou la tranche vide.
-- **`pub fn notions(&self) -> impl Iterator<Item = (NodeId, &str)> + '_`** (Symbols)
-  *À quoi ça sert* : parcourir les notions qui ont un nom, pour `to_text`. Un composé n'y est pas ;
-  un réservé si. Décrite plus bas.
-- **`pub fn notion_count(&self) -> usize`** (Symbols)
-  *À quoi ça sert* : combien de notions ont au moins une étiquette. C'est le `notion_count` de
-  l'étape 1 ; la façade en retire les réservés.
-  *Exemple* : 2 sur la base de l'exemple (56 et 57 ; « cat » n'a pas créé de notion à elle).
-  *Ce qu'elle fait* : rend le nombre d'entrées de `of_notion`.
-- **`pub fn len(&self) -> usize`**
-  et **`pub fn is_empty(&self) -> bool`** (Symbols)
-  *À quoi ça sert* : les noms de l'étape 1, gardés pour ne pas casser ses tests.
-  *Ce qu'elles font* : `len` rend `notion_count` ; `is_empty` rend vrai si `of_notion` est vide.
+```rust
+// dans impl IdSpace
+/// À quoi ça sert : construire la table vide, sans aucune langue : c'est la façade qui crée ses tables, dans l'ordre
+/// qu'elle choisit (D55).
+///
+/// Exemple : `Symbols::new().lang_id("fr")` rend rien ; puis `lang_id_or_create("vocabulaire")` rend 0 et
+/// `lang_id_or_create("fr")` rend 1.
+///
+/// Ce qu'elle fait : appelle `Default`, dérivé : la liste des langues et `of_notion` sont vides.
+pub fn new() -> Self {
+    todo!()
+}
 
-**`bind(lang_id, text, node_id)`** — *À quoi ça sert* : c'est la seule façon d'écrire une chaîne dans `Symbols`. Le tampon
-a déjà créé l'id (`ids.next()`) et l'a injecté dans `Memory` (`touch`) ; `bind` relie la chaîne à cet id. Elle rend le
-numéro d'étiquette. *Exemple* : (0, « army », 58) sur une base où « army » n'existe pas : une étiquette neuve, qui désigne
-58 une fois ; le même appel avec (0, « army », 61) ensuite : pas de seconde étiquette, « army » désigne maintenant aussi 61.
-*Ce qu'elle fait* :
-1. Si la chaîne est vide, refuse avec `EmptyName`.
-2. Cherche la chaîne dans la table `by_string` de la langue. Si elle y est, c'est une étiquette connue : appelle `denote`
-   avec cette étiquette, cet id et un compte de 1, puis rend le numéro de l'étiquette.
-3. Sinon, c'est une chaîne neuve. Le numéro de la nouvelle étiquette est la longueur actuelle de la liste des étiquettes de
-   la langue (on ajoute en fin). Pousse un `Label` avec la chaîne et une liste `denotes` contenant la seule paire
-   (id, 1). Inscrit la chaîne dans `by_string` avec ce numéro. Inscrit le numéro dans `by_len` sous la longueur de la
-   chaîne en caractères (l'index de l'étape 7, posé dès maintenant). Inscrit (langue, numéro) dans la liste `of_notion`
-   de l'id (créée si absente). Rend le numéro.
+// dans impl Symbols
+/// À quoi ça sert : retrouver le numéro d'une langue depuis son nom, sans rien créer. Les lectures de la façade
+/// (`name_in`, `candidates`) passent par là.
+///
+/// Exemple : « en » donne 1 ; « ja » donne rien.
+///
+/// Ce qu'elle fait : parcourt la liste des langues et rend la position de celle dont le nom est égal à `lang_name`, ou
+/// rien.
+pub fn lang_id(&self, lang_name: &str) -> Option<LangId> {
+    todo!()
+}
+
+// dans impl Symbols
+/// À quoi ça sert : la même chose pour les écritures (`intern_in`, `denote`, `set_surface`) : une langue inconnue est
+/// créée au passage.
+///
+/// Exemple : « ja » n'existe pas ; l'appel ajoute une `Language` nommée « ja » en fin de liste et rend 2.
+///
+/// Ce qu'elle fait : appelle `lang_id` ; si elle rend un numéro, c'est fini ; sinon pousse une `Language` neuve portant
+/// ce nom et rend le dernier index de la liste.
+pub fn lang_id_or_create(&mut self, lang_name: &str) -> LangId {
+    todo!()
+}
+
+// dans impl Symbols
+/// À quoi ça sert : l'inverse, pour afficher.
+///
+/// Exemple : 1 donne « en ».
+///
+/// Ce qu'elle fait : rend le champ `name` de la langue à cet index.
+pub fn lang_name(&self, lang_id: LangId) -> &str {
+    todo!()
+}
+
+// dans impl Symbols
+/// À quoi ça sert : savoir dans quelle langue une notion a été nommée en premier. La nuit (étape 8) ne fusionne deux
+/// notions que si leurs premières étiquettes sont dans la même langue.
+///
+/// Exemple : 56 donne 0 (nommée « chat » en fr avant « cat » en en) ; un composé, qui n'a pas d'étiquette, donne rien.
+///
+/// Ce qu'elle fait : prend la liste des étiquettes de la notion dans `of_notion` ; si elle existe, rend la langue de sa
+/// première paire.
+pub fn lang_of(&self, node_id: NodeId) -> Option<LangId> {
+    todo!()
+}
+
+// dans impl Symbols
+/// À quoi ça sert : savoir si une chaîne existe dans une langue, et sous quel numéro d'étiquette. C'est la porte de
+/// lecture ; `candidates`, `id_in`, `denote` côté façade passent toutes par elle.
+///
+/// Exemple : (0, « souris ») donne 3 ; (1, « souris ») donne rien ; (7, « x ») donne rien, sans paniquer, la langue 7
+/// n'existant pas.
+///
+/// Ce qu'elle fait : prend la langue à cet index avec `get` (pas avec des crochets : un index faux doit rendre rien,
+/// pas planter) ; cherche la chaîne dans sa table `by_string` ; rend le numéro trouvé. La table a des clés `Box<str>`
+/// mais se consulte avec un `&str` : aucune allocation pour lire.
+pub fn label_of(&self, lang_id: LangId, text: &str) -> Option<LabelId> {
+    todo!()
+}
+
+// dans impl Symbols
+/// À quoi ça sert : retrouver la chaîne depuis le numéro d'étiquette (`name_in`, `nearest`, `lemma_of`).
+///
+/// Exemple : (0, 3) donne « souris ».
+///
+/// Ce qu'elle fait : rend le champ `text` de l'étiquette à cet index dans cette langue. Elle panique sur un numéro faux
+/// : on ne l'appelle qu'avec un numéro rendu par `label_of` ou `bind`.
+pub fn label_text(&self, lang_id: LangId, label_id: LabelId) -> &str {
+    todo!()
+}
+
+// dans impl Symbols
+/// À quoi ça sert : lire la liste des notions qu'une étiquette désigne, avec leurs comptes, la plus comptée en premier
+/// (§1.2).
+///
+/// Exemple : (0, 3) donne la liste `(57, 940), (56, 900)`.
+///
+/// Ce qu'elle fait : rend une tranche empruntée sur le champ `denotes` de l'étiquette, sans copie.
+pub fn denotes_of(&self, lang_id: LangId, label_id: LabelId) -> &[(NodeId, Count)] {
+    todo!()
+}
+
+// dans impl Symbols
+/// À quoi ça sert : la question que Cortex pose : « à quoi peut renvoyer cette chaîne ? » Il reçoit les notions et
+/// leurs comptes et choisit selon le contexte (étape 5).
+///
+/// Exemple : (0, « souris ») donne `(57, 940), (56, 900)` ; (0, « licorne ») donne une liste vide, et rien n'a été
+/// créé.
+///
+/// Ce qu'elle fait : appelle `label_of` ; si une étiquette existe, rend `denotes_of` sur elle ; sinon rend la tranche
+/// vide.
+pub fn candidates(&self, lang_id: LangId, text: &str) -> &[(NodeId, Count)] {
+    todo!()
+}
+
+// dans impl Symbols
+/// À quoi ça sert : la lecture par défaut d'une chaîne dans une langue : la notion la plus comptée. C'est ce que le
+/// tampon `notion_in` demande avant de décider de créer.
+///
+/// Exemple : (0, « souris ») donne 57 ; (0, « licorne ») donne rien.
+///
+/// Ce qu'elle fait : prend la première paire de `candidates` et rend sa notion.
+pub fn id_in(&self, lang_id: LangId, text: &str) -> Option<NodeId> {
+    todo!()
+}
+
+// dans impl ArchivedView
+/// À quoi ça sert : un nom pour un nœud, quelle que soit la langue : sa première étiquette, celle de la langue où il a
+/// été créé. La façade s'en sert quand le nœud n'a pas de nom dans la langue des textes (un rôle n'a qu'un nom, dans le
+/// vocabulaire).
+///
+/// Exemple : 56 donne « chat » ; un nœud créé en « en » sous « cat » puis nommé « chat » en fr donne « cat » ; un
+/// composé donne rien.
+///
+/// Ce qu'elle fait : prend la liste `of_notion` du nœud (rien si elle manque) ; prend sa première paire (langue,
+/// étiquette) (rien si la liste est vide) ; rend `label_text` de cette paire.
+pub fn name(&self, node_id: NodeId) -> Option<&str> {
+    todo!()
+}
+
+// dans impl Symbols
+/// À quoi ça sert : toutes les étiquettes d'une notion, dans toutes les langues. `sounds_like` (étape 7) y filtre la
+/// langue « phon ».
+///
+/// Exemple : 56 donne `(0, 0), (1, 0)` : l'étiquette 0 de fr et l'étiquette 0 de en ; un composé donne une liste vide.
+///
+/// Ce qu'elle fait : rend la liste de `of_notion` pour cette notion, en tranche, ou la tranche vide.
+pub fn labels_of(&self, node_id: NodeId) -> &[(LangId, LabelId)] {
+    todo!()
+}
+
+/// À quoi ça sert : combien de notions ont au moins une étiquette. C'est le `notion_count` de l'étape 1 ; la façade en
+/// retire les réservés.
+///
+/// Exemple : 2 sur la base de l'exemple (56 et 57 ; « cat » n'a pas créé de notion à elle).
+///
+/// Ce qu'elle fait : rend le nombre d'entrées de `of_notion`.
+pub fn notion_count(&self) -> usize {
+    todo!()
+}
+
+// dans impl Symbols
+/// À quoi ça sert : les noms de l'étape 1, gardés pour ne pas casser ses tests.
+///
+/// Ce qu'elle fait : `len` rend `notion_count` ; `is_empty` rend vrai si `of_notion` est vide.
+pub fn len(&self) -> usize {
+    todo!()
+}
+pub fn is_empty(&self) -> bool {
+    todo!()
+}
+
+// dans impl Symbols
+/// À quoi ça sert : c'est la seule façon d'écrire une chaîne dans `Symbols`. Le tampon a déjà créé l'id (`ids.next()`)
+/// et l'a injecté dans `Memory` (`touch`) ; `bind` relie la chaîne à cet id. Elle rend le numéro d'étiquette.
+///
+/// Exemple : (0, « army », 58) sur une base où « army » n'existe pas : une étiquette neuve, qui désigne 58 une fois ;
+/// le même appel avec (0, « army », 61) ensuite : pas de seconde étiquette, « army » désigne maintenant aussi 61.
+///
+/// Ce qu'elle fait :
+///   1. Si la chaîne est vide, refuse avec `EmptyName`.
+///   2. Cherche la chaîne dans la table `by_string` de la langue. Si elle y est, c'est une étiquette connue : appelle
+///      `denote` avec cette étiquette, cet id et un compte de 1, puis rend le numéro de l'étiquette.
+///   3. Sinon, c'est une chaîne neuve. Le numéro de la nouvelle étiquette est la longueur actuelle de la liste des
+///      étiquettes de la langue (on ajoute en fin). Pousse un `Label` avec la chaîne et une liste `denotes` contenant la
+///      seule paire (id, 1). Inscrit la chaîne dans `by_string` avec ce numéro. Inscrit le numéro dans `by_len` sous la
+///      longueur de la chaîne en caractères (l'index de l'étape 7, posé dès maintenant). Inscrit (langue, numéro) dans la
+///      liste `of_notion` de l'id (créée si absente). Rend le numéro.
+pub fn bind(&mut self, lang_id: LangId, text: &str, node_id: NodeId) -> Result<LabelId, SymbolError> {
+    todo!()
+}
+```
 
 L'idiome d'emprunt du point 3 : tu prends `&mut` sur la langue (un élément de `self.langs`) et tu modifies ensuite
 `self.of_notion`. Le compilateur l'accepte parce que ce sont deux champs différents de `self`, à condition de ne pas
 appeler une méthode de `self` entre les deux (une méthode emprunterait `self` en entier).
 
-**`denote(lang_id, label_id, node_id, count)`** — *À quoi ça sert* : écrire « cette étiquette désigne aussi cette notion,
-`count` fois de plus ». Elle ne crée jamais de notion ni d'étiquette : c'est `bind` et le tampon qui créent. Elle ne rend rien.
-*Exemple* : « souris » désigne `(56, 900), (57, 140)`. L'appel (0, 3, 57, 10) donne `(56, 900), (57, 150)` : 57 était là,
-son compte monte. L'appel (0, 3, 58, 2000) donne `(58, 2000), (56, 900), (57, 150)` : 58 est ajoutée, puis passe en tête au tri,
-et la liste `of_notion` de 58 reçoit (0, 3).
-*Ce qu'elle fait* :
-1. Prend en `&mut` la liste `denotes` de l'étiquette (langue `lang_id`, étiquette `label_id`).
-2. Cherche dans cette liste une paire dont la notion est `node_id`, par un parcours (une liste de 1 à 5 paires).
-   Si elle existe, ajoute `count` à son compte.
-   Si elle n'existe pas, ajoute la paire (`node_id`, `count`) en fin de liste, **et** inscrit (`lang_id`, `label_id`) dans la
-   liste `of_notion` de `node_id`, créée si absente. Sans cette inscription, `name_in` ne retrouverait jamais cette étiquette
-   depuis la notion.
-3. Trie la liste par compte décroissant. C'est l'invariant sur lequel `id_in` et `candidates` s'appuient : la première paire est
-   la lecture par défaut.
+```rust
+// dans impl Symbols
+/// À quoi ça sert : écrire « cette étiquette désigne aussi cette notion, `count` fois de plus ». Elle ne crée jamais de
+/// notion ni d'étiquette : c'est `bind` et le tampon qui créent. Elle ne rend rien.
+///
+/// Exemple : « souris » désigne `(56, 900), (57, 140)`. L'appel (0, 3, 57, 10) donne `(56, 900), (57, 150)` : 57 était
+/// là, son compte monte. L'appel (0, 3, 58, 2000) donne `(58, 2000), (56, 900), (57, 150)` : 58 est ajoutée, puis passe
+/// en tête au tri, et la liste `of_notion` de 58 reçoit (0, 3).
+///
+/// Ce qu'elle fait :
+///   1. Prend en `&mut` la liste `denotes` de l'étiquette (langue `lang_id`, étiquette `label_id`).
+///   2. Cherche dans cette liste une paire dont la notion est `node_id`, par un parcours (une liste de 1 à 5 paires).
+///      Si elle existe, ajoute `count` à son compte. Si elle n'existe pas, ajoute la paire (`node_id`, `count`) en fin de
+///      liste, et inscrit (`lang_id`, `label_id`) dans la liste `of_notion` de `node_id`, créée si absente. Sans cette
+///      inscription, `name_in` ne retrouverait jamais cette étiquette depuis la notion.
+///   3. Trie la liste par compte décroissant. C'est l'invariant sur lequel `id_in` et `candidates` s'appuient : la
+///      première paire est la lecture par défaut.
+pub fn denote(&mut self, lang_id: LangId, label_id: LabelId, node_id: NodeId, count: Count) {
+    todo!()
+}
 
-**`name_in(node_id, lang_id)`** — *Ce qu'elle fait* : prend la liste `of_notion` de la notion (rend rien si la notion n'a pas
-d'étiquette) ; y cherche la première paire dont la langue est `lang_id` ; rend le texte de cette étiquette par `label_text`.
-Une notion sans étiquette dans cette langue donne rien.
+// dans impl Symbols
+/// Ce qu'elle fait : prend la liste `of_notion` de la notion (rend rien si la notion n'a pas d'étiquette) ; y cherche
+/// la première paire dont la langue est `lang_id` ; rend le texte de cette étiquette par `label_text`. Une notion sans
+/// étiquette dans cette langue donne rien.
+pub fn name_in(&self, node_id: NodeId, lang_id: LangId) -> Option<&str> {
+    todo!()
+}
 
-**`notions()`** — *Ce qu'elle fait* : parcourt les clés de `of_notion` (toutes les notions qui ont au moins une étiquette)
-et rend, pour chacune, la paire (id, `name`) : chaque nœud étiqueté, sans en sauter aucun.
+// dans impl Symbols
+/// Ce qu'elle fait : parcourt les clés de `of_notion` (toutes les notions qui ont au moins une étiquette) et rend, pour
+/// chacune, la paire (id, `name`) : chaque nœud étiqueté, sans en sauter aucun.
+pub fn notions(&self) -> impl Iterator<Item = (NodeId, &str)> + '_ {
+    todo!()
+}
+```
 
 ### 1.4 — `src/lib.rs` : la façade et le tampon
 
@@ -668,55 +772,94 @@ impl Adj {
 **Ce que chaque fonction réalise.** L'exemple : la table sortante de `army` est un `Small` de deux arêtes, triées par
 clé : d'abord (PROFIL, agent, build) avec un compte de 3, puis (NATURE, est, notion) avec un compte de 1.
 
-- **`pub fn get(&self, key: Key) -> Option<&Edge>`** (Adj)
-  *À quoi ça sert* : lire une arête précise : « army a-t-il été agent de build, combien de fois ? »
-  (`weight`, `has_part`, `is` s'en servent).
-  *Exemple* : la clé (PROFIL, agent, build) donne l'arête de compte 3 ; la clé (PROFIL, patient, build) donne rien.
-  *Ce qu'elle fait* : dans un `Small`, une recherche binaire sur la clé dans le tableau trié, et l'arête à l'index trouvé ;
-  dans un `Large`, la recherche de l'arbre.
-- **`pub fn get_mut(&mut self, key: Key) -> Option<&mut Edge>`** (Adj)
-  *À quoi ça sert* : modifier une arête qui existe déjà (le PMI, étape 10).
-  *Ce qu'elle fait* : la même recherche, en rendant une référence mutable ; rien si la clé est absente.
-- **`pub fn entry(&mut self, key: Key) -> &mut Edge`** (Adj)
-  *À quoi ça sert* : « l'arête, créée à sa place si elle manque ». C'est ce que `link` utilise pour ajouter
-  `delta`. Décrite plus bas, avec le piège d'emprunt.
-  *Exemple* : `entry` sur (PROFIL, patient, dam) insère une arête neuve à compte 0, à sa place triée entre les deux existantes,
-  et la rend ; `link` fait ensuite `+= delta` dessus.
-- **`pub fn remove(&mut self, key: Key) -> Option<Edge>`** (Adj)
-  *À quoi ça sert* : la consolidation (étape 8) : un remplacement dans un calque efface les ajouts du dessous.
-  *Exemple* : retirer (PROFIL, agent, build) rend l'arête de compte 3 ; la table n'a plus qu'une arête.
-  *Ce qu'elle fait* : dans un `Small`, recherche binaire puis retrait à l'index ; dans un `Large`, le retrait de l'arbre.
-  Rend l'arête retirée, ou rien.
-- **`pub fn slice(&self, famrole: u32) -> Box<dyn Iterator<Item = (&Key, &Edge)> + '_>`** (Adj)
-  *À quoi ça sert* : toutes les cibles d'un couple (famille, rôle) : `links(army, agent)`, `occurrences`,
-  `members`. Décrite plus bas.
-  *Exemple* : la tranche (PROFIL, agent) contient la seule arête vers build ; la tranche (PROFIL, patient) est vide.
-- **`pub fn family(&self, family: u8) -> Box<dyn Iterator<Item = (&Key, &Edge)> + '_>`** (Adj)
-  *À quoi ça sert* : toute une famille d'un coup : le squelette d'un composé (STRUCTURE), le profil entier
-  pour `closests` et `recompute_margins` (PROFIL).
-  *Ce qu'elle fait* : calcule les deux bornes de la plage, la clé la plus basse de la famille (le numéro de famille décalé de
-  24 bits, rôle 0) et la plus haute (le même, rôle maximal), puis fait comme `slice` entre ces deux bornes.
-- **`pub fn iter(&self) -> Box<dyn Iterator<Item = (&Key, &Edge)> + '_>`** (Adj)
-  *À quoi ça sert* : tout parcourir (`clone_all`, la Snapshot, `to_text`).
-  *Ce qu'elle fait* : rend un itérateur sur toutes les paires (clé, arête), dans l'ordre trié, quelle que soit la variante.
-- **`pub fn len(&self) -> usize`**
-  et **`pub fn is_empty(&self) -> bool`** (Adj)
-  *À quoi ça sert* : `edge_count`, et le test « aucune arête sortante » d'`insert_compound`.
-  *Ce qu'elles font* : la longueur du tableau ou de l'arbre ; vrai si elle est nulle.
-- **`pub fn freeze(&mut self)`** (Adj)
-  *À quoi ça sert* : le gel de l'étape 8. Une table `Large` (un arbre, gros, fait pour être modifié) redevient
-  un `Small` (un tableau compact) quand on n'écrit plus dedans.
-  *Exemple* : un hub à 50 000 arêtes en arbre devient un tableau de 50 000 paires : moins de mémoire, plus rapide à lire.
-  *Ce qu'elle fait* : si la table est un `Large`, en sort l'arbre (`std::mem::take`, qui laisse un arbre vide à la place),
-  le vide dans un `Vec` (un arbre itère dans l'ordre : le tableau est déjà trié) et remplace `self` par un `Small` de ce
-  tableau ; puis, sur le `Small`, libère la capacité inutilisée (`shrink_to_fit`).
+```rust
+// dans impl Adj
+/// À quoi ça sert : lire une arête précise : « army a-t-il été agent de build, combien de fois ? » (`weight`,
+/// `has_part`, `is` s'en servent).
+///
+/// Exemple : la clé (PROFIL, agent, build) donne l'arête de compte 3 ; la clé (PROFIL, patient, build) donne rien.
+///
+/// Ce qu'elle fait : dans un `Small`, une recherche binaire sur la clé dans le tableau trié, et l'arête à l'index
+/// trouvé ; dans un `Large`, la recherche de l'arbre.
+pub fn get(&self, key: Key) -> Option<&Edge> {
+    todo!()
+}
 
-- **`pub fn slice(&self, famrole: u32) -> Box<dyn Iterator<Item = (&Key, &Edge)> + '_>`** (Adj)
-  *Ce qu'elle fait* : dans un `Small`, trouve la première position dont la clé a un `famrole` supérieur ou
-  égal à celui demandé, puis la première position dont le `famrole` est strictement supérieur (deux `partition_point`,
-  donc deux recherches binaires) ; la tranche du tableau entre ces deux positions est le résultat. Dans un `Large`,
-  demande à l'arbre la plage de clés entre (`famrole`, nœud 0) et (`famrole`, nœud maximal). Les deux variantes
-  produisent deux types d'itérateurs différents : on les met dans une boîte (`Box<dyn Iterator>`) pour rendre un seul type.
+// dans impl Adj
+/// À quoi ça sert : modifier une arête qui existe déjà (le PMI, étape 10).
+///
+/// Ce qu'elle fait : la même recherche, en rendant une référence mutable ; rien si la clé est absente.
+pub fn get_mut(&mut self, key: Key) -> Option<&mut Edge> {
+    todo!()
+}
+
+// dans impl Adj
+/// À quoi ça sert : la consolidation (étape 8) : un remplacement dans un calque efface les ajouts du dessous.
+///
+/// Exemple : retirer (PROFIL, agent, build) rend l'arête de compte 3 ; la table n'a plus qu'une arête.
+///
+/// Ce qu'elle fait : dans un `Small`, recherche binaire puis retrait à l'index ; dans un `Large`, le retrait de
+/// l'arbre. Rend l'arête retirée, ou rien.
+pub fn remove(&mut self, key: Key) -> Option<Edge> {
+    todo!()
+}
+
+// dans impl Adj
+/// À quoi ça sert : toute une famille d'un coup : le squelette d'un composé (STRUCTURE), le profil entier pour
+/// `closests` et `recompute_margins` (PROFIL).
+///
+/// Ce qu'elle fait : calcule les deux bornes de la plage, la clé la plus basse de la famille (le numéro de famille
+/// décalé de 24 bits, rôle 0) et la plus haute (le même, rôle maximal), puis fait comme `slice` entre ces deux bornes.
+pub fn family(&self, family: u8) -> Box<dyn Iterator<Item = (&Key, &Edge)> + '_> {
+    todo!()
+}
+
+// dans impl Adj
+/// À quoi ça sert : tout parcourir (`clone_all`, la Snapshot, `to_text`).
+///
+/// Ce qu'elle fait : rend un itérateur sur toutes les paires (clé, arête), dans l'ordre trié, quelle que soit la
+/// variante.
+pub fn iter(&self) -> Box<dyn Iterator<Item = (&Key, &Edge)> + '_> {
+    todo!()
+}
+
+// dans impl Symbols
+/// À quoi ça sert : `edge_count`, et le test « aucune arête sortante » d'`insert_compound`.
+///
+/// Ce qu'elle fait : la longueur du tableau ou de l'arbre ; vrai si elle est nulle.
+pub fn len(&self) -> usize {
+    todo!()
+}
+pub fn is_empty(&self) -> bool {
+    todo!()
+}
+
+// dans impl Adj
+/// À quoi ça sert : le gel de l'étape 8. Une table `Large` (un arbre, gros, fait pour être modifié) redevient un
+/// `Small` (un tableau compact) quand on n'écrit plus dedans.
+///
+/// Exemple : un hub à 50 000 arêtes en arbre devient un tableau de 50 000 paires : moins de mémoire, plus rapide à
+/// lire.
+///
+/// Ce qu'elle fait : si la table est un `Large`, en sort l'arbre (`std::mem::take`, qui laisse un arbre vide à la
+/// place), le vide dans un `Vec` (un arbre itère dans l'ordre : le tableau est déjà trié) et remplace `self` par un
+/// `Small` de ce tableau ; puis, sur le `Small`, libère la capacité inutilisée (`shrink_to_fit`).
+pub fn freeze(&mut self) {
+    todo!()
+}
+```
+
+```rust
+// dans impl Adj
+/// Ce qu'elle fait : dans un `Small`, trouve la première position dont la clé a un `famrole` supérieur ou égal à celui
+/// demandé, puis la première position dont le `famrole` est strictement supérieur (deux `partition_point`, donc deux
+/// recherches binaires) ; la tranche du tableau entre ces deux positions est le résultat. Dans un `Large`, demande à
+/// l'arbre la plage de clés entre (`famrole`, nœud 0) et (`famrole`, nœud maximal). Les deux variantes produisent deux
+/// types d'itérateurs différents : on les met dans une boîte (`Box<dyn Iterator>`) pour rendre un seul type.
+pub fn slice(&self, famrole: u32) -> Box<dyn Iterator<Item = (&Key, &Edge)> + '_> {
+    todo!()
+}
+```
 - **`entry` et le piège d'emprunt de l'étape (E0506).** Ce qu'elle doit faire : si la clé existe, rendre son arête ;
   sinon l'insérer à sa place triée et la rendre ; et si le tableau est plein (huit arêtes, `PROMOTE_AT`) et qu'il faut
   insérer, passer d'abord en `Large`. Le piège : on ne peut pas remplacer `*self` pendant qu'on tient une référence sur
@@ -771,25 +914,59 @@ impl NodeStore {
 **Ce que chaque fonction réalise.** L'exemple : une base `Dense` où `touch(3)` a été appelé : le tableau a quatre cases,
 la case 0 est un trou, les cases 1, 2, 3 sont des nœuds vides.
 
-- **`pub fn get(&self, node_id: NodeId) -> Option<&Node>`** (NodeStore)
-  *À quoi ça sert* : « ce nœud existe-t-il ? donne-le-moi » (`out`, `r#in`, `is`, `margin`).
-  *Exemple* : 2 donne le nœud de la case 2 ; 0 donne rien ; 9 donne rien.
-  *Ce qu'elle fait* : si l'id est 0, rend rien tout de suite (la case 0 n'est pas un nœud). Sinon, dans un `Dense`, la case à
-  cet index si elle existe ; dans un `Sparse`, l'entrée de la table.
-- **`pub fn get_mut(&mut self, node_id: NodeId) -> Option<&mut Node>`** (NodeStore)
-  *À quoi ça sert* : la même chose pour écrire (`link`, `set_count`). *Ce qu'elle fait* : identique, en mutable.
-- **`pub fn contains(&self, node_id: NodeId) -> bool`** (NodeStore)
-  *À quoi ça sert* : `exists` de `Memory`, les vérifications de `link`. *Ce qu'elle fait* : vrai si `get` rend quelque chose.
-- **`pub fn touch(&mut self, node_id: NodeId)`** (NodeStore)
-  *À quoi ça sert* : faire exister un nœud. Le tampon l'appelle après chaque `ids.next()` ; un calque (étape 8)
-  l'appelle avant chaque `link`. Un nœud déjà là n'est pas modifié.
-  *Exemple* : `touch(6)` sur l'exemple : le tableau passe à sept cases, les cases 4, 5, 6 sont des nœuds vides ; `touch(2)` : rien.
-  *Ce qu'elle fait* : dans un `Dense`, si le tableau est trop court, l'allonge jusqu'à l'index demandé inclus avec des nœuds
-  vides (`resize_with` et `Node::default`) ; dans un `Sparse`, crée l'entrée si elle manque.
-- **`pub fn ids(&self) -> Box<dyn Iterator<Item = NodeId> + '_>`** (NodeStore)
-  *À quoi ça sert* : parcourir tous les nœuds (`global_pmi_update`, `clone_all`, la Snapshot).
-  *Exemple* : sur l'exemple, 1, 2, 3. Jamais 0. Après `touch(6)`, 4 et 5 seraient rendus aussi : des nœuds sans arête, c'est accepté.
-  *Ce qu'elle fait* : dans un `Dense`, l'intervalle de 1 à la longueur du tableau exclue ; dans un `Sparse`, les clés de la table.
+```rust
+// dans impl NodeStore
+/// À quoi ça sert : « ce nœud existe-t-il ? donne-le-moi » (`out`, `r#in`, `is`, `margin`).
+///
+/// Exemple : 2 donne le nœud de la case 2 ; 0 donne rien ; 9 donne rien.
+///
+/// Ce qu'elle fait : si l'id est 0, rend rien tout de suite (la case 0 n'est pas un nœud). Sinon, dans un `Dense`, la
+/// case à cet index si elle existe ; dans un `Sparse`, l'entrée de la table.
+pub fn get(&self, node_id: NodeId) -> Option<&Node> {
+    todo!()
+}
+
+// dans impl NodeStore
+/// À quoi ça sert : la même chose pour écrire (`link`, `set_count`).
+///
+/// Ce qu'elle fait : identique, en mutable.
+pub fn get_mut(&mut self, node_id: NodeId) -> Option<&mut Node> {
+    todo!()
+}
+
+// dans impl NodeStore
+/// À quoi ça sert : `exists` de `Memory`, les vérifications de `link`.
+///
+/// Ce qu'elle fait : vrai si `get` rend quelque chose.
+pub fn contains(&self, node_id: NodeId) -> bool {
+    todo!()
+}
+
+// dans impl Memory
+/// À quoi ça sert : faire exister un nœud. Le tampon l'appelle après chaque `ids.next()` ; un calque (étape 8)
+/// l'appelle avant chaque `link`. Un nœud déjà là n'est pas modifié.
+///
+/// Exemple : `touch(6)` sur l'exemple : le tableau passe à sept cases, les cases 4, 5, 6 sont des nœuds vides ;
+/// `touch(2)` : rien.
+///
+/// Ce qu'elle fait : dans un `Dense`, si le tableau est trop court, l'allonge jusqu'à l'index demandé inclus avec des
+/// nœuds vides (`resize_with` et `Node::default`) ; dans un `Sparse`, crée l'entrée si elle manque.
+pub fn touch(&mut self, node_id: NodeId) {
+    todo!()
+}
+
+// dans impl NodeStore
+/// À quoi ça sert : parcourir tous les nœuds (`global_pmi_update`, `clone_all`, la Snapshot).
+///
+/// Exemple : sur l'exemple, 1, 2, 3. Jamais 0. Après `touch(6)`, 4 et 5 seraient rendus aussi : des nœuds sans arête,
+/// c'est accepté.
+///
+/// Ce qu'elle fait : dans un `Dense`, l'intervalle de 1 à la longueur du tableau exclue ; dans un `Sparse`, les clés de
+/// la table.
+pub fn ids(&self) -> Box<dyn Iterator<Item = NodeId> + '_> {
+    todo!()
+}
+```
 
 ### 2.4 — `memory/mod.rs` : la struct, la disposition, la capacité
 
@@ -908,45 +1085,116 @@ pub(crate) fn pow_alpha(margin: u64) -> f64 { const _: () = assert!(ALPHA == 0.7
 
 **Ce que chaque fonction réalise :**
 
-- **`pub fn new(layout: Layout) -> Memory`** (Memory)
-  *Ce qu'elle fait* : `Memory { layout, ..Memory::default() }` — la disposition est le seul champ que la façade fournit ; le reste est vide.
-- **`pub fn touch(&mut self, node_id: NodeId)`** (Memory)
-  *À quoi ça sert* : faire exister un nœud (voir `NodeStore::touch`). *Ce qu'elle fait* : délègue au magasin.
-- **`pub fn exists(&self, node_id: NodeId) -> bool`** (Memory)
-  *À quoi ça sert* : les refus `NENode`. *Ce qu'elle fait* : délègue à `contains`.
-- **`pub fn out(&self, node_id: NodeId) -> Option<&Adj>`** (Memory)
-  et **`pub fn r#in(&self, node_id: NodeId) -> Option<&Adj>`**
-  *À quoi ça sert* : lire les deux tables d'un nœud. Rendent rien si le nœud n'existe pas : une lecture ne panique jamais.
-  *Ce qu'elles font* : prennent le nœud par `get` et rendent une référence sur sa table sortante, ou entrante.
-- **`fn validate_source_target(&self, source_node_id: NodeId, family: u8, role_node_id: NodeId, target_node_id: NodeId) -> Result<(), MemoryError>`** (Memory)
-  *À quoi ça sert* : les refus de D12 et D13, écrits une seule fois pour `link` et `set`. C'est ta fonction de l'étape 1, avec le rôle et la famille en plus.
-  *Exemple* : (35, 1, agent, 35) est refusé, réflexif ; (35, 1, agent, 999) est refusé, 999 n'existe pas ; (35, 1, 999, 36) est refusé aussi : le rôle est un nœud ;
-  (35, 9, agent, 36) est refusé, il n'y a que quatre familles.
-  *Ce qu'elle fait* : source égale à cible → `Reflexive` ; un des trois nœuds absent → `NENode` ; `family as usize >= FAMILIES` → `BadFamily` ; sinon rien à signaler.
-- **`pub fn link(&mut self, source_node_id: NodeId, family: u8, role_node_id: NodeId, target_node_id: NodeId, delta: Count) -> Result<(), MemoryError>`** (Memory)
-  *À quoi ça sert* : la première des deux écritures : ajouter `delta` à une arête, des deux côtés, et tenir à jour ce qui en dépend. **Elle ne sait pas ce qu'est
-  la famille qu'on lui donne** ; elle fait la même chose pour toutes.
-  *Exemple* : (army, 1, agent, build, 1) : dans la table sortante de `army`, l'arête (1, agent, build) gagne 1, créée si absente ; dans la table entrante de `build`,
-  l'arête miroir (1, agent, army) gagne 1 ; `margins[1]` de army et de build gagnent 1 ; `z_alpha[1]` gagne la différence.
-  *Ce qu'elle fait* : le corps ci-dessus. Les deux anciennes marges sont lues **avant** d'écrire (pour la différence de `z_alpha`). Les `get_mut` sont des emprunts mutables
-  successifs sur `self.nodes`, jamais deux en même temps.
-- **`pub fn set(&mut self, source_node_id: NodeId, family: u8, role_node_id: NodeId, target_node_id: NodeId, count: Count) -> Result<(), MemoryError>`** (Memory)
-  *À quoi ça sert* : la seconde écriture, le `replace` de l'étape 1 : poser un compte exact, qui peut baisser.
-  *Exemple* : l'arête vaut 3, la marge de army vaut 10 ; `set` à 5 : l'arête vaut 5 des deux côtés, la marge passe à 10 + 5 − 3 = 12 ; `set` à 0 : l'arête vaut 0 et reste, la marge repasse à 7.
-  *Ce qu'elle fait* : valider ; lire l'ancien compte par `weight` (0 si l'arête n'existe pas) et les deux anciennes marges ; poser `count` sur l'arête et son miroir par `entry`
-  (le `=` remplace) ; sur chacun des deux nœuds, `margins[family] = margins[family] + count − previous_count` (l'addition avant la soustraction : un `u64` ne descend pas sous zéro) ;
-  `update_count` monte de 1 ; `total_count` n'est pas touché (on ne sait pas de combien il a bougé ; accepté) ; `after_write`.
-- **`fn after_write(&mut self, source_node_id: NodeId, family: u8, role_node_id: NodeId, target_node_id: NodeId, m_source_old: u64, m_target_old: u64)`** (Memory) (privée)
-  *À quoi ça sert* : ce qui suit toute écriture. *Ce qu'elle fait* : lit les deux marges nouvelles ; ajoute à `z_alpha[family]` la différence
-  `pow_alpha(nouvelle) − pow_alpha(ancienne)` pour la source puis pour la cible (cours `10-z-alpha-entretenu.md`) ; puis, si `live_pmi` (étape 10), copie `z_alpha[family]` dans une
-  variable locale et pose le `pmi` de l'arête écrite par `get_mut` et `pmi_value`.
-- **`pub fn z_alpha(&self, family: u8) -> f64`**
-  et **`pub fn z_alpha_recount(&self, family: u8) -> f64`** (Memory)
-  *À quoi ça sert* : la valeur entretenue d'une famille, et la valeur exacte recomptée (une passe sur tous les nœuds) ; elles doivent coïncider
-  à 1e-9 près. *Ce qu'elles font* : rendre `self.z_alpha[family]` ; sommer `pow_alpha(margin(id, family))` sur `nodes.ids()`.
-- **`pub(crate) fn pow_alpha(margin: u64) -> f64`** (fonction libre)
-  *À quoi ça sert* : `m^0,75` en deux racines carrées au lieu d'un `powf` : mesuré, l'ingestion de 100 000 événements reste à 180 ms avec l'entretien sur toutes
-  les familles (elle passait à 336 ms avec `powf`). *Ce qu'elle fait* : `√m · √√m`. Un `assert!` à la compilation vérifie que `ALPHA` vaut 0,75.
+```rust
+// dans impl Memory
+/// Ce qu'elle fait : `Memory { layout, ..Memory::default() }` — la disposition est le seul champ que la façade fournit
+/// ; le reste est vide.
+pub fn new(layout: Layout) -> Memory {
+    todo!()
+}
+
+// dans impl Memory
+/// À quoi ça sert : faire exister un nœud (voir `NodeStore::touch`).
+///
+/// Ce qu'elle fait : délègue au magasin.
+pub fn touch(&mut self, node_id: NodeId) {
+    todo!()
+}
+
+// dans impl Memory
+/// À quoi ça sert : les refus `NENode`.
+///
+/// Ce qu'elle fait : délègue à `contains`.
+pub fn exists(&self, node_id: NodeId) -> bool {
+    todo!()
+}
+
+// dans impl Memory
+/// À quoi ça sert : lire les deux tables d'un nœud. Rendent rien si le nœud n'existe pas : une lecture ne panique
+/// jamais.
+///
+/// Ce qu'elle fait : prennent le nœud par `get` et rendent une référence sur sa table sortante, ou entrante.
+pub fn out(&self, node_id: NodeId) -> Option<&Adj> {
+    todo!()
+}
+pub fn r#in(&self, node_id: NodeId) -> Option<&Adj> {
+    todo!()
+}
+
+// dans impl Memory
+/// À quoi ça sert : les refus de D12 et D13, écrits une seule fois pour `link` et `set`. C'est ta fonction de l'étape
+/// 1, avec le rôle et la famille en plus.
+///
+/// Exemple : (35, 1, agent, 35) est refusé, réflexif ; (35, 1, agent, 999) est refusé, 999 n'existe pas ; (35, 1, 999,
+/// 36) est refusé aussi : le rôle est un nœud ; (35, 9, agent, 36) est refusé, il n'y a que quatre familles.
+///
+/// Ce qu'elle fait : source égale à cible → `Reflexive` ; un des trois nœuds absent → `NENode` ; `family as usize >=
+/// FAMILIES` → `BadFamily` ; sinon rien à signaler.
+fn validate_source_target(&self, source_node_id: NodeId, family: u8, role_node_id: NodeId, target_node_id: NodeId) -> Result<(), MemoryError> {
+    todo!()
+}
+
+// dans impl Memory
+/// À quoi ça sert : la première des deux écritures : ajouter `delta` à une arête, des deux côtés, et tenir à jour ce
+/// qui en dépend. Elle ne sait pas ce qu'est la famille qu'on lui donne ; elle fait la même chose pour toutes.
+///
+/// Exemple : (army, 1, agent, build, 1) : dans la table sortante de `army`, l'arête (1, agent, build) gagne 1, créée si
+/// absente ; dans la table entrante de `build`, l'arête miroir (1, agent, army) gagne 1 ; `margins[1]` de army et de
+/// build gagnent 1 ; `z_alpha[1]` gagne la différence.
+///
+/// Ce qu'elle fait : le corps ci-dessus. Les deux anciennes marges sont lues avant d'écrire (pour la différence de
+/// `z_alpha`). Les `get_mut` sont des emprunts mutables successifs sur `self.nodes`, jamais deux en même temps.
+pub fn link(&mut self, source_node_id: NodeId, family: u8, role_node_id: NodeId, target_node_id: NodeId, delta: Count) -> Result<(), MemoryError> {
+    todo!()
+}
+
+// dans impl Memory
+/// À quoi ça sert : la seconde écriture, le `replace` de l'étape 1 : poser un compte exact, qui peut baisser.
+///
+/// Exemple : l'arête vaut 3, la marge de army vaut 10 ; `set` à 5 : l'arête vaut 5 des deux côtés, la marge passe à 10
+/// + 5 − 3 = 12 ; `set` à 0 : l'arête vaut 0 et reste, la marge repasse à 7.
+///
+/// Ce qu'elle fait : valider ; lire l'ancien compte par `weight` (0 si l'arête n'existe pas) et les deux anciennes
+/// marges ; poser `count` sur l'arête et son miroir par `entry` (le `=` remplace) ; sur chacun des deux nœuds,
+/// `margins[family] = margins[family] + count − previous_count` (l'addition avant la soustraction : un `u64` ne descend
+/// pas sous zéro) ; `update_count` monte de 1 ; `total_count` n'est pas touché (on ne sait pas de combien il a bougé ;
+/// accepté) ; `after_write`.
+pub fn set(&mut self, source_node_id: NodeId, family: u8, role_node_id: NodeId, target_node_id: NodeId, count: Count) -> Result<(), MemoryError> {
+    todo!()
+}
+
+// dans impl Memory
+/// À quoi ça sert : ce qui suit toute écriture.
+///
+/// Ce qu'elle fait : lit les deux marges nouvelles ; ajoute à `z_alpha[family]` la différence `pow_alpha(nouvelle) −
+/// pow_alpha(ancienne)` pour la source puis pour la cible (cours `10-z-alpha-entretenu.md`) ; puis, si `live_pmi`
+/// (étape 10), copie `z_alpha[family]` dans une variable locale et pose le `pmi` de l'arête écrite par `get_mut` et
+/// `pmi_value`.
+fn after_write(&mut self, source_node_id: NodeId, family: u8, role_node_id: NodeId, target_node_id: NodeId, m_source_old: u64, m_target_old: u64) {
+    todo!()
+}
+
+// dans impl Memory
+/// À quoi ça sert : la valeur entretenue d'une famille, et la valeur exacte recomptée (une passe sur tous les nœuds) ;
+/// elles doivent coïncider à 1e-9 près.
+///
+/// Ce qu'elle fait : rendre `self.z_alpha[family]` ; sommer `pow_alpha(margin(id, family))` sur `nodes.ids()`.
+pub fn z_alpha(&self, family: u8) -> f64 {
+    todo!()
+}
+pub fn z_alpha_recount(&self, family: u8) -> f64 {
+    todo!()
+}
+
+// fonction libre, hors de tout impl
+/// À quoi ça sert : `m^0,75` en deux racines carrées au lieu d'un `powf` : mesuré, l'ingestion de 100 000 événements
+/// reste à 180 ms avec l'entretien sur toutes les familles (elle passait à 336 ms avec `powf`).
+///
+/// Ce qu'elle fait : `√m · √√m`. Un `assert!` à la compilation vérifie que `ALPHA` vaut 0,75.
+pub(crate) fn pow_alpha(margin: u64) -> f64 {
+    todo!()
+}
+```
 
 ### 3.2 — `reads.rs` : les lectures d'une famille — n'importe laquelle
 
@@ -969,38 +1217,114 @@ impl Memory {
 de `army` contient, dans la famille 1, trois arêtes : agent vers build, compte 3 ; agent vers attack, compte 1 ; patient vers build, compte 2 ; et dans la
 famille 2, (est, notion) 1.
 
-- **`pub fn weight(&self, source_node_id: NodeId, family: u8, role_node_id: NodeId, target_node_id: NodeId) -> Option<Count>`** (Memory)
-  *À quoi ça sert* : « combien de fois cette source a-t-elle eu ce rôle vers cette cible, dans cette famille ? »
-  *Exemple* : (army, 1, agent, build) donne 3 ; (army, 1, lieu, build) donne rien ; (army, 2, est, notion) donne 1.
-  *Ce qu'elle fait* : prend la table sortante de la source (rien si le nœud n'existe pas), y cherche l'arête (famille, rôle, cible) par `get`, rend son compte.
-- **`pub fn weight_all(&self, source_node_id: NodeId, family: u8, target_node_id: NodeId) -> Option<Count>`** (Memory)
-  *À quoi ça sert* : le `weight` de l'étape 1, qui ne connaît pas les rôles : la somme sur tous les rôles d'une famille.
-  *Exemple* : (army, 1, build) donne 5, c'est-à-dire 3 plus 2 ; (army, 1, dam) donne rien, et « rien » n'est pas « un lien à 0 ».
-  *Ce qu'elle fait* : parcourt la plage de la famille dans la table sortante ; pour chaque arête dont la cible est celle demandée, ajoute son compte à une somme et note qu'on
-  en a trouvé au moins une ; rend la somme si on en a trouvé, rien sinon.
-- **`pub fn pmi(&self, source_node_id: NodeId, family: u8, role_node_id: NodeId, target_node_id: NodeId) -> Option<PMI>`** (Memory)
-  *À quoi ça sert* : lire le PMI en cache d'une arête. *Ce qu'elle fait* : comme `weight`, en rendant le champ `pmi` au lieu du compte.
-- **`pub fn has(&self, source_node_id: NodeId, family: u8, role_node_id: NodeId, target_node_id: NodeId) -> bool`** (Memory)
-  *À quoi ça sert* : « cette arête existe-t-elle ? » — la façade s'en sert pour les natures (« build est-il déclaré verbe ? »), `compound.rs` pour `has_part`.
-  *Ce qu'elle fait* : `weight(…).is_some()`.
-- **`pub fn links(&self, source_node_id: NodeId, family: u8, role_node_id: NodeId) -> Vec<(NodeId, Count)>`** (Memory)
-  *À quoi ça sert* : les cibles d'un rôle donné. *Exemple* : (army, 1, agent) donne build 3 et attack 1, dans l'ordre des ids, pas des comptes : c'est la façade qui trie (D19).
-  *Ce qu'elle fait* : prend la table sortante ; prend la tranche (famille, rôle) ; rend chaque arête sous la forme (cible, compte). Si le nœud n'existe pas, une liste vide.
-- **`pub fn links_all(&self, source_node_id: NodeId, family: u8) -> Vec<(NodeId, Count)>`** (Memory)
-  *À quoi ça sert* : le `links` de l'étape 1 : tous les rôles fusionnés par cible. *Exemple* : (army, 1) donne build 5 et attack 1, dans un ordre quelconque.
-  *Ce qu'elle fait* : une table de sommes par cible ; pour chaque arête de la plage de la famille, ajoute son compte à la somme de sa cible ; rend la table en liste.
-- **`pub fn links_typed(&self, source_node_id: NodeId, family: u8) -> Vec<(NodeId, NodeId, Count)>`** (Memory)
-  *À quoi ça sert* : une famille entière avec le rôle, ce que le raisonneur de l'étape 5 suit. *Exemple* : (army, 1) donne (agent, build, 3), (agent, attack, 1), (patient, build, 2).
-  *Ce qu'elle fait* : parcourt la plage de la famille et rend chaque arête sous la forme (rôle, cible, compte).
-- **`pub fn sources(&self, target_node_id: NodeId, family: u8, role_node_id: NodeId) -> Vec<NodeId>`** (Memory)
-  *À quoi ça sert* : la lecture **entrante** : « qui pointe vers ce nœud, avec ce rôle, dans cette famille ? » — les occurrences d'une partie (`compound.rs`),
-  les membres d'une nature (façade). *Exemple* : (build, 1, agent) donne army. *Ce qu'elle fait* : prend la table entrante ; la tranche (famille, rôle) ; rend les cibles.
-- **`pub fn out_count(&self, source_node_id: NodeId, family: u8) -> Count`** (Memory)
-  *À quoi ça sert* : la masse sortante, pour l'opération `Diffuse` de l'étape 5. *Exemple* : (army, 1) donne 6.
-  *Ce qu'elle fait* : la somme des comptes de la plage de la famille, 0 si le nœud n'existe pas.
-- **`pub fn global_links_count(&self, family: u8) -> usize`** (Memory)
-  *À quoi ça sert* : le compteur de l'étape 1 : le nombre d'arêtes sortantes de la famille dans toute la base, sans les miroirs. *Exemple* : (1) donne 3.
-  *Ce qu'elle fait* : pour chaque id du magasin, compte les arêtes de la plage de la famille de sa table sortante ; somme.
+```rust
+// dans impl Memory
+/// À quoi ça sert : « combien de fois cette source a-t-elle eu ce rôle vers cette cible, dans cette famille ? »
+///
+/// Exemple : (army, 1, agent, build) donne 3 ; (army, 1, lieu, build) donne rien ; (army, 2, est, notion) donne 1.
+///
+/// Ce qu'elle fait : prend la table sortante de la source (rien si le nœud n'existe pas), y cherche l'arête (famille,
+/// rôle, cible) par `get`, rend son compte.
+pub fn weight(&self, source_node_id: NodeId, family: u8, role_node_id: NodeId, target_node_id: NodeId) -> Option<Count> {
+    todo!()
+}
+
+// dans impl Memory
+/// À quoi ça sert : le `weight` de l'étape 1, qui ne connaît pas les rôles : la somme sur tous les rôles d'une famille.
+///
+/// Exemple : (army, 1, build) donne 5, c'est-à-dire 3 plus 2 ; (army, 1, dam) donne rien, et « rien » n'est pas « un
+/// lien à 0 ».
+///
+/// Ce qu'elle fait : parcourt la plage de la famille dans la table sortante ; pour chaque arête dont la cible est celle
+/// demandée, ajoute son compte à une somme et note qu'on en a trouvé au moins une ; rend la somme si on en a trouvé,
+/// rien sinon.
+pub fn weight_all(&self, source_node_id: NodeId, family: u8, target_node_id: NodeId) -> Option<Count> {
+    todo!()
+}
+
+// dans impl Memory
+/// À quoi ça sert : lire le PMI en cache d'une arête.
+///
+/// Ce qu'elle fait : comme `weight`, en rendant le champ `pmi` au lieu du compte.
+pub fn pmi(&self, source_node_id: NodeId, family: u8, role_node_id: NodeId, target_node_id: NodeId) -> Option<PMI> {
+    todo!()
+}
+
+// dans impl Memory
+/// À quoi ça sert : « cette arête existe-t-elle ? » — la façade s'en sert pour les natures (« build est-il déclaré
+/// verbe ? »), `compound.rs` pour `has_part`.
+///
+/// Ce qu'elle fait : `weight(…).is_some()`.
+pub fn has(&self, source_node_id: NodeId, family: u8, role_node_id: NodeId, target_node_id: NodeId) -> bool {
+    todo!()
+}
+
+// dans impl Memory
+/// À quoi ça sert : les cibles d'un rôle donné.
+///
+/// Exemple : (army, 1, agent) donne build 3 et attack 1, dans l'ordre des ids, pas des comptes : c'est la façade qui
+/// trie (D19).
+///
+/// Ce qu'elle fait : prend la table sortante ; prend la tranche (famille, rôle) ; rend chaque arête sous la forme
+/// (cible, compte). Si le nœud n'existe pas, une liste vide.
+pub fn links(&self, source_node_id: NodeId, family: u8, role_node_id: NodeId) -> Vec<(NodeId, Count)> {
+    todo!()
+}
+
+// dans impl Memory
+/// À quoi ça sert : le `links` de l'étape 1 : tous les rôles fusionnés par cible.
+///
+/// Exemple : (army, 1) donne build 5 et attack 1, dans un ordre quelconque.
+///
+/// Ce qu'elle fait : une table de sommes par cible ; pour chaque arête de la plage de la famille, ajoute son compte à
+/// la somme de sa cible ; rend la table en liste.
+pub fn links_all(&self, source_node_id: NodeId, family: u8) -> Vec<(NodeId, Count)> {
+    todo!()
+}
+
+// dans impl Memory
+/// À quoi ça sert : une famille entière avec le rôle, ce que le raisonneur de l'étape 5 suit.
+///
+/// Exemple : (army, 1) donne (agent, build, 3), (agent, attack, 1), (patient, build, 2).
+///
+/// Ce qu'elle fait : parcourt la plage de la famille et rend chaque arête sous la forme (rôle, cible, compte).
+pub fn links_typed(&self, source_node_id: NodeId, family: u8) -> Vec<(NodeId, NodeId, Count)> {
+    todo!()
+}
+
+// dans impl Memory
+/// À quoi ça sert : la lecture entrante : « qui pointe vers ce nœud, avec ce rôle, dans cette famille ? » — les
+/// occurrences d'une partie (`compound.rs`), les membres d'une nature (façade).
+///
+/// Exemple : (build, 1, agent) donne army.
+///
+/// Ce qu'elle fait : prend la table entrante ; la tranche (famille, rôle) ; rend les cibles.
+pub fn sources(&self, target_node_id: NodeId, family: u8, role_node_id: NodeId) -> Vec<NodeId> {
+    todo!()
+}
+
+// dans impl Memory
+/// À quoi ça sert : la masse sortante, pour l'opération `Diffuse` de l'étape 5.
+///
+/// Exemple : (army, 1) donne 6.
+///
+/// Ce qu'elle fait : la somme des comptes de la plage de la famille, 0 si le nœud n'existe pas.
+pub fn out_count(&self, source_node_id: NodeId, family: u8) -> Count {
+    todo!()
+}
+
+// dans impl Memory
+/// À quoi ça sert : le compteur de l'étape 1 : le nombre d'arêtes sortantes de la famille dans toute la base, sans les
+/// miroirs.
+///
+/// Exemple : (1) donne 3.
+///
+/// Ce qu'elle fait : pour chaque id du magasin, compte les arêtes de la plage de la famille de sa table sortante ;
+/// somme.
+pub fn global_links_count(&self, family: u8) -> usize {
+    todo!()
+}
+```
 
 Le `set` et l'`accumulate` de l'étape 1 n'existent plus dans `Memory` : ce sont `set(…, PROFIL, …)` et `link(…, PROFIL, …)`, et c'est la façade (§3.4) qui écrit `PROFIL`.
 
@@ -1020,35 +1344,74 @@ impl Memory {
 **Ce que chaque fonction réalise.** Rien ici ne nomme une famille ; le PMI se calcule sur celle qu'on donne. Que ce soit la famille 1 (le profil) qui ait un sens
 statistique est une décision de l'appelant, la façade, qui écrit `global_pmi_update(PROFIL)`.
 
-- **`pub fn margin(&self, node_id: NodeId, family: u8) -> u64`** (Memory)
-  *À quoi ça sert* : la « masse » d'un nœud dans une famille : tout ce qui en sort plus tout ce qui y entre, en comptes de cette famille. C'est le `m_source` et le
-  `m_target` de la formule du PMI, et c'est ton `outbound_count + inbound_count` de l'étape 1, un par famille (D53 : stockée, pas recalculée — recalculer coûterait le degré
-  du nœud, une milliseconde sur un hub à un million d'arêtes).
-  *Exemple* : les arêtes de famille 1 sortantes de army font 3 + 1 + 2, les entrantes font 4 : `margin(army, 1)` vaut 10 ; `margin(army, 2)` vaut 1 ; `margin(agent, 1)` vaut 0
-  (un rôle n'est ni source ni cible d'une arête, il est dans la clé).
-  *Ce qu'elle fait* : `self.nodes.get(node_id).map(|node| node.margins[family as usize]).unwrap_or(0)`.
-- **`pub(crate) fn pmi_value(count: Count, m_source: u64, m_target: u64, z_alpha: f64) -> PMI`** (Memory)
-  *À quoi ça sert* : la formule du cours 09, inchangée. *Ce qu'elle fait* : si le compte, une des deux marges ou `z_alpha` est nul, rend 0 ; sinon le logarithme du
-  compte, plus celui de `z_alpha`, moins celui de la marge source, moins `ALPHA` fois celui de la marge cible ; ramené à 0 s'il est négatif.
-- **`pub fn update_pmi(&mut self, source_node_id: NodeId, family: u8, role_node_id: NodeId, target_node_id: NodeId) -> Result<(), MemoryError>`** (Memory)
-  *À quoi ça sert* : recalculer le PMI d'une seule arête (le test T2.15 et le cours). Depuis D53 et D53.2, elle ne parcourt plus rien : deux champs et le `z_alpha` entretenu.
-  *Ce qu'elle fait* : lit le compte de l'arête par `weight` (refus `NENode` si elle n'existe pas) ; lit les deux marges ; lit `self.z_alpha[family]` ; calcule la valeur ;
-  l'écrit dans le champ `pmi` de l'arête, prise par `get_mut` (pas `entry` : une lecture qui rate ne crée rien) sur la table sortante.
-- **`pub fn global_pmi_update(&mut self, family: u8)`** (Memory)
-  *À quoi ça sert* : le « sommeil » sur une famille : tous les PMI de ses arêtes, en temps proportionnel au nombre d'arêtes. C'est `sleep()` côté façade.
-  *Ce qu'elle fait* : pose `z_alpha[family] = z_alpha_recount(family)` — la resynchronisation qui efface les micro-écarts de l'entretien par différence ; puis, pour chaque id,
-  **copie d'abord la liste de ses clés** de la plage de la famille dans un `Vec<Key>` (`Key` est `Copy` ; un `Vec` de références garderait l'emprunt pendant `update_pmi` : E0502),
-  puis appelle `update_pmi` sur chacune (`expect` : une arête lue dans `out` a toujours un compte).
-- **`pub fn closests(&self, source_node_id: NodeId, families: &[u8]) -> Vec<(NodeId, f32)>`** (Memory)
-  *À quoi ça sert* : « qui ressemble à ce nœud ? » : les nœuds qui partagent ses voisins dans le même rôle (D21), sur les familles demandées. Le raisonneur
-  (étape 5) demande `&[PROFIL]` ; rien n'interdit `&[STRUCTURE]` (« qui est partie des mêmes composés ? »).
-  *Exemple* : math est associé à science (2) et calcul (3) ; physique à science (4) et calcul (1). Pour math, le seul candidat est physique, avec un score de
-  1/(1/2 + 1/4) pour science plus 1/(1/3 + 1/1) pour calcul, soit 2,083.
-  *Ce qu'elle fait* : prend le nœud source, `s_node` (une liste vide s'il n'existe pas) ; une table `scores` de candidat vers score. Pour chaque famille demandée, pour chaque arête
-  `edge_sv` de cette famille dans la table sortante de la source (sa clé est `key_sv`, sa cible `v`), en sautant les comptes nuls : prend le nœud cible `v_node`, et dans **sa table
-  entrante**, la tranche de la **même clé** (même famille, même rôle) : ce sont tous les nœuds qui pointent vers `v` avec ce rôle. Pour chaque arête `edge_cv` de cette tranche, le
-  candidat est sa cible `key_cv.node` ; on saute la source elle-même et les comptes nuls ; on ajoute au score du candidat l'harmonique des deux comptes : 1 divisé par (1 sur le
-  compte de `edge_sv` plus 1 sur `w_cv`, le compte de `edge_cv`). À la fin, la table en liste.
+```rust
+// dans impl Memory
+/// À quoi ça sert : la « masse » d'un nœud dans une famille : tout ce qui en sort plus tout ce qui y entre, en comptes
+/// de cette famille. C'est le `m_source` et le `m_target` de la formule du PMI, et c'est ton `outbound_count +
+/// inbound_count` de l'étape 1, un par famille (D53 : stockée, pas recalculée — recalculer coûterait le degré du nœud,
+/// une milliseconde sur un hub à un million d'arêtes).
+///
+/// Exemple : les arêtes de famille 1 sortantes de army font 3 + 1 + 2, les entrantes font 4 : `margin(army, 1)` vaut 10
+/// ; `margin(army, 2)` vaut 1 ; `margin(agent, 1)` vaut 0 (un rôle n'est ni source ni cible d'une arête, il est dans la
+/// clé).
+///
+/// Ce qu'elle fait : `self.nodes.get(node_id).map(|node| node.margins[family as usize]).unwrap_or(0)`.
+pub fn margin(&self, node_id: NodeId, family: u8) -> u64 {
+    todo!()
+}
+
+// dans impl Memory
+/// À quoi ça sert : la formule du cours 09, inchangée.
+///
+/// Ce qu'elle fait : si le compte, une des deux marges ou `z_alpha` est nul, rend 0 ; sinon le logarithme du compte,
+/// plus celui de `z_alpha`, moins celui de la marge source, moins `ALPHA` fois celui de la marge cible ; ramené à 0
+/// s'il est négatif.
+pub(crate) fn pmi_value(count: Count, m_source: u64, m_target: u64, z_alpha: f64) -> PMI {
+    todo!()
+}
+
+// dans impl Memory
+/// À quoi ça sert : recalculer le PMI d'une seule arête (le test T2.15 et le cours). Depuis D53 et D53.2, elle ne
+/// parcourt plus rien : deux champs et le `z_alpha` entretenu.
+///
+/// Ce qu'elle fait : lit le compte de l'arête par `weight` (refus `NENode` si elle n'existe pas) ; lit les deux marges
+/// ; lit `self.z_alpha[family]` ; calcule la valeur ; l'écrit dans le champ `pmi` de l'arête, prise par `get_mut` (pas
+/// `entry` : une lecture qui rate ne crée rien) sur la table sortante.
+pub fn update_pmi(&mut self, source_node_id: NodeId, family: u8, role_node_id: NodeId, target_node_id: NodeId) -> Result<(), MemoryError> {
+    todo!()
+}
+
+// dans impl Memory
+/// À quoi ça sert : le « sommeil » sur une famille : tous les PMI de ses arêtes, en temps proportionnel au nombre
+/// d'arêtes. C'est `sleep()` côté façade.
+///
+/// Ce qu'elle fait : pose `z_alpha[family] = z_alpha_recount(family)` — la resynchronisation qui efface les
+/// micro-écarts de l'entretien par différence ; puis, pour chaque id, copie d'abord la liste de ses clés de la plage de
+/// la famille dans un `Vec<Key>` (`Key` est `Copy` ; un `Vec` de références garderait l'emprunt pendant `update_pmi` :
+/// E0502), puis appelle `update_pmi` sur chacune (`expect` : une arête lue dans `out` a toujours un compte).
+pub fn global_pmi_update(&mut self, family: u8) {
+    todo!()
+}
+
+// dans impl Memory
+/// À quoi ça sert : « qui ressemble à ce nœud ? » : les nœuds qui partagent ses voisins dans le même rôle (D21), sur
+/// les familles demandées. Le raisonneur (étape 5) demande `&[PROFIL]` ; rien n'interdit `&[STRUCTURE]` (« qui est
+/// partie des mêmes composés ? »).
+///
+/// Exemple : math est associé à science (2) et calcul (3) ; physique à science (4) et calcul (1). Pour math, le seul
+/// candidat est physique, avec un score de 1/(1/2 + 1/4) pour science plus 1/(1/3 + 1/1) pour calcul, soit 2,083.
+///
+/// Ce qu'elle fait : prend le nœud source, `s_node` (une liste vide s'il n'existe pas) ; une table `scores` de candidat
+/// vers score. Pour chaque famille demandée, pour chaque arête `edge_sv` de cette famille dans la table sortante de la
+/// source (sa clé est `key_sv`, sa cible `v`), en sautant les comptes nuls : prend le nœud cible `v_node`, et dans sa
+/// table entrante, la tranche de la même clé (même famille, même rôle) : ce sont tous les nœuds qui pointent vers `v`
+/// avec ce rôle. Pour chaque arête `edge_cv` de cette tranche, le candidat est sa cible `key_cv.node` ; on saute la
+/// source elle-même et les comptes nuls ; on ajoute au score du candidat l'harmonique des deux comptes : 1 divisé par
+/// (1 sur le compte de `edge_sv` plus 1 sur `w_cv`, le compte de `edge_cv`). À la fin, la table en liste.
+pub fn closests(&self, source_node_id: NodeId, families: &[u8]) -> Vec<(NodeId, f32)> {
+    todo!()
+}
+```
 
 **Vert quand :** `cargo test --lib` (tes tests de `memory/tests.rs`, avec des **numéros** de famille définis dans le test : `const PROFIL: u8 = 1;` — le test décide, pas
 `memory/`) : `link_adds_up_and_roles_are_slices`, `margins_and_z_alpha_follow_every_family` (une marge par famille ; `z_alpha(f)` égal à `z_alpha_recount(f)` à 1e-9 pour
@@ -1180,11 +1543,21 @@ pub const VOCABULARY_NAME: &str = "vocabulaire";
 pub fn takes_vocabulary_value(role_node_id: NodeId) -> bool;   // matches!(role_node_id, POLARITE | MODALITE | TEMPS | ASPECT | QUANT | CMP)
 ```
 
-**`takes_vocabulary_value`** — *À quoi ça sert* : six rôles ont des valeurs fixées par le schéma : `polarité` (non), `modalité` (possible,
-obligatoire, souhaitable), `temps` (passé, futur), `aspect` (en_cours), `quant` (tous, certains, aucun, la_plupart), `cmp` (=, >, <, ~, >=, <=). Ces
-valeurs sont les réservés 36 à 52, dans le vocabulaire. Pour ces rôles, takalaya **refuse** une valeur qui n'est pas un mot du vocabulaire.
-*Exemple* : (POLARITE) vrai : `accumulate(pingouin, POLARITE, NON, 1)` passe, `accumulate(pingouin, POLARITE, nn, 1)` avec « nn » un mot du texte est refusé.
-(un id de « agent ») faux. *Ce qu'elle fait* : vrai si l'id est l'un des six.
+```rust
+// fonction libre, hors de tout impl
+/// À quoi ça sert : six rôles ont des valeurs fixées par le schéma : `polarité` (non), `modalité` (possible,
+/// obligatoire, souhaitable), `temps` (passé, futur), `aspect` (en_cours), `quant` (tous, certains, aucun, la_plupart),
+/// `cmp` (=, >, <, ~, >=, <=). Ces valeurs sont les réservés 36 à 52, dans le vocabulaire. Pour ces rôles, takalaya
+/// refuse une valeur qui n'est pas un mot du vocabulaire.
+///
+/// Exemple : (POLARITE) vrai : `accumulate(pingouin, POLARITE, NON, 1)` passe, `accumulate(pingouin, POLARITE, nn, 1)`
+/// avec « nn » un mot du texte est refusé. (un id de « agent ») faux.
+///
+/// Ce qu'elle fait : vrai si l'id est l'un des six.
+pub fn takes_vocabulary_value(role_node_id: NodeId) -> bool {
+    todo!()
+}
+```
 
 **Dans `lib.rs`** :
 
@@ -1210,36 +1583,88 @@ impl Takalaya {
 
 Les exemples supposent la base complète du pas 4 (les 55 réservés aux ids 1 à 55).
 
-- **`pub fn intern(&mut self, text: &str) -> Result<NodeId, TakalayaError>`**
-  *À quoi ça sert* : résoudre un mot du texte, en le créant s'il est neuf. C'est le tampon `notion_in` dans la table de la langue des
-  textes. *Exemple* : « army » donne 56 la première fois, 56 ensuite ; « » est refusé par `EmptyName`.
-  *Ce qu'elle fait* : `notion_in(self.lang, text)`. (C'est l'ancien `notion`, devenu public : Cortex l'appelle.)
-- **`pub fn id(&self, text: &str) -> Option<NodeId>`**
-  *À quoi ça sert* : résoudre un mot sans rien créer. *Exemple* : « army » donne 56 ; « licorne » donne rien, et rien n'est créé.
-  *Ce qu'elle fait* : `id_in(self.lang, text)` de `Symbols`.
-- **`pub fn role(&mut self, name: &str) -> Result<NodeId, TakalayaError>`**
-  *À quoi ça sert* : résoudre un nom de rôle, en le créant s'il est neuf. *Exemple* : « agent » donne 59 la première fois ; « kind »
-  donne 1 ; « temps » donne 13, même si le mot « temps » existe dans la table des textes.
-  *Ce qu'elle fait*, **à ce pas** : `notion_in(VOCABULARY, name)`. Au pas 4, elle gagne la déclaration de la nature `rôle`.
-- **`pub fn vocabulary_id(&self, name: &str) -> Option<NodeId>`**
-  *À quoi ça sert* : résoudre un nom du vocabulaire sans rien créer : un rôle, une nature (« verbe » → 33), une valeur de portée
-  (« passé » → 40), un comparateur (« > » → 48). « army » donne rien : c'est un mot, pas un nom du vocabulaire.
-  *Ce qu'elle fait* : `id_in(VOCABULARY, name)` de `Symbols`.
-- **`pub fn name(&self, node_id: NodeId) -> Option<&str>`**
-  *À quoi ça sert* : le nom d'un nœud, pour afficher. *Exemple* : 56 donne « army » ; 13 donne « temps » (sa seule étiquette, dans le
-  vocabulaire) ; un composé donne rien.
-  *Ce qu'elle fait* : `name_in(node_id, self.lang)` de `Symbols` ; si elle rend rien, `name(node_id)` de `Symbols`, la première étiquette (`or_else`).
-- **`fn role_name(&self, role_node_id: NodeId) -> &str`** (privée)
-  *À quoi ça sert* : le nom d'un rôle dans `render` et `to_text`, sans `Option` à déballer. *Exemple* : 58 donne « agent » ; 1 donne « kind ».
-  *Ce qu'elle fait* : `self.name(role_node_id).unwrap_or("?")` ; un rôle vient toujours de `role`, le « ? » ne se voit jamais.
-- **`pub fn text_lang(&self) -> &str`**
-  *À quoi ça sert* : savoir dans quelle langue la base attend ses textes (T2.8 vérifie qu'elle survit à `save`/`load`).
-  *Exemple* : une base créée par `new("fr")` donne « fr ». *Ce qu'elle fait* : `self.symbols.lang_name(self.lang)`.
-- **`fn check_value(&self, role_node_id: NodeId, value_node_id: NodeId) -> Result<(), TakalayaError>`**
-  *À quoi ça sert* : la règle des rôles fermés, que `accumulate`, `replace` et `compound` appliquent avant d'écrire.
-  *Exemple* : (POLARITE, 36) passe ; (POLARITE, l'id du mot « nn ») est refusé par `NotInVocabulary("nn")` ; (agent, n'importe quoi) passe.
-  *Ce qu'elle fait* : si `takes_vocabulary_value(role_node_id)` est vrai et que la première étiquette de la valeur n'est pas dans le vocabulaire
-  (`symbols.lang_of(value_node_id) != Some(VOCABULARY)`), rend l'erreur avec le nom de la valeur (ou « #id » si elle n'en a pas) ; sinon `Ok(())`.
+```rust
+/// À quoi ça sert : résoudre un mot du texte, en le créant s'il est neuf. C'est le tampon `notion_in` dans la table de
+/// la langue des textes.
+///
+/// Exemple : « army » donne 56 la première fois, 56 ensuite ; « » est refusé par `EmptyName`.
+///
+/// Ce qu'elle fait : `notion_in(self.lang, text)`. (C'est l'ancien `notion`, devenu public : Cortex l'appelle.)
+pub fn intern(&mut self, text: &str) -> Result<NodeId, TakalayaError> {
+    todo!()
+}
+
+// dans impl ArchivedView
+/// À quoi ça sert : résoudre un mot sans rien créer.
+///
+/// Exemple : « army » donne 56 ; « licorne » donne rien, et rien n'est créé.
+///
+/// Ce qu'elle fait : `id_in(self.lang, text)` de `Symbols`.
+pub fn id(&self, text: &str) -> Option<NodeId> {
+    todo!()
+}
+
+/// À quoi ça sert : résoudre un nom de rôle, en le créant s'il est neuf.
+///
+/// Exemple : « agent » donne 59 la première fois ; « kind » donne 1 ; « temps » donne 13, même si le mot « temps »
+/// existe dans la table des textes.
+///
+/// Ce qu'elle fait : `notion_in(VOCABULARY, name)`. Au pas 4, elle gagne la déclaration de la nature `rôle`.
+pub fn role(&mut self, name: &str) -> Result<NodeId, TakalayaError> {
+    todo!()
+}
+
+/// À quoi ça sert : résoudre un nom du vocabulaire sans rien créer : un rôle, une nature (« verbe » → 33), une valeur
+/// de portée (« passé » → 40), un comparateur (« > » → 48). « army » donne rien : c'est un mot, pas un nom du
+/// vocabulaire.
+///
+/// Ce qu'elle fait : `id_in(VOCABULARY, name)` de `Symbols`.
+pub fn vocabulary_id(&self, name: &str) -> Option<NodeId> {
+    todo!()
+}
+
+// dans impl ArchivedView
+/// À quoi ça sert : le nom d'un nœud, pour afficher.
+///
+/// Exemple : 56 donne « army » ; 13 donne « temps » (sa seule étiquette, dans le vocabulaire) ; un composé donne rien.
+///
+/// Ce qu'elle fait : `name_in(node_id, self.lang)` de `Symbols` ; si elle rend rien, `name(node_id)` de `Symbols`, la
+/// première étiquette (`or_else`).
+pub fn name(&self, node_id: NodeId) -> Option<&str> {
+    todo!()
+}
+
+/// À quoi ça sert : le nom d'un rôle dans `render` et `to_text`, sans `Option` à déballer.
+///
+/// Exemple : 58 donne « agent » ; 1 donne « kind ».
+///
+/// Ce qu'elle fait : `self.name(role_node_id).unwrap_or("?")` ; un rôle vient toujours de `role`, le « ? » ne se voit
+/// jamais.
+fn role_name(&self, role_node_id: NodeId) -> &str {
+    todo!()
+}
+
+/// À quoi ça sert : savoir dans quelle langue la base attend ses textes (T2.8 vérifie qu'elle survit à `save`/`load`).
+///
+/// Exemple : une base créée par `new("fr")` donne « fr ».
+///
+/// Ce qu'elle fait : `self.symbols.lang_name(self.lang)`.
+pub fn text_lang(&self) -> &str {
+    todo!()
+}
+
+/// À quoi ça sert : la règle des rôles fermés, que `accumulate`, `replace` et `compound` appliquent avant d'écrire.
+///
+/// Exemple : (POLARITE, 36) passe ; (POLARITE, l'id du mot « nn ») est refusé par `NotInVocabulary("nn")` ; (agent,
+/// n'importe quoi) passe.
+///
+/// Ce qu'elle fait : si `takes_vocabulary_value(role_node_id)` est vrai et que la première étiquette de la valeur n'est
+/// pas dans le vocabulaire (`symbols.lang_of(value_node_id) != Some(VOCABULARY)`), rend l'erreur avec le nom de la
+/// valeur (ou « #id » si elle n'en a pas) ; sinon `Ok(())`.
+fn check_value(&self, role_node_id: NodeId, value_node_id: NodeId) -> Result<(), TakalayaError> {
+    todo!()
+}
+```
 
 **Pour une autre langue que celle des textes**, la résolution prend la langue en argument : `intern_in("en", "cat")`, `candidates("en", "cat")`
 (étape 7). Le reste de l'API ne change pas : il travaille sur des ids, qui sont les mêmes nœuds quelle que soit la langue.
@@ -1291,58 +1716,150 @@ le fait deux fois.
 Dans les exemples : `army` = 56, `build` = 57, `agent` = 58, `patient` = 59, `dam` = 60, après `accumulate(army, agent, build, 3)` et
 `accumulate(army, patient, build, 2)`.
 
-- **`pub fn accumulate(&mut self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId, count: Count) -> Result<(), TakalayaError>`**
-  *À quoi ça sert* : ajouter `count` au lien `source →rôle→ cible` du profil. C'est la seule écriture du profil, et le rôle est toujours un argument.
-  *Exemple* : `accumulate(army, agent, build, 3)` puis `accumulate(army, agent, build, 1)` : le compte vaut 4. `accumulate(army, POLARITE, nn, 1)`,
-  avec « nn » un mot du texte, est refusé par `NotInVocabulary("nn")`. `accumulate(x, agent, x, 1)` est refusé par `Memory(Reflexive)`.
-  *Ce qu'elle fait* : `self.check_value(role_node_id, target_node_id)?` ; puis `self.memory.link(source_node_id, PROFIL, role_node_id,
-  target_node_id, count)?` ; rend `Ok(())`.
-- **`pub fn replace(&mut self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId, count: Count) -> Result<(), TakalayaError>`**
-  *À quoi ça sert* : remplacer le compte d'un lien, au lieu de l'ajouter : une correction humaine. *Exemple* : après les deux écritures,
-  `replace(army, agent, build, 10)` : `weight(army, agent, build)` vaut 10, pas 13 ; `weight_all(army, build)` vaut 12.
-  *Ce qu'elle fait* : comme `accumulate`, avec `self.memory.set(…)` au lieu de `self.memory.link(…)`.
-- **`pub fn weight(&self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId) -> Option<Count>`**
-  *À quoi ça sert* : le compte d'un lien pour un rôle précis. *Exemple* : (army, agent, build) donne `Some(3)` ; (army, agent, dam) donne `None`.
-  *Ce qu'elle fait* : `self.memory.weight(source_node_id, PROFIL, role_node_id, target_node_id)`.
-- **`pub fn weight_all(&self, source_node_id: NodeId, target_node_id: NodeId) -> Option<Count>`**
-  *À quoi ça sert* : le compte d'un lien, tous rôles additionnés — le nom le dit. *Exemple* : (army, build) donne `Some(5)` (3 en agent + 2 en
-  patient) ; (army, dam) donne `None`. *Ce qu'elle fait* : `self.memory.weight_all(source_node_id, PROFIL, target_node_id)`.
-- **`pub fn pmi(&self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId) -> Option<PMI>`**
-  *À quoi ça sert* : le PMI en cache du lien d'un rôle précis (rempli par `sleep`, ou à l'écriture à l'étape 10). *Exemple* : (army, ASSOC, build)
-  donne `None` : aucun lien `assoc` n'a été écrit ; après `sleep()`, (army, agent, build) donne un nombre.
-  *Ce qu'elle fait* : `self.memory.pmi(source_node_id, PROFIL, role_node_id, target_node_id)`.
-- **`pub fn links(&self, source_node_id: NodeId, role_node_id: NodeId) -> Vec<(NodeId, Count)>`**
-  *À quoi ça sert* : les cibles d'un rôle, avec leurs comptes, les plus fortes d'abord. *Exemple* : (army, agent) donne `[(57, 3)]` ; (army, lieu)
-  donne `[]`. *Ce qu'elle fait* : `sorted_by_count(self.memory.links(source_node_id, PROFIL, role_node_id))`.
-- **`pub fn links_all(&self, source_node_id: NodeId) -> Vec<(NodeId, Count)>`**
-  *À quoi ça sert* : les cibles, tous rôles additionnés. *Exemple* : army donne `[(57, 5)]`. *Ce qu'elle fait* :
-  `sorted_by_count(self.memory.links_all(source_node_id, PROFIL))`.
-- **`fn sorted_by_count(mut results: Vec<(NodeId, Count)>) -> Vec<(NodeId, Count)>`** (fonction libre, hors de l'`impl`, privée)
-  *À quoi ça sert* : le tri D19, écrit une fois pour `links` et `links_all`. À compte égal, on départage **par id**, pas par nom : le tri par nom est
-  de la présentation, il appartient à l'appelant. *Exemple* : `[(57, 2), (60, 5), (58, 2)]` donne `[(60, 5), (57, 2), (58, 2)]`.
-  *Ce qu'elle fait* : `results.sort_by(|left, right| right.1.cmp(&left.1).then_with(|| left.0.cmp(&right.0)))` — compte décroissant, puis id
-  croissant ; rend `results`.
-- **`pub fn closests(&self, source_node_id: NodeId) -> Vec<(NodeId, f32)>`**
-  *À quoi ça sert* : les nœuds dont le profil ressemble à celui de la source, avec leur score, les plus proches d'abord (D21). Rend tous les
-  candidats : la limite appartient à l'appelant (D20). *Exemple* : avec `accumulate(math, ASSOC, science, 2)`, `(math, ASSOC, calcul, 3)`,
-  `(physique, ASSOC, science, 4)`, `(physique, ASSOC, calcul, 1)`, `closests(math)` donne `[(physique, 4/3 + 0,75)]`.
-  *Ce qu'elle fait* : `let mut results = self.memory.closests(source_node_id, &[PROFIL]);` puis trie par score décroissant avec `total_cmp` (un
-  `f32` n'a pas d'ordre total), puis par id croissant ; rend `results`.
-- **`pub fn notion_count(&self) -> usize`**
-  *À quoi ça sert* : le nombre de nœuds nommés, sans les 55 réservés. Un rôle créé au run (« agent ») compte. *Exemple* : une base neuve donne 0 ;
-  après l'exemple, 5 (army, build, dam, agent, patient). *Ce qu'elle fait* : `self.symbols.notion_count() - RESERVED.len()`.
-- **`pub fn global_links_count(&self) -> usize`**
-  *À quoi ça sert* : le nombre d'arêtes du profil, dans toute la base. *Exemple* : après l'exemple, 2 (agent et patient sont deux arêtes).
-  *Ce qu'elle fait* : `self.memory.global_links_count(PROFIL)`.
-- **`pub fn allocated(&self) -> u32`**
-  *À quoi ça sert* : le prochain id libre, pour les tests (« une partie invalide n'a pas consommé d'id »). *Exemple* : une base neuve donne 56.
-  *Ce qu'elle fait* : `self.ids.allocated()`.
-- **`pub fn memory(&self) -> &Memory`**
-  *À quoi ça sert* : les tests d'intégration lisent la couche du dessous. *Exemple* : `t.memory().links_all(army, PROFIL)`.
-  *Ce qu'elle fait* : `&self.memory`.
-- **`pub fn sleep(&mut self)`**
-  *À quoi ça sert* : le « sommeil » de D38 : recalculer le PMI de toutes les arêtes du profil (T2.15 vérifie les quatre valeurs du cours 09).
-  *Exemple* : après `sleep()`, `pmi(army, agent, build)` n'est plus `Some(0.0)`. *Ce qu'elle fait* : `self.memory.global_pmi_update(PROFIL)`.
+```rust
+/// À quoi ça sert : ajouter `count` au lien `source →rôle→ cible` du profil. C'est la seule écriture du profil, et le
+/// rôle est toujours un argument.
+///
+/// Exemple : `accumulate(army, agent, build, 3)` puis `accumulate(army, agent, build, 1)` : le compte vaut 4.
+/// `accumulate(army, POLARITE, nn, 1)`, avec « nn » un mot du texte, est refusé par `NotInVocabulary("nn")`.
+/// `accumulate(x, agent, x, 1)` est refusé par `Memory(Reflexive)`.
+///
+/// Ce qu'elle fait : `self.check_value(role_node_id, target_node_id)?` ; puis `self.memory.link(source_node_id, PROFIL,
+/// role_node_id, target_node_id, count)?` ; rend `Ok(())`.
+pub fn accumulate(&mut self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId, count: Count) -> Result<(), TakalayaError> {
+    todo!()
+}
+
+/// À quoi ça sert : remplacer le compte d'un lien, au lieu de l'ajouter : une correction humaine.
+///
+/// Exemple : après les deux écritures, `replace(army, agent, build, 10)` : `weight(army, agent, build)` vaut 10, pas 13
+/// ; `weight_all(army, build)` vaut 12.
+///
+/// Ce qu'elle fait : comme `accumulate`, avec `self.memory.set(…)` au lieu de `self.memory.link(…)`.
+pub fn replace(&mut self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId, count: Count) -> Result<(), TakalayaError> {
+    todo!()
+}
+
+// dans impl View
+/// À quoi ça sert : le compte d'un lien pour un rôle précis.
+///
+/// Exemple : (army, agent, build) donne `Some(3)` ; (army, agent, dam) donne `None`.
+///
+/// Ce qu'elle fait : `self.memory.weight(source_node_id, PROFIL, role_node_id, target_node_id)`.
+pub fn weight(&self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId) -> Option<Count> {
+    todo!()
+}
+
+// dans impl View
+/// À quoi ça sert : le compte d'un lien, tous rôles additionnés — le nom le dit.
+///
+/// Exemple : (army, build) donne `Some(5)` (3 en agent + 2 en patient) ; (army, dam) donne `None`.
+///
+/// Ce qu'elle fait : `self.memory.weight_all(source_node_id, PROFIL, target_node_id)`.
+pub fn weight_all(&self, source_node_id: NodeId, target_node_id: NodeId) -> Option<Count> {
+    todo!()
+}
+
+/// À quoi ça sert : le PMI en cache du lien d'un rôle précis (rempli par `sleep`, ou à l'écriture à l'étape 10).
+///
+/// Exemple : (army, ASSOC, build) donne `None` : aucun lien `assoc` n'a été écrit ; après `sleep()`, (army, agent,
+/// build) donne un nombre.
+///
+/// Ce qu'elle fait : `self.memory.pmi(source_node_id, PROFIL, role_node_id, target_node_id)`.
+pub fn pmi(&self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId) -> Option<PMI> {
+    todo!()
+}
+
+/// À quoi ça sert : les cibles d'un rôle, avec leurs comptes, les plus fortes d'abord.
+///
+/// Exemple : (army, agent) donne `[(57, 3)]` ; (army, lieu) donne `[]`.
+///
+/// Ce qu'elle fait : `sorted_by_count(self.memory.links(source_node_id, PROFIL, role_node_id))`.
+pub fn links(&self, source_node_id: NodeId, role_node_id: NodeId) -> Vec<(NodeId, Count)> {
+    todo!()
+}
+
+// dans impl ArchivedView
+/// À quoi ça sert : les cibles, tous rôles additionnés.
+///
+/// Exemple : army donne `[(57, 5)]`.
+///
+/// Ce qu'elle fait : `sorted_by_count(self.memory.links_all(source_node_id, PROFIL))`.
+pub fn links_all(&self, source_node_id: NodeId) -> Vec<(NodeId, Count)> {
+    todo!()
+}
+
+// fonction libre, hors de tout impl
+/// À quoi ça sert : le tri D19, écrit une fois pour `links` et `links_all`. À compte égal, on départage par id, pas par
+/// nom : le tri par nom est de la présentation, il appartient à l'appelant.
+///
+/// Exemple : `[(57, 2), (60, 5), (58, 2)]` donne `[(60, 5), (57, 2), (58, 2)]`.
+///
+/// Ce qu'elle fait : `results.sort_by(|left, right| right.1.cmp(&left.1).then_with(|| left.0.cmp(&right.0)))` — compte
+/// décroissant, puis id croissant ; rend `results`.
+fn sorted_by_count(mut results: Vec<(NodeId, Count)>) -> Vec<(NodeId, Count)> {
+    todo!()
+}
+
+/// À quoi ça sert : les nœuds dont le profil ressemble à celui de la source, avec leur score, les plus proches d'abord
+/// (D21). Rend tous les candidats : la limite appartient à l'appelant (D20).
+///
+/// Exemple : avec `accumulate(math, ASSOC, science, 2)`, `(math, ASSOC, calcul, 3)`, `(physique, ASSOC, science, 4)`,
+/// `(physique, ASSOC, calcul, 1)`, `closests(math)` donne `[(physique, 4/3 + 0,75)]`.
+///
+/// Ce qu'elle fait : `let mut results = self.memory.closests(source_node_id, &[PROFIL]);` puis trie par score
+/// décroissant avec `total_cmp` (un `f32` n'a pas d'ordre total), puis par id croissant ; rend `results`.
+pub fn closests(&self, source_node_id: NodeId) -> Vec<(NodeId, f32)> {
+    todo!()
+}
+
+/// À quoi ça sert : le nombre de nœuds nommés, sans les 55 réservés. Un rôle créé au run (« agent ») compte.
+///
+/// Exemple : une base neuve donne 0 ; après l'exemple, 5 (army, build, dam, agent, patient).
+///
+/// Ce qu'elle fait : `self.symbols.notion_count() - RESERVED.len()`.
+pub fn notion_count(&self) -> usize {
+    todo!()
+}
+
+/// À quoi ça sert : le nombre d'arêtes du profil, dans toute la base.
+///
+/// Exemple : après l'exemple, 2 (agent et patient sont deux arêtes).
+///
+/// Ce qu'elle fait : `self.memory.global_links_count(PROFIL)`.
+pub fn global_links_count(&self) -> usize {
+    todo!()
+}
+
+// dans impl IdSpace
+/// À quoi ça sert : le prochain id libre, pour les tests (« une partie invalide n'a pas consommé d'id »).
+///
+/// Exemple : une base neuve donne 56.
+///
+/// Ce qu'elle fait : `self.ids.allocated()`.
+pub fn allocated(&self) -> u32 {
+    todo!()
+}
+
+/// À quoi ça sert : les tests d'intégration lisent la couche du dessous.
+///
+/// Exemple : `t.memory().links_all(army, PROFIL)`.
+///
+/// Ce qu'elle fait : `&self.memory`.
+pub fn memory(&self) -> &Memory {
+    todo!()
+}
+
+/// À quoi ça sert : le « sommeil » de D38 : recalculer le PMI de toutes les arêtes du profil (T2.15 vérifie les quatre
+/// valeurs du cours 09).
+///
+/// Exemple : après `sleep()`, `pmi(army, agent, build)` n'est plus `Some(0.0)`.
+///
+/// Ce qu'elle fait : `self.memory.global_pmi_update(PROFIL)`.
+pub fn sleep(&mut self) {
+    todo!()
+}
+```
 
 **`to_text`** reste par chaînes, parce que c'est une sortie : la liste vient de `notions()` de `Symbols`, chaque nom affiché passe par `name`.
 
@@ -1420,17 +1937,33 @@ impl Takalaya {
 **Ce que chaque fonction réalise.** Une nature est une notion réservée (`verbe` est l'id 33, `rôle` l'id 28). « build est un verbe » est l'arête (2, est, 33) dans la table sortante
 de build ; son miroir, (2, est, build) dans la table entrante de 33, fait que la table entrante de `verbe` est la liste de tous les verbes.
 
-- **`fn declare(&mut self, node_id: NodeId, nature_node_id: NodeId) -> Result<(), MemoryError>`**
-  *À quoi ça sert* : poser une nature. Monotone : rien ne la retire ; la redéclarer fait monter un compte dont on ne se sert pas.
-  *Exemple* : (build, VERBE). Attention : (21, 21), c'est-à-dire déclarer `réservé` comme `réservé`, est refusé réflexif ; c'est le piège de `new()`.
-  *Ce qu'elle fait* : `self.memory.link(node_id, NATURE, EST, nature_node_id, 1)`.
-- **`fn has_nature(&self, node_id: NodeId, nature_node_id: NodeId) -> bool`**
-  *À quoi ça sert* : « ce nœud est-il un … ? ». Directement par l'arête pour une notion ; pour un composé, déduit de sa tête (D52.3) : un composé n'a jamais d'arête NATURE.
-  *Exemple* : (build, VERBE) est vrai ; (63, EVENEMENT) est vrai parce que la tête de 63 est build et que build est un verbe ; (63, COMPOSE) est vrai parce que 63 a une tête ;
-  (army, EVENEMENT) est faux.
-  *Ce qu'elle fait* : si `self.memory.has(node_id, NATURE, EST, nature_node_id)`, vrai. Sinon la nature demandée se traduit en la nature que la tête doit avoir : `événement`
-  demande `verbe`, `groupe` demande `nom`, `quantité` demande `unité`, `composé` n'exige rien ; toute autre nature n'est pas déductible, faux. Puis `self.memory.head(node_id)` :
-  pas de tête, faux ; une tête, vrai si la nature demandée est `composé`, sinon `has_nature(tête, nature traduite)` (récursif).
+```rust
+/// À quoi ça sert : poser une nature. Monotone : rien ne la retire ; la redéclarer fait monter un compte dont on ne se
+/// sert pas.
+///
+/// Exemple : (build, VERBE). Attention : (21, 21), c'est-à-dire déclarer `réservé` comme `réservé`, est refusé réflexif
+/// ; c'est le piège de `new()`.
+///
+/// Ce qu'elle fait : `self.memory.link(node_id, NATURE, EST, nature_node_id, 1)`.
+fn declare(&mut self, node_id: NodeId, nature_node_id: NodeId) -> Result<(), MemoryError> {
+    todo!()
+}
+
+/// À quoi ça sert : « ce nœud est-il un … ? ». Directement par l'arête pour une notion ; pour un composé, déduit de sa
+/// tête (D52.3) : un composé n'a jamais d'arête NATURE.
+///
+/// Exemple : (build, VERBE) est vrai ; (63, EVENEMENT) est vrai parce que la tête de 63 est build et que build est un
+/// verbe ; (63, COMPOSE) est vrai parce que 63 a une tête ; (army, EVENEMENT) est faux.
+///
+/// Ce qu'elle fait : si `self.memory.has(node_id, NATURE, EST, nature_node_id)`, vrai. Sinon la nature demandée se
+/// traduit en la nature que la tête doit avoir : `événement` demande `verbe`, `groupe` demande `nom`, `quantité`
+/// demande `unité`, `composé` n'exige rien ; toute autre nature n'est pas déductible, faux. Puis
+/// `self.memory.head(node_id)` : pas de tête, faux ; une tête, vrai si la nature demandée est `composé`, sinon
+/// `has_nature(tête, nature traduite)` (récursif).
+fn has_nature(&self, node_id: NodeId, nature_node_id: NodeId) -> bool {
+    todo!()
+}
+```
 
 Façade :
 
@@ -1458,22 +1991,49 @@ impl Takalaya {
 
 **Ce que chaque fonction de la façade réalise :**
 
-- **`pub fn new(lang_name: &str) -> Takalaya`**
-  *À quoi ça sert* : la base neuve, avec ses 55 réservés aux ids 1 à 55 par construction. C'est l'ordre du tableau `RESERVED` qui fixe les ids ; les constantes de
-  `src/reserved.rs` doivent lui correspondre exactement.
-  *Ce qu'elle fait* : ce qu'elle faisait au pas 3.4 — les deux tables, `Memory::new(LAYOUT)` (D54), `lang` — puis, pour chaque nom du tableau, dans l'ordre : demande un id à l'`IdSpace`,
-  le fait exister dans `Memory` par `touch`, le relie au nom dans `Symbols` par `bind` **dans la table `VOCABULARY`** (D55 : jamais dans la langue des textes). Puis, **une fois que tous existent** (une déclaration exige que la cible existe),
-  pour chaque id de 1 à 55 : le déclare `réservé`, sauf `réservé` lui-même (ce serait réflexif) ; et s'il est un rôle réservé (`is_reserved_role`), le déclare `rôle`.
-- **`pub fn is(&self, node_id: NodeId, nature_node_id: NodeId) -> bool`**
-  *À quoi ça sert* : « ce nœud est-il un … ? », par ids (D56). La nature est une constante (`VERBE`, `ROLE`) ou se résout par
-  `vocabulary_id("verbe")`. *Exemple* : `is(build, VERBE)` vrai ; `is(63, EVENEMENT)` vrai (déduit de la tête) ; `is(1, ROLE)` vrai.
-  *Ce qu'elle fait* : `has_nature(node_id, nature_node_id)`.
-- **`pub fn members(&self, nature_node_id: NodeId) -> Vec<NodeId>`**
-  *À quoi ça sert* : « tous les … ». *Exemple* : `members(VERBE)` donne [57, 63] ; `members(ROLE)` donne les 23 rôles réservés et
-  les rôles créés depuis (« agent »). *Ce qu'elle fait* : `self.memory.sources(nature_node_id, NATURE, EST)`, trié par id (`sort`).
-- **`pub fn role_count(&self) -> usize`**
-  *À quoi ça sert* : le nombre de rôles connus (T2.6). *Exemple* : une base neuve donne 23 (les rôles réservés) ; après `role("agent")`, 24.
-  *Ce qu'elle fait* : `self.memory.sources(ROLE, NATURE, EST).len()`.
+```rust
+/// À quoi ça sert : la base neuve, avec ses 55 réservés aux ids 1 à 55 par construction. C'est l'ordre du tableau
+/// `RESERVED` qui fixe les ids ; les constantes de `src/reserved.rs` doivent lui correspondre exactement.
+///
+/// Ce qu'elle fait : ce qu'elle faisait au pas 3.4 — les deux tables, `Memory::new(LAYOUT)` (D54), `lang` — puis, pour
+/// chaque nom du tableau, dans l'ordre : demande un id à l'`IdSpace`, le fait exister dans `Memory` par `touch`, le
+/// relie au nom dans `Symbols` par `bind` dans la table `VOCABULARY` (D55 : jamais dans la langue des textes). Puis,
+/// une fois que tous existent (une déclaration exige que la cible existe), pour chaque id de 1 à 55 : le déclare
+/// `réservé`, sauf `réservé` lui-même (ce serait réflexif) ; et s'il est un rôle réservé (`is_reserved_role`), le
+/// déclare `rôle`.
+pub fn new(lang_name: &str) -> Takalaya {
+    todo!()
+}
+
+/// À quoi ça sert : « ce nœud est-il un … ? », par ids (D56). La nature est une constante (`VERBE`, `ROLE`) ou se
+/// résout par `vocabulary_id("verbe")`.
+///
+/// Exemple : `is(build, VERBE)` vrai ; `is(63, EVENEMENT)` vrai (déduit de la tête) ; `is(1, ROLE)` vrai.
+///
+/// Ce qu'elle fait : `has_nature(node_id, nature_node_id)`.
+pub fn is(&self, node_id: NodeId, nature_node_id: NodeId) -> bool {
+    todo!()
+}
+
+/// À quoi ça sert : « tous les … ».
+///
+/// Exemple : `members(VERBE)` donne [57, 63] ; `members(ROLE)` donne les 23 rôles réservés et les rôles créés depuis («
+/// agent »).
+///
+/// Ce qu'elle fait : `self.memory.sources(nature_node_id, NATURE, EST)`, trié par id (`sort`).
+pub fn members(&self, nature_node_id: NodeId) -> Vec<NodeId> {
+    todo!()
+}
+
+/// À quoi ça sert : le nombre de rôles connus (T2.6).
+///
+/// Exemple : une base neuve donne 23 (les rôles réservés) ; après `role("agent")`, 24.
+///
+/// Ce qu'elle fait : `self.memory.sources(ROLE, NATURE, EST).len()`.
+pub fn role_count(&self) -> usize {
+    todo!()
+}
+```
 
 Et `notion_in` gagne sa dernière ligne : `self.declare(node_id, NOTION)?;` ; `role` :
 `if !self.has_nature(node_id, ROLE) { self.declare(node_id, ROLE)?; }`. **Deux pièges** : le
@@ -1535,41 +2095,122 @@ la projection écrit). Aucune constante. L'exemple : le composé 63, `build{agen
 Sa table sortante contient trois arêtes de la famille 0 :
 (kind, build) compte 1, (agent, army) compte 1, (patient, dam) compte 1.
 
-- **`Skeleton::canonical`** — *À quoi ça sert* : la forme unique d'une structure, quel que soit l'ordre dans lequel on a donné les parties. C'est elle qu'on empreint et qu'on compare. Le corps ci-dessus.
-  *Exemple* : (&LAYOUT, build, [(patient, dam), (agent, army)]) et (&LAYOUT, build, [(agent, army), (patient, dam)]) donnent le même `Skeleton`.
-- **`Skeleton::fingerprint`** — *À quoi ça sert* : un résumé sur 64 bits du squelette, la clé de la table `skeletons`. Deux squelettes égaux ont la même empreinte ; l'inverse n'est pas
-  garanti (deux squelettes différents peuvent en avoir une commune, c'est rare), d'où la vérification dans `find`.
-  *Ce qu'elle fait* : crée un `FxHasher` ; pour chaque clé, dans l'ordre trié, y verse `famrole` puis `node` ; rend le condensé.
-- **`Skeleton::head`** — *Ce qu'elle fait* : cherche dans les clés celle dont le `famrole` est (layout.structure, layout.kind) et rend son nœud. **`Skeleton::parts`** rend les autres.
-- **`pub fn head(&self, compound_node_id: NodeId) -> Option<NodeId>`** (Memory)
-  *À quoi ça sert* : « de quoi ce composé est-il une instance ? », et le test « est-ce un composé ? ». *Exemple* : 63 donne build ; army donne rien.
-  *Ce qu'elle fait* : prend la table sortante ; prend la tranche `kind_famrole()` ; rend le nœud de sa première arête, s'il y en a une.
-- **`pub fn is_compound(&self, node_id: NodeId) -> bool`** (Memory)
-  *Ce qu'elle fait* : vrai si `head` rend quelque chose.
-- **`pub fn compound_count(&self, compound_node_id: NodeId) -> Option<Count>`** (Memory)
-  *À quoi ça sert* : « combien de fois cette phrase a-t-elle été lue ? » Le compte vit sur l'arête `kind` (D52.4). *Exemple* : après `bump(63, 2)`, 3.
-  *Ce qu'elle fait* : la même tranche que `head`, en rendant le compte de la première arête.
-- **`pub fn parts(&self, compound_node_id: NodeId) -> Vec<(NodeId, NodeId)>`** (Memory)
-  *À quoi ça sert* : les participants, sans la tête, dans l'ordre des rôles. *Exemple* : 63 donne (agent, army), (patient, dam).
-  *Ce qu'elle fait* : parcourt la famille `layout.structure` de la table sortante ; saute l'arête dont le rôle est `layout.kind` ; rend les autres sous la forme (rôle, nœud). Liste vide si le nœud n'existe pas.
-- **`pub fn skeleton_of(&self, compound_node_id: NodeId) -> Option<Skeleton>`** (Memory)
-  *À quoi ça sert* : relire le squelette d'un composé existant ; la consolidation, la fusion des alias et la Snapshot le retraduisent.
-  *Ce qu'elle fait* : copie toutes les clés de la famille `layout.structure` de la table sortante ; rend rien si la liste est vide, sinon un `Skeleton` de ces clés (déjà triées).
-- **`pub fn occurrences(&self, part_node_id: NodeId, role_node_id: NodeId) -> Vec<NodeId>`** (Memory)
-  *À quoi ça sert* : « dans quels composés ce nœud est-il partie, à ce rôle ? » : la tranche structure de la table **entrante**. C'est la base de `matching`,
-  `top_level`, `schemas`. *Exemple* : (army, agent) donne 63 ; (build, kind) donne tous les événements dont la tête est build.
-  *Ce qu'elle fait* : `self.sources(part_node_id, self.layout.structure, role_node_id)` (la lecture entrante générique de `reads.rs`).
-- **`pub fn is_top_level(&self, compound_node_id: NodeId) -> bool`** (Memory)
-  *À quoi ça sert* : « ce composé n'est-il contenu par personne ? » (étape 3 : une proposition enchâssée n'est pas un fait). *Exemple* : 63 donne vrai.
-  *Ce qu'elle fait* : vrai si c'est un composé et que la famille `layout.structure` de sa table entrante est vide.
-- **`fn skeleton_matches(&self, compound_node_id: NodeId, skeleton: &Skeleton) -> bool`** (Memory)
-  *À quoi ça sert* : la vérification après l'empreinte : le composé trouvé a-t-il exactement ce squelette ?
-  *Ce qu'elle fait* : compare, clé à clé, la famille `layout.structure` de la table sortante du composé avec les clés du squelette ; les deux sont triées, la comparaison est un simple `eq` d'itérateurs.
-  Faux si le nœud n'existe pas.
-- **`pub fn find(&self, skeleton: &Skeleton) -> Option<NodeId>`** (Memory)
-  *À quoi ça sert* : « ce composé existe-t-il déjà ? », le hash-consing. *Exemple* : le squelette de build avec dam en patient et army en agent donne 63.
-  *Ce qu'elle fait* : calcule l'empreinte ; regarde dans `skeletons` ; si un id y est et que `skeleton_matches` le confirme, le rend ; sinon regarde la liste de `collisions` pour cette
-  empreinte et rend le premier id qui passe `skeleton_matches` ; sinon rien.
+```rust
+// dans impl Skeleton
+/// À quoi ça sert : la forme unique d'une structure, quel que soit l'ordre dans lequel on a donné les parties. C'est
+/// elle qu'on empreint et qu'on compare. Le corps ci-dessus.
+///
+/// Exemple : (&LAYOUT, build, [(patient, dam), (agent, army)]) et (&LAYOUT, build, [(agent, army), (patient, dam)])
+/// donnent le même `Skeleton`.
+pub fn canonical(layout: &Layout, head_node_id: NodeId, parts: &[(NodeId, NodeId)]) -> Skeleton {
+    todo!()
+}
+
+// dans impl Skeleton
+/// À quoi ça sert : un résumé sur 64 bits du squelette, la clé de la table `skeletons`. Deux squelettes égaux ont la
+/// même empreinte ; l'inverse n'est pas garanti (deux squelettes différents peuvent en avoir une commune, c'est rare),
+/// d'où la vérification dans `find`.
+///
+/// Ce qu'elle fait : crée un `FxHasher` ; pour chaque clé, dans l'ordre trié, y verse `famrole` puis `node` ; rend le
+/// condensé.
+pub fn fingerprint(&self) -> u64 {
+    todo!()
+}
+
+// dans impl Skeleton
+/// Ce qu'elle fait : cherche dans les clés celle dont le `famrole` est (layout.structure, layout.kind) et rend son
+/// nœud. `Skeleton::parts` rend les autres.
+pub fn head(&self, layout: &Layout) -> Option<NodeId> {
+    todo!()
+}
+
+/// À quoi ça sert : « de quoi ce composé est-il une instance ? », et le test « est-ce un composé ? ».
+///
+/// Exemple : 63 donne build ; army donne rien.
+///
+/// Ce qu'elle fait : prend la table sortante ; prend la tranche `kind_famrole()` ; rend le nœud de sa première arête,
+/// s'il y en a une.
+pub fn head(&self, compound_node_id: NodeId) -> Option<NodeId> {
+    todo!()
+}
+
+/// Ce qu'elle fait : vrai si `head` rend quelque chose.
+pub fn is_compound(&self, node_id: NodeId) -> bool {
+    todo!()
+}
+
+// dans impl ArchivedView
+/// À quoi ça sert : « combien de fois cette phrase a-t-elle été lue ? » Le compte vit sur l'arête `kind` (D52.4).
+///
+/// Exemple : après `bump(63, 2)`, 3.
+///
+/// Ce qu'elle fait : la même tranche que `head`, en rendant le compte de la première arête.
+pub fn compound_count(&self, compound_node_id: NodeId) -> Option<Count> {
+    todo!()
+}
+
+/// À quoi ça sert : les participants, sans la tête, dans l'ordre des rôles.
+///
+/// Exemple : 63 donne (agent, army), (patient, dam).
+///
+/// Ce qu'elle fait : parcourt la famille `layout.structure` de la table sortante ; saute l'arête dont le rôle est
+/// `layout.kind` ; rend les autres sous la forme (rôle, nœud). Liste vide si le nœud n'existe pas.
+pub fn parts(&self, compound_node_id: NodeId) -> Vec<(NodeId, NodeId)> {
+    todo!()
+}
+
+/// À quoi ça sert : relire le squelette d'un composé existant ; la consolidation, la fusion des alias et la Snapshot le
+/// retraduisent.
+///
+/// Ce qu'elle fait : copie toutes les clés de la famille `layout.structure` de la table sortante ; rend rien si la
+/// liste est vide, sinon un `Skeleton` de ces clés (déjà triées).
+pub fn skeleton_of(&self, compound_node_id: NodeId) -> Option<Skeleton> {
+    todo!()
+}
+
+// dans impl Memory
+/// À quoi ça sert : « dans quels composés ce nœud est-il partie, à ce rôle ? » : la tranche structure de la table
+/// entrante. C'est la base de `matching`, `top_level`, `schemas`.
+///
+/// Exemple : (army, agent) donne 63 ; (build, kind) donne tous les événements dont la tête est build.
+///
+/// Ce qu'elle fait : `self.sources(part_node_id, self.layout.structure, role_node_id)` (la lecture entrante générique
+/// de `reads.rs`).
+pub fn occurrences(&self, part_node_id: NodeId, role_node_id: NodeId) -> Vec<NodeId> {
+    todo!()
+}
+
+/// À quoi ça sert : « ce composé n'est-il contenu par personne ? » (étape 3 : une proposition enchâssée n'est pas un
+/// fait).
+///
+/// Exemple : 63 donne vrai.
+///
+/// Ce qu'elle fait : vrai si c'est un composé et que la famille `layout.structure` de sa table entrante est vide.
+pub fn is_top_level(&self, compound_node_id: NodeId) -> bool {
+    todo!()
+}
+
+// dans impl Memory
+/// À quoi ça sert : la vérification après l'empreinte : le composé trouvé a-t-il exactement ce squelette ?
+///
+/// Ce qu'elle fait : compare, clé à clé, la famille `layout.structure` de la table sortante du composé avec les clés du
+/// squelette ; les deux sont triées, la comparaison est un simple `eq` d'itérateurs. Faux si le nœud n'existe pas.
+fn skeleton_matches(&self, compound_node_id: NodeId, skeleton: &Skeleton) -> bool {
+    todo!()
+}
+
+// dans impl View
+/// À quoi ça sert : « ce composé existe-t-il déjà ? », le hash-consing.
+///
+/// Exemple : le squelette de build avec dam en patient et army en agent donne 63.
+///
+/// Ce qu'elle fait : calcule l'empreinte ; regarde dans `skeletons` ; si un id y est et que `skeleton_matches` le
+/// confirme, le rend ; sinon regarde la liste de `collisions` pour cette empreinte et rend le premier id qui passe
+/// `skeleton_matches` ; sinon rien.
+pub fn find(&self, skeleton: &Skeleton) -> Option<NodeId> {
+    todo!()
+}
+```
 
 **Piège :** trier **avant** d'empreindre ; comparer **après** — `kind = 1` est le plus petit
 rôle : l'arête de tête est toujours **la première** de la plage.
@@ -1604,27 +2245,47 @@ impl Memory {
 }
 ```
 
-**`insert_compound`** :
-1. `let head_node_id = skeleton.head(&self.layout).ok_or(MemoryError::NENode)?;` **Vérifier avant d'écrire** :
-   `compound_node_id` existe ; chaque `key.node` **et chaque `key.role()`** existent (`NENode`) ;
-   `compound_node_id` n'a **aucune** arête sortante (sinon `AlreadyCompound`).
-2. `self.link(compound_node_id, self.layout.structure, self.layout.kind, head_node_id, count)?` — **le compte vit ici** ;
-   puis, pour chaque `key` de `skeleton.0` avec `key.role() != self.layout.kind` :
-   `self.link(compound_node_id, self.layout.structure, key.role(), key.node, 1)?`. Les miroirs sont les occurrences.
-3. Nature : **rien** (D52.3).
-4. `let fingerprint = skeleton.fingerprint();` — `skeletons.insert(fingerprint, compound_node_id)` si
-   libre, sinon `collisions.entry(fingerprint).or_default().push(compound_node_id)`.
-5. `self.project(compound_node_id, count)`.
+```rust
+// dans impl Memory
+///   1. `let head_node_id = skeleton.head(&self.layout).ok_or(MemoryError::NENode)?;` Vérifier avant d'écrire :
+///      `compound_node_id` existe ; chaque `key.node` et chaque `key.role()` existent (`NENode`) ; `compound_node_id` n'a
+///      aucune arête sortante (sinon `AlreadyCompound`).
+///   2. `self.link(compound_node_id, self.layout.structure, self.layout.kind, head_node_id, count)?` — le compte vit
+///      ici ; puis, pour chaque `key` de `skeleton.0` avec `key.role() != self.layout.kind` :
+///      `self.link(compound_node_id, self.layout.structure, key.role(), key.node, 1)?`. Les miroirs sont les occurrences.
+///   3. Nature : rien (D52.3).
+///   4. `let fingerprint = skeleton.fingerprint();` — `skeletons.insert(fingerprint, compound_node_id)` si libre,
+///      sinon `collisions.entry(fingerprint).or_default().push(compound_node_id)`.
+///   5. `self.project(compound_node_id, count)`.
+pub fn insert_compound(&mut self, compound_node_id: NodeId, skeleton: Skeleton, count: Count) -> Result<(), MemoryError> {
+    todo!()
+}
 
-**`bump`** — *À quoi ça sert* : une occurrence de plus d'un composé déjà connu. *Ce qu'elle fait* : prend la tête (refus `NENode` si ce n'est pas un composé) ; ajoute `count` à
-l'arête (layout.structure, layout.kind, tête) par `link`, ce qui augmente le compte du composé (D52.4) et son miroir dans la table entrante de la tête ; puis appelle `project`.
+// dans impl Memory
+/// À quoi ça sert : une occurrence de plus d'un composé déjà connu.
+///
+/// Ce qu'elle fait : prend la tête (refus `NENode` si ce n'est pas un composé) ; ajoute `count` à l'arête
+/// (layout.structure, layout.kind, tête) par `link`, ce qui augmente le compte du composé (D52.4) et son miroir dans la
+/// table entrante de la tête ; puis appelle `project`.
+pub fn bump(&mut self, compound_node_id: NodeId, count: Count) -> Result<(), MemoryError> {
+    todo!()
+}
 
-**`project`** — *À quoi ça sert* : écrire dans le profil ce que le composé apprend sur ses parties : « army a été agent de build ». Et pas seulement sur la partie : sur toute
-sa chaîne de têtes. Si la partie est le groupe `army{attribut: united_states}`, alors le groupe **et** `army` reçoivent l'arête. *Ce qu'elle fait* : prend la tête ; pour chaque
-(rôle, partie) de `parts` : part de la partie ; en boucle, si le nœud courant n'est pas la tête, écrit `link(courant, self.layout.projection, rôle, tête, count)` ; puis remonte : si le nœud
-courant a lui-même une tête (c'est un composé), le nœud courant devient cette tête et on recommence ; sinon la boucle s'arrête.
-**Piège :** la projection cible la **tête du composé**, pas le composé : `army →agent→ build`,
-jamais `army →agent→ 63`.
+// dans impl Memory
+/// À quoi ça sert : écrire dans le profil ce que le composé apprend sur ses parties : « army a été agent de build ». Et
+/// pas seulement sur la partie : sur toute sa chaîne de têtes. Si la partie est le groupe `army{attribut:
+/// united_states}`, alors le groupe et `army` reçoivent l'arête.
+///
+/// Ce qu'elle fait : prend la tête ; pour chaque (rôle, partie) de `parts` : part de la partie ; en boucle, si le nœud
+/// courant n'est pas la tête, écrit `link(courant, self.layout.projection, rôle, tête, count)` ; puis remonte : si le
+/// nœud courant a lui-même une tête (c'est un composé), le nœud courant devient cette tête et on recommence ; sinon la
+/// boucle s'arrête.
+///
+/// Piège : la projection cible la tête du composé, pas le composé : `army →agent→ build`, jamais `army →agent→ 63`.
+fn project(&mut self, compound_node_id: NodeId, count: Count) -> Result<(), MemoryError> {
+    todo!()
+}
+```
 
 **Vert quand :**
 
@@ -1678,49 +2339,137 @@ impl Takalaya {
 **Ce que chaque fonction réalise.** Exemple : `build` = 57 (verbe), `army` = 56, `dam` = 60, `agent` = 58, `patient` = 59 ; « l'armée construit
 le barrage » est `event(build, &[(agent, army), (patient, dam)])`, l'id 63.
 
-- **`pub fn compound(&mut self, head_node_id: NodeId, parts: &[(NodeId, NodeId)], count: Count) -> Result<(NodeId, bool), TakalayaError>`**
-  *À quoi ça sert* : le tampon d'unification pour un composé : la version de `notion_in` où la clé n'est pas une chaîne mais un
-  squelette. *Exemple* : (57, [(58, 56), (59, 60)], 1) rend (63, vrai) ; le même appel rend (63, faux) et le compte du composé passe à 2.
-  *Ce qu'elle fait* : `check_value` sur chaque (rôle, partie) — une partie de rôle fermé hors vocabulaire est refusée avant tout ; construit le
-  squelette canonique (`Skeleton::canonical(&LAYOUT, head_node_id, parts)`). Le cherche par `find` de `Memory` : s'il existe, `bump` de `count`
-  dessus et rend (id, faux). Sinon, **avant d'allouer un id**, vérifie que chaque nœud et chaque rôle du squelette existent (sinon `NENode`, et
-  aucun id n'a été consommé : T3.5). Puis demande un id à l'`IdSpace`, le fait exister par `touch`, appelle `insert_compound`, et rend (id, vrai).
-- **`fn head_of_nature(&mut self, head_node_id: NodeId, nature_node_id: NodeId, parts: &[(NodeId, NodeId)]) -> Result<NodeId, TakalayaError>`**
-  *À quoi ça sert* : le corps commun de `event`, `group` et `quantity` (étape 4) : poser la nature sur la **tête**
-  (D52.3), puis créer le composé. *Ce qu'elle fait* : si la tête n'existe pas, `NENode` ; si elle n'a pas encore la nature (`has_nature`), la
-  déclare (`declare`) ; appelle `compound` avec un compte de 1 et rend l'id seul.
-- **`pub fn event(&mut self, verb_node_id: NodeId, parts: &[(NodeId, NodeId)]) -> Result<NodeId, TakalayaError>`**
-  *À quoi ça sert* : une phrase. *Exemple* : rend 63 ; `build` devient un verbe, donc 63 est un événement.
-  *Ce qu'elle fait* : `head_of_nature(verbe, VERBE, parts)`. Une partie peut être un composé (« Chrystelle voit que [le chat court] », étape 3) :
-  c'est un id comme un autre.
-- **`pub fn group(&mut self, noun_node_id: NodeId, parts: &[(NodeId, NodeId)]) -> Result<NodeId, TakalayaError>`**
-  *À quoi ça sert* : un groupe nominal. *Exemple* : (mouse, [(ATTRIBUT, blue)]). *Ce qu'elle fait* : `head_of_nature(nom, NOM, parts)`.
-- **`pub fn find(&self, head_node_id: NodeId, parts: &[(NodeId, NodeId)]) -> Option<NodeId>`**
-  *À quoi ça sert* : chercher sans créer. *Exemple* : (57, [(58, 56), (59, 60)]) rend 63 ; (57, [(58, 61)]) rend rien.
-  *Ce qu'elle fait* : `find` de `Memory` sur le squelette canonique.
+```rust
+/// À quoi ça sert : le tampon d'unification pour un composé : la version de `notion_in` où la clé n'est pas une chaîne
+/// mais un squelette.
+///
+/// Exemple : (57, [(58, 56), (59, 60)], 1) rend (63, vrai) ; le même appel rend (63, faux) et le compte du composé
+/// passe à 2.
+///
+/// Ce qu'elle fait : `check_value` sur chaque (rôle, partie) — une partie de rôle fermé hors vocabulaire est refusée
+/// avant tout ; construit le squelette canonique (`Skeleton::canonical(&LAYOUT, head_node_id, parts)`). Le cherche par
+/// `find` de `Memory` : s'il existe, `bump` de `count` dessus et rend (id, faux). Sinon, avant d'allouer un id, vérifie
+/// que chaque nœud et chaque rôle du squelette existent (sinon `NENode`, et aucun id n'a été consommé : T3.5). Puis
+/// demande un id à l'`IdSpace`, le fait exister par `touch`, appelle `insert_compound`, et rend (id, vrai).
+pub fn compound(&mut self, head_node_id: NodeId, parts: &[(NodeId, NodeId)], count: Count) -> Result<(NodeId, bool), TakalayaError> {
+    todo!()
+}
+
+/// À quoi ça sert : le corps commun de `event`, `group` et `quantity` (étape 4) : poser la nature sur la tête (D52.3),
+/// puis créer le composé.
+///
+/// Ce qu'elle fait : si la tête n'existe pas, `NENode` ; si elle n'a pas encore la nature (`has_nature`), la déclare
+/// (`declare`) ; appelle `compound` avec un compte de 1 et rend l'id seul.
+fn head_of_nature(&mut self, head_node_id: NodeId, nature_node_id: NodeId, parts: &[(NodeId, NodeId)]) -> Result<NodeId, TakalayaError> {
+    todo!()
+}
+
+/// À quoi ça sert : une phrase.
+///
+/// Exemple : rend 63 ; `build` devient un verbe, donc 63 est un événement.
+///
+/// Ce qu'elle fait : `head_of_nature(verbe, VERBE, parts)`. Une partie peut être un composé (« Chrystelle voit que [le
+/// chat court] », étape 3) : c'est un id comme un autre.
+pub fn event(&mut self, verb_node_id: NodeId, parts: &[(NodeId, NodeId)]) -> Result<NodeId, TakalayaError> {
+    todo!()
+}
+
+/// À quoi ça sert : un groupe nominal.
+///
+/// Exemple : (mouse, [(ATTRIBUT, blue)]).
+///
+/// Ce qu'elle fait : `head_of_nature(nom, NOM, parts)`.
+pub fn group(&mut self, noun_node_id: NodeId, parts: &[(NodeId, NodeId)]) -> Result<NodeId, TakalayaError> {
+    todo!()
+}
+
+/// À quoi ça sert : chercher sans créer.
+///
+/// Exemple : (57, [(58, 56), (59, 60)]) rend 63 ; (57, [(58, 61)]) rend rien.
+///
+/// Ce qu'elle fait : `find` de `Memory` sur le squelette canonique.
+pub fn find(&self, head_node_id: NodeId, parts: &[(NodeId, NodeId)]) -> Option<NodeId> {
+    todo!()
+}
+```
 Sept lectures déléguées à `Memory`, même nom, mêmes arguments (elles lisent `layout`, la façade n'a rien à passer) :
 
-- **`pub fn compound_count(&self, compound_node_id: NodeId) -> Option<Count>`** — *À quoi ça sert* : combien de fois ce composé a été lu.
-  *Exemple* : 63 donne `Some(1)`, puis `Some(2)` après le même `event` ; 56 (army) donne `None`. *Ce qu'elle fait* : `self.memory.compound_count(…)`.
-- **`pub fn is_compound(&self, node_id: NodeId) -> bool`** — *À quoi ça sert* : distinguer un composé d'une notion. *Exemple* : 63 vrai ; 56 faux.
-  *Ce qu'elle fait* : `self.memory.is_compound(node_id)`.
-- **`pub fn skeleton_of(&self, compound_node_id: NodeId) -> Option<Skeleton>`** — *À quoi ça sert* : le squelette d'un composé (tête et parties
-  triées), pour le comparer ou le reconstruire. *Exemple* : 63 donne le squelette de `build{agent: army, patient: dam}`.
-  *Ce qu'elle fait* : `self.memory.skeleton_of(compound_node_id)`.
-- **`pub fn is_top_level(&self, compound_node_id: NodeId) -> bool`** — *À quoi ça sert* : un fait de premier plan, partie d'aucun autre composé (étape 3).
-  *Exemple* : 63 vrai. *Ce qu'elle fait* : `self.memory.is_top_level(compound_node_id)`.
-- **`pub fn head(&self, compound_node_id: NodeId) -> Option<NodeId>`** — *À quoi ça sert* : la tête d'un composé. *Exemple* : 63 donne `Some(57)` ;
-  56 donne `None`. *Ce qu'elle fait* : `self.memory.head(compound_node_id)`.
-- **`pub fn parts(&self, compound_node_id: NodeId) -> Vec<(NodeId, NodeId)>`** — *À quoi ça sert* : les (rôle, partie), hors tête, par id de rôle.
-  *Exemple* : 63 donne `[(58, 56), (59, 60)]`. *Ce qu'elle fait* : `self.memory.parts(compound_node_id)`.
-- **`pub fn occurrences(&self, node_id: NodeId, role_node_id: NodeId) -> Vec<NodeId>`** — *À quoi ça sert* : les composés où ce nœud tient ce rôle.
-  *Exemple* : (army, agent) donne `[63]` ; (dam, agent) donne `[]`. *Ce qu'elle fait* : `self.memory.occurrences(node_id, role_node_id)`.
-- **`pub fn render(&self, node_id: NodeId) -> String`**
-  *À quoi ça sert* : la forme lisible d'un id : un nom, ou `tête{rôle: partie, …}`, récursivement. *Exemple* : 63 donne
-  « build{agent: army, patient: dam} » ; 56 donne « army » ; un id sans nom ni tête donne « #63 ».
-  *Ce qu'elle fait* : si le nœud a un `name`, le rend. Sinon prend sa tête : s'il n'y en a pas, rend « # » suivi de l'id. Sinon, pour chaque
-  (rôle, partie) de `parts`, fabrique « nom du rôle: rendu de la partie » (`role_name`, puis un appel récursif) ; rend le rendu de la tête,
-  suivi de ces morceaux entre accolades, séparés par des virgules.
+```rust
+// dans impl ArchivedView
+/// À quoi ça sert : combien de fois ce composé a été lu.
+///
+/// Exemple : 63 donne `Some(1)`, puis `Some(2)` après le même `event` ; 56 (army) donne `None`.
+///
+/// Ce qu'elle fait : `self.memory.compound_count(…)`.
+pub fn compound_count(&self, compound_node_id: NodeId) -> Option<Count> {
+    todo!()
+}
+
+/// À quoi ça sert : distinguer un composé d'une notion.
+///
+/// Exemple : 63 vrai ; 56 faux.
+///
+/// Ce qu'elle fait : `self.memory.is_compound(node_id)`.
+pub fn is_compound(&self, node_id: NodeId) -> bool {
+    todo!()
+}
+
+/// À quoi ça sert : le squelette d'un composé (tête et parties triées), pour le comparer ou le reconstruire.
+///
+/// Exemple : 63 donne le squelette de `build{agent: army, patient: dam}`.
+///
+/// Ce qu'elle fait : `self.memory.skeleton_of(compound_node_id)`.
+pub fn skeleton_of(&self, compound_node_id: NodeId) -> Option<Skeleton> {
+    todo!()
+}
+
+/// À quoi ça sert : un fait de premier plan, partie d'aucun autre composé (étape 3).
+///
+/// Exemple : 63 vrai.
+///
+/// Ce qu'elle fait : `self.memory.is_top_level(compound_node_id)`.
+pub fn is_top_level(&self, compound_node_id: NodeId) -> bool {
+    todo!()
+}
+
+/// À quoi ça sert : la tête d'un composé.
+///
+/// Exemple : 63 donne `Some(57)` ; 56 donne `None`.
+///
+/// Ce qu'elle fait : `self.memory.head(compound_node_id)`.
+pub fn head(&self, compound_node_id: NodeId) -> Option<NodeId> {
+    todo!()
+}
+
+/// À quoi ça sert : les (rôle, partie), hors tête, par id de rôle.
+///
+/// Exemple : 63 donne `[(58, 56), (59, 60)]`.
+///
+/// Ce qu'elle fait : `self.memory.parts(compound_node_id)`.
+pub fn parts(&self, compound_node_id: NodeId) -> Vec<(NodeId, NodeId)> {
+    todo!()
+}
+
+/// À quoi ça sert : les composés où ce nœud tient ce rôle.
+///
+/// Exemple : (army, agent) donne `[63]` ; (dam, agent) donne `[]`.
+///
+/// Ce qu'elle fait : `self.memory.occurrences(node_id, role_node_id)`.
+pub fn occurrences(&self, node_id: NodeId, role_node_id: NodeId) -> Vec<NodeId> {
+    todo!()
+}
+
+/// À quoi ça sert : la forme lisible d'un id : un nom, ou `tête{rôle: partie, …}`, récursivement.
+///
+/// Exemple : 63 donne « build{agent: army, patient: dam} » ; 56 donne « army » ; un id sans nom ni tête donne « #63 ».
+///
+/// Ce qu'elle fait : si le nœud a un `name`, le rend. Sinon prend sa tête : s'il n'y en a pas, rend « # » suivi de
+/// l'id. Sinon, pour chaque (rôle, partie) de `parts`, fabrique « nom du rôle: rendu de la partie » (`role_name`, puis
+/// un appel récursif) ; rend le rendu de la tête, suivi de ces morceaux entre accolades, séparés par des virgules.
+pub fn render(&self, node_id: NodeId) -> String {
+    todo!()
+}
+```
 
 `to_text` : les notions nommées **hors réservés**, triées par nom ; sous chacune, ses arêtes
 PROFIL — `  cible n` pour `assoc` (le format de l'étape 1, **T1.12 reste vert**), `  --rôle-->

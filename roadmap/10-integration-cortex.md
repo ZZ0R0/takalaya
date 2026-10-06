@@ -69,16 +69,31 @@ pub fn z_alpha(&self) -> (f64, f64);                                // (entreten
 `accumulate(chat, ASSOC, souris, 3)` → `pmi(chat, ASSOC, souris)` est déjà juste (T10.7 : 0,893) ; sur 200 liens et deux `replace`, `z_alpha` entretenu =
 recompté à 1e-6 près (T10.8).
 
-- **`pub fn enable_live_pmi(&mut self)`** (Memory)
-  *Ce qu'elle fait* : met `live_pmi` à vrai. (Les arêtes écrites avant gardent leur cache jusqu'au prochain `sleep`.)
-- **`fn after_write(&mut self, source_node_id: NodeId, family: u8, role_node_id: NodeId, target_node_id: NodeId, m_source_old: u64, m_target_old: u64)`** (Memory)
-  *ce qui change* : après l'entretien de `z_alpha[family]` (étape 2), si `live_pmi` : copie `z_alpha[family]` dans une variable
-  locale (on va emprunter `self.nodes` en mutable juste après, et on ne peut plus lire un champ de `self` pendant cet emprunt) ; prend l'arête écrite par
-  `get_mut` sur la table sortante de la source, clé `Key::new(family, rôle, cible)` ; pose son `pmi` par `pmi_value(compte, marge source, marge cible,
-  z_alpha)`. Aucune constante de famille : la famille est celle de l'écriture (D54).
-- **`pub fn z_alpha(&self, family: u8) -> f64`**
-  et **`pub fn z_alpha_recount(&self, family: u8) -> f64`** (Memory)
-  la valeur entretenue de la famille ; la somme, nœud par nœud, de `pow_alpha(margin(node_id, family))`.
+```rust
+/// Ce qu'elle fait : met `live_pmi` à vrai. (Les arêtes écrites avant gardent leur cache jusqu'au prochain `sleep`.)
+pub fn enable_live_pmi(&mut self) {
+    todo!()
+}
+
+// dans impl Memory
+/// Ce qui change : après l'entretien de `z_alpha[family]` (étape 2), si `live_pmi` : copie `z_alpha[family]` dans une
+/// variable locale (on va emprunter `self.nodes` en mutable juste après, et on ne peut plus lire un champ de `self`
+/// pendant cet emprunt) ; prend l'arête écrite par `get_mut` sur la table sortante de la source, clé `Key::new(family,
+/// rôle, cible)` ; pose son `pmi` par `pmi_value(compte, marge source, marge cible, z_alpha)`. Aucune constante de
+/// famille : la famille est celle de l'écriture (D54).
+fn after_write(&mut self, source_node_id: NodeId, family: u8, role_node_id: NodeId, target_node_id: NodeId, m_source_old: u64, m_target_old: u64) {
+    todo!()
+}
+
+// dans impl Memory
+/// la valeur entretenue de la famille ; la somme, nœud par nœud, de `pow_alpha(margin(node_id, family))`.
+pub fn z_alpha(&self, family: u8) -> f64 {
+    todo!()
+}
+pub fn z_alpha_recount(&self, family: u8) -> f64 {
+    todo!()
+}
+```
 - `global_pmi_update(family)` — *rappel* : elle remet `z_alpha[family]` à la valeur recomptée, ce qui efface toute dérive.
 - Façade : `enable_live_pmi` délégué ; `z_alpha` rend la paire (`memory.z_alpha(PROFIL)`, `memory.z_alpha_recount(PROFIL)`) ; `sleep` appelle
   `global_pmi_update(PROFIL)`.
