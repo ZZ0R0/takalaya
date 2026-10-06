@@ -1534,133 +1534,113 @@ t.event(partir, &[(agent, il), (TEMPS, passe)])?;
 
 Le mot « temps » (57) et le rôle `temps` (13) sont deux nœuds, parce que Cortex a appelé `intern` pour l'un et `role` ou la constante pour l'autre.
 
-**Dans `src/reserved.rs`**, sous l'import de `NodeId` :
+**Le bloc à copier dans `src/reserved.rs`**, sous l'import de `NodeId` (`LangId` s'importe de `crate`) :
 
 ```rust
-pub const VOCABULARY: LangId = 0;              // la table du vocabulaire : la première créée par Takalaya::new
+/// VOCABULARY — le numéro de la table du vocabulaire dans `Symbols` : 0, parce que `Takalaya::new` la crée la première.
+pub const VOCABULARY: LangId = 0;
+/// VOCABULARY_NAME — le nom de cette table. `Takalaya::new` refuse qu'une langue de textes porte ce nom.
 pub const VOCABULARY_NAME: &str = "vocabulaire";
-/// Les rôles dont la VALEUR est un mot du vocabulaire : la portée et le comparateur.
-pub fn takes_vocabulary_value(role_node_id: NodeId) -> bool;   // matches!(role_node_id, POLARITE | MODALITE | TEMPS | ASPECT | QUANT | CMP)
-```
 
-```rust
-// fonction libre, hors de tout impl
-/// À quoi ça sert : six rôles ont des valeurs fixées par le schéma : `polarité` (non), `modalité` (possible,
-/// obligatoire, souhaitable), `temps` (passé, futur), `aspect` (en_cours), `quant` (tous, certains, aucun, la_plupart),
-/// `cmp` (=, >, <, ~, >=, <=). Ces valeurs sont les réservés 36 à 52, dans le vocabulaire. Pour ces rôles, takalaya
-/// refuse une valeur qui n'est pas un mot du vocabulaire.
-///
-/// Exemple : (POLARITE) vrai : `accumulate(pingouin, POLARITE, NON, 1)` passe, `accumulate(pingouin, POLARITE, nn, 1)`
-/// avec « nn » un mot du texte est refusé. (un id de « agent ») faux.
-///
-/// Ce qu'elle fait : vrai si l'id est l'un des six.
+/// takes_vocabulary_value — À quoi ça sert : dire si un rôle est « fermé », c'est-à-dire si sa valeur doit être un mot du
+/// vocabulaire. Six rôles le sont : polarité (non), modalité (possible, obligatoire, souhaitable), temps (passé, futur),
+/// aspect (en_cours), quant (tous, certains, aucun, la_plupart), cmp (=, >, <, ~, >=, <=). Leurs valeurs sont les
+/// réservés 36 à 52. Pour tous les autres rôles, la valeur est un mot du texte.
+/// Exemple : `takes_vocabulary_value(POLARITE)` rend vrai, donc `accumulate(pingouin, POLARITE, NON, 1)` passe et
+/// `accumulate(pingouin, POLARITE, nn, 1)`, avec « nn » un mot du texte, sera refusé ; `takes_vocabulary_value(agent)` rend faux.
+/// Ce qu'elle fait : rend `matches!(role_node_id, POLARITE | MODALITE | TEMPS | ASPECT | QUANT | CMP)`.
 pub fn takes_vocabulary_value(role_node_id: NodeId) -> bool {
     todo!()
 }
 ```
 
-**Dans `lib.rs`** :
+**Le bloc à copier dans `lib.rs`.** La variante d'erreur s'ajoute à ton `enum TakalayaError` ; les fonctions vont dans ton `impl Takalaya`.
+Les exemples supposent la base complète du pas 4 (les 55 réservés aux ids 1 à 55), puis `intern("army")` → 56, `role("agent")` → 58.
 
 ```rust
 #[derive(Debug, Error, PartialEq)]
-pub enum TakalayaError { …, #[error("absent du vocabulaire : {0}")] NotInVocabulary(String) }   // une valeur de rôle fermé hors vocabulaire
+pub enum TakalayaError {
+    // … tes variantes Symbol, Memory, Io, Corrupt …
+    /// NotInVocabulary — la valeur d'un rôle fermé n'est pas un mot du vocabulaire ; le texte est le nom de la valeur.
+    #[error("absent du vocabulaire : {0}")]
+    NotInVocabulary(String),
+}
 
 impl Takalaya {
-    fn notion_in(&mut self, lang_id: LangId, text: &str) -> Result<NodeId, TakalayaError>;     // le tampon (pas 1.4), PRIVÉ
-    // ── résoudre : une chaîne → un id ──
-    pub fn intern(&mut self, text: &str) -> Result<NodeId, TakalayaError>;                       // un MOT, créé s'il manque
-    pub fn id(&self, text: &str) -> Option<NodeId>;                                               // un mot, lu
-    pub fn role(&mut self, name: &str) -> Result<NodeId, TakalayaError>;                         // un NOM DE RÔLE, créé s'il manque
-    pub fn vocabulary_id(&self, name: &str) -> Option<NodeId>;                                    // un nom du vocabulaire, lu
-    // ── sortir : un id → une chaîne ──
-    pub fn name(&self, node_id: NodeId) -> Option<&str>;
-    fn role_name(&self, role_node_id: NodeId) -> &str;
-    pub fn text_lang(&self) -> &str;
-    // ── la règle des rôles fermés, vérifiée par les écritures ──
-    fn check_value(&self, role_node_id: NodeId, value_node_id: NodeId) -> Result<(), TakalayaError>;
-}
-```
+    // ════ résoudre : une chaîne → un id ════
 
-Les exemples supposent la base complète du pas 4 (les 55 réservés aux ids 1 à 55).
+    /// intern — À quoi ça sert : résoudre un MOT du texte, en le créant s'il est neuf. C'est le tampon `notion_in`,
+    /// dans la table de la langue des textes. (C'est l'ancien `notion`, devenu public : Cortex l'appelle.)
+    /// Exemple : `intern("army")` rend 56 la première fois, 56 ensuite ; `intern("")` est refusé par `EmptyName`.
+    /// Ce qu'elle fait : rend `self.notion_in(self.lang, text)`.
+    pub fn intern(&mut self, text: &str) -> Result<NodeId, TakalayaError> {
+        todo!()
+    }
 
-```rust
-/// À quoi ça sert : résoudre un mot du texte, en le créant s'il est neuf. C'est le tampon `notion_in` dans la table de
-/// la langue des textes.
-///
-/// Exemple : « army » donne 56 la première fois, 56 ensuite ; « » est refusé par `EmptyName`.
-///
-/// Ce qu'elle fait : `notion_in(self.lang, text)`. (C'est l'ancien `notion`, devenu public : Cortex l'appelle.)
-pub fn intern(&mut self, text: &str) -> Result<NodeId, TakalayaError> {
-    todo!()
-}
+    /// id — À quoi ça sert : résoudre un mot du texte sans rien créer.
+    /// Exemple : `id("army")` rend `Some(56)` ; `id("licorne")` rend `None`, et rien n'est créé.
+    /// Ce qu'elle fait : rend `self.symbols.id_in(self.lang, text)`.
+    pub fn id(&self, text: &str) -> Option<NodeId> {
+        todo!()
+    }
 
-/// À quoi ça sert : résoudre un mot sans rien créer.
-///
-/// Exemple : « army » donne 56 ; « licorne » donne rien, et rien n'est créé.
-///
-/// Ce qu'elle fait : `id_in(self.lang, text)` de `Symbols`.
-pub fn id(&self, text: &str) -> Option<NodeId> {
-    todo!()
-}
+    /// role — À quoi ça sert : résoudre un NOM DE RÔLE, en le créant s'il est neuf, dans la table du vocabulaire.
+    /// Exemple : `role("agent")` rend 58 la première fois ; `role("kind")` rend 1 ; `role("temps")` rend 13, même si le
+    /// mot « temps » existe aussi dans la table des textes.
+    /// Ce qu'elle fait, À CE PAS : rend `self.notion_in(VOCABULARY, name)`. Au pas 4, elle gagne la déclaration `rôle`.
+    pub fn role(&mut self, name: &str) -> Result<NodeId, TakalayaError> {
+        todo!()
+    }
 
-/// À quoi ça sert : résoudre un nom de rôle, en le créant s'il est neuf.
-///
-/// Exemple : « agent » donne 59 la première fois ; « kind » donne 1 ; « temps » donne 13, même si le mot « temps »
-/// existe dans la table des textes.
-///
-/// Ce qu'elle fait : `notion_in(VOCABULARY, name)`. Au pas 4, elle gagne la déclaration de la nature `rôle`.
-pub fn role(&mut self, name: &str) -> Result<NodeId, TakalayaError> {
-    todo!()
-}
+    /// vocabulary_id — À quoi ça sert : résoudre un nom du vocabulaire sans rien créer : un rôle, une nature
+    /// (« verbe » → 33), une valeur de portée (« passé » → 40), un comparateur (« > » → 48).
+    /// Exemple : `vocabulary_id("passé")` rend `Some(40)` ; `vocabulary_id("army")` rend `None` : c'est un mot, pas un
+    /// nom du vocabulaire.
+    /// Ce qu'elle fait : rend `self.symbols.id_in(VOCABULARY, name)`.
+    pub fn vocabulary_id(&self, name: &str) -> Option<NodeId> {
+        todo!()
+    }
 
-/// À quoi ça sert : résoudre un nom du vocabulaire sans rien créer : un rôle, une nature (« verbe » → 33), une valeur
-/// de portée (« passé » → 40), un comparateur (« > » → 48). « army » donne rien : c'est un mot, pas un nom du
-/// vocabulaire.
-///
-/// Ce qu'elle fait : `id_in(VOCABULARY, name)` de `Symbols`.
-pub fn vocabulary_id(&self, name: &str) -> Option<NodeId> {
-    todo!()
-}
+    // ════ sortir : un id → une chaîne ════
 
-/// À quoi ça sert : le nom d'un nœud, pour afficher.
-///
-/// Exemple : 56 donne « army » ; 13 donne « temps » (sa seule étiquette, dans le vocabulaire) ; un composé donne rien.
-///
-/// Ce qu'elle fait : `name_in(node_id, self.lang)` de `Symbols` ; si elle rend rien, `name(node_id)` de `Symbols`, la
-/// première étiquette (`or_else`).
-pub fn name(&self, node_id: NodeId) -> Option<&str> {
-    todo!()
-}
+    /// name — À quoi ça sert : le nom d'un nœud, pour afficher.
+    /// Exemple : `name(56)` rend `Some("army")` ; `name(13)` rend `Some("temps")` (sa seule étiquette est dans le
+    /// vocabulaire) ; un composé rend `None`.
+    /// Ce qu'elle fait : 1. cherche l'étiquette dans la langue des textes : `self.symbols.name_in(node_id, self.lang)` ;
+    /// 2. si elle n'existe pas, prend la première étiquette du nœud, toutes tables : `.or_else(|| self.symbols.name(node_id))`.
+    pub fn name(&self, node_id: NodeId) -> Option<&str> {
+        todo!()
+    }
 
-/// À quoi ça sert : le nom d'un rôle dans `render` et `to_text`, sans `Option` à déballer.
-///
-/// Exemple : 58 donne « agent » ; 1 donne « kind ».
-///
-/// Ce qu'elle fait : `self.name(role_node_id).unwrap_or("?")` ; un rôle vient toujours de `role`, le « ? » ne se voit
-/// jamais.
-fn role_name(&self, role_node_id: NodeId) -> &str {
-    todo!()
-}
+    /// role_name — (privée) À quoi ça sert : le nom d'un rôle dans `render` et `to_text`, sans `Option` à déballer.
+    /// Exemple : `role_name(58)` rend "agent" ; `role_name(1)` rend "kind".
+    /// Ce qu'elle fait : rend `self.name(role_node_id).unwrap_or("?")` ; un rôle vient toujours de `role`, le « ? » ne se
+    /// voit jamais.
+    fn role_name(&self, role_node_id: NodeId) -> &str {
+        todo!()
+    }
 
-/// À quoi ça sert : savoir dans quelle langue la base attend ses textes (T2.8 vérifie qu'elle survit à `save`/`load`).
-///
-/// Exemple : une base créée par `new("fr")` donne « fr ».
-///
-/// Ce qu'elle fait : `self.symbols.lang_name(self.lang)`.
-pub fn text_lang(&self) -> &str {
-    todo!()
-}
+    /// text_lang — À quoi ça sert : savoir dans quelle langue la base attend ses textes (T2.8 vérifie qu'elle survit à
+    /// `save` et `load`).
+    /// Exemple : une base créée par `new("fr")` rend "fr".
+    /// Ce qu'elle fait : rend `self.symbols.lang_name(self.lang)`.
+    pub fn text_lang(&self) -> &str {
+        todo!()
+    }
 
-/// À quoi ça sert : la règle des rôles fermés, que `accumulate`, `replace` et `compound` appliquent avant d'écrire.
-///
-/// Exemple : (POLARITE, 36) passe ; (POLARITE, l'id du mot « nn ») est refusé par `NotInVocabulary("nn")` ; (agent,
-/// n'importe quoi) passe.
-///
-/// Ce qu'elle fait : si `takes_vocabulary_value(role_node_id)` est vrai et que la première étiquette de la valeur n'est
-/// pas dans le vocabulaire (`symbols.lang_of(value_node_id) != Some(VOCABULARY)`), rend l'erreur avec le nom de la
-/// valeur (ou « #id » si elle n'en a pas) ; sinon `Ok(())`.
-fn check_value(&self, role_node_id: NodeId, value_node_id: NodeId) -> Result<(), TakalayaError> {
-    todo!()
+    // ════ la règle des rôles fermés, appliquée par les écritures ════
+
+    /// check_value — (privée) À quoi ça sert : refuser la valeur d'un rôle fermé quand elle n'est pas un mot du
+    /// vocabulaire. `accumulate`, `replace` (pas 3.4.5) et `compound` (pas 7) l'appellent avant d'écrire.
+    /// Exemple : `check_value(POLARITE, 36)` rend `Ok(())` (36 = « non ») ; `check_value(POLARITE, nn)`, avec nn l'id du
+    /// mot « nn », rend `Err(NotInVocabulary("nn"))` ; `check_value(58, n'importe quoi)` rend `Ok(())` (agent n'est pas fermé).
+    /// Ce qu'elle fait : 1. si `takes_vocabulary_value(role_node_id)` est vrai ET que la première étiquette de la valeur
+    /// n'est pas dans le vocabulaire (`self.symbols.lang_of(value_node_id) != Some(VOCABULARY)`) : rend
+    /// `Err(NotInVocabulary(nom))`, avec `nom` = `self.name(value_node_id)`, ou `format!("#{value_node_id}")` si elle
+    /// n'en a pas ; 2. sinon rend `Ok(())`.
+    fn check_value(&self, role_node_id: NodeId, value_node_id: NodeId) -> Result<(), TakalayaError> {
+        todo!()
+    }
 }
 ```
 
@@ -1680,28 +1660,6 @@ fonction. Il n'en reste qu'une : `accumulate(source, rôle, cible, n)`, par ids,
 `accumulate(math, ASSOC, science, 2)` : le rôle est visible dans l'appel. (Le `link` de `Memory`, qui prend en plus la famille, est la couche du
 dessous ; `accumulate` l'appelle avec `PROFIL`.)
 
-```rust
-impl Takalaya {
-    // ── écrire : par ids, le rôle toujours explicite ──
-    pub fn accumulate(&mut self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId, count: Count) -> Result<(), TakalayaError>;
-    pub fn replace(&mut self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId, count: Count) -> Result<(), TakalayaError>;
-    pub fn sleep(&mut self);                                                                 // global_pmi_update(PROFIL)
-    // ── lire : par ids ──
-    pub fn weight(&self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId) -> Option<Count>;   // UN rôle
-    pub fn weight_all(&self, source_node_id: NodeId, target_node_id: NodeId) -> Option<Count>;                      // tous rôles sommés
-    pub fn pmi(&self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId) -> Option<PMI>;
-    pub fn links(&self, source_node_id: NodeId, role_node_id: NodeId) -> Vec<(NodeId, Count)>;                      // tri D19
-    pub fn links_all(&self, source_node_id: NodeId) -> Vec<(NodeId, Count)>;                                        // tri D19
-    pub fn closests(&self, source_node_id: NodeId) -> Vec<(NodeId, f32)>;
-    pub fn notion_count(&self) -> usize;
-    pub fn global_links_count(&self) -> usize;
-    pub fn allocated(&self) -> u32;
-    pub fn memory(&self) -> &Memory;
-}
-/// Le tri D19, hors de l'impl : compte décroissant, puis id croissant.
-fn sorted_by_count(results: Vec<(NodeId, Count)>) -> Vec<(NodeId, Count)>;
-```
-
 **Les deux règles de la façade.** Une écriture prend des ids déjà résolus ; elle vérifie la règle des rôles fermés (`check_value`) puis délègue à
 `Memory` en nommant la famille : **c'est la façade qui écrit `PROFIL`** (D54) dans `self.memory.link(source, PROFIL, rôle, cible, count)`. Une
 lecture prend des ids et rend des ids ; un id inconnu rend rien ou une liste vide, jamais une panique.
@@ -1711,146 +1669,132 @@ le composé est créé, et sa projection écrit elle-même `army →agent→ bui
 phrase : la co-occurrence de deux mots dans une fenêtre (le rôle `ASSOC`), une entrée de dictionnaire. Appeler les deux pour la même phrase compterait
 le fait deux fois.
 
-Dans les exemples : `army` = 56, `build` = 57, `agent` = 58, `patient` = 59, `dam` = 60, après `accumulate(army, agent, build, 3)` et
-`accumulate(army, patient, build, 2)`.
+Dans les exemples : `army` = 56, `build` = 57, `agent` = 58, `patient` = 59, `dam` = 60, après `accumulate(56, 58, 57, 3)` (army agent build,
+3 fois) et `accumulate(56, 59, 57, 2)` (army patient build, 2 fois).
+
+**Le bloc à copier dans `lib.rs`.** Ces fonctions vont dans ton `impl Takalaya` (pas dans un second `impl` : copie l'intérieur du bloc) ;
+`sorted_by_count` va **après** l'accolade fermante de l'`impl`, au niveau du fichier. Chaque `todo!()` est à remplacer par ton code ; tant qu'il
+est là, le fichier compile et la fonction s'arrête si on l'appelle.
 
 ```rust
-/// À quoi ça sert : ajouter `count` au lien `source →rôle→ cible` du profil. C'est la seule écriture du profil, et le
-/// rôle est toujours un argument.
-///
-/// Exemple : `accumulate(army, agent, build, 3)` puis `accumulate(army, agent, build, 1)` : le compte vaut 4.
-/// `accumulate(army, POLARITE, nn, 1)`, avec « nn » un mot du texte, est refusé par `NotInVocabulary("nn")`.
-/// `accumulate(x, agent, x, 1)` est refusé par `Memory(Reflexive)`.
-///
-/// Ce qu'elle fait : `self.check_value(role_node_id, target_node_id)?` ; puis `self.memory.link(source_node_id, PROFIL,
-/// role_node_id, target_node_id, count)?` ; rend `Ok(())`.
-pub fn accumulate(&mut self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId, count: Count) -> Result<(), TakalayaError> {
-    todo!()
+impl Takalaya {
+    // ════ écrire : par ids, le rôle toujours en argument ════
+
+    /// accumulate — À quoi ça sert : ajouter `count` au lien `source →rôle→ cible` du profil. C'est la seule écriture du
+    /// profil, et le rôle est toujours un argument.
+    /// Exemple : `accumulate(56, 58, 57, 3)` puis `accumulate(56, 58, 57, 1)` : le compte de army →agent→ build vaut 4.
+    /// `accumulate(56, POLARITE, nn, 1)`, avec « nn » un mot du texte, est refusé par `NotInVocabulary("nn")`.
+    /// `accumulate(56, 58, 56, 1)` (army agent army) est refusé par `Memory(Reflexive)`, l'erreur de `Memory`.
+    /// Ce qu'elle fait : 1. `self.check_value(role_node_id, target_node_id)?` ;
+    /// 2. `self.memory.link(source_node_id, PROFIL, role_node_id, target_node_id, count)?` — le `?` convertit le
+    ///    `MemoryError` en `TakalayaError` (le `#[from]` de l'enum) ; 3. rend `Ok(())`.
+    pub fn accumulate(&mut self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId, count: Count) -> Result<(), TakalayaError> {
+        todo!()
+    }
+
+    /// replace — À quoi ça sert : remplacer le compte d'un lien au lieu de l'ajouter : une correction humaine.
+    /// Exemple : après les deux écritures, `replace(56, 58, 57, 10)` : `weight(56, 58, 57)` vaut 10 (pas 13), et
+    /// `weight_all(56, 57)` vaut 12 (10 en agent + 2 en patient).
+    /// Ce qu'elle fait : comme `accumulate`, avec `self.memory.set(…)` au lieu de `self.memory.link(…)`.
+    pub fn replace(&mut self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId, count: Count) -> Result<(), TakalayaError> {
+        todo!()
+    }
+
+    /// sleep — À quoi ça sert : le « sommeil » (D38) : recalculer le PMI de toutes les arêtes du profil. Le PMI est rangé
+    /// dans chaque arête (`Edge.pmi`) et n'est pas mis à jour à chaque écriture : `sleep` le remet à jour d'un coup.
+    /// Exemple : avant `sleep()`, `pmi(56, 58, 57)` rend `Some(0.0)` (jamais calculé) ; après, un nombre (T2.15 vérifie
+    /// les quatre valeurs du cours 09).
+    /// Ce qu'elle fait : `self.memory.global_pmi_update(PROFIL)`.
+    pub fn sleep(&mut self) {
+        todo!()
+    }
+
+    // ════ lire : par ids ════
+
+    /// weight — À quoi ça sert : le compte d'un lien pour UN rôle précis.
+    /// Exemple : `weight(56, 58, 57)` (army agent build) rend `Some(3)` ; `weight(56, 58, 60)` (army agent dam) rend `None`.
+    /// Ce qu'elle fait : rend `self.memory.weight(source_node_id, PROFIL, role_node_id, target_node_id)`.
+    pub fn weight(&self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId) -> Option<Count> {
+        todo!()
+    }
+
+    /// weight_all — À quoi ça sert : le compte d'un lien, TOUS rôles additionnés ; le nom le dit.
+    /// Exemple : `weight_all(56, 57)` (army → build) rend `Some(5)` : 3 en agent + 2 en patient ; `weight_all(56, 60)` rend `None`.
+    /// Ce qu'elle fait : rend `self.memory.weight_all(source_node_id, PROFIL, target_node_id)`.
+    pub fn weight_all(&self, source_node_id: NodeId, target_node_id: NodeId) -> Option<Count> {
+        todo!()
+    }
+
+    /// pmi — À quoi ça sert : le PMI rangé dans l'arête d'un rôle précis : à quel point ce lien est plus fréquent que le
+    /// hasard (le cours 09). Rempli par `sleep`, ou à chaque écriture à l'étape 10.
+    /// Exemple : `pmi(56, ASSOC, 57)` rend `None` : aucun lien `assoc` n'a été écrit ; après `sleep()`, `pmi(56, 58, 57)`
+    /// rend un nombre.
+    /// Ce qu'elle fait : rend `self.memory.pmi(source_node_id, PROFIL, role_node_id, target_node_id)`.
+    pub fn pmi(&self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId) -> Option<PMI> {
+        todo!()
+    }
+
+    /// links — À quoi ça sert : les cibles d'un rôle, avec leurs comptes, les plus fortes d'abord.
+    /// Exemple : `links(56, 58)` (army, agent) rend `[(57, 3)]` ; `links(56, lieu)` rend `[]`.
+    /// Ce qu'elle fait : rend `sorted_by_count(self.memory.links(source_node_id, PROFIL, role_node_id))`.
+    pub fn links(&self, source_node_id: NodeId, role_node_id: NodeId) -> Vec<(NodeId, Count)> {
+        todo!()
+    }
+
+    /// links_all — À quoi ça sert : les cibles, tous rôles additionnés, les plus fortes d'abord.
+    /// Exemple : `links_all(56)` rend `[(57, 5)]`.
+    /// Ce qu'elle fait : rend `sorted_by_count(self.memory.links_all(source_node_id, PROFIL))`.
+    pub fn links_all(&self, source_node_id: NodeId) -> Vec<(NodeId, Count)> {
+        todo!()
+    }
+
+    /// closests — À quoi ça sert : les nœuds dont le profil ressemble à celui de la source, avec leur score, les plus
+    /// proches d'abord. Rend tous les candidats : c'est l'appelant qui garde les k premiers (D20).
+    /// Exemple : avec math →assoc→ science 2, math →assoc→ calcul 3, physique →assoc→ science 4, physique →assoc→ calcul 1,
+    /// `closests(math)` rend `[(physique, 4/3 + 0,75)]` (le score se calcule dans `Memory::closests`, pas 3.3).
+    /// Ce qu'elle fait : 1. `let mut results = self.memory.closests(source_node_id, &[PROFIL]);` ;
+    /// 2. trie par score décroissant avec `total_cmp` (un `f32` n'a pas d'ordre total : `cmp` n'existe pas), puis par id
+    ///    croissant à score égal ; 3. rend `results`.
+    pub fn closests(&self, source_node_id: NodeId) -> Vec<(NodeId, f32)> {
+        todo!()
+    }
+
+    /// notion_count — À quoi ça sert : le nombre de nœuds nommés, sans les 55 réservés. Un rôle créé au run (« agent ») compte.
+    /// Exemple : une base neuve rend 0 ; après l'exemple, 5 (army, build, dam, agent, patient).
+    /// Ce qu'elle fait : rend `self.symbols.notion_count() - RESERVED.len()`.
+    pub fn notion_count(&self) -> usize {
+        todo!()
+    }
+
+    /// global_links_count — À quoi ça sert : le nombre d'arêtes du profil, dans toute la base.
+    /// Exemple : après l'exemple, 2 : army →agent→ build et army →patient→ build sont deux arêtes.
+    /// Ce qu'elle fait : rend `self.memory.global_links_count(PROFIL)`.
+    pub fn global_links_count(&self) -> usize {
+        todo!()
+    }
+
+    /// allocated — À quoi ça sert : le prochain id libre, pour les tests (« une partie invalide n'a pas consommé d'id »).
+    /// Exemple : une base neuve rend 56 (les 55 réservés ont pris 1 à 55) ; après l'exemple, 61.
+    /// Ce qu'elle fait : rend `self.ids.allocated()`.
+    pub fn allocated(&self) -> u32 {
+        todo!()
+    }
+
+    /// memory — À quoi ça sert : laisser les tests d'intégration lire la couche du dessous.
+    /// Exemple : `t.memory().links_all(56, PROFIL)` rend les mêmes liens que `t.links_all(56)`, sans le tri.
+    /// Ce qu'elle fait : rend `&self.memory`.
+    pub fn memory(&self) -> &Memory {
+        todo!()
+    }
 }
 
-/// À quoi ça sert : remplacer le compte d'un lien, au lieu de l'ajouter : une correction humaine.
-///
-/// Exemple : après les deux écritures, `replace(army, agent, build, 10)` : `weight(army, agent, build)` vaut 10, pas 13
-/// ; `weight_all(army, build)` vaut 12.
-///
-/// Ce qu'elle fait : comme `accumulate`, avec `self.memory.set(…)` au lieu de `self.memory.link(…)`.
-pub fn replace(&mut self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId, count: Count) -> Result<(), TakalayaError> {
-    todo!()
-}
-
-/// À quoi ça sert : le compte d'un lien pour un rôle précis.
-///
-/// Exemple : (army, agent, build) donne `Some(3)` ; (army, agent, dam) donne `None`.
-///
-/// Ce qu'elle fait : `self.memory.weight(source_node_id, PROFIL, role_node_id, target_node_id)`.
-pub fn weight(&self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId) -> Option<Count> {
-    todo!()
-}
-
-/// À quoi ça sert : le compte d'un lien, tous rôles additionnés — le nom le dit.
-///
-/// Exemple : (army, build) donne `Some(5)` (3 en agent + 2 en patient) ; (army, dam) donne `None`.
-///
-/// Ce qu'elle fait : `self.memory.weight_all(source_node_id, PROFIL, target_node_id)`.
-pub fn weight_all(&self, source_node_id: NodeId, target_node_id: NodeId) -> Option<Count> {
-    todo!()
-}
-
-/// À quoi ça sert : le PMI en cache du lien d'un rôle précis (rempli par `sleep`, ou à l'écriture à l'étape 10).
-///
-/// Exemple : (army, ASSOC, build) donne `None` : aucun lien `assoc` n'a été écrit ; après `sleep()`, (army, agent,
-/// build) donne un nombre.
-///
-/// Ce qu'elle fait : `self.memory.pmi(source_node_id, PROFIL, role_node_id, target_node_id)`.
-pub fn pmi(&self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId) -> Option<PMI> {
-    todo!()
-}
-
-/// À quoi ça sert : les cibles d'un rôle, avec leurs comptes, les plus fortes d'abord.
-///
-/// Exemple : (army, agent) donne `[(57, 3)]` ; (army, lieu) donne `[]`.
-///
-/// Ce qu'elle fait : `sorted_by_count(self.memory.links(source_node_id, PROFIL, role_node_id))`.
-pub fn links(&self, source_node_id: NodeId, role_node_id: NodeId) -> Vec<(NodeId, Count)> {
-    todo!()
-}
-
-/// À quoi ça sert : les cibles, tous rôles additionnés.
-///
-/// Exemple : army donne `[(57, 5)]`.
-///
-/// Ce qu'elle fait : `sorted_by_count(self.memory.links_all(source_node_id, PROFIL))`.
-pub fn links_all(&self, source_node_id: NodeId) -> Vec<(NodeId, Count)> {
-    todo!()
-}
-
-// fonction libre, hors de tout impl
-/// À quoi ça sert : le tri D19, écrit une fois pour `links` et `links_all`. À compte égal, on départage par id, pas par
-/// nom : le tri par nom est de la présentation, il appartient à l'appelant.
-///
-/// Exemple : `[(57, 2), (60, 5), (58, 2)]` donne `[(60, 5), (57, 2), (58, 2)]`.
-///
-/// Ce qu'elle fait : `results.sort_by(|left, right| right.1.cmp(&left.1).then_with(|| left.0.cmp(&right.0)))` — compte
-/// décroissant, puis id croissant ; rend `results`.
+/// sorted_by_count — fonction libre, après l'`impl` : le tri D19, écrit une fois pour `links` et `links_all`.
+/// À compte égal, on départage par id et non par nom : le tri par nom est de la présentation, il appartient à l'appelant.
+/// Exemple : `[(57, 2), (60, 5), (58, 2)]` rend `[(60, 5), (57, 2), (58, 2)]`.
+/// Ce qu'elle fait : 1. `results.sort_by(|left, right| right.1.cmp(&left.1).then_with(|| left.0.cmp(&right.0)));` —
+/// compte décroissant (`right` avant `left`), puis id croissant ; 2. rend `results`. Le paramètre est `mut` parce
+/// qu'on trie le `Vec` reçu sur place.
 fn sorted_by_count(mut results: Vec<(NodeId, Count)>) -> Vec<(NodeId, Count)> {
-    todo!()
-}
-
-/// À quoi ça sert : les nœuds dont le profil ressemble à celui de la source, avec leur score, les plus proches d'abord
-/// (D21). Rend tous les candidats : la limite appartient à l'appelant (D20).
-///
-/// Exemple : avec `accumulate(math, ASSOC, science, 2)`, `(math, ASSOC, calcul, 3)`, `(physique, ASSOC, science, 4)`,
-/// `(physique, ASSOC, calcul, 1)`, `closests(math)` donne `[(physique, 4/3 + 0,75)]`.
-///
-/// Ce qu'elle fait : `let mut results = self.memory.closests(source_node_id, &[PROFIL]);` puis trie par score
-/// décroissant avec `total_cmp` (un `f32` n'a pas d'ordre total), puis par id croissant ; rend `results`.
-pub fn closests(&self, source_node_id: NodeId) -> Vec<(NodeId, f32)> {
-    todo!()
-}
-
-/// À quoi ça sert : le nombre de nœuds nommés, sans les 55 réservés. Un rôle créé au run (« agent ») compte.
-///
-/// Exemple : une base neuve donne 0 ; après l'exemple, 5 (army, build, dam, agent, patient).
-///
-/// Ce qu'elle fait : `self.symbols.notion_count() - RESERVED.len()`.
-pub fn notion_count(&self) -> usize {
-    todo!()
-}
-
-/// À quoi ça sert : le nombre d'arêtes du profil, dans toute la base.
-///
-/// Exemple : après l'exemple, 2 (agent et patient sont deux arêtes).
-///
-/// Ce qu'elle fait : `self.memory.global_links_count(PROFIL)`.
-pub fn global_links_count(&self) -> usize {
-    todo!()
-}
-
-/// À quoi ça sert : le prochain id libre, pour les tests (« une partie invalide n'a pas consommé d'id »).
-///
-/// Exemple : une base neuve donne 56.
-///
-/// Ce qu'elle fait : `self.ids.allocated()`.
-pub fn allocated(&self) -> u32 {
-    todo!()
-}
-
-/// À quoi ça sert : les tests d'intégration lisent la couche du dessous.
-///
-/// Exemple : `t.memory().links_all(army, PROFIL)`.
-///
-/// Ce qu'elle fait : `&self.memory`.
-pub fn memory(&self) -> &Memory {
-    todo!()
-}
-
-/// À quoi ça sert : le « sommeil » de D38 : recalculer le PMI de toutes les arêtes du profil (T2.15 vérifie les quatre
-/// valeurs du cours 09).
-///
-/// Exemple : après `sleep()`, `pmi(army, agent, build)` n'est plus `Some(0.0)`.
-///
-/// Ce qu'elle fait : `self.memory.global_pmi_update(PROFIL)`.
-pub fn sleep(&mut self) {
     todo!()
 }
 ```
@@ -1860,8 +1804,8 @@ pub fn sleep(&mut self) {
 **Les tests jouent le rôle de Cortex.** Les tests écrivent avec des chaînes (« army », « agent ») pour rester lisibles ; une aide les résout en
 ids, puis appelle l'API par ids. Ces aides sont dans `code/tests/common/`, un fichier par étape, et chaque fichier de test n'inclut que ceux de son
 étape : il compile dès que les fonctions de son pas existent. Celles du profil sont dans `common/profile.rs` (le trait `Profil`), et
-`tests/takalaya.rs` n'inclut que lui. Exemple : `t.accumulate_s("army", "agent", "build", 1)` appelle `intern("army")`, `role("agent")`,
-`intern("build")`, puis `accumulate(57, 59, 56, 1)`. `t.assoc_s(s, c, n)` est `accumulate_s(s, "assoc", c, n)` : le rôle est écrit en toutes
+`tests/takalaya.rs` n'inclut que lui. Exemple : `t.accumulate_s("army", "agent", "build", 1)` appelle `intern("army")` (56), `role("agent")`
+(58), `intern("build")` (57), puis `accumulate(56, 58, 57, 1)`. `t.assoc_s(s, c, n)` est `accumulate_s(s, "assoc", c, n)` : le rôle est écrit en toutes
 lettres. Ces fichiers ne sont pas dans `src/` : takalaya n'a pas d'API par chaînes. Tu n'as rien à y écrire.
 
 **L'état de `lib.rs` à la fin de ce pas.**
