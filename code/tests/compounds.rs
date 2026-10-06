@@ -97,8 +97,8 @@ fn t2_13_projection_on_head_chain() {
 #[test]
 fn t2_14_two_readings() {
     let mut t = Takalaya::new("fr");
-    t.link_s("army", "agent", "build", 1).unwrap();
-    t.link_s("army", "patient", "build", 2).unwrap();
+    t.accumulate_s("army", "agent", "build", 1).unwrap();
+    t.accumulate_s("army", "patient", "build", 2).unwrap();
     assert_eq!(t.weight_all_s("army", "build"), Some(3));
     assert_eq!(t.links_all_s("army"), vec![("build", 3)]);
     assert_eq!(t.links_s("army", "agent"), vec![("build", 1)]);
@@ -110,7 +110,7 @@ fn t2_15_margins_follow_projection() {
     let mut t = Takalaya::new("fr");
     let g = t.group_s("army", &[("attribut", "united_states")]).unwrap();
     t.event_ids_s("build", &[("agent", g)]).unwrap();
-    t.link_s("dam", "patient", "build", 5).unwrap();
+    t.accumulate_s("dam", "patient", "build", 5).unwrap();
     t.sleep();                                                     // global_pmi_update
     assert!(t.pmi_s("army", "agent", "build").unwrap() >= 0.0);
     assert!(t.pmi_id_s(g, "agent", "build").is_some());

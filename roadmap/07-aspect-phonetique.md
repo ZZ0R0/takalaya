@@ -1,6 +1,6 @@
 # ÉTAPE 7 — Les langues (dont le son)
 
-> **Lecture des « Vert quand » (D56).** Les tests citent les aides `*_s` de `code/tests/common/mod.rs` (`assoc_s`, `link_s`, `event_s`, `weight_s`…) :
+> **Lecture des « Vert quand » (D56).** Les tests citent les aides `*_s` de `code/tests/common/mod.rs` (`assoc_s`, `accumulate_s`, `event_s`, `weight_s`…) :
 > elles jouent Cortex — résolvent les chaînes (`intern`, `role`, `vocabulary_id`), puis appellent l'API par ids. takalaya n'a pas d'API par chaînes.
 
 > **Vérifiée sur l'implémentation de référence le 5 septembre 2026** (`code/tests/languages.rs`
@@ -35,7 +35,7 @@ symbols.of_notion : 4711 → [(1, 0), (2, 0)]                                ←
 `lang_id_or_create`. Un `LabelId` ne vaut que dans sa langue.
 
 **Seule la résolution voit la langue** (D56) : `intern("chat")` et `id("chat")` cherchent dans la langue des textes, fixée par `new` ; les fonctions de
-cette étape nomment leur langue (`intern_in("en", "cat")`, `candidates("en", "cat")`) et rendent des ids. Tout le reste de l'API (`link`, `event`,
+cette étape nomment leur langue (`intern_in("en", "cat")`, `candidates("en", "cat")`) et rendent des ids. Tout le reste de l'API (`accumulate`, `event`,
 `weight`…) travaille sur des ids : un document anglais dans une base « fr » s'écrit exactement comme un document français, une fois ses mots résolus.
 
 - **Traduire = partager une notion** : pas d'arête `traduit`. Le partage vient de l'ingestion

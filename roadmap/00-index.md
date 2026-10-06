@@ -88,7 +88,7 @@ visent toujours la façade.
 
 **Révision du 5 octobre 2026 (D56).** L'API publique est pensée depuis Cortex : Cortex
 **résout** ses mots en ids (`intern`, `role`, `vocabulary_id`, `candidates`), puis **écrit**
-et **lit** par ids, le rôle toujours explicite (`link(s, rôle, c, n)`, `event(verbe,
+et **lit** par ids, le rôle toujours explicite (`accumulate(s, rôle, c, n)`, `event(verbe,
 parties)`, `weight(s, rôle, c)`, `weight_all(s, c)`). Plus d'`accumulate` à rôle caché,
 plus de paires chaîne/id. Les tests jouent Cortex par `tests/common/mod.rs` (`Texte`).
 

@@ -1,6 +1,6 @@
 # ÉTAPE 4 — La portée (des parties), les nombres, la surface, le temps, la source
 
-> **Lecture des « Vert quand » (D56).** Les tests citent les aides `*_s` de `code/tests/common/mod.rs` (`assoc_s`, `link_s`, `event_s`, `weight_s`…) :
+> **Lecture des « Vert quand » (D56).** Les tests citent les aides `*_s` de `code/tests/common/mod.rs` (`assoc_s`, `accumulate_s`, `event_s`, `weight_s`…) :
 > elles jouent Cortex — résolvent les chaînes (`intern`, `role`, `vocabulary_id`), puis appellent l'API par ids. takalaya n'a pas d'API par chaînes.
 
 > **Vérifiée sur l'implémentation de référence le 5 septembre 2026** (`code/tests/scope.rs`
@@ -116,7 +116,7 @@ parties) ; T4.5 (persistance : rien à faire).
   (heure, n1, `Some(SUP)`) donne `heure{valeur: 1, cmp: >}`, un autre id ; (heure, n1, `Some(un mot)`) est refusé par `NotInVocabulary` (02 §3.4.4).
   *Ce qu'elle fait* : construit les parties (VALEUR, nombre) et, si un comparateur est donné, (CMP, comparateur) ; appelle `head_of_nature(unité, UNITE, parties)`
   (02 pas 7) : la tête est déclarée `unité`, `compound` vérifie le comparateur et crée ; rend l'id.
-- Un lien vers une quantité, « le lynx pèse 20 kg », est un `link(lynx, weight, q, 1)` ordinaire (D56) : il n'y a plus de fonction à part.
+- Un lien vers une quantité, « le lynx pèse 20 kg », est un `accumulate(lynx, weight, q, 1)` ordinaire (D56) : il n'y a plus de fonction à part.
 - `numeric(&self, node_id: NodeId) -> Option<f64>` — *Ce qu'elle fait* : `numeric` de `Memory`.
 - `quantities(&self, source_node_id: NodeId, role_node_id: NodeId) -> Vec<(f64, NodeId, Option<NodeId>, Count)>` — *À quoi ça sert* : « qu'a-t-on lu comme
   poids du lynx ? » : chaque quantité atteinte par ce rôle, avec sa valeur, son unité, son comparateur éventuel et le nombre de fois où on l'a lue.

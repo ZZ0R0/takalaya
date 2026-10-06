@@ -17,7 +17,7 @@ pub trait Texte {
     fn parts_s(&mut self, parts: &[(&str, &str)]) -> Result<Vec<(NodeId, NodeId)>, TakalayaError>;
     fn parts_r(&self, parts: &[(&str, &str)]) -> Option<Vec<(NodeId, NodeId)>>;
     // ── écrire ──
-    fn link_s(&mut self, source: &str, role: &str, target: &str, count: Count) -> Result<(), TakalayaError>;
+    fn accumulate_s(&mut self, source: &str, role: &str, target: &str, count: Count) -> Result<(), TakalayaError>;
     fn assoc_s(&mut self, source: &str, target: &str, count: Count) -> Result<(), TakalayaError>;
     fn replace_assoc_s(&mut self, source: &str, target: &str, count: Count) -> Result<(), TakalayaError>;
     fn compound_s(&mut self, head: &str, parts: &[(&str, &str)], count: Count) -> Result<(NodeId, bool), TakalayaError>;
@@ -25,7 +25,7 @@ pub trait Texte {
     fn event_ids_s(&mut self, verb: &str, parts: &[(&str, NodeId)]) -> Result<NodeId, TakalayaError>;
     fn group_s(&mut self, noun: &str, parts: &[(&str, &str)]) -> Result<NodeId, TakalayaError>;
     fn quantity_s(&mut self, unit: &str, value: &str, cmp: Option<&str>) -> Result<NodeId, TakalayaError>;
-    fn link_q_s(&mut self, source: &str, role: &str, quantity: NodeId, count: Count) -> Result<(), TakalayaError>;
+    fn accumulate_q_s(&mut self, source: &str, role: &str, quantity: NodeId, count: Count) -> Result<(), TakalayaError>;
     fn link_derived_s(&mut self, source: &str, role: &str, target: &str, confidence: f32) -> Result<(), TakalayaError>;
     fn set_motif_s(&mut self, roles: &[&str], confidence: f32) -> Result<(), TakalayaError>;
     fn set_motif_for_s(&mut self, roles: &[&str], head: &str, confidence: f32) -> Result<(), TakalayaError>;
@@ -98,14 +98,14 @@ impl Texte for Takalaya {
         }).collect()
     }
 
-    fn link_s(&mut self, source: &str, role: &str, target: &str, count: Count) -> Result<(), TakalayaError> {
+    fn accumulate_s(&mut self, source: &str, role: &str, target: &str, count: Count) -> Result<(), TakalayaError> {
         let source = self.intern(source)?;
         let role = self.role(role)?;
         let target = self.value(role, target)?;
-        self.link(source, role, target, count)
+        self.accumulate(source, role, target, count)
     }
     fn assoc_s(&mut self, source: &str, target: &str, count: Count) -> Result<(), TakalayaError> {
-        self.link_s(source, "assoc", target, count)
+        self.accumulate_s(source, "assoc", target, count)
     }
     fn replace_assoc_s(&mut self, source: &str, target: &str, count: Count) -> Result<(), TakalayaError> {
         let source = self.intern(source)?;
@@ -141,10 +141,10 @@ impl Texte for Takalaya {
         let cmp = match cmp { Some(cmp) => Some(self.value(takalaya::CMP, cmp)?), None => None };
         self.quantity(unit, number, cmp)
     }
-    fn link_q_s(&mut self, source: &str, role: &str, quantity: NodeId, count: Count) -> Result<(), TakalayaError> {
+    fn accumulate_q_s(&mut self, source: &str, role: &str, quantity: NodeId, count: Count) -> Result<(), TakalayaError> {
         let source = self.intern(source)?;
         let role = self.role(role)?;
-        self.link(source, role, quantity, count)
+        self.accumulate(source, role, quantity, count)
     }
     fn link_derived_s(&mut self, source: &str, role: &str, target: &str, confidence: f32) -> Result<(), TakalayaError> {
         let source = self.intern(source)?;

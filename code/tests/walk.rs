@@ -146,7 +146,7 @@ fn t5_10_motifs_reorder() {
     let mut t = lynx_base();
     t.assoc_s("lynx", "forest", 27).unwrap();                    // forest 30
     t.assoc_s("forest", "hunter", 30).unwrap();
-    t.link_s("hunter", "agent", "hunt", 30).unwrap();      // le chemin brut : 30, 30, 30 → 10 ; le chemin ≈ : ~4,5
+    t.accumulate_s("hunter", "agent", "hunt", 30).unwrap();      // le chemin brut : 30, 30, 30 → 10 ; le chemin ≈ : ~4,5
     let (lynx, hunt, agent) = (t.id("lynx").unwrap(), t.id("hunt").unwrap(), t.vocabulary_id("agent").unwrap());
     let raw = |t: &Takalaya| -> (f32, f32) {
         let m = t.memory();
@@ -194,8 +194,8 @@ fn t5_13_compare_quantities() {
     let mut t = Takalaya::new("fr");
     let q20 = t.quantity_s("kg", "20", None).unwrap();
     let q50 = t.quantity_s("kg", "50", None).unwrap();
-    t.link_q_s("lynx", "weight", q20, 1).unwrap();
-    t.link_q_s("cheetah", "weight", q50, 1).unwrap();
+    t.accumulate_q_s("lynx", "weight", q20, 1).unwrap();
+    t.accumulate_q_s("cheetah", "weight", q50, 1).unwrap();
     let (m, w) = (t.memory(), t.vocabulary_id("weight").unwrap());
     assert_eq!(compare(m, t.id("lynx").unwrap(), t.id("cheetah").unwrap(), w, 3), Ordering3::Less);
     assert_eq!(compare(m, t.id("cheetah").unwrap(), t.id("lynx").unwrap(), w, 3), Ordering3::Greater);
@@ -205,7 +205,7 @@ fn t5_13_compare_quantities() {
 #[test]
 fn t5_14_compare_by_order_path() {
     let mut t = Takalaya::new("fr");
-    t.link_s("claw", "is_a", "blade", 3).unwrap();
+    t.accumulate_s("claw", "is_a", "blade", 3).unwrap();
     t.link_derived_s("blade", "≈", "knife", 0.7).unwrap();
     let (gun, claw, leth) = (t.id("gun").unwrap_or(0), 0, 0); let _ = (gun, claw, leth);
     t.assoc_s("gun", "weapon", 1).unwrap(); t.assoc_s("lethality", "danger", 1).unwrap();
@@ -225,7 +225,7 @@ fn t5_15_plan_tree() {
                          ("read_rows", "sequence", "open", 3), ("read_rows", "sequence", "read_line", 2), ("read_rows", "sequence", "parse_field", 1),
                          ("sum", "sequence", "add", 2), ("divide", "requires", "count", 1),
                          ("open", "requires", "mean_col", 1)] {                              // ← un cycle
-        t.link_s(a, r, b, w).unwrap();
+        t.accumulate_s(a, r, b, w).unwrap();
     }
     let roles = [t.vocabulary_id("requires").unwrap(), t.vocabulary_id("sequence").unwrap()];
     let tree = plan(t.memory(), t.id("mean_col").unwrap(), &roles, 4);
@@ -245,7 +245,7 @@ fn t5_16_fill_a_hole() {
     for _ in 0..80 { t.event_s("manger", &[("agent", "renard"), ("patient", "lapin")]).unwrap(); }
     for _ in 0..25 { t.event_s("manger", &[("agent", "carnivore"), ("patient", "rongeur")]).unwrap(); }   // « les carnivores mangent des rongeurs », lu
     for (a, b, w) in [("chat", "félin", 900), ("félin", "carnivore", 300), ("renard", "canidé", 400), ("canidé", "carnivore", 280), ("souris", "rongeur", 200)] {
-        t.link_s(a, "is_a", b, w).unwrap();
+        t.accumulate_s(a, "is_a", b, w).unwrap();
     }
     for (a, b, w) in [("chat", "chasse", 50), ("renard", "chasse", 40), ("chat", "nuit", 30), ("renard", "nuit", 20), ("chat", "poil", 60), ("renard", "poil", 50)] {
         t.assoc_s(a, b, w).unwrap();

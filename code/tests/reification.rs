@@ -11,7 +11,7 @@ fn t3_01_embedded_is_not_top_level() {
     let w = t.event_s("warm", &[("agent", "earth"), ("aspect", "en_cours")]).unwrap();
     // event_ids exige des ids EXISTANTS : on crée « scientists » d'abord (0 n'est jamais un nœud)
     assert_eq!(t.event_ids_s("believe", &[("agent", 0), ("patient", w)]), Err(TakalayaError::Memory(MemoryError::NENode)));
-    t.link_s("scientists", "assoc", "science", 1).unwrap();
+    t.accumulate_s("scientists", "assoc", "science", 1).unwrap();
     let sci = t.id("scientists").unwrap();
     let b = t.event_ids_s("believe", &[("agent", sci), ("patient", w)]).unwrap();
     assert!(!t.is_top_level(w));
@@ -24,7 +24,7 @@ fn t3_01_embedded_is_not_top_level() {
 fn t3_02_participants_render_nested() {
     let mut t = Takalaya::new("fr");
     let w = t.event_s("warm", &[("agent", "earth")]).unwrap();
-    t.link_s("scientists", "assoc", "science", 1).unwrap();
+    t.accumulate_s("scientists", "assoc", "science", 1).unwrap();
     let sci = t.id("scientists").unwrap();
     let b = t.event_ids_s("believe", &[("agent", sci), ("patient", w)]).unwrap();
     let ps = t.participants_s(b);
@@ -39,7 +39,7 @@ fn t3_02_participants_render_nested() {
 fn t3_03_question_finds_no_top_level_fact() {
     let mut t = Takalaya::new("fr");
     let w = t.event_s("warm", &[("agent", "earth")]).unwrap();
-    t.link_s("scientists", "assoc", "science", 1).unwrap();
+    t.accumulate_s("scientists", "assoc", "science", 1).unwrap();
     let sci = t.id("scientists").unwrap();
     t.event_ids_s("believe", &[("agent", sci), ("patient", w)]).unwrap();
     let found: Vec<u32> = t.matching_s(Some("warm"), &[("agent", "earth")], &[], &[]).into_iter().filter(|&e| t.is_top_level(e)).collect();
@@ -58,10 +58,10 @@ fn t3_03_question_finds_no_top_level_fact() {
 fn t3_04_three_levels() {
     let mut t = Takalaya::new("fr");
     let lie = t.event_s("lie", &[("agent", "he")]).unwrap();
-    t.link_s("she", "assoc", "person", 1).unwrap();
+    t.accumulate_s("she", "assoc", "person", 1).unwrap();
     let she = t.id("she").unwrap();
     let know = t.event_ids_s("know", &[("agent", she), ("patient", lie)]).unwrap();
-    t.link_s("i", "assoc", "person", 1).unwrap();
+    t.accumulate_s("i", "assoc", "person", 1).unwrap();
     let i = t.id("i").unwrap();
     let think = t.event_ids_s("think", &[("agent", i), ("patient", know)]).unwrap();
     assert_eq!(t.depth(lie), Some(2));
@@ -76,7 +76,7 @@ fn t3_04_three_levels() {
 fn t3_05_cycles_are_impossible_by_construction() {
     let mut t = Takalaya::new("fr");
     let a = t.event_s("a", &[("agent", "x")]).unwrap();
-    t.link_s("b", "patient", "y", 1).unwrap();   // « b » et « patient » existent déjà : le refus ne créera RIEN
+    t.accumulate_s("b", "patient", "y", 1).unwrap();   // « b » et « patient » existent déjà : le refus ne créera RIEN
     let phantom = a + 1_000;                              // un id non alloué
     let before = t.allocated();
     assert_eq!(t.event_ids_s("b", &[("patient", phantom)]), Err(TakalayaError::Memory(MemoryError::NENode)));
@@ -92,7 +92,7 @@ fn t3_05_cycles_are_impossible_by_construction() {
 fn t3_06_detour_belongs_to_the_group() {
     let mut t = Takalaya::new("fr");
     let g = t.group_s("mouse", &[("attribut", "blue")]).unwrap();
-    t.link_s("cat", "assoc", "animal", 1).unwrap();
+    t.accumulate_s("cat", "assoc", "animal", 1).unwrap();
     let cat = t.id("cat").unwrap();
     let e = t.event_ids_s("eat", &[("agent", cat), ("patient", g)]).unwrap();
     assert_eq!(t.detours_s(g), vec![("attribut", "blue".to_string())]);

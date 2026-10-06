@@ -1036,10 +1036,12 @@ que pour afficher.
 **Les incohérences relevées (et leur sort).**
 1. Deux API pour le profil (`accumulate`/`weight`/`pmi`/`links` au rôle `assoc` caché, et `*_role`), qui ne mesuraient pas
    la même chose : `weight("army", "build")` sommait tous les rôles (5), `pmi("army", "build")` ne lisait que `assoc`
-   (rien). → **Supprimées** : `weight(s, rôle, c)` lit un rôle, `weight_all(s, c)` les somme, le nom le dit.
+   (rien). → **Supprimées** : `weight(s, rôle, c)` lit un rôle, `weight_all(s, c)` les somme, le nom le dit. Il reste **une** écriture du
+   profil, `accumulate(s, rôle, c, n)` : l'ancien `accumulate_role`, par ids, sous le nom court (proposé par l'utilisateur le 6 octobre ;
+   un premier jet l'appelait `link`, nom déjà pris par l'écriture de `Memory`).
 2. Le même fait entrait par deux portes : `event` projette `army →agent→ build` (D44), `accumulate_role` écrivait la
    même arête → double compte possible. → **Règle** : un fait lu dans une phrase passe par `event`/`group`/`compound` ;
-   `link` sert aux relations hors phrase (la co-occurrence `assoc`, un dictionnaire). La règle est une politique de
+   `accumulate` sert aux relations hors phrase (la co-occurrence `assoc`, un dictionnaire). La règle est une politique de
    Cortex, documentée ; takalaya ne peut pas distinguer les deux.
 3. Les écritures par chaînes prenaient en silence la notion la plus comptée (`id_in` = `denotes[0]`), court-circuitant la
    désambiguïsation de Cortex. → **Supprimées** : une chaîne n'entre que par la couche « résoudre ».
@@ -1059,7 +1061,7 @@ que pour afficher.
 1. **Résoudre** — le seul endroit où une chaîne entre : `intern(texte) -> id` (un mot, créé), `id(texte) -> Option<id>`
    (un mot, lu), `role(nom) -> id` (vocabulaire, créé et déclaré `rôle`), `vocabulary_id(nom)` (lu), `number(texte)`,
    étape 7 : `intern_in(langue, texte)`, `candidates(langue, texte)`. Sortie : `name(id)`, `render(id)`, `to_text`.
-2. **Écrire, par ids, rôle explicite** : `link(s, rôle, c, n)`, `replace(s, rôle, c, n)`, `compound(tête, parties, n)`,
+2. **Écrire, par ids, rôle explicite** : `accumulate(s, rôle, c, n)`, `replace(s, rôle, c, n)`, `compound(tête, parties, n)`,
    `event(verbe, parties)`, `group(nom, parties)`, `quantity(unité, nombre, cmp?)`, `link_derived(s, rôle, c, confiance)`,
    `set_motif(rôles, tête?, confiance)`, `add_provenance(composé, doc)`. Une partie est un couple `(rôle, partie)` d'ids.
    La valeur d'un rôle fermé (portée, comparateur) doit être un mot du vocabulaire : sinon `NotInVocabulary` (D55).

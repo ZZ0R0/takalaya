@@ -7,7 +7,7 @@ import takalaya as tk
 def t10_01():
     m = tk.Takalaya("fr")
     math, science, assoc = m.intern("math"), m.intern("science"), m.vocabulary_id("assoc")
-    m.link(math, assoc, science, 2); m.link(math, assoc, science, 3)
+    m.accumulate(math, assoc, science, 2); m.accumulate(math, assoc, science, 3)
     assert m.weight(math, assoc, science) == 5
     assert m.links_all(math) == [(science, 5)] and m.name(science) == "science"
 
@@ -16,14 +16,14 @@ def t10_02():
     try: m.intern(""); raise AssertionError("aucune exception")
     except tk.TakalayaError as e: assert "vide" in str(e)
     x, assoc = m.intern("x"), m.vocabulary_id("assoc")
-    try: m.link(x, assoc, x, 1); raise AssertionError("aucune exception")
+    try: m.accumulate(x, assoc, x, 1); raise AssertionError("aucune exception")
     except tk.TakalayaError as e: assert "réflexif" in str(e)
 
 def t10_03():
     m = tk.Takalaya("fr")
     math, physique, science, calcul = (m.intern(w) for w in ("math", "physique", "science", "calcul"))
     assoc = m.vocabulary_id("assoc")
-    m.link(math, assoc, science, 2); m.link(math, assoc, calcul, 3); m.link(physique, assoc, science, 4); m.link(physique, assoc, calcul, 1)
+    m.accumulate(math, assoc, science, 2); m.accumulate(math, assoc, calcul, 3); m.accumulate(physique, assoc, science, 4); m.accumulate(physique, assoc, calcul, 1)
     c = m.closests(math); assert c[0][0] == physique and abs(c[0][1] - (4/3 + 0.75)) < 1e-5
     assert m.notion_count() == 4 and m.global_links_count() == 4
     p = os.path.join(tempfile.gettempdir(), "takalaya_py.rkyv"); m.save(p); back = tk.Takalaya.load(p); os.remove(p)

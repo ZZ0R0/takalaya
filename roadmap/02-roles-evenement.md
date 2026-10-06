@@ -45,7 +45,7 @@ pub type RoleId  = NodeId;  // (memory) un rôle EST un nœud (D51)
 ```
         Cortex (les tests jouent son rôle par common::Texte)
                  │  1. RÉSOUDRE : army = intern("army"), agent = role("agent"), passe = vocabulary_id("passé")
-                 │  2. ÉCRIRE par ids : event(build, &[(agent, army), (patient, dam)]), link(army, ASSOC, war, 1)
+                 │  2. ÉCRIRE par ids : event(build, &[(agent, army), (patient, dam)]), accumulate(army, ASSOC, war, 1)
                  │  3. LIRE par ids : weight(army, agent, build), matching(…), render(63)
                  ▼
 ┌─ Takalaya (lib.rs) ─ MINCE ─────────────────────────────────────────────────┐
@@ -1121,7 +1121,7 @@ pub fn takes_vocabulary_value(role_node_id: NodeId) -> bool;   // matches!(role_
 **`takes_vocabulary_value`** — *À quoi ça sert* : six rôles ont des valeurs fixées par le schéma : `polarité` (non), `modalité` (possible,
 obligatoire, souhaitable), `temps` (passé, futur), `aspect` (en_cours), `quant` (tous, certains, aucun, la_plupart), `cmp` (=, >, <, ~, >=, <=). Ces
 valeurs sont les réservés 36 à 52, dans le vocabulaire. Pour ces rôles, takalaya **refuse** une valeur qui n'est pas un mot du vocabulaire.
-*Exemple* : (POLARITE) vrai : `link(pingouin, POLARITE, NON, 1)` passe, `link(pingouin, POLARITE, nn, 1)` avec « nn » un mot du texte est refusé.
+*Exemple* : (POLARITE) vrai : `accumulate(pingouin, POLARITE, NON, 1)` passe, `accumulate(pingouin, POLARITE, nn, 1)` avec « nn » un mot du texte est refusé.
 (un id de « agent ») faux. *Ce qu'elle fait* : vrai si l'id est l'un des six.
 
 **Dans `lib.rs`** :
@@ -1164,7 +1164,7 @@ Les exemples supposent la base complète du pas 4 (les 55 réservés aux ids 1 �
   *Ce qu'elle fait* : `name_in(node_id, self.lang)` de `Symbols` ; si elle rend rien, `name(node_id)` de `Symbols`, la première étiquette (`or_else`).
 - **`role_name`** (privée) — *Ce qu'elle fait* : `name`, ou « ? » s'il rend rien ; un rôle vient toujours de `role`, le « ? » ne se voit jamais.
 - **`text_lang`** — *Exemple* : une base créée par `new("fr")` donne « fr ». *Ce qu'elle fait* : `lang_name(self.lang)` de `Symbols`.
-- **`check_value`** (privée) — *À quoi ça sert* : la règle des rôles fermés, que `link`, `replace` et `compound` appliquent avant d'écrire.
+- **`check_value`** (privée) — *À quoi ça sert* : la règle des rôles fermés, que `accumulate`, `replace` et `compound` appliquent avant d'écrire.
   *Exemple* : (POLARITE, 36) passe ; (POLARITE, l'id du mot « nn ») est refusé par `NotInVocabulary("nn")` ; (agent, n'importe quoi) passe.
   *Ce qu'elle fait* : si `takes_vocabulary_value(role_node_id)` est vrai et que la première étiquette de la valeur n'est pas dans le vocabulaire
   (`symbols.lang_of(value_node_id) != Some(VOCABULARY)`), rend l'erreur avec le nom de la valeur (ou « #id » si elle n'en a pas) ; sinon `Ok(())`.
@@ -1177,14 +1177,18 @@ Les exemples supposent la base complète du pas 4 (les 55 réservés aux ids 1 �
 **Ce qui disparaît de l'étape 1, et pourquoi.** `accumulate(s, t, n)`, `replace(s, t, n)`, `weight(s, t)`, `pmi(s, t)`, `links(s)`, `closests(s)`
 prenaient des chaînes et cachaient le rôle `assoc`. Elles mesuraient des choses différentes sous des noms jumeaux : après « army agent build »
 vu 3 fois et « army patient build » vu 2 fois, `weight("army", "build")` rendait 5 (tous rôles), `pmi("army", "build")` rendait rien (le rôle
-`assoc` seul, jamais écrit). Et `accumulate_role` écrivait la même arête qu'un `event`. **Supprime-les toutes de ton `lib.rs`**, avec
-`accumulate_role`, `replace_role`, `weight_role`, `pmi_role`, `links_role` : elles sont remplacées par les fonctions ci-dessous. `to_text`, `save`,
-`load` restent.
+`assoc` seul, jamais écrit). **Supprime-les toutes de ton `lib.rs`**, avec `accumulate_role`, `replace_role`, `weight_role`, `pmi_role`,
+`links_role` : elles sont remplacées par les fonctions ci-dessous. `to_text`, `save`, `load` restent.
+
+**`accumulate` garde son nom, pas sa signature.** L'ancienne écrivait dans le rôle `assoc` sans le dire, et `accumulate_role` était la vraie
+fonction. Il n'en reste qu'une : `accumulate(source, rôle, cible, n)`, par ids, le rôle en argument. La co-occurrence de l'étape 1 s'écrit
+`accumulate(math, ASSOC, science, 2)` : le rôle est visible dans l'appel. (Le `link` de `Memory`, qui prend en plus la famille, est la couche du
+dessous ; `accumulate` l'appelle avec `PROFIL`.)
 
 ```rust
 impl Takalaya {
     // ── écrire : par ids, le rôle toujours explicite ──
-    pub fn link(&mut self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId, count: Count) -> Result<(), TakalayaError>;
+    pub fn accumulate(&mut self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId, count: Count) -> Result<(), TakalayaError>;
     pub fn replace(&mut self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId, count: Count) -> Result<(), TakalayaError>;
     pub fn sleep(&mut self);                                                                 // global_pmi_update(PROFIL)
     // ── lire : par ids ──
@@ -1207,15 +1211,16 @@ fn sorted_by_count(results: Vec<(NodeId, Count)>) -> Vec<(NodeId, Count)>;
 `Memory` en nommant la famille : **c'est la façade qui écrit `PROFIL`** (D54) dans `self.memory.link(source, PROFIL, rôle, cible, count)`. Une
 lecture prend des ids et rend des ids ; un id inconnu rend rien ou une liste vide, jamais une panique.
 
-**Quand utiliser `link`, quand utiliser `event`** (D56). Un fait lu dans une phrase (« l'armée construit le barrage ») passe par `event` (pas 7) :
-le composé est créé, et sa projection écrit elle-même `army →agent→ build` dans le profil. `link` sert aux relations qui ne viennent pas d'une
+**Quand utiliser `accumulate`, quand utiliser `event`** (D56). Un fait lu dans une phrase (« l'armée construit le barrage ») passe par `event` (pas 7) :
+le composé est créé, et sa projection écrit elle-même `army →agent→ build` dans le profil. `accumulate` sert aux relations qui ne viennent pas d'une
 phrase : la co-occurrence de deux mots dans une fenêtre (le rôle `ASSOC`), une entrée de dictionnaire. Appeler les deux pour la même phrase compterait
 le fait deux fois.
 
-Dans les exemples : `army` = 56, `build` = 57, `agent` = 58, `patient` = 59, après `link(army, agent, build, 3)` et `link(army, patient, build, 2)`.
+Dans les exemples : `army` = 56, `build` = 57, `agent` = 58, `patient` = 59, après `accumulate(army, agent, build, 3)` et `accumulate(army, patient, build, 2)`.
 
-- **`link`** — *À quoi ça sert* : ajouter `count` au lien `source →rôle→ cible` du profil. *Exemple* : `link(army, agent, build, 3)` ; `link(army,
-  POLARITE, nn, 1)` avec « nn » un mot est refusé (`NotInVocabulary`) ; `link(x, agent, x, 1)` est refusé (`Reflexive`, l'erreur de `Memory`).
+- **`accumulate`** — *À quoi ça sert* : ajouter `count` au lien `source →rôle→ cible` du profil ; c'est la seule écriture du profil, et le rôle est
+  toujours un argument. *Exemple* : `accumulate(army, agent, build, 3)` ; `accumulate(army,
+  POLARITE, nn, 1)` avec « nn » un mot est refusé (`NotInVocabulary`) ; `accumulate(x, agent, x, 1)` est refusé (`Reflexive`, l'erreur de `Memory`).
   *Ce qu'elle fait* : `check_value(rôle, cible)` ; puis `self.memory.link(source, PROFIL, rôle, cible, count)` ; l'erreur de `Memory` remonte par `?`.
 - **`replace`** — *À quoi ça sert* : remplacer le compte (une correction humaine). *Ce qu'elle fait* : la même chose avec `set` de `Memory`.
 - **`weight`** — *À quoi ça sert* : le compte d'un rôle précis. *Exemple* : (army, agent, build) donne 3 ; (army, agent, dam) donne rien.
@@ -1239,9 +1244,9 @@ Dans les exemples : `army` = 56, `build` = 57, `agent` = 58, `patient` = 59, apr
 
 **`to_text`** reste par chaînes, parce que c'est une sortie : la liste vient de `notions()` de `Symbols`, chaque nom affiché passe par `name`.
 
-**Les tests jouent le rôle de Cortex.** `code/tests/common/mod.rs` définit un trait `Texte` implémenté pour `Takalaya` : `t.link_s("army",
-"agent", "build", 1)` résout les trois chaînes (`intern`, `role`, et pour une valeur de rôle fermé `vocabulary_id`), puis appelle `link`.
-`t.assoc_s(s, c, n)` est `link_s(s, "assoc", c, n)`, le rôle écrit en toutes lettres. Ce module n'est pas dans `src/` : takalaya n'a pas d'API par
+**Les tests jouent le rôle de Cortex.** `code/tests/common/mod.rs` définit un trait `Texte` implémenté pour `Takalaya` : `t.accumulate_s("army",
+"agent", "build", 1)` résout les trois chaînes (`intern`, `role`, et pour une valeur de rôle fermé `vocabulary_id`), puis appelle `accumulate`.
+`t.assoc_s(s, c, n)` est `accumulate_s(s, "assoc", c, n)`, le rôle écrit en toutes lettres. Ce module n'est pas dans `src/` : takalaya n'a pas d'API par
 chaînes. Tu n'as rien à y écrire.
 
 **L'état de `lib.rs` à la fin de ce pas.**
@@ -1264,7 +1269,7 @@ impl Takalaya {
     pub fn new(lang_name: &str) -> Takalaya                                   // pas 1.4 ; les 55 réservés : pas 4
     fn notion_in(…)                                                           // pas 1.4 (la ligne declare(NOTION) : pas 4)
     pub fn intern / id / role / vocabulary_id / name / text_lang ; fn role_name / check_value     // pas 3.4.4 (la déclaration `rôle` : pas 4)
-    pub fn link / replace / weight / weight_all / pmi / links / links_all / closests / notion_count / global_links_count / allocated / memory / sleep   // pas 3.4.5
+    pub fn accumulate / replace / weight / weight_all / pmi / links / links_all / closests / notion_count / global_links_count / allocated / memory / sleep   // pas 3.4.5
     pub fn to_text / save / load                                              // étape 1, to_text adapté au pas 1.4
     fn declare / has_nature ; pub fn is / members / role_count               // pas 4
     pub fn compound / event / group / find / compound_count / is_compound / skeleton_of / head / parts / occurrences / is_top_level / render   // pas 7
@@ -1372,7 +1377,7 @@ vocabulaire n'est pas un mot ; `notion_count() == 0` ; `global_links_count() == 
 T2.5 (`closests` par rôle : `renard` à 1,2, pas `souris`), T2.6 (`role_count() == 23 + 1`),
 T2.7 (les erreurs des couches ; `save`/`load` ; `IdSpace` restauré ; **D37** : le refus réflexif
 laisse `x` interné), **T2.8** (D55, par ids : le mot « temps » ≠ le rôle `TEMPS` ; `role("temps")`
-rend 13 ; `link(pingouin, POLARITE, NON, 1)` passe, `link(pingouin, POLARITE, nn, 1)` est refusé
+rend 13 ; `accumulate(pingouin, POLARITE, NON, 1)` passe, `accumulate(pingouin, POLARITE, nn, 1)` est refusé
 par `NotInVocabulary` ; `text_lang()` survit à `save`/`load` ; `new("en")` a le même vocabulaire aux
 mêmes ids), **T2.9** (`new("vocabulaire")` s'arrête), **T2.10** (D56 : `weight` lit un rôle,
 `weight_all` les somme, `pmi(army, ASSOC, build)` rend rien, `id("agent")` rend rien, un `event`

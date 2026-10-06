@@ -75,8 +75,8 @@ fn t9_05_snapshot_roundtrip() {
     let mut t = perf_base();
     let e = t.event_s("build", &[("agent", "n5"), ("patient", "n36")]).unwrap();
     t.event_s("build", &[("agent", "n5"), ("patient", "n36")]).unwrap();
-    t.link_s("n7", "is_a", "n8", 3).unwrap();
-    let q = t.quantity_s("kg", "20", None).unwrap(); t.link_q_s("n9", "weight", q, 1).unwrap();
+    t.accumulate_s("n7", "is_a", "n8", 3).unwrap();
+    let q = t.quantity_s("kg", "20", None).unwrap(); t.accumulate_q_s("n9", "weight", q, 1).unwrap();
     let p = std::env::temp_dir().join("takalaya_t9_05.rkyv");
     t.export_snapshot(&p).unwrap();
     let back = Takalaya::import_snapshot(&p).unwrap();

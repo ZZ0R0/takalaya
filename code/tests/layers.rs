@@ -184,7 +184,7 @@ fn t8_11_set_conflicts_are_reported() {
 #[test]
 fn t8_14_hash_consing_at_consolidation() {
     let mut t = Takalaya::new("fr");
-    t.link_s("cat", "agent", "eat", 0).unwrap(); t.link_s("mouse", "patient", "eat", 0).unwrap();
+    t.accumulate_s("cat", "agent", "eat", 0).unwrap(); t.accumulate_s("mouse", "patient", "eat", 0).unwrap();
     let (eat, cat, mouse, agent, patient) = (t.id("eat").unwrap(), t.id("cat").unwrap(), t.id("mouse").unwrap(), t.vocabulary_id("agent").unwrap(), t.vocabulary_id("patient").unwrap());
     let ids = t.ids_clone();
     let base = Arc::new(t.into_memory());

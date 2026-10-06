@@ -212,9 +212,9 @@ impl Takalaya {
     }
 
     // ══ 2. ÉCRIRE : par ids, le rôle toujours explicite ══════════════════════════════════
-    /// Un lien de profil `source →rôle→ cible`, +count. Pour une relation qui ne vient pas d'une phrase
+    /// ACCUMULER : `source →rôle→ cible`, +count, dans le profil. Pour une relation qui ne vient pas d'une phrase
     /// (co-occurrence : le rôle `assoc`, un dictionnaire) ; un fait lu dans une phrase passe par `event`.
-    pub fn link(&mut self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId, count: Count) -> Result<(), TakalayaError> {
+    pub fn accumulate(&mut self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId, count: Count) -> Result<(), TakalayaError> {
         self.check_value(role_node_id, target_node_id)?;
         self.memory.link(source_node_id, PROFIL, role_node_id, target_node_id, count)?;
         Ok(())

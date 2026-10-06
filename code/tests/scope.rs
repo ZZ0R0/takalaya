@@ -36,7 +36,7 @@ fn t4_03_all_vs_some_are_two_compounds() {
     let all = t.group_s("cat", &[("quant", "tous")]).unwrap();
     let some = t.group_s("cat", &[("quant", "certains")]).unwrap();
     assert_ne!(all, some);
-    t.link_s("mice", "assoc", "animal", 1).unwrap();
+    t.accumulate_s("mice", "assoc", "animal", 1).unwrap();
     let mice = t.id("mice").unwrap();
     let e1 = t.event_ids_s("hunt", &[("agent", all), ("patient", mice)]).unwrap();
     let e2 = t.event_ids_s("hunt", &[("agent", some), ("patient", mice)]).unwrap();
@@ -100,8 +100,8 @@ fn t4_08_mean_quantity_is_a_reading() {
     let mut t = Takalaya::new("fr");
     let q20 = t.quantity_s("kg", "20", None).unwrap();
     let q25 = t.quantity_s("kg", "25", None).unwrap();
-    t.link_q_s("lynx", "weight", q20, 3).unwrap();
-    t.link_q_s("lynx", "weight", q25, 1).unwrap();
+    t.accumulate_q_s("lynx", "weight", q20, 3).unwrap();
+    t.accumulate_q_s("lynx", "weight", q25, 1).unwrap();
     assert_eq!(t.mean_quantity_s("lynx", "weight"), Some((21.25, "kg")));
     assert_eq!(t.quantities_s("lynx", "weight").len(), 2);
     assert_eq!(t.mean_quantity_s("lynx", "height"), None);
@@ -112,7 +112,7 @@ fn t4_08_mean_quantity_is_a_reading() {
 fn t4_09_text_and_persistence_of_numbers() {
     let mut t = Takalaya::new("fr");
     let q = t.quantity_s("kg", "20", None).unwrap();
-    t.link_q_s("lynx", "weight", q, 1).unwrap();
+    t.accumulate_q_s("lynx", "weight", q, 1).unwrap();
     let text = t.to_text();
     assert!(text.contains("lynx\n  --weight--> kg{valeur: 20} 1\n"), "{text}");
     let p = std::env::temp_dir().join("takalaya_t4_09.rkyv");

@@ -38,7 +38,7 @@ fn t10_08_z_alpha_stays_exact() {
     for i in 0..200u32 { t.assoc_s(&format!("a{i}"), &format!("b{}", i % 17), i % 9 + 1).unwrap(); }
     t.replace_assoc_s("a5", "b5", 1).unwrap();
     t.replace_assoc_s("a7", "b7", 0).unwrap();
-    t.link_s("a3", "is_a", "b3", 40).unwrap();
+    t.accumulate_s("a3", "is_a", "b3", 40).unwrap();
     let (kept, recount) = t.z_alpha();
     assert!((kept - recount).abs() < 1e-6 * recount.max(1.0), "{kept} vs {recount}");
 }

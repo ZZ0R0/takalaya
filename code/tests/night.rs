@@ -11,8 +11,8 @@ fn m1_base(noise: usize) -> Takalaya {
     let mut t = Takalaya::new("fr");
     let carnivores = ["chat", "renard", "chouette", "belette"];
     let rongeurs = ["souris", "mulot", "campagnol"];
-    for c in carnivores { t.link_s(c, "is_a", "carnivore", 50).unwrap(); }
-    for r in rongeurs { t.link_s(r, "is_a", "rongeur", 50).unwrap(); }
+    for c in carnivores { t.accumulate_s(c, "is_a", "carnivore", 50).unwrap(); }
+    for r in rongeurs { t.accumulate_s(r, "is_a", "rongeur", 50).unwrap(); }
     for c in carnivores { for r in rongeurs { for _ in 0..2 { t.event_s("manger", &[("agent", c), ("patient", r)]).unwrap(); } } }   // 12 instances, compte 2
     for i in 0..noise {                                                                                                   // du bruit : des paires uniques
         let (a, b, v) = (format!("a{i}"), format!("b{i}"), format!("v{}", i % 7));
@@ -45,7 +45,7 @@ fn t8_15_planted_rule_is_found_and_noise_is_not() {
 #[test]
 fn t8_16_exceptions() {
     let mut t = Takalaya::new("fr");
-    for b in ["moineau", "merle", "aigle", "mésange", "pingouin"] { t.link_s(b, "is_a", "oiseau", 40).unwrap(); }
+    for b in ["moineau", "merle", "aigle", "mésange", "pingouin"] { t.accumulate_s(b, "is_a", "oiseau", 40).unwrap(); }
     for b in ["moineau", "merle", "aigle", "mésange"] { for _ in 0..3 { t.event_s("voler", &[("agent", b)]).unwrap(); } }
     for _ in 0..5 { t.event_s("voler", &[("agent", "pingouin"), ("polarité", "non")]).unwrap(); }
     let ids = t.ids_clone();
@@ -106,7 +106,7 @@ fn t8_18_alias_then_merge() {
 fn t8_19_perf_night() {
     let mut t = Takalaya::new("fr");
     let names: Vec<String> = (0..20_000).map(|i| format!("n{i}")).collect();
-    for (index, name) in names.iter().enumerate() { t.link_s(name, "is_a", &format!("c{}", index % 200), 5).unwrap(); }
+    for (index, name) in names.iter().enumerate() { t.accumulate_s(name, "is_a", &format!("c{}", index % 200), 5).unwrap(); }
     let verbs = ["build", "eat", "see", "give", "take"];
     for i in 0..100_000usize {
         t.event_s(verbs[i % 5], &[("agent", &names[i % 20_000]), ("patient", &names[(i * 7 + 1) % 20_000])]).unwrap();

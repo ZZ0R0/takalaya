@@ -47,8 +47,8 @@ impl PyTakalaya {
         self.0.render(node_id)
     }
     // ── 2. écrire, par ids ──────────────────────────────────────────────────────────
-    fn link(&mut self, source: u32, role: u32, target: u32, count: u32) -> PyResult<()> {
-        Ok(self.0.link(source, role, target, count)?)
+    fn accumulate(&mut self, source: u32, role: u32, target: u32, count: u32) -> PyResult<()> {
+        Ok(self.0.accumulate(source, role, target, count)?)
     }
     fn replace(&mut self, source: u32, role: u32, target: u32, count: u32) -> PyResult<()> {
         Ok(self.0.replace(source, role, target, count)?)

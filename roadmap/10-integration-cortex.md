@@ -1,6 +1,6 @@
 # ÉTAPE 10 — L'intégration à Cortex
 
-> **Lecture des « Vert quand » (D56).** Les tests citent les aides `*_s` de `code/tests/common/mod.rs` (`assoc_s`, `link_s`, `event_s`, `weight_s`…) :
+> **Lecture des « Vert quand » (D56).** Les tests citent les aides `*_s` de `code/tests/common/mod.rs` (`assoc_s`, `accumulate_s`, `event_s`, `weight_s`…) :
 > elles jouent Cortex — résolvent les chaînes (`intern`, `role`, `vocabulary_id`), puis appellent l'API par ids. takalaya n'a pas d'API par chaînes.
 
 > **Vérifiée sur l'implémentation de référence le 5 septembre 2026** : le PMI vivant
@@ -66,7 +66,7 @@ pub fn z_alpha(&self) -> (f64, f64);                                // (entreten
 **Ce que chaque fonction réalise.** *Le problème* : `pmi` lit le cache `Edge.pmi` rempli par `sleep()` — entre deux nuits, une arête neuve a un PMI
 à 0. *La solution* : quand `live_pmi` est vrai, chaque écriture recalcule le PMI de **cette** arête depuis les marges à jour et le `z_alpha` entretenu
 (la somme des marges^α, le terme global de la formule) — trois logarithmes, pas de passe globale. *Exemple* : après `enable_live_pmi()`,
-`link(chat, ASSOC, souris, 3)` → `pmi(chat, ASSOC, souris)` est déjà juste (T10.7 : 0,893) ; sur 200 liens et deux `replace`, `z_alpha` entretenu =
+`accumulate(chat, ASSOC, souris, 3)` → `pmi(chat, ASSOC, souris)` est déjà juste (T10.7 : 0,893) ; sur 200 liens et deux `replace`, `z_alpha` entretenu =
 recompté à 1e-6 près (T10.8).
 
 - **`Memory::enable_live_pmi`** — *Ce qu'elle fait* : met `live_pmi` à vrai. (Les arêtes écrites avant gardent leur cache jusqu'au prochain `sleep`.)
@@ -129,7 +129,7 @@ façade) — aucune logique ici :
 | **résoudre** : `intern(text)`, `role(name)`, `intern_in(lang, text)` | `Ok(self.0.intern(text)?)` — le `?` convertit `TakalayaError` en `TakalayaException` |
 | `id(text)`, `vocabulary_id(name)`, `candidates(lang, text)` | délégation ; `candidates` : `.to_vec()` |
 | `name(id) -> Option<str>`, `render(id)` | `self.0.name(id).map(str::to_string)` — Python veut des `String` |
-| **écrire** : `link(s, rôle, c, n)`, `replace(s, rôle, c, n)`, `event(verbe, parts)`, `group(nom, parts)`, `night()` | délégation ; `night` : `format!("{:?}", …)` |
+| **écrire** : `accumulate(s, rôle, c, n)`, `replace(s, rôle, c, n)`, `event(verbe, parts)`, `group(nom, parts)`, `night()` | délégation ; `night` : `format!("{:?}", …)` |
 | **lire** : `weight(s, rôle, c)`, `weight_all(s, c)`, `pmi(s, rôle, c)`, `links(s, rôle)`, `links_all(s)`, `closests(s)` | délégation directe |
 | `matching(tête, parts, interdites, natures)` | `self.0.matching(head, &parts, &forbidden, &natures)` |
 | `has_nature(id, nature)` (`#[pyo3(name = "has_nature")] fn is`) | `self.0.is(node_id, nature)` |
@@ -139,7 +139,7 @@ façade) — aucune logique ici :
 `#[pymodule] fn takalaya(module: &Bound<'_, PyModule>)` — *Ce qu'elle fait* : enregistre la classe `PyTakalaya` dans le module, puis y ajoute, sous le nom `TakalayaError`, le type
 Python de l'exception `TakalayaException` (pris par `module.py().get_type`). C'est tout ce que Python voit.
 
-**Vert quand :** `t10_01` (depuis Python : `link(math, assoc, science, …)` ×2 → `weight == 5`,
+**Vert quand :** `t10_01` (depuis Python : `accumulate(math, assoc, science, …)` ×2 → `weight == 5`,
 `links_all`, `name`), `t10_02` (`intern("")` et le réflexif lèvent `TakalayaError`), `t10_03`
 (`closests`, les comptes, `save`/`load`, `to_text`, `event` par ids + `render` + `has_nature` +
 `matching` + `weight` + `candidates`).

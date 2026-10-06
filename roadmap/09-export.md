@@ -1,6 +1,6 @@
 # ÉTAPE 9 — L'export (le visualiseur, le diff)
 
-> **Lecture des « Vert quand » (D56).** Les tests citent les aides `*_s` de `code/tests/common/mod.rs` (`assoc_s`, `link_s`, `event_s`, `weight_s`…) :
+> **Lecture des « Vert quand » (D56).** Les tests citent les aides `*_s` de `code/tests/common/mod.rs` (`assoc_s`, `accumulate_s`, `event_s`, `weight_s`…) :
 > elles jouent Cortex — résolvent les chaînes (`intern`, `role`, `vocabulary_id`), puis appellent l'API par ids. takalaya n'a pas d'API par chaînes.
 
 > **Vérifiée sur l'implémentation de référence le 5 septembre 2026** (`cours/reference/
