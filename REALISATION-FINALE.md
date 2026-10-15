@@ -77,22 +77,25 @@ impl Key {
     pub fn family(&self) -> u8 { (self.famrole >> 24) as u8 }
     pub fn role(&self) -> NodeId { self.famrole & 0x00FF_FFFF }
 }
-pub struct Edge { pub count: Count, pub pmi: PMI }            // la même valeur pour toutes les familles
+pub struct Edge { pub count: Count, pub pmi: PMI }            // la valeur d'une arête SORTANTE : le compte, et le PMI (un cache, D38)
 
-pub enum Adj { Small(Vec<(Key, Edge)>), Large(BTreeMap<Key, Edge>) }     // trié / ordonné ; promotion à 8 ; freeze() → Small + shrink (D52.2)
-impl Adj {
-    pub fn slice(&self, famrole: u32) -> impl Iterator<Item = (&Key, &Edge)>   // Small : deux partition_point ; Large : range()
+pub enum Adj<V> { Small(Vec<(Key, V)>), Large(BTreeMap<Key, V>) }       // trié / ordonné ; promotion à 8 ; freeze() → Small + shrink (D52.2)
+impl<V: Copy + Default> Adj<V> {                                           // V = Edge en sortie (16 octets l'entrée), Count en entrée (12) — D57
+    pub fn slice(&self, famrole: u32) -> impl Iterator<Item = (&Key, &V)>      // Small : deux partition_point ; Large : range()
     pub fn family(&self, f: u8) -> impl Iterator<…>                           // la plage f<<24 ..< (f+1)<<24
-    pub fn get(&self, key: Key) -> Option<&Edge>
-    pub fn insert(&mut self, key: Key) -> &mut Edge                           // à sa place ; > 8 → Large
+    pub fn get(&self, key: Key) -> Option<&V>
+    pub fn entry(&mut self, key: Key) -> &mut V                               // à sa place ; > 8 → Large
     pub fn freeze(&mut self)                                                  // Large → Small
 }
 
-pub struct Node { pub(crate) out: Adj, pub(crate) r#in: Adj }               // C'EST TOUT
+pub struct Node { pub(crate) out: Adj<Edge>, pub(crate) r#in: Adj<Count>, pub(crate) margin: u64 }   // le miroir : le compte seul ; la marge de la famille `stats`
 
 pub enum NodeStore { Dense(Vec<Node>), Sparse(FxHashMap<NodeId, Node>) }   // base dense (ids denses, sauvegarde déterministe) ; calque creux (D52.1)
+pub struct Layout { pub structure: u8, pub kind: NodeId, pub projection: u8, pub stats: u8 }   // la DISPOSITION, donnée par la façade (D54, D57)
 pub struct Memory {
     nodes:      NodeStore,
+    layout:     Layout,                           // structure 0, kind 1, projection 1, stats 1 — sauvegardée avec la base
+    z_alpha:    f64,                              // Σ marge^α sur la famille `stats`, entretenu par différence (D53.2)
     skeletons:  FxHashMap<u64, NodeId>,           // empreinte 64 bits de la tranche STRUCTURE → id, VÉRIFIÉE (D52.5)
     collisions: FxHashMap<u64, Vec<NodeId>>,      // les rares empreintes partagées
     numbers:    FxHashMap<NodeId, f64>,           // colonnes de VALEURS (étape 4 : + surface, seen, provenance, confidence)
@@ -119,9 +122,11 @@ Ce que les anciens champs deviennent : `head` = l'arête `(STRUCTURE, kind, têt
 D52.4) ; `parts` = `out.family(STRUCTURE)` ; `occurrences` = `in.family(STRUCTURE)` ;
 `outbound`/`inbound` = la famille `PROFIL` ; `natures`/`members` = la famille `NATURE` —
 **jamais sur un composé : sa nature se déduit de sa tête** (`kind → verbe` = événement,
-`kind → nom` = groupe, `kind → unité` = quantité, D52.3 — la déduction vit dans la FAÇADE, D54) ; une marge et un `z_alpha` PAR FAMILLE
-(`Node.margins[f]`, `Memory.z_alpha[f]`), entretenus par `link`/`set` pour toute famille (D53, D54). `memory/` ne nomme aucune
-famille : la façade lui passe `Layout { structure, kind, projection }` à la création et écrit `PROFIL`, `STRUCTURE`… dans ses appels.
+`kind → nom` = groupe, `kind → unité` = quantité, D52.3 — la déduction vit dans la FAÇADE, D54) ; UNE marge par nœud et UN `z_alpha`
+(`Node.margin`, `Memory.z_alpha`), entretenus par `link`/`set` quand la famille écrite est `layout.stats` (D53, D57). `memory/` ne nomme
+aucune famille : la façade lui passe `Layout { structure, kind, projection, stats }` à la création et écrit `PROFIL`, `STRUCTURE`… dans
+ses appels. Le sens du compte dépend de la famille, et c'est `reserved.rs` qui le dit (D57) : STRUCTURE = occurrences du composé sur la
+tête, 1 sur une partie ; PROFIL = occurrences ; NATURE = 1 ; DERIVE = millièmes de confiance.
 
 **Une seule écriture bas niveau** : `link(src, famille, rôle, dst, +n)` — `out[src]` et
 `in[dst]`, miroir (`Reflexive`, `NENode`). `replace`/`accumulate` de la façade (profil, D56), `declare`

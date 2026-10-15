@@ -16,7 +16,7 @@ pub trait Read {
     fn out_count(&self, source_node_id: NodeId) -> Count {
         self.links_typed(source_node_id).iter().map(|&(_, _, count)| count).sum()
     }
-    fn closests(&self, source_node_id: NodeId, families: &[u8]) -> Vec<(NodeId, f32)>;
+    fn closests(&self, source_node_id: NodeId) -> Vec<(NodeId, f32)>;
     fn motif_confidence(&self, role_node_ids: &[NodeId], head_node_id: Option<NodeId>) -> f32;
     fn head(&self, compound_node_id: NodeId) -> Option<NodeId>;
     fn parts(&self, compound_node_id: NodeId) -> Vec<(NodeId, NodeId)>;
@@ -38,7 +38,7 @@ impl Read for Memory {
     fn links_typed(&self, source_node_id: NodeId) -> Vec<(NodeId, NodeId, Count)> { Memory::links_typed(self, source_node_id, PROFIL) }
     fn links(&self, source_node_id: NodeId, role_node_id: NodeId) -> Vec<(NodeId, Count)> { Memory::links(self, source_node_id, PROFIL, role_node_id) }
     fn out_count(&self, source_node_id: NodeId) -> Count { Memory::out_count(self, source_node_id, PROFIL) }
-    fn closests(&self, source_node_id: NodeId, families: &[u8]) -> Vec<(NodeId, f32)> { Memory::closests(self, source_node_id, families) }
+    fn closests(&self, source_node_id: NodeId) -> Vec<(NodeId, f32)> { Memory::closests(self, source_node_id) }
     fn motif_confidence(&self, role_node_ids: &[NodeId], head_node_id: Option<NodeId>) -> f32 { Memory::motif_confidence(self, role_node_ids, head_node_id) }
     fn head(&self, compound_node_id: NodeId) -> Option<NodeId> { Memory::head(self, compound_node_id) }
     fn parts(&self, compound_node_id: NodeId) -> Vec<(NodeId, NodeId)> { Memory::parts(self, compound_node_id) }
@@ -116,7 +116,7 @@ impl View {
         }
     }
     /// Toutes les clés vivantes d'une table (sortante ou entrante), sur toute la pile, triées.
-    fn keys_of(&self, node_id: NodeId, table: &dyn Fn(&Memory, NodeId) -> Option<&crate::memory::Adj>) -> Vec<Key> {
+    fn keys_of<V: Copy + Default>(&self, node_id: NodeId, table: &dyn Fn(&Memory, NodeId) -> Option<&crate::memory::Adj<V>>) -> Vec<Key> {
         let mut keys: FxHashSet<Key> = FxHashSet::default();
         for layer in self.layers_top_down() {
             for delta_memory in [&layer.adds, &layer.sets] {
@@ -266,10 +266,11 @@ impl Read for View {
     fn links_typed(&self, source_node_id: NodeId) -> Vec<(NodeId, NodeId, Count)> {
         self.merged_out(source_node_id).into_iter().filter(|(key, _)| key.family() == PROFIL).map(|(key, count)| (key.role(), key.node, count)).collect()
     }
-    fn closests(&self, source_node_id: NodeId, families: &[u8]) -> Vec<(NodeId, f32)> {
+    fn closests(&self, source_node_id: NodeId) -> Vec<(NodeId, f32)> {
+        let stats_family = self.base.layout().stats;
         let mut scores: FxHashMap<NodeId, f32> = FxHashMap::default();
         for (key_sv, w_sv) in self.merged_out(source_node_id) {
-            if !families.contains(&key_sv.family()) || w_sv == 0 {
+            if key_sv.family() != stats_family || w_sv == 0 {
                 continue;
             }
             for (key_cv, w_cv) in self.merged_in(key_sv.node) {

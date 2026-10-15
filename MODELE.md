@@ -126,7 +126,7 @@ relisant son squelette. Un rôle est une notion quelconque — `RoleId = NodeId`
 
 `✅` **Chaque étape AJOUTE, ne refond jamais** — ce que la révision du 04/09 précise :
 
-- étape 1 : le profil, un seul rôle (`assoc`), `Edge { count, pmi }` ;
+- étape 1 : le profil, un seul rôle (`assoc`), `Edge { count, pmi }` — en sortie ; le miroir entrant ne porte que le compte (D57) ;
 - étape 2 : le profil s'indexe par rôle ; `head`, `parts`, `count`, `occurrences`,
   `skeletons`, `roles` apparaissent ; `compound()` générique ; **⚠️ la seule vraie refonte**
   est `Symbols` (chaîne → étiquette, `IdSpace` à part) ;

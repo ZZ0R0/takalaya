@@ -8,7 +8,7 @@ const NATURE: u8 = 2;
 const KIND: NodeId = 1;
 const EST: NodeId = 4;
 const ASSOC: NodeId = 2;
-const LAYOUT: Layout = Layout { structure: STRUCTURE, kind: KIND, projection: PROFIL };
+const LAYOUT: Layout = Layout { structure: STRUCTURE, kind: KIND, projection: PROFIL, stats: PROFIL };
 
 /// Une mémoire où les nœuds 1..=n existent (le test décide de leur sens).
 fn base(node_count: NodeId) -> Memory {
@@ -21,7 +21,7 @@ fn base(node_count: NodeId) -> Memory {
 
 #[test]
 fn adj_slices_and_promotes() {
-    let mut adjacency = Adj::default();
+    let mut adjacency: Adj<Edge> = Adj::default();
     for index in 0..20u32 {
         adjacency.entry(Key::new(PROFIL, 5, 100 - index)).count = index;
     }
@@ -42,11 +42,10 @@ fn set_writes_both_directions_and_validates() {
     let mut m = base(40);
     assert_eq!(m.set(35, PROFIL, ASSOC, 35, 1), Err(MemoryError::Reflexive));
     assert_eq!(m.set(35, PROFIL, ASSOC, 999, 1), Err(MemoryError::NENode));
-    assert_eq!(m.set(35, 9, ASSOC, 36, 1), Err(MemoryError::BadFamily));
     m.set(35, PROFIL, ASSOC, 36, 2).unwrap();
     m.set(35, PROFIL, ASSOC, 36, 5).unwrap();
     assert_eq!(m.weight(35, PROFIL, ASSOC, 36), Some(5));
-    assert_eq!(m.r#in(36).unwrap().get(Key::new(PROFIL, ASSOC, 35)).map(|edge| edge.count), Some(5)); // miroir
+    assert_eq!(m.r#in(36).unwrap().get(Key::new(PROFIL, ASSOC, 35)).copied(), Some(5)); // le miroir : le compte seul (D57)
 }
 
 #[test]
@@ -62,18 +61,20 @@ fn link_adds_up_and_roles_are_slices() {
 }
 
 #[test]
-fn margins_and_z_alpha_follow_every_family() {
+fn margin_and_z_alpha_follow_the_stats_family_only() {
     let mut m = base(40);
     m.link(35, PROFIL, 31, 34, 1).unwrap();
     m.link(35, PROFIL, 32, 34, 2).unwrap();
-    assert_eq!((m.margin(35, PROFIL), m.margin(34, PROFIL), m.margin(31, PROFIL)), (3, 3, 0)); // un rôle n'est ni source ni cible
+    assert_eq!((m.margin(35), m.margin(34), m.margin(31)), (3, 3, 0)); // un rôle n'est ni source ni cible
     m.set(35, PROFIL, 31, 34, 5).unwrap();
-    assert_eq!(m.margin(35, PROFIL), 7);
-    m.link(35, NATURE, EST, 22, 1).unwrap();                                                      // une autre famille : sa propre marge
-    assert_eq!((m.margin(35, NATURE), m.margin(35, PROFIL)), (1, 7));
-    for family in [STRUCTURE, PROFIL, NATURE] {
-        assert!((m.z_alpha(family) - m.z_alpha_recount(family)).abs() < 1e-9, "famille {family}");
-    }
+    assert_eq!(m.margin(35), 7);
+    m.link(35, NATURE, EST, 22, 1).unwrap();                           // une autre famille : la marge ne bouge pas (D57)
+    assert_eq!((m.margin(35), m.margin(22)), (7, 0));
+    assert!((m.z_alpha() - m.z_alpha_recount()).abs() < 1e-9);
+    assert_eq!(m.weight(35, NATURE, EST, 22), Some(1));                // l'arête, elle, est bien là
+    assert_eq!(m.pmi(35, 31, 34), Some(0.0));                          // le PMI, c'est la famille statistique
+    m.global_pmi_update();
+    assert!(m.pmi(35, 31, 34).unwrap() >= 0.0);
 }
 
 #[test]
@@ -83,7 +84,7 @@ fn closest_is_harmonic() {
     m.link(35, PROFIL, ASSOC, 37, 3).unwrap();
     m.link(38, PROFIL, ASSOC, 36, 4).unwrap();
     m.link(38, PROFIL, ASSOC, 37, 1).unwrap();
-    let close = m.closests(35, &[PROFIL]);
+    let close = m.closests(35);
     assert_eq!(close.len(), 1);
     assert_eq!(close[0].0, 38);
     assert!((close[0].1 - (4.0 / 3.0 + 0.75)).abs() < 1e-5);

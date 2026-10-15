@@ -75,7 +75,7 @@ impl View {
     pub fn new(base: Arc<Memory>) -> View;
     fn layers_top_down(&self) -> Vec<&Layer>;
     fn fold_out(&self, source_node_id: NodeId, key: Key) -> Option<Count>;                       // LE PLI
-    fn keys_of(&self, node_id: NodeId, table: &dyn Fn(&Memory, NodeId) -> Option<&Adj>) -> Vec<Key>;
+    fn keys_of<V: Copy + Default>(&self, node_id: NodeId, table: &dyn Fn(&Memory, NodeId) -> Option<&Adj<V>>) -> Vec<Key>;   // V = Edge (sortante) ou Count (entrante), D57
     fn keys_out(&self, node_id: NodeId) -> Vec<Key>;   fn keys_in(&self, node_id: NodeId) -> Vec<Key>;
     pub fn merged_out(&self, source_node_id: NodeId) -> Vec<(Key, Count)>;
     pub fn merged_in(&self, target_node_id: NodeId) -> Vec<(Key, Count)>;
@@ -162,8 +162,9 @@ fn fold_out(&self, source_node_id: NodeId, key: Key) -> Option<Count> {
 ///
 /// Ce qu'elle fait : un ensemble de clés, rempli avec la table (sortante ou entrante, selon la fonction `table` passée)
 /// du nœud dans `adds` et `sets` de chaque calque, puis dans la base ; rendu trié. `keys_out` appelle `keys_of` avec la
-/// table sortante ; `keys_in` avec l'entrante.
-fn keys_of(&self, node_id: NodeId, table: &dyn Fn(&Memory, NodeId) -> Option<&crate::memory::Adj>) -> Vec<Key> {
+/// table sortante (`V` = `Edge`) ; `keys_in` avec l'entrante (`V` = `Count`) : la fonction est générique sur la valeur,
+/// elle ne lit que les clés (D57).
+fn keys_of<V: Copy + Default>(&self, node_id: NodeId, table: &dyn Fn(&Memory, NodeId) -> Option<&crate::memory::Adj<V>>) -> Vec<Key> {
     todo!()
 }
 
@@ -304,8 +305,8 @@ touchés coûterait 6 Go (D52.1).
   rend la base neuve et la table des composés fusionnés. Elle part d'une copie de la base, puis verse chaque calque : les composés d'abord, par id croissant, avec le
   hash-consing ; puis les autres arêtes, ids traduits. Le détail est dans la liste plus bas.
 - `set_conflicts(layers: &[Arc<Layer>]) -> Vec<(NodeId, Key)>` : les arêtes écrasées par plus d'un calque.
-- **Les marges (D53, D54)** : `link_raw` / `set_raw` passent par `link` / `set`, qui entretiennent `margins[family]` et `z_alpha[family]` pour toute famille : rien à recalculer.
-  `clone_all` recopie les marges et `z_alpha`. Dans un calque, `View::accumulate` fait `adds.link(…, PROFIL, …)` : les marges du calque sont des deltas, jamais lues.
+- **La marge (D53, D57)** : `link_raw` / `set_raw` passent par `link` / `set`, qui entretiennent `margin` et `z_alpha` quand la famille écrite est `layout.stats` : rien à recalculer.
+  `clone_all` recopie la marge et `z_alpha`. Dans un calque, `View::accumulate` fait `adds.link(…, PROFIL, …)` : la marge du calque est un delta, jamais lue.
 - Écritures « brutes » à ajouter dans `Memory` : `link_raw`, `set_raw`, `insert_compound_raw`
   (sans projection : les têtes peuvent vivre ailleurs), `bump_raw`, `clone_all`, `copy_columns_from`.
 
@@ -762,12 +763,12 @@ pub fn check(path: &Path) -> Result<(), TakalayaError> {
 }
 ```
 - `root(&self) -> &ArchivedTakalaya` (privée) — déréférence le pointeur brut (`unsafe`) ; `memory()` rend le champ `memory` de la racine.
-- `node_out(&self, node_id) -> Option<&ArchivedAdj>` (privée) — *Ce qu'elle fait* : rien pour l'id 0 ; dans un magasin archivé dense, la case à cet index ; dans un creux, l'entrée de
+- `node_out(&self, node_id) -> Option<&ArchivedAdj<Edge>>` (privée) — *Ce qu'elle fait* : rien pour l'id 0 ; dans un magasin archivé dense, la case à cet index ; dans un creux, l'entrée de
   la table archivée (la clé doit être convertie en `u32_le`, l'entier archivé) ; rend la table sortante du nœud.
 - `get(&self, node_id, key: Key) -> Option<Count>` (privée) — *Ce qu'elle fait* : dans un `Small` archivé, une recherche binaire qui compare, pour chaque entrée, la paire
   (`famrole`, `node`) reconvertie en natif avec la clé cherchée ; le compte de l'entrée trouvée, reconverti ; dans un `Large` archivé, un parcours (l'arbre archivé n'a pas de
   recherche). rkyv archive un tuple en `ArchivedTuple2` : ses champs sont `.0` et `.1`, on ne peut pas le déstructurer par un motif.
-- `iter(&self, adjacency: &ArchivedAdj) -> Box<dyn Iterator<Item = (Key, Count)>>` (privée) — *Ce qu'elle fait* : chaque entrée archivée reconvertie en une `Key` native et un compte natif.
+- `iter(&self, adjacency: &ArchivedAdj<Edge>) -> Box<dyn Iterator<Item = (Key, Count)>>` (privée) — *Ce qu'elle fait* : chaque entrée archivée reconvertie en une `Key` native et un compte natif.
 - `weight` — `get` avec la clé (PROFIL, rôle, cible). `weight_all` — parcourt la table sortante, somme les arêtes PROFIL vers cette cible, rien s'il n'y en a aucune. `links_all` — les sommes
   par cible. `compound_count` — le compte de l'entrée (STRUCTURE, kind).
 ```rust

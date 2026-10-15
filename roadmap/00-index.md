@@ -26,13 +26,13 @@ takalaya/
 │   │   ├── lib.rs            ← la FAÇADE `Takalaya`, en trois couches (D56) : RÉSOUDRE (intern, role, id, vocabulary_id — la seule entrée des chaînes), ÉCRIRE et LIRE par ids, rôle explicite
 │   │   ├── ids.rs            ← `IdSpace` : le compteur « prochain numéro libre », un seul pour tout
 │   │   ├── symbols.rs        ← les chaînes : une `Language` par langue (labels, by_string, by_len, forms), `Symbols` = langs + of_notion ; bind, denote, candidates, nearest — AGNOSTIQUE : ne crée aucune langue (D55)
-│   │   ├── reserved.rs       ← le VOCABULAIRE de la façade (D54) : les 4 familles, la disposition `LAYOUT`, les 55 réservés ; la table 0 `VOCABULARY` et `takes_vocabulary_value` (D55)
+│   │   ├── reserved.rs       ← le VOCABULAIRE de la façade (D54) : les 4 familles, la disposition `LAYOUT` (structure, kind, projection, stats — D57), le sens du compte par famille, les 55 réservés ; la table 0 `VOCABULARY` et `takes_vocabulary_value` (D55)
 │   │   ├── memory/           ← le graphe en ENTIERS, AGNOSTIQUE (D54) : il reçoit des numéros de famille, jamais un sens :
 │   │   │   ├── mod.rs        ←   `Memory`, `MemoryError`, `link` (l'unique écriture), le PMI vivant
-│   │   │   ├── adj.rs        ←   `Key`, `Edge`, `Adj` — la forme unique de l'arête, les tranches
-│   │   │   ├── nodes.rs      ←   `Node` (out, in), `NodeStore` (dense / creux)
+│   │   │   ├── adj.rs        ←   `Key`, `Edge`, `Adj<V>` — la forme unique de l'arête, les tranches ; `Adj<Edge>` en sortie, `Adj<Count>` en entrée (D57)
+│   │   │   ├── nodes.rs      ←   `Node` (out, in, margin), `NodeStore` (dense / creux)
 │   │   │   ├── reads.rs      ←   les lectures d'une famille : weight, links, links_all, links_typed, sources, out_count
-│   │   │   ├── pmi.rs        ←   marges, update_pmi, global_pmi_update, closests
+│   │   │   ├── pmi.rs        ←   la marge, update_pmi, global_pmi_update, closests — sur la famille `layout.stats` (D57)
 │   │   │   ├── compound.rs   ←   Skeleton, find, insert_compound, projection, matching, depth
 │   │   │   ├── columns.rs    ←   numbers, seen, provenance, surface, traits, motifs, confidence
 │   │   │   └── tests.rs      ←   les tests unitaires de Memory

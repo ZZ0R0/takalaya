@@ -79,10 +79,10 @@ fn t8_05_closests_through_layers() {
     t.assoc_s("physique", "science", 4).unwrap();
     let (math, physique, calcul) = (t.id("math").unwrap(), t.id("physique").unwrap(), t.id("calcul").unwrap());
     let mut v = View::new(Arc::new(t.into_memory()));
-    let before = v.closests(math, &[PROFIL]);
+    let before = v.closests(math);
     assert!((before[0].1 - 4.0 / 3.0).abs() < 1e-5);                       // science seule
     v.accumulate(physique, ASSOC, calcul, 1).unwrap();                       // le calque apporte calcul
-    let after = v.closests(math, &[PROFIL]);
+    let after = v.closests(math);
     assert!((after[0].1 - (4.0 / 3.0 + 0.75)).abs() < 1e-5);
     let _ = physique;
 }

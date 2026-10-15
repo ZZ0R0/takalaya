@@ -78,7 +78,7 @@ parent   : { cat → lynx, wolf → lynx }
        fn links_typed(&self, source_node_id: NodeId) -> Vec<(NodeId, NodeId, Count)>;
        fn links(&self, source_node_id: NodeId, role_node_id: NodeId) -> Vec<(NodeId, Count)>;   // défaut : links_typed filtré sur le rôle
        fn out_count(&self, source_node_id: NodeId) -> Count;                                     // défaut : Σ des comptes de links_typed
-       fn closests(&self, source_node_id: NodeId, families: &[u8]) -> Vec<(NodeId, f32)>;
+       fn closests(&self, source_node_id: NodeId) -> Vec<(NodeId, f32)>;                       // la famille statistique du Layout (D57)
        fn motif_confidence(&self, role_node_ids: &[NodeId], head_node_id: Option<NodeId>) -> f32;
        fn head(&self, compound_node_id: NodeId) -> Option<NodeId>;
        fn parts(&self, compound_node_id: NodeId) -> Vec<(NodeId, NodeId)>;
@@ -224,7 +224,7 @@ si on a lu 800 fois `manger{renard, souris, polarité: non}` → `No`. Les étap
    score Σ comptes ; et le **négatif direct** : la même question **avec** `(polarité, non)`
    → un chemin « non » ;
 2. **latéral** : pour chaque `(role_node_id, part_node_id)` : les `≈` **dérivés** (`derived(part_node_id, SIMILAIRE)`,
-   la nuit) — sinon `closests(part_node_id, &[PROFIL])` normalisés par `best_score` — tronqués à
+   la nuit) — sinon `closests(part_node_id)` normalisés par `best_score` — tronqués à
    `cursors.width` ; `substitute(similar_node_id)`, `matching` → chemin `[(part_node_id, ≈, similar_node_id), (hits[0], kind, head_node_id)]`
    de score `series(similarity·1000, hit_score(&hits)) × motif_confidence([≈, role_node_id], Some(head_node_id))` ;
 3. **montée** : pour chaque partie, sa chaîne d'ancêtres `Vec<ChainLink>` (`ChainLink = (NodeId, Score, Vec<(NodeId, NodeId, NodeId)>)` :

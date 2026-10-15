@@ -1051,7 +1051,8 @@ que pour afficher.
 6. Un rôle se crée par n'importe quelle chaîne (« agnet »). → **Gardé, ouvert** : `role(nom)` est un acte explicite de
    Cortex ; l'inventaire fermé reste une option si l'analyseur de Cortex a une liste fixe.
 7. Marges et `z_alpha` entretenus pour les familles où ils n'ont pas de sens ; `DERIVE` range « confiance × 1000 » dans
-   `count`. → **Notés, non traités** (coût mesuré nul en temps, D54) ; à revoir avec l'étape 8.
+   `count`. → **Notés le 5 octobre, traités par D57 le 15** : la famille statistique est déclarée dans le `Layout`, une seule marge ;
+   le sens du compte par famille est une règle écrite dans `reserved.rs`.
 8. Roadmap 10 pas 1 périmée depuis D54 (`profile.rs`, marge sans famille). → **Réécrite.**
 9. Le pont Python n'exposait aucune écriture par ids. → **Le pont expose les trois couches.**
 10. SPEC Cortex 5.10.3 (« des chaînes en entrée et en sortie, les entiers ne sortent jamais ») contredisait 5.10.5 et
@@ -1074,6 +1075,51 @@ que pour afficher.
 chaînes puis appellent l'API par ids ; ce n'est pas une couche du moteur. Référence : 126 tests + 9 perfs + pont Python
 verts, clippy 0 ; T2.8 (D55 par ids), T2.10 et T2.20 (D56) sont le contrat. (Roadmap 02 §3.4.4 et suivants, 03–10 ; SPEC
 Cortex 5.10.3 et 5.10.5 ; `short-updates/02-MISE-A-JOUR-D56.md`.)
+
+## D57 — La famille statistique est déclarée dans le `Layout` ; le miroir ne porte que le compte `✅` (15 octobre 2026, validé)
+
+**⚠️ Amende D54 (« toute propriété par famille existe pour toutes ») et D38 (`Edge { count, pmi }` dans les deux tables).**
+Remarque de l'utilisateur : « si seul le profil bénéficie de ces propriétés, pourquoi les avoir définies pour toutes les
+familles ? ce n'est pas cohérent ». Et, sur le gaspillage du `pmi` : « il faut peut-être différencier l'entrant du sortant ».
+
+**Le constat, sur le nœud army = 57.** Avant : `margins: [0, 9, 1, 0]` (quatre marges, une seule lue), `Memory.z_alpha:
+[f64; 4]` (idem), et chaque entrée des deux tables faisait 16 octets, `(Key, Edge { count, pmi })`, alors que le `pmi` n'est
+lu que dans la table SORTANTE de la famille statistique : `closests` lit `count` dans le miroir, `night::similarity`
+relit `out[candidate]` pour le PMI. Avec 20 arêtes sortantes (10 de profil) et 20 miroirs : 672 octets par nœud, dont
+152 jamais lus.
+
+**La règle, volet 1 — `Layout.stats`.** Le `Layout`, la disposition que la façade donne à `Memory::new`, déclare une
+quatrième chose : `stats`, la famille statistique. `memory/` tient UNE marge par nœud (`Node.margin: u64`) et UN
+`z_alpha` (`Memory.z_alpha: f64`) ; `link` et `set` les entretiennent **si `family == self.layout.stats`** — une
+comparaison avec un champ lu dans la base, pas avec une constante : `grep PROFIL src/memory` rend toujours zéro ligne,
+D54 est respectée. Les fonctions statistiques perdent leur paramètre famille : `margin(node)`, `pmi(s, rôle, c)`,
+`update_pmi(s, rôle, c)`, `global_pmi_update()`, `z_alpha()`, `z_alpha_recount()`, `closests(s)`. Les lectures
+génériques le gardent (`weight`, `weight_all`, `has`, `links`, `links_all`, `links_typed`, `sources`, `out_count`,
+`global_links_count`) : là, il varie vraiment (`is` lit NATURE, `parts` lit STRUCTURE, `derived` lit DERIVE).
+`FAMILIES` et `MemoryError::BadFamily` disparaissent : une famille est un octet de la clé, ses 256 valeurs sont valides.
+`reserved.rs` : `LAYOUT = Layout { structure: STRUCTURE, kind: KIND, projection: PROFIL, stats: PROFIL }`.
+
+**La règle, volet 2 — `Adj<V>`.** L'adjacence devient générique sur sa valeur : `Node { out: Adj<Edge>, in: Adj<Count>,
+margin: u64 }`. Une entrée sortante fait 16 octets (clé 8, compte 4, PMI 4), une entrée entrante 12 (clé 8, compte 4).
+Le couple (compte, PMI) d'une arête de profil reste dans la même entrée, un seul accès : D38 tient pour la table
+sortante. `link` écrit `out.entry(key).count += delta` d'un côté et `*in.entry(key) += delta` de l'autre.
+
+**Ce qui reste, accepté.** Les arêtes sortantes hors `stats` (STRUCTURE, NATURE, DERIVE) gardent un `pmi` à 0.0 : 40
+octets par nœud dans l'exemple. Le retirer demanderait une troisième table par nœud (24 octets d'en-tête de `Vec` et
+une allocation) pour un gain net de 16 octets : refusé. Le compte reste dans le miroir : sans lui, `closests` irait le
+chercher dans la table sortante de chaque candidat, un accès dispersé par candidat — sur un hub à un million d'arêtes
+entrantes, ~100 ms au lieu de ~10.
+
+**Le sens du compte, par famille** (la règle qui rend `DERIVE` cohérent, point 7 de D56 fermé) : `memory/` range un
+`u32`, la façade sait ce qu'il vaut, et c'est écrit dans `reserved.rs` : STRUCTURE — sur l'arête de tête (rôle `KIND`),
+le nombre d'occurrences du composé ; sur une partie, toujours 1 ; PROFIL — le nombre d'occurrences de « source →rôle→
+cible » ; NATURE — toujours 1 ; DERIVE — des millièmes de confiance (0,85 → 850), lus par `derived` en flottant.
+
+**Chiffres.** Par nœud, exemple ci-dessus : 672 → 568 octets ; à 10⁸ nœuds : 67 → 57 Go. Référence : 126 tests + 9
+perfs + pont Python verts, clippy 0 ; T2.19 : 388 ms avant, 360 ms après (même machine, même session — identique au
+bruit près). `margin_and_z_alpha_follow_the_stats_family_only` (memory/tests.rs) est le test : une arête NATURE ne
+bouge ni la marge ni `z_alpha`. (Roadmap 02 pas 2, 3 et §3.4.4 ; 08 ; 10 ; REALISATION §1.2 ; MODELE §4 ;
+`cours/10-z-alpha-entretenu.md`.)
 
 ---
 

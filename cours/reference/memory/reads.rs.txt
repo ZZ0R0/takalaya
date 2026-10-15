@@ -17,8 +17,9 @@ impl Memory {
         }
         if found { Some(sum) } else { None }
     }
-    pub fn pmi(&self, source_node_id: NodeId, family: u8, role_node_id: NodeId, target_node_id: NodeId) -> Option<PMI> {
-        self.out(source_node_id)?.get(Key::new(family, role_node_id, target_node_id)).map(|edge| edge.pmi)
+    /// Le PMI d'une arête de la famille statistique (`Layout.stats`) : le cache posé par `global_pmi_update` ou le PMI vivant.
+    pub fn pmi(&self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId) -> Option<PMI> {
+        self.out(source_node_id)?.get(Key::new(self.layout.stats, role_node_id, target_node_id)).map(|edge| edge.pmi)
     }
     /// « Cette arête existe-t-elle ? »
     pub fn has(&self, source_node_id: NodeId, family: u8, role_node_id: NodeId, target_node_id: NodeId) -> bool {

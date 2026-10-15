@@ -22,7 +22,7 @@ pub fn similarity(memory: &Memory, source_node_id: NodeId, use_pmi: bool) -> Vec
         }
         self_score += w_sv / 2.0;
         let Some(v_in) = memory.r#in(key_sv.node) else { continue };
-        for (key_cv, edge_cv) in v_in.slice(key_sv.famrole) {
+        for (key_cv, count_cv) in v_in.slice(key_sv.famrole) {
             let candidate = key_cv.node;
             if candidate == source_node_id {
                 continue;
@@ -31,7 +31,7 @@ pub fn similarity(memory: &Memory, source_node_id: NodeId, use_pmi: bool) -> Vec
             let w_cv = if use_pmi {
                 memory.out(candidate).and_then(|c_out| c_out.get(Key { famrole: key_sv.famrole, node: key_sv.node })).map(&weight_of).unwrap_or(0.0)
             } else {
-                edge_cv.count as f32
+                *count_cv as f32
             };
             if w_cv <= 0.0 {
                 continue;

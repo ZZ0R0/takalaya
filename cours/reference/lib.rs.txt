@@ -283,7 +283,7 @@ impl Takalaya {
     }
     /// Le « sommeil » : recalcule tous les PMI du profil (D38).
     pub fn sleep(&mut self) {
-        self.memory.global_pmi_update(PROFIL)
+        self.memory.global_pmi_update()
     }
     /// Étape 10 : le PMI vivant — chaque écriture de profil remplit `Edge.pmi` depuis les marges vivantes.
     pub fn enable_live_pmi(&mut self) {
@@ -301,7 +301,7 @@ impl Takalaya {
     }
     /// Le PMI en cache de `source →rôle→ cible`.
     pub fn pmi(&self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId) -> Option<PMI> {
-        self.memory.pmi(source_node_id, PROFIL, role_node_id, target_node_id)
+        self.memory.pmi(source_node_id, role_node_id, target_node_id)
     }
     /// Les cibles d'un rôle, par compte décroissant puis id croissant (D19).
     pub fn links(&self, source_node_id: NodeId, role_node_id: NodeId) -> Vec<(NodeId, Count)> {
@@ -313,7 +313,7 @@ impl Takalaya {
     }
     /// Tous les candidats, par score décroissant puis id — la LIMITE appartient à l'appelant (D20).
     pub fn closests(&self, source_node_id: NodeId) -> Vec<(NodeId, f32)> {
-        let mut results = self.memory.closests(source_node_id, &[PROFIL]);
+        let mut results = self.memory.closests(source_node_id);
         results.sort_by(|left, right| right.1.total_cmp(&left.1).then_with(|| left.0.cmp(&right.0)));
         results
     }
@@ -594,7 +594,7 @@ impl Takalaya {
     }
     /// (z_alpha entretenu par différence, z_alpha recompté) — pour vérifier l'entretien.
     pub fn z_alpha(&self) -> (f64, f64) {
-        (self.memory.z_alpha(PROFIL), self.memory.z_alpha_recount(PROFIL))
+        (self.memory.z_alpha(), self.memory.z_alpha_recount())
     }
 
     // ── étape 8 : les alias du jour et la nuit ─────────────────────────────────────────
@@ -637,7 +637,7 @@ impl Takalaya {
             report.aliases = self.alias.len();
             self.alias.clear();
         }
-        self.memory.global_pmi_update(PROFIL);
+        self.memory.global_pmi_update();
         let similar_layer = night::similaires(&self.memory, 50, true);
         report.similar_edges = similar_layer.adds.edge_count(); // edge_count = les arêtes SORTANTES (pas les miroirs)
         self.apply_layer(similar_layer);

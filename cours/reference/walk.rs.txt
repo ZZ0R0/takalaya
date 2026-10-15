@@ -1,7 +1,7 @@
 //! Le parcours : les primitives du raisonneur (étape 5, SPEC 3.5.11). Ne fait que LIRE `Memory`.
 use crate::layer::Read;
 use crate::memory::{Key, Skeleton};
-use crate::reserved::{AXE, EXCEPTION, INFERIEUR, IS_A, KIND, NON, POLARITE, PROFIL, SIMILAIRE, STRUCTURE, SUPERIEUR, VALEUR, LAYOUT};
+use crate::reserved::{AXE, EXCEPTION, INFERIEUR, IS_A, KIND, NON, POLARITE, SIMILAIRE, STRUCTURE, SUPERIEUR, VALEUR, LAYOUT};
 use crate::{Count, Depth, NodeId};
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -93,7 +93,7 @@ pub fn step<R: Read + ?Sized>(memory: &R, frontier: &Frontier, operation: &Opera
                 }
             }
             Operation::Closest(keep) => {
-                let mut candidates = memory.closests(partial.node, &[PROFIL]);
+                let mut candidates = memory.closests(partial.node);
                 candidates.sort_by(|left, right| right.1.total_cmp(&left.1).then(left.0.cmp(&right.0)));
                 for (candidate_node_id, score) in candidates.into_iter().take(*keep) { // c'est ICI qu'on tronque (D20)
                     let mut motif = partial.motif.clone();
@@ -121,7 +121,7 @@ pub fn step<R: Read + ?Sized>(memory: &R, frontier: &Frontier, operation: &Opera
 
 fn reaches<R: Read + ?Sized>(memory: &R, from_node_id: NodeId, to_node_id: NodeId) -> bool {
     memory.links_typed(from_node_id).iter().any(|&(_, target_node_id, _)| target_node_id == to_node_id)
-        || memory.closests(from_node_id, &[PROFIL]).iter().any(|&(candidate_node_id, _)| candidate_node_id == to_node_id)
+        || memory.closests(from_node_id).iter().any(|&(candidate_node_id, _)| candidate_node_id == to_node_id)
 }
 
 /// Remonter les parents jusqu'au départ.
@@ -153,7 +153,7 @@ pub fn trace_roles<R: Read + ?Sized>(memory: &R, frontier: &Frontier, node_id: N
 
 /// La proximité d'un nœud à une région : la somme des scores `closests` vers ses membres.
 pub fn proximity<R: Read + ?Sized>(memory: &R, node_id: NodeId, region: &[NodeId]) -> Score {
-    let candidates = memory.closests(node_id, &[PROFIL]);
+    let candidates = memory.closests(node_id);
     let links = memory.links_typed(node_id);
     region.iter().map(|member_node_id| {
         candidates.iter().find(|(candidate_node_id, _)| candidate_node_id == member_node_id).map(|(_, score)| *score).unwrap_or(0.0)
@@ -329,7 +329,7 @@ pub fn fill<R: Read + ?Sized>(memory: &R, question: &Skeleton, cursors: &Cursors
         // latéral : ≈ dérivé (la nuit) ou closests à la volée, tronqué au curseur
         let mut lateral: Vec<(NodeId, Score)> = memory.derived(part_node_id, SIMILAIRE).into_iter().map(|(similar_node_id, count)| (similar_node_id, count as Score / 1000.0)).collect();
         if lateral.is_empty() {
-            let mut candidates = memory.closests(part_node_id, &[PROFIL]);
+            let mut candidates = memory.closests(part_node_id);
             candidates.sort_by(|left, right| right.1.total_cmp(&left.1));
             let best_score = candidates.first().map(|candidate| candidate.1).unwrap_or(1.0).max(1e-9);
             lateral = candidates.into_iter().map(|(candidate_node_id, score)| (candidate_node_id, score / best_score)).collect();

@@ -13,9 +13,16 @@ pub const STRUCTURE: u8 = 0;
 pub const PROFIL: u8 = 1;
 pub const NATURE: u8 = 2;
 pub const DERIVE: u8 = 3;
-/// La disposition que cette façade donne à `Memory` (D54) : quelle famille porte l'identité d'un composé,
-/// quel rôle en est la tête, dans quelle famille la projection écrit.
-pub const LAYOUT: crate::memory::Layout = crate::memory::Layout { structure: STRUCTURE, kind: KIND, projection: PROFIL };
+/// La disposition que cette façade donne à `Memory` (D54, D57) : quelle famille porte l'identité d'un composé,
+/// quel rôle en est la tête, dans quelle famille la projection écrit, quelle famille est statistique
+/// (marge, z_alpha, PMI — la seule).
+pub const LAYOUT: crate::memory::Layout = crate::memory::Layout { structure: STRUCTURE, kind: KIND, projection: PROFIL, stats: PROFIL };
+
+// ── le SENS du compte d'une arête, par famille (D57) — memory/ range un u32, la façade sait ce qu'il vaut :
+//    STRUCTURE : sur l'arête de tête (rôle KIND), le nombre d'occurrences du composé ; sur une partie, toujours 1.
+//    PROFIL    : le nombre d'occurrences de « source →rôle→ cible » (projection des composés + accumulate).
+//    NATURE    : toujours 1 (un fait posé : « army est une notion »).
+//    DERIVE    : des millièmes de confiance (0,85 → 850), posés par la nuit, lus par `derived` en flottant.
 
 // ── les réservés : ids PAR CONSTRUCTION (Takalaya::new() les interne en premier, dans cet ordre)
 // rôles 1..=20

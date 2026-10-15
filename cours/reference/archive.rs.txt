@@ -1,5 +1,5 @@
 //! L'échelle (étape 8, D17) : la forme archivée de `Takalaya`, ouverte par mmap et lue EN PLACE.
-use crate::memory::{ArchivedAdj, ArchivedMemory, ArchivedNodeStore, Key};
+use crate::memory::{ArchivedAdj, ArchivedMemory, ArchivedNodeStore, Edge, Key};
 use crate::reserved::{KIND, PROFIL, STRUCTURE};
 use crate::{ArchivedTakalaya, Count, NodeId, Takalaya, TakalayaError};
 use rkyv::rend::u32_le;
@@ -42,7 +42,7 @@ impl ArchivedView {
     fn memory(&self) -> &ArchivedMemory {
         &self.root().memory
     }
-    fn node_out(&self, node_id: NodeId) -> Option<&ArchivedAdj> {
+    fn node_out(&self, node_id: NodeId) -> Option<&ArchivedAdj<Edge>> {
         if node_id == 0 {
             return None;
         }
@@ -63,7 +63,7 @@ impl ArchivedView {
             ArchivedAdj::Large(map) => map.iter().find(|(archived_key, _)| archived_key.famrole.to_native() == key.famrole && archived_key.node.to_native() == key.node).map(|(_, edge)| edge.count.to_native()),
         }
     }
-    fn iter<'a>(&'a self, adjacency: &'a ArchivedAdj) -> Box<dyn Iterator<Item = (Key, Count)> + 'a> {
+    fn iter<'a>(&'a self, adjacency: &'a ArchivedAdj<Edge>) -> Box<dyn Iterator<Item = (Key, Count)> + 'a> {
         match adjacency {
             ArchivedAdj::Small(entries) => Box::new(entries.iter().map(|entry| (Key { famrole: entry.0.famrole.to_native(), node: entry.0.node.to_native() }, entry.1.count.to_native()))),
             ArchivedAdj::Large(map) => Box::new(map.iter().map(|(archived_key, edge)| (Key { famrole: archived_key.famrole.to_native(), node: archived_key.node.to_native() }, edge.count.to_native()))),

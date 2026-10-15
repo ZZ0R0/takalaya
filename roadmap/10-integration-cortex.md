@@ -45,22 +45,23 @@ poc/penser.py           ──►  les quatre démonstrations, inchangées
 
 ---
 
-## Pas 1 — `memory/mod.rs` : le PMI vivant (D38, D38.5), pour n'importe quelle famille (D54)
+## Pas 1 — `memory/mod.rs` : le PMI vivant (D38, D38.5), sur la famille statistique du `Layout` (D57)
 
-Le cours complet : `../cours/09-pmi.md`. Depuis l'étape 2 (D53, D53.2, D54) : `pmi_value`, `update_pmi`, `global_pmi_update(family)` et `Edge.pmi`
-existent ; la marge de chaque famille est **stockée** dans le nœud (`margins[family]`) et `z_alpha[family]` est entretenu par différence, pour toute
-famille, par `link` et `set` — qui appellent tous deux `after_write`. Ce pas branche le **vivant** : un drapeau et quatre lignes dans `after_write`.
+Le cours complet : `../cours/09-pmi.md`. Depuis l'étape 2 (D53, D53.2, D57) : `pmi_value`, `update_pmi`, `global_pmi_update()` et `Edge.pmi`
+existent ; la marge de la famille statistique (`layout.stats`) est **stockée** dans le nœud (`Node.margin`) et `Memory.z_alpha` est entretenu
+par différence par `link` et `set` — qui appellent tous deux `after_stats_write` quand la famille écrite est `layout.stats`. Ce pas branche le
+**vivant** : un drapeau et quatre lignes dans `after_stats_write`.
 
 ```rust
 // Memory (mod.rs)
 live_pmi: bool,                                                     // déclaré à l'étape 2, faux jusqu'ici
 pub fn enable_live_pmi(&mut self);                                  // le drapeau
-fn after_write(&mut self, source_node_id: NodeId, family: u8, role_node_id: NodeId, target_node_id: NodeId, m_source_old: u64, m_target_old: u64);
-pub fn z_alpha(&self, family: u8) -> f64;                           // l'entretenu
-pub fn z_alpha_recount(&self, family: u8) -> f64;                   // le recompté
+fn after_stats_write(&mut self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId, m_source_old: u64, m_target_old: u64);
+pub fn z_alpha(&self) -> f64;                                       // l'entretenu
+pub fn z_alpha_recount(&self) -> f64;                               // le recompté
 // Takalaya
 pub fn enable_live_pmi(&mut self);
-pub fn z_alpha(&self) -> (f64, f64);                                // (entretenu, recompté) sur PROFIL
+pub fn z_alpha(&self) -> (f64, f64);                                // (entretenu, recompté)
 ```
 
 **Ce que chaque fonction réalise.** *Le problème* : `pmi` lit le cache `Edge.pmi` rempli par `sleep()` — entre deux nuits, une arête neuve a un PMI
@@ -76,27 +77,27 @@ pub fn enable_live_pmi(&mut self) {
 }
 
 // dans impl Memory
-/// Ce qui change : après l'entretien de `z_alpha[family]` (étape 2), si `live_pmi` : copie `z_alpha[family]` dans une
-/// variable locale (on va emprunter `self.nodes` en mutable juste après, et on ne peut plus lire un champ de `self`
-/// pendant cet emprunt) ; prend l'arête écrite par `get_mut` sur la table sortante de la source, clé `Key::new(family,
+/// Ce qui change : après l'entretien de `z_alpha` (étape 2), si `live_pmi` : copie `z_alpha` dans une variable locale
+/// (on va emprunter `self.nodes` en mutable juste après, et on ne peut plus lire un champ de `self` pendant cet
+/// emprunt) ; prend l'arête écrite par `get_mut` sur la table sortante de la source, clé `Key::new(self.layout.stats,
 /// rôle, cible)` ; pose son `pmi` par `pmi_value(compte, marge source, marge cible, z_alpha)`. Aucune constante de
-/// famille : la famille est celle de l'écriture (D54).
-fn after_write(&mut self, source_node_id: NodeId, family: u8, role_node_id: NodeId, target_node_id: NodeId, m_source_old: u64, m_target_old: u64) {
+/// famille : la famille est celle que le `Layout` déclare statistique (D57).
+fn after_stats_write(&mut self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId, m_source_old: u64, m_target_old: u64) {
     todo!()
 }
 
 // dans impl Memory
-/// la valeur entretenue de la famille ; la somme, nœud par nœud, de `pow_alpha(margin(node_id, family))`.
-pub fn z_alpha(&self, family: u8) -> f64 {
+/// la valeur entretenue ; la somme, nœud par nœud, de `pow_alpha(margin(node_id))`.
+pub fn z_alpha(&self) -> f64 {
     todo!()
 }
-pub fn z_alpha_recount(&self, family: u8) -> f64 {
+pub fn z_alpha_recount(&self) -> f64 {
     todo!()
 }
 ```
-- `global_pmi_update(family)` — *rappel* : elle remet `z_alpha[family]` à la valeur recomptée, ce qui efface toute dérive.
-- Façade : `enable_live_pmi` délégué ; `z_alpha` rend la paire (`memory.z_alpha(PROFIL)`, `memory.z_alpha_recount(PROFIL)`) ; `sleep` appelle
-  `global_pmi_update(PROFIL)`.
+- `global_pmi_update()` — *rappel* : elle remet `z_alpha` à la valeur recomptée, ce qui efface toute dérive.
+- Façade : `enable_live_pmi` délégué ; `z_alpha` rend la paire (`memory.z_alpha()`, `memory.z_alpha_recount()`) ; `sleep` appelle
+  `global_pmi_update()`.
 
 La **dérive** de D38.5 : une arête écrite avant que les marges bougent garde un PMI périmé ;
 `sleep()` (= `global_pmi_update`) la remet à zéro chaque nuit (B8.4 #2).
