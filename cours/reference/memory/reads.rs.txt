@@ -2,6 +2,12 @@
 use super::*;
 
 impl Memory {
+    /// Le compte d'UNE arête : « combien de fois cette source a-t-elle eu ce rôle vers cette cible, dans cette famille ? »
+    /// La famille et le rôle sont des arguments : `Memory` ne sait pas lesquels la façade utilise (D54) ; c'est `Takalaya::weight`
+    /// qui passe `PROFIL` et le rôle qu'on lui a donné.
+    /// Exemple : (army, PROFIL, agent, build) rend `Some(3)` ; (army, PROFIL, lieu, build) rend `None` ; (army, NATURE, est, notion) rend `Some(1)`.
+    /// Ce qu'elle fait : prend la table sortante de la source (`None` si le nœud n'existe pas), y cherche l'arête
+    /// (famille, rôle, cible) par `get`, rend son compte.
     pub fn weight(&self, source_node_id: NodeId, family: u8, role_node_id: NodeId, target_node_id: NodeId) -> Option<Count> {
         self.out(source_node_id)?.get(Key::new(family, role_node_id, target_node_id)).map(|edge| edge.count)
     }
