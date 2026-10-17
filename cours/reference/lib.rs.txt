@@ -25,7 +25,8 @@ use std::fs::{read, write};
 use std::path::Path;
 
 use ids::IdSpace;
-use memory::{Memory, MemoryError, Skeleton};
+use memory::{Layout, Memory, MemoryError, Skeleton};
+pub use memory::Families;
 pub use reserved::*;
 use symbols::{LangId, SymbolError, Symbols};
 use thiserror::Error;
@@ -69,6 +70,8 @@ pub enum TakalayaError {
     NotANumber(String),
     #[error("absent du vocabulaire : {0}")]
     NotInVocabulary(String),
+    #[error("famille déclarée par la base, à écrire par sa fonction : {0}")]
+    DeclaredFamily(u8),
 }
 
 #[derive(Archive, Serialize, Deserialize)]
@@ -94,14 +97,17 @@ pub struct NightReport {
 }
 
 impl Takalaya {
-    /// Une base neuve dont les textes sont en `lang_name` (D55). La table 0 est le vocabulaire : les 55 réservés.
-    pub fn new(lang_name: &str) -> Takalaya {
+    /// Une base neuve dont les textes sont en `lang_name` (D55), et dont les arêtes sont rangées selon `families`
+    /// (D58) : les deux sont des choix de celui qui remplit la base, sauvés avec elle ; aucun n'a de valeur par défaut.
+    /// La table 0 est le vocabulaire : les 55 réservés.
+    pub fn new(lang_name: &str, families: Families) -> Takalaya {
         assert_ne!(lang_name, VOCABULARY_NAME, "« {VOCABULARY_NAME} » est la table du vocabulaire, pas une langue de textes");
+        assert!(families.are_distinct(), "deux fonctions de famille partagent un numéro : {families:?}");
         let mut symbols = Symbols::new();
         let vocabulary_lang_id = symbols.lang_id_or_create(VOCABULARY_NAME); // la PREMIÈRE table créée : 0
         debug_assert_eq!(vocabulary_lang_id, VOCABULARY);
         let lang = symbols.lang_id_or_create(lang_name); // la seconde : 1
-        let mut takalaya = Takalaya { ids: IdSpace::new(), symbols, memory: Memory::new(LAYOUT), lang, alias: FxHashMap::default() };
+        let mut takalaya = Takalaya { ids: IdSpace::new(), symbols, memory: Memory::new(Layout { families, kind: KIND }), lang, alias: FxHashMap::default() };
         for reserved_name in RESERVED {
             let node_id = takalaya.ids.next();
             takalaya.memory.touch(node_id);
@@ -179,15 +185,20 @@ impl Takalaya {
     pub fn text_lang(&self) -> &str {
         self.symbols.lang_name(self.lang)
     }
+    /// Les familles de cette base (D58) : les quatre numéros choisis à sa création, relus dans la base.
+    pub fn families(&self) -> Families {
+        self.memory.layout().families
+    }
 
-    // ── la nature : une arête (NATURE, est, nature) — le SENS est ici, pas dans memory/ (D54, D52.3) ─────
+    // ── la nature : une arête (famille des natures, est, nature) — le SENS est ici, pas dans memory/ (D54, D52.3) ─────
     /// « node_id est un nature_node_id » — monotone : rien ne retire une nature.
     fn declare(&mut self, node_id: NodeId, nature_node_id: NodeId) -> Result<(), MemoryError> {
-        self.memory.link(node_id, NATURE, EST, nature_node_id, 1)
+        let nature_family = self.families().nature;
+        self.memory.link(node_id, nature_family, EST, nature_node_id, 1)
     }
     /// Directement par l'arête ; pour un composé, DÉDUIT de sa tête (D52.3) : événement ↔ tête verbe, groupe ↔ nom, quantité ↔ unité.
     fn has_nature(&self, node_id: NodeId, nature_node_id: NodeId) -> bool {
-        if self.memory.has(node_id, NATURE, EST, nature_node_id) {
+        if self.memory.has(node_id, self.families().nature, EST, nature_node_id) {
             return true;
         }
         let head_nature_node_id = match nature_node_id {
@@ -212,17 +223,19 @@ impl Takalaya {
     }
 
     // ══ 2. ÉCRIRE : par ids, le rôle toujours explicite ══════════════════════════════════
-    /// ACCUMULER : `source →rôle→ cible`, +count, dans le profil. Pour une relation qui ne vient pas d'une phrase
+    /// ACCUMULER : `source →rôle→ cible`, +count, dans la famille comptée de la base (`families.stats`). Pour une relation qui ne vient pas d'une phrase
     /// (co-occurrence : le rôle `assoc`, un dictionnaire) ; un fait lu dans une phrase passe par `event`.
     pub fn accumulate(&mut self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId, count: Count) -> Result<(), TakalayaError> {
         self.check_value(role_node_id, target_node_id)?;
-        self.memory.link(source_node_id, PROFIL, role_node_id, target_node_id, count)?;
+        let stats_family = self.families().stats;
+        self.memory.link(source_node_id, stats_family, role_node_id, target_node_id, count)?;
         Ok(())
     }
     /// Le compte du lien, remplacé (une correction humaine).
     pub fn replace(&mut self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId, count: Count) -> Result<(), TakalayaError> {
         self.check_value(role_node_id, target_node_id)?;
-        self.memory.set(source_node_id, PROFIL, role_node_id, target_node_id, count)?;
+        let stats_family = self.families().stats;
+        self.memory.set(source_node_id, stats_family, role_node_id, target_node_id, count)?;
         Ok(())
     }
     /// Le composé `tête{rôle: partie, …}` : rend (id, créé). Le même squelette rend le même id (hash-consing).
@@ -231,7 +244,7 @@ impl Takalaya {
         for &(role_node_id, part_node_id) in parts {
             self.check_value(role_node_id, part_node_id)?;
         }
-        let skeleton = Skeleton::canonical(&LAYOUT, head_node_id, parts);
+        let skeleton = Skeleton::canonical(&self.memory.layout(), head_node_id, parts);
         if let Some(found_node_id) = self.memory.find(&skeleton) {
             self.memory.bump(found_node_id, count)?;
             return Ok((found_node_id, false));
@@ -274,7 +287,30 @@ impl Takalaya {
     }
     /// Une arête DÉRIVÉE (ce que la nuit écrira) : ≈, instance, exception — compte = ⌊1000·confiance⌋.
     pub fn link_derived(&mut self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId, confidence: f32) -> Result<(), TakalayaError> {
-        self.memory.link(source_node_id, DERIVE, role_node_id, target_node_id, (confidence * 1000.0) as Count)?;
+        let derived_family = self.families().derived;
+        self.memory.link(source_node_id, derived_family, role_node_id, target_node_id, (confidence * 1000.0) as Count)?;
+        Ok(())
+    }
+    // ── étape 10 : les familles LIBRES (D58) — celles que la base ne déclare pas ; takalaya les range sans les interpréter
+    /// Une famille déclarée s'écrit par sa fonction (`accumulate`, `event`, `declare`, la nuit) : par cette porte, on
+    /// contournerait sa règle (le compte d'un composé, la valeur d'un rôle fermé). La refuser protège la base.
+    fn check_free_family(&self, family: u8) -> Result<(), TakalayaError> {
+        if self.families().declares(family) {
+            return Err(TakalayaError::DeclaredFamily(family));
+        }
+        Ok(())
+    }
+    /// `source →rôle→ cible`, +count, dans une famille LIBRE. Ni marge, ni PMI, ni règle de valeur : le sens est
+    /// celui que le remplisseur a choisi.
+    pub fn accumulate_in_family(&mut self, source_node_id: NodeId, family: u8, role_node_id: NodeId, target_node_id: NodeId, count: Count) -> Result<(), TakalayaError> {
+        self.check_free_family(family)?;
+        self.memory.link(source_node_id, family, role_node_id, target_node_id, count)?;
+        Ok(())
+    }
+    /// Le compte d'un lien d'une famille libre, remplacé.
+    pub fn replace_in_family(&mut self, source_node_id: NodeId, family: u8, role_node_id: NodeId, target_node_id: NodeId, count: Count) -> Result<(), TakalayaError> {
+        self.check_free_family(family)?;
+        self.memory.set(source_node_id, family, role_node_id, target_node_id, count)?;
         Ok(())
     }
     /// Un motif : une liste de rôles, avec ou sans tête, et sa confiance (étape 5).
@@ -293,11 +329,11 @@ impl Takalaya {
     // ══ 3. LIRE : par ids ════════════════════════════════════════════════════════════════
     /// Le compte de `source →rôle→ cible`.
     pub fn weight(&self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId) -> Option<Count> {
-        self.memory.weight(source_node_id, PROFIL, role_node_id, target_node_id)
+        self.memory.weight(source_node_id, self.families().stats, role_node_id, target_node_id)
     }
     /// Le compte de `source → cible`, TOUS rôles sommés.
     pub fn weight_all(&self, source_node_id: NodeId, target_node_id: NodeId) -> Option<Count> {
-        self.memory.weight_all(source_node_id, PROFIL, target_node_id)
+        self.memory.weight_all(source_node_id, self.families().stats, target_node_id)
     }
     /// Le PMI en cache de `source →rôle→ cible`.
     pub fn pmi(&self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId) -> Option<PMI> {
@@ -305,11 +341,25 @@ impl Takalaya {
     }
     /// Les cibles d'un rôle, par compte décroissant puis id croissant (D19).
     pub fn links(&self, source_node_id: NodeId, role_node_id: NodeId) -> Vec<(NodeId, Count)> {
-        sorted_by_count(self.memory.links(source_node_id, PROFIL, role_node_id))
+        sorted_by_count(self.memory.links(source_node_id, self.families().stats, role_node_id))
     }
     /// Les cibles, TOUS rôles sommés, par compte décroissant puis id croissant.
     pub fn links_all(&self, source_node_id: NodeId) -> Vec<(NodeId, Count)> {
-        sorted_by_count(self.memory.links_all(source_node_id, PROFIL))
+        sorted_by_count(self.memory.links_all(source_node_id, self.families().stats))
+    }
+    /// Étape 10 : le compte d'un lien dans une famille quelconque, libre ou déclarée — une lecture ne casse rien.
+    pub fn weight_in_family(&self, source_node_id: NodeId, family: u8, role_node_id: NodeId, target_node_id: NodeId) -> Option<Count> {
+        self.memory.weight(source_node_id, family, role_node_id, target_node_id)
+    }
+    /// Étape 10 : les cibles d'un rôle dans une famille quelconque, triées comme D19.
+    pub fn links_in_family(&self, source_node_id: NodeId, family: u8, role_node_id: NodeId) -> Vec<(NodeId, Count)> {
+        sorted_by_count(self.memory.links(source_node_id, family, role_node_id))
+    }
+    /// Étape 10 : les sources qui pointent vers `target` par ce rôle dans cette famille, par id croissant (le miroir).
+    pub fn sources_in_family(&self, target_node_id: NodeId, family: u8, role_node_id: NodeId) -> Vec<NodeId> {
+        let mut results = self.memory.sources(target_node_id, family, role_node_id);
+        results.sort();
+        results
     }
     /// Tous les candidats, par score décroissant puis id — la LIMITE appartient à l'appelant (D20).
     pub fn closests(&self, source_node_id: NodeId) -> Vec<(NodeId, f32)> {
@@ -321,10 +371,10 @@ impl Takalaya {
         self.symbols.notion_count() - RESERVED.len()
     }
     pub fn global_links_count(&self) -> usize {
-        self.memory.global_links_count(PROFIL)
+        self.memory.global_links_count(self.families().stats)
     }
     pub fn role_count(&self) -> usize {
-        self.memory.sources(ROLE, NATURE, EST).len()
+        self.memory.sources(ROLE, self.families().nature, EST).len()
     }
     /// « Ce nœud est-il un … ? » — une notion par son arête, un composé par sa tête (D52.3).
     pub fn is(&self, node_id: NodeId, nature_node_id: NodeId) -> bool {
@@ -332,25 +382,26 @@ impl Takalaya {
     }
     /// Les nœuds déclarés de cette nature, par id.
     pub fn members(&self, nature_node_id: NodeId) -> Vec<NodeId> {
-        let mut results = self.memory.sources(nature_node_id, NATURE, EST);
+        let mut results = self.memory.sources(nature_node_id, self.families().nature, EST);
         results.sort();
         results
     }
     /// Le composé de cette structure, s'il existe (sans créer).
     pub fn find(&self, head_node_id: NodeId, parts: &[(NodeId, NodeId)]) -> Option<NodeId> {
-        self.memory.find(&Skeleton::canonical(&LAYOUT, head_node_id, parts))
+        self.memory.find(&Skeleton::canonical(&self.memory.layout(), head_node_id, parts))
     }
     /// La subsomption (D47) : tête optionnelle, des parties, des parties interdites, des natures ; par compte décroissant.
     pub fn matching(&self, head_node_id: Option<NodeId>, parts: &[(NodeId, NodeId)], forbidden: &[(NodeId, NodeId)], natures: &[NodeId]) -> Vec<NodeId> {
+        let families = self.families();
         let mut constraints: Vec<(u8, NodeId, NodeId)> = Vec::new();
         if let Some(head_node_id) = head_node_id {
-            constraints.push((STRUCTURE, KIND, head_node_id));
+            constraints.push((families.structure, KIND, head_node_id));
         }
         for &(role_node_id, part_node_id) in parts {
-            constraints.push((STRUCTURE, role_node_id, part_node_id));
+            constraints.push((families.structure, role_node_id, part_node_id));
         }
         for &nature_node_id in natures {
-            constraints.push((NATURE, EST, nature_node_id));
+            constraints.push((families.nature, EST, nature_node_id));
         }
         let mut results = self.memory.matching(&constraints, forbidden);
         results.sort_by_key(|&compound_node_id| std::cmp::Reverse(self.memory.compound_count(compound_node_id).unwrap_or(0)));
@@ -431,7 +482,7 @@ impl Takalaya {
     }
     /// Les quantités atteintes par `source →rôle→ ·` : (valeur, unité, comparateur, compte).
     pub fn quantities(&self, source_node_id: NodeId, role_node_id: NodeId) -> Vec<(f64, NodeId, Option<NodeId>, Count)> {
-        self.memory.links(source_node_id, PROFIL, role_node_id).into_iter().filter_map(|(quantity_node_id, count)| {
+        self.memory.links(source_node_id, self.families().stats, role_node_id).into_iter().filter_map(|(quantity_node_id, count)| {
             let unit_node_id = self.memory.head(quantity_node_id)?;
             let value = self.memory.numeric(self.memory.part(quantity_node_id, VALEUR)?)?;
             Some((value, unit_node_id, self.memory.part(quantity_node_id, CMP), count))
@@ -485,7 +536,7 @@ impl Takalaya {
     }
     /// Les cibles dérivées d'un rôle, avec leur confiance, par confiance décroissante.
     pub fn derived(&self, source_node_id: NodeId, role_node_id: NodeId) -> Vec<(NodeId, f32)> {
-        let mut results: Vec<(NodeId, f32)> = self.memory.links(source_node_id, DERIVE, role_node_id).into_iter()
+        let mut results: Vec<(NodeId, f32)> = self.memory.links(source_node_id, self.families().derived, role_node_id).into_iter()
             .map(|(target_node_id, count)| (target_node_id, count as f32 / 1000.0)).collect();
         results.sort_by(|left, right| right.1.total_cmp(&left.1).then_with(|| left.0.cmp(&right.0)));
         results
@@ -657,7 +708,7 @@ impl Takalaya {
     }
 
     // ── la forme lisible ────────────────────────────────────────────────────────────────
-    /// Les notions nommées hors réservés, triées par nom, chacune avec ses arêtes PROFIL ; puis les composés, par id.
+    /// Les notions nommées hors réservés, triées par nom, chacune avec ses arêtes comptées ; puis les composés, par id.
     pub fn to_text(&self) -> String {
         let mut names: Vec<(NodeId, &str)> = self.symbols.notions().filter(|&(node_id, _)| node_id > RESERVED_COUNT)
             .filter_map(|(node_id, _)| self.name(node_id).map(|name| (node_id, name))).collect();
@@ -666,7 +717,7 @@ impl Takalaya {
         for (node_id, name) in names {
             text.push_str(name);
             text.push('\n');
-            let mut profile_lines: Vec<(&str, String, Count)> = self.memory.out(node_id).unwrap().family(PROFIL)
+            let mut profile_lines: Vec<(&str, String, Count)> = self.memory.out(node_id).unwrap().family(self.families().stats)
                 .map(|(key, edge)| (self.role_name(key.role()), self.render(key.node), edge.count)).collect();
             profile_lines.sort_by(|left, right| right.2.cmp(&left.2).then_with(|| left.1.cmp(&right.1)));
             for (role_name, target_text, count) in profile_lines {

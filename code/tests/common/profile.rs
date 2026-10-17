@@ -1,9 +1,13 @@
-//! Aides de test, pas 3.4.5 (étape 2) : le rôle de Cortex pour le PROFIL (D56).
+//! Aides de test, pas 3.4.5 (étape 2) : le rôle de Cortex pour la famille comptée (D56).
 //! Cortex résout ses chaînes en ids (`intern`, `role`, `vocabulary_id`), puis appelle l'API par ids.
 //! takalaya n'a pas d'API par chaînes : ces aides sont la commodité des tests, pas une couche du moteur.
 //! N'utilise que des fonctions qui existent à la fin du pas 3.4.5.
 #![allow(dead_code)]
-use takalaya::{takes_vocabulary_value, Count, NodeId, Takalaya, TakalayaError, ASSOC, PMI};
+use takalaya::{takes_vocabulary_value, Count, Families, NodeId, Takalaya, TakalayaError, ASSOC, PMI};
+
+/// Les familles des bases de test (D58) : les numéros que CE remplisseur choisit, comme Cortex choisira les siens.
+/// Une base peut en choisir d'autres : T10.11 vérifie qu'elle répond exactement pareil.
+pub const FAMILIES: Families = Families { structure: 0, stats: 1, nature: 2, derived: 3 };
 
 pub trait Profil {
     /// Un mot du texte → son id, créé s'il manque.

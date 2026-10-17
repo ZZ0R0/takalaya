@@ -1,6 +1,7 @@
 //! L'export (étape 9) : un sous-graphe et une trace en JSON pour un outil externe ; la Snapshot
 //! plate, triée, DÉTERMINISTE, pour le diff et l'archivage (D18 bis A : `save` reste le fichier de travail).
-use crate::reserved::{DERIVE, KIND, NATURE, PROFIL, STRUCTURE};
+use crate::memory::Families;
+use crate::reserved::KIND;
 use crate::walk::Frontier;
 use crate::{Count, NodeId, Takalaya, TakalayaError};
 use rkyv::{Archive, Deserialize, Serialize};
@@ -29,7 +30,7 @@ impl Takalaya {
         for _ in 0..hops {
             let mut next_frontier = Vec::new();
             for &node_id in &frontier {
-                for (role_node_id, target_node_id, count) in self.memory.links_typed(node_id, PROFIL) {
+                for (role_node_id, target_node_id, count) in self.memory.links_typed(node_id, self.families().stats) {
                     if !visited.contains(&target_node_id) {
                         if nodes.len() >= max_nodes {
                             break;
@@ -78,10 +79,11 @@ pub type SnapshotLabel = (u16, String, Vec<(u32, u32)>);
 pub struct Snapshot {
     pub langs: Vec<String>,
     pub text_lang: String, // la langue des textes (D55) : l'import reconstruit la base avec elle
+    pub families: Families, // les familles de la base (D58) : l'import reconstruit la base avec elles
     pub labels: Vec<SnapshotLabel>, // triées par (langue, chaîne)
     pub heads: Vec<(u32, u32, u32)>,                  // (composé, tête, compte) — par composé croissant
     pub parts: Vec<(u32, u32, u32)>,                  // (composé, rôle, partie) — triées
-    pub edges: Vec<(u8, u32, u32, u32, u32)>,         // (famille, source, rôle, cible, compte) — hors structure, triées
+    pub edges: Vec<(u8, u32, u32, u32, u32)>,         // (famille, source, rôle, cible, compte) — toutes sauf la structure, libres comprises, triées
     pub numbers: Vec<(u32, f64)>,
 }
 
@@ -97,13 +99,13 @@ impl Takalaya {
         let mut heads = Vec::new();
         let mut parts = Vec::new();
         let mut edges = Vec::new();
+        let families = self.families();
         for node_id in self.memory.ids() {
             for (key, edge) in self.memory.out(node_id).unwrap().iter() {
                 match (key.family(), key.role()) {
-                    (STRUCTURE, KIND) => heads.push((node_id, key.node, edge.count)),
-                    (STRUCTURE, role_node_id) => parts.push((node_id, role_node_id, key.node)),
-                    (family, role_node_id) if family == PROFIL || family == NATURE || family == DERIVE => edges.push((family, node_id, role_node_id, key.node, edge.count)),
-                    _ => {}
+                    (family, KIND) if family == families.structure => heads.push((node_id, key.node, edge.count)),
+                    (family, role_node_id) if family == families.structure => parts.push((node_id, role_node_id, key.node)),
+                    (family, role_node_id) => edges.push((family, node_id, role_node_id, key.node, edge.count)),
                 }
             }
         }
@@ -112,7 +114,7 @@ impl Takalaya {
         edges.sort();
         let mut numbers: Vec<(u32, f64)> = self.memory.ids().into_iter().filter_map(|node_id| self.memory.numeric(node_id).map(|value| (node_id, value))).collect();
         numbers.sort_by_key(|left| left.0);
-        Snapshot { langs: self.symbols.langs.iter().map(|language| language.name.clone()).collect(), text_lang: self.text_lang().to_string(), labels, heads, parts, edges, numbers }
+        Snapshot { langs: self.symbols.langs.iter().map(|language| language.name.clone()).collect(), text_lang: self.text_lang().to_string(), families, labels, heads, parts, edges, numbers }
     }
     pub fn export_snapshot(&self, path: &Path) -> Result<(), TakalayaError> {
         let bytes = rkyv::to_bytes::<rkyv::rancor::Error>(&self.snapshot()).map_err(|error| TakalayaError::Corrupt(error.to_string()))?;
@@ -124,7 +126,7 @@ impl Takalaya {
         let mut aligned_bytes = rkyv::util::AlignedVec::<16>::new();
         aligned_bytes.extend_from_slice(&raw_bytes);
         let snapshot = rkyv::from_bytes::<Snapshot, rkyv::rancor::Error>(&aligned_bytes).map_err(|error| TakalayaError::Corrupt(error.to_string()))?;
-        let mut takalaya = Takalaya::new(&snapshot.text_lang);
+        let mut takalaya = Takalaya::new(&snapshot.text_lang, snapshot.families);
         let mut id_map: FxHashMap<u32, u32> = FxHashMap::default(); // ancien id → nouvel id
         for reserved_node_id in 1..=crate::reserved::RESERVED_COUNT {
             id_map.insert(reserved_node_id, reserved_node_id);
@@ -166,22 +168,18 @@ impl Takalaya {
             let (new_compound_node_id, _) = takalaya.compound(id_map[old_head_node_id], &part_node_ids, *count)?;
             id_map.insert(*old_compound_node_id, new_compound_node_id);
         }
-        // 3. les autres arêtes (la projection a déjà écrit le profil des composés : on n'écrit que ce qui manque)
+        // 3. les autres arêtes : une nature se déclare ; toute autre (comptée, dérivée, libre) reçoit ce qui lui manque —
+        //    la projection des composés a déjà écrit une partie des comptes : on n'ajoute que la différence
         for (family, old_source_node_id, old_role_node_id, old_target_node_id, count) in &snapshot.edges {
             let (source_node_id, role_node_id, target_node_id) = (id_map[old_source_node_id], id_map[old_role_node_id], id_map[old_target_node_id]);
-            if *family == PROFIL {
-                let existing_count = takalaya.memory.weight(source_node_id, PROFIL, role_node_id, target_node_id).unwrap_or(0);
-                if existing_count < *count {
-                    takalaya.memory.link(source_node_id, PROFIL, role_node_id, target_node_id, count - existing_count)?;
-                }
-            } else if *family == NATURE {
+            if *family == snapshot.families.nature {
                 if !takalaya.has_nature(source_node_id, target_node_id) {
                     takalaya.declare(source_node_id, target_node_id)?;
                 }
             } else {
-                let existing_count = takalaya.memory.links(source_node_id, DERIVE, role_node_id).into_iter().find(|(node_id, _)| *node_id == target_node_id).map(|(_, count)| count).unwrap_or(0);
+                let existing_count = takalaya.memory.weight(source_node_id, *family, role_node_id, target_node_id).unwrap_or(0);
                 if existing_count < *count {
-                    takalaya.memory.link(source_node_id, DERIVE, role_node_id, target_node_id, count - existing_count)?;
+                    takalaya.memory.link(source_node_id, *family, role_node_id, target_node_id, count - existing_count)?;
                 }
             }
         }

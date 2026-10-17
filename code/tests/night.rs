@@ -1,7 +1,7 @@
 //! Étape 8, T8.15–T8.19 : la nuit — schémas (M1), exceptions, prédiction masquée (M3), alias, perf.
 #[path = "common/profile.rs"]
 mod profile;
-use profile::Profil;
+use profile::{Profil, FAMILIES};
 #[path = "common/compound.rs"]
 mod compound;
 use compound::Composes;
@@ -10,12 +10,12 @@ mod parcours;
 use parcours::Parcours;
 use std::time::Instant;
 use takalaya::memory::Skeleton;
-use takalaya::reserved::{DERIVE, KIND, LAYOUT};
+use takalaya::reserved::KIND;
 use takalaya::night;
 use takalaya::Takalaya;
 
 fn m1_base(noise: usize) -> Takalaya {
-    let mut t = Takalaya::new("fr");
+    let mut t = Takalaya::new("fr", FAMILIES);
     let carnivores = ["chat", "renard", "chouette", "belette"];
     let rongeurs = ["souris", "mulot", "campagnol"];
     for c in carnivores { t.accumulate_s(c, "is_a", "carnivore", 50).unwrap(); }
@@ -36,7 +36,7 @@ fn t8_15_planted_rule_is_found_and_noise_is_not() {
     let (layer, stats) = night::schemas(t.memory(), &ids, 3, 1.0);
     let (manger, agent, patient) = (t.id("manger").unwrap(), t.vocabulary_id("agent").unwrap(), t.vocabulary_id("patient").unwrap());
     let (carnivore, rongeur) = (t.id("carnivore").unwrap(), t.id("rongeur").unwrap());
-    let target = Skeleton::canonical(&LAYOUT, manger, &[(agent, carnivore), (patient, rongeur)]);
+    let target = Skeleton::canonical(&t.memory().layout(), manger, &[(agent, carnivore), (patient, rongeur)]);
     let id = layer.adds.find(&target).expect("le schéma existe dans le calque");
     let st = stats.iter().find(|s| s.id == id).unwrap();
     assert_eq!(st.support, 12);
@@ -44,26 +44,26 @@ fn t8_15_planted_rule_is_found_and_noise_is_not() {
     assert!((st.coverage - 1.0).abs() < 1e-6, "{}", st.coverage);          // 24 / 24 : tous les manger à agent carnivore suivent le motif
     assert_eq!(st.level, 2);
     for s in &stats { assert_eq!(layer.adds.head(s.id).or_else(|| t.memory().head(s.id)), Some(manger), "un schéma sur le bruit : {s:?}", s = s.id); }
-    assert!(layer.adds.links(id, DERIVE, t.vocabulary_id("instance").unwrap()).len() == 8);   // 8 instances gardées sur 12
+    assert!(layer.adds.links(id, FAMILIES.derived, t.vocabulary_id("instance").unwrap()).len() == 8);   // 8 instances gardées sur 12
     let _ = KIND;
 }
 
 /// T8.16 — les exceptions : « les oiseaux volent » (couverture ≥ 0,5) + « le pingouin ne vole pas ».
 #[test]
 fn t8_16_exceptions() {
-    let mut t = Takalaya::new("fr");
+    let mut t = Takalaya::new("fr", FAMILIES);
     for b in ["moineau", "merle", "aigle", "mésange", "pingouin"] { t.accumulate_s(b, "is_a", "oiseau", 40).unwrap(); }
     for b in ["moineau", "merle", "aigle", "mésange"] { for _ in 0..3 { t.event_s("voler", &[("agent", b)]).unwrap(); } }
     for _ in 0..5 { t.event_s("voler", &[("agent", "pingouin"), ("polarité", "non")]).unwrap(); }
     let ids = t.ids_clone();
     let (sch, stats) = night::schemas(t.memory(), &ids, 3, 1.0);
     let (voler, agent, oiseau) = (t.id("voler").unwrap(), t.vocabulary_id("agent").unwrap(), t.id("oiseau").unwrap());
-    let s = sch.adds.find(&Skeleton::canonical(&LAYOUT, voler, &[(agent, oiseau)])).expect("voler{[oiseau]}");
+    let s = sch.adds.find(&Skeleton::canonical(&t.memory().layout(), voler, &[(agent, oiseau)])).expect("voler{[oiseau]}");
     let st = stats.iter().find(|x| x.id == s).unwrap();
     assert!(st.coverage >= 0.5, "{}", st.coverage);
     let exc = night::exceptions(t.memory(), &sch, &stats, 0.5, 1.0);
     let pingouin = t.id("pingouin").unwrap();
-    let e = exc.adds.links(pingouin, DERIVE, t.vocabulary_id("exception").unwrap());
+    let e = exc.adds.links(pingouin, FAMILIES.derived, t.vocabulary_id("exception").unwrap());
     assert_eq!(e, vec![(s, 5)]);
     // via la façade : la nuit entière, puis la lecture du jour
     let report = t.night();
@@ -86,7 +86,7 @@ fn t8_17_masked_prediction() {
 /// T8.18 — alias : deux notions de même profil → confondues le jour (resolve), fusionnées la nuit.
 #[test]
 fn t8_18_alias_then_merge() {
-    let mut t = Takalaya::new("fr");
+    let mut t = Takalaya::new("fr", FAMILIES);
     // deux profils identiques ET riches (≥ 10 voisins : la garde de l'alias, D49)
     for (i, w) in ["roue", "moteur", "route", "volant", "essence", "frein", "phare", "siège", "pneu", "garage", "vitesse", "coffre"].iter().enumerate() {
         t.assoc_s("auto", w, 10 - i as u32 / 2).unwrap(); t.assoc_s("voiture", w, 10 - i as u32 / 2).unwrap();
@@ -111,7 +111,7 @@ fn t8_18_alias_then_merge() {
 #[test]
 #[ignore]
 fn t8_19_perf_night() {
-    let mut t = Takalaya::new("fr");
+    let mut t = Takalaya::new("fr", FAMILIES);
     let names: Vec<String> = (0..20_000).map(|i| format!("n{i}")).collect();
     for (index, name) in names.iter().enumerate() { t.accumulate_s(name, "is_a", &format!("c{}", index % 200), 5).unwrap(); }
     let verbs = ["build", "eat", "see", "give", "take"];

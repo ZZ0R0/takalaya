@@ -31,7 +31,7 @@ symbols.langs[2] = Language "en"   : by_string {"cat" → 0, "chat" → 1}      
 symbols.langs[3] = Language "phon" : by_string {"/vɛʁ/" → 0}               labels [ L0 { "/vɛʁ/", denotes [(verre, 5), (vert, 4), (ver, 3)] } ]   ← homophones
 symbols.of_notion : 4711 → [(1, 0), (2, 0)]                                ← (langue, étiquette) : chat et cat
 ```
-`LangId` 0 et 1 : créés par `Takalaya::new("fr")` (le vocabulaire, puis la langue des textes, D55) ; 2, 3… : créés à la demande par
+`LangId` 0 et 1 : créés par `Takalaya::new("fr", FAMILIES)` (le vocabulaire, puis la langue des textes, D55) ; 2, 3… : créés à la demande par
 `lang_id_or_create`. Un `LabelId` ne vaut que dans sa langue.
 
 **Seule la résolution voit la langue** (D56) : `intern("chat")` et `id("chat")` cherchent dans la langue des textes, fixée par `new` ; les fonctions de

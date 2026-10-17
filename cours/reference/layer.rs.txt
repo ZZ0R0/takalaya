@@ -1,14 +1,17 @@
 //! Les calques (étape 8, D39/D40) : un calque = deux `Memory` de deltas ; une vue = la pile
 //! qu'un contexte lit ; la lecture est un pli, du haut vers le bas.
 use crate::ids::IdSpace;
-use crate::memory::{Key, Layout, Memory, MemoryError, Skeleton};
-use crate::reserved::{DERIVE, KIND, PROFIL, STRUCTURE};
+use crate::memory::{Families, Key, Layout, Memory, MemoryError, Skeleton};
+use crate::reserved::KIND;
 use crate::{Count, NodeId};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::sync::Arc;
 
 /// Ce que le raisonneur lit — `Memory` et `View` l'implémentent ; `walk.rs` accepte les deux.
+/// Toutes les lectures portent sur la famille comptée de la base lue (`layout().families.stats`, D58).
 pub trait Read {
+    /// La disposition de la base lue : ses familles (D58) et le rôle de tête.
+    fn layout(&self) -> Layout;
     fn links_typed(&self, source_node_id: NodeId) -> Vec<(NodeId, NodeId, Count)>;
     fn links(&self, source_node_id: NodeId, role_node_id: NodeId) -> Vec<(NodeId, Count)> {
         self.links_typed(source_node_id).into_iter().filter(|&(link_role_node_id, _, _)| link_role_node_id == role_node_id).map(|(_, target_node_id, count)| (target_node_id, count)).collect()
@@ -34,10 +37,11 @@ pub trait Read {
 }
 
 impl Read for Memory {
-    // le raisonneur lit le PROFIL : c'est ICI (une politique) que la famille est nommée, pas dans memory/ (D54)
-    fn links_typed(&self, source_node_id: NodeId) -> Vec<(NodeId, NodeId, Count)> { Memory::links_typed(self, source_node_id, PROFIL) }
-    fn links(&self, source_node_id: NodeId, role_node_id: NodeId) -> Vec<(NodeId, Count)> { Memory::links(self, source_node_id, PROFIL, role_node_id) }
-    fn out_count(&self, source_node_id: NodeId) -> Count { Memory::out_count(self, source_node_id, PROFIL) }
+    // le raisonneur lit la famille comptée, que le `Layout` de la base désigne (D58) — aucun numéro ici
+    fn layout(&self) -> Layout { Memory::layout(self) }
+    fn links_typed(&self, source_node_id: NodeId) -> Vec<(NodeId, NodeId, Count)> { Memory::links_typed(self, source_node_id, self.layout.families.stats) }
+    fn links(&self, source_node_id: NodeId, role_node_id: NodeId) -> Vec<(NodeId, Count)> { Memory::links(self, source_node_id, self.layout.families.stats, role_node_id) }
+    fn out_count(&self, source_node_id: NodeId) -> Count { Memory::out_count(self, source_node_id, self.layout.families.stats) }
     fn closests(&self, source_node_id: NodeId) -> Vec<(NodeId, f32)> { Memory::closests(self, source_node_id) }
     fn motif_confidence(&self, role_node_ids: &[NodeId], head_node_id: Option<NodeId>) -> f32 { Memory::motif_confidence(self, role_node_ids, head_node_id) }
     fn head(&self, compound_node_id: NodeId) -> Option<NodeId> { Memory::head(self, compound_node_id) }
@@ -45,7 +49,7 @@ impl Read for Memory {
     fn part(&self, compound_node_id: NodeId, role_node_id: NodeId) -> Option<NodeId> { Memory::part(self, compound_node_id, role_node_id) }
     fn compound_count(&self, compound_node_id: NodeId) -> Option<Count> { Memory::compound_count(self, compound_node_id) }
     fn numeric(&self, node_id: NodeId) -> Option<f64> { Memory::numeric(self, node_id) }
-    fn derived(&self, source_node_id: NodeId, role_node_id: NodeId) -> Vec<(NodeId, Count)> { Memory::links(self, source_node_id, DERIVE, role_node_id) }
+    fn derived(&self, source_node_id: NodeId, role_node_id: NodeId) -> Vec<(NodeId, Count)> { Memory::links(self, source_node_id, self.layout.families.derived, role_node_id) }
     fn occurrences(&self, part_node_id: NodeId, role_node_id: NodeId) -> Vec<NodeId> { Memory::occurrences(self, part_node_id, role_node_id) }
     fn matching(&self, constraints: &[(u8, NodeId, NodeId)], forbidden: &[(NodeId, NodeId)]) -> Vec<NodeId> { Memory::matching(self, constraints, forbidden) }
 }
@@ -82,6 +86,10 @@ pub struct View {
 }
 
 impl View {
+    /// Les familles de la base sous la vue (D58) : les calques ont la même disposition.
+    fn families(&self) -> Families {
+        self.base.layout().families
+    }
     pub fn new(base: Arc<Memory>) -> View {
         let open = Some(Layer::new(base.layout()));
         View { base, frozen: Vec::new(), open }
@@ -144,21 +152,24 @@ impl View {
     }
     /// La table sortante pliée : (clé, compte) pour toutes les clés vivantes.
     pub fn merged_out(&self, source_node_id: NodeId) -> Vec<(Key, Count)> {
+        let structure_family = self.families().structure;
         self.keys_out(source_node_id).into_iter()
-            .filter_map(|key| self.fold_out(source_node_id, key).filter(|&count| count > 0 || key.family() == STRUCTURE).map(|count| (key, count)))
+            .filter_map(|key| self.fold_out(source_node_id, key).filter(|&count| count > 0 || key.family() == structure_family).map(|count| (key, count)))
             .collect()
     }
     /// L'entrante pliée : le miroir se lit côté source (une seule vérité : `out`).
     pub fn merged_in(&self, target_node_id: NodeId) -> Vec<(Key, Count)> {
+        let structure_family = self.families().structure;
         self.keys_in(target_node_id).into_iter()
-            .filter_map(|key| self.fold_out(key.node, Key { famrole: key.famrole, node: target_node_id }).filter(|&count| count > 0 || key.family() == STRUCTURE).map(|count| (key, count)))
+            .filter_map(|key| self.fold_out(key.node, Key { famrole: key.famrole, node: target_node_id }).filter(|&count| count > 0 || key.family() == structure_family).map(|count| (key, count)))
             .collect()
     }
     pub fn weight(&self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId) -> Option<Count> {
-        self.fold_out(source_node_id, Key::new(PROFIL, role_node_id, target_node_id))
+        self.fold_out(source_node_id, Key::new(self.families().stats, role_node_id, target_node_id))
     }
     pub fn weight_all(&self, source_node_id: NodeId, target_node_id: NodeId) -> Option<Count> {
-        let counts: Vec<Count> = self.merged_out(source_node_id).into_iter().filter(|(key, _)| key.family() == PROFIL && key.node == target_node_id).map(|(_, count)| count).collect();
+        let stats_family = self.families().stats;
+        let counts: Vec<Count> = self.merged_out(source_node_id).into_iter().filter(|(key, _)| key.family() == stats_family && key.node == target_node_id).map(|(_, count)| count).collect();
         if counts.is_empty() { None } else { Some(counts.iter().sum()) }
     }
 
@@ -174,19 +185,22 @@ impl View {
         delta_memory.touch(target_node_id);
     }
     pub fn accumulate(&mut self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId, count: Count) -> Result<(), MemoryError> {
+        let stats_family = self.families().stats;
         let open_layer = self.open_mut();
         Self::touch_edge(&mut open_layer.adds, source_node_id, role_node_id, target_node_id);
-        open_layer.adds.link(source_node_id, PROFIL, role_node_id, target_node_id, count)
+        open_layer.adds.link(source_node_id, stats_family, role_node_id, target_node_id, count)
     }
     pub fn replace(&mut self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId, count: Count) -> Result<(), MemoryError> {
+        let stats_family = self.families().stats;
         let open_layer = self.open_mut();
         Self::touch_edge(&mut open_layer.sets, source_node_id, role_node_id, target_node_id);
-        open_layer.sets.set(source_node_id, PROFIL, role_node_id, target_node_id, count)
+        open_layer.sets.set(source_node_id, stats_family, role_node_id, target_node_id, count)
     }
     pub fn link_derived(&mut self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId, count: Count) -> Result<(), MemoryError> {
+        let derived_family = self.families().derived;
         let open_layer = self.open_mut();
         Self::touch_edge(&mut open_layer.adds, source_node_id, role_node_id, target_node_id);
-        open_layer.adds.link(source_node_id, DERIVE, role_node_id, target_node_id, count)
+        open_layer.adds.link(source_node_id, derived_family, role_node_id, target_node_id, count)
     }
     /// `find` consulte l'ouvert, puis les gelés, puis la base.
     pub fn find(&self, skeleton: &Skeleton) -> Option<NodeId> {
@@ -212,21 +226,21 @@ impl View {
         }
         chains
     }
-    /// Un composé dans la vue : rappel → +count dans l'ouvert (kind + projection) ; neuf → structure dans l'ouvert.
+    /// Un composé dans la vue : rappel → +count dans l'ouvert (kind + projection dans la famille comptée) ; neuf → structure dans l'ouvert.
     pub fn compound(&mut self, ids: &IdSpace, skeleton: Skeleton, count: Count) -> Result<(NodeId, bool), MemoryError> {
         let layout = self.base.layout();
-        let projection = layout.projection;
+        let (structure_family, stats_family) = (layout.families.structure, layout.families.stats);
         let head_node_id = skeleton.head(&layout).ok_or(MemoryError::NENode)?;
         if let Some(compound_node_id) = self.find(&skeleton) {
             // les chaînes de têtes se lisent dans TOUTE la vue, AVANT d'emprunter l'ouvert
             let chains = self.head_chains(&self.parts(compound_node_id));
             let open_layer = self.open_mut();
             Self::touch_edge(&mut open_layer.adds, compound_node_id, KIND, head_node_id);
-            open_layer.adds.link(compound_node_id, STRUCTURE, KIND, head_node_id, count)?;
+            open_layer.adds.link(compound_node_id, structure_family, KIND, head_node_id, count)?;
             for (role_node_id, chain_node_id) in chains {
                 Self::touch_edge(&mut open_layer.adds, chain_node_id, role_node_id, head_node_id);
                 if chain_node_id != head_node_id {
-                    open_layer.adds.link(chain_node_id, projection, role_node_id, head_node_id, count)?;
+                    open_layer.adds.link(chain_node_id, stats_family, role_node_id, head_node_id, count)?;
                 }
             }
             return Ok((compound_node_id, false));
@@ -244,7 +258,7 @@ impl View {
         for (role_node_id, chain_node_id) in chains {
             Self::touch_edge(&mut open_layer.adds, chain_node_id, role_node_id, head_node_id);
             if chain_node_id != head_node_id {
-                open_layer.adds.link(chain_node_id, projection, role_node_id, head_node_id, count)?;
+                open_layer.adds.link(chain_node_id, stats_family, role_node_id, head_node_id, count)?;
             }
         }
         Ok((compound_node_id, true))
@@ -263,11 +277,15 @@ impl View {
 }
 
 impl Read for View {
+    fn layout(&self) -> Layout {
+        self.base.layout()
+    }
     fn links_typed(&self, source_node_id: NodeId) -> Vec<(NodeId, NodeId, Count)> {
-        self.merged_out(source_node_id).into_iter().filter(|(key, _)| key.family() == PROFIL).map(|(key, count)| (key.role(), key.node, count)).collect()
+        let stats_family = self.families().stats;
+        self.merged_out(source_node_id).into_iter().filter(|(key, _)| key.family() == stats_family).map(|(key, count)| (key.role(), key.node, count)).collect()
     }
     fn closests(&self, source_node_id: NodeId) -> Vec<(NodeId, f32)> {
-        let stats_family = self.base.layout().stats;
+        let stats_family = self.families().stats;
         let mut scores: FxHashMap<NodeId, f32> = FxHashMap::default();
         for (key_sv, w_sv) in self.merged_out(source_node_id) {
             if key_sv.family() != stats_family || w_sv == 0 {
@@ -287,31 +305,36 @@ impl Read for View {
         self.base.motif_confidence(role_node_ids, head_node_id)
     }
     fn head(&self, compound_node_id: NodeId) -> Option<NodeId> {
-        self.merged_out(compound_node_id).into_iter().find(|(key, _)| key.famrole == Key::famrole(STRUCTURE, KIND)).map(|(key, _)| key.node)
+        let kind_famrole = Key::famrole(self.families().structure, KIND);
+        self.merged_out(compound_node_id).into_iter().find(|(key, _)| key.famrole == kind_famrole).map(|(key, _)| key.node)
     }
     fn parts(&self, compound_node_id: NodeId) -> Vec<(NodeId, NodeId)> {
-        self.merged_out(compound_node_id).into_iter().filter(|(key, _)| key.family() == STRUCTURE && key.role() != KIND).map(|(key, _)| (key.role(), key.node)).collect()
+        let structure_family = self.families().structure;
+        self.merged_out(compound_node_id).into_iter().filter(|(key, _)| key.family() == structure_family && key.role() != KIND).map(|(key, _)| (key.role(), key.node)).collect()
     }
     fn compound_count(&self, compound_node_id: NodeId) -> Option<Count> {
-        self.fold_out(compound_node_id, Key::new(STRUCTURE, KIND, self.head(compound_node_id)?))
+        self.fold_out(compound_node_id, Key::new(self.families().structure, KIND, self.head(compound_node_id)?))
     }
     fn numeric(&self, node_id: NodeId) -> Option<f64> {
         self.base.numeric(node_id).or_else(|| self.layers_top_down().iter().find_map(|layer| layer.adds.numeric(node_id)))
     }
     fn derived(&self, source_node_id: NodeId, role_node_id: NodeId) -> Vec<(NodeId, Count)> {
-        self.merged_out(source_node_id).into_iter().filter(|(key, _)| key.famrole == Key::famrole(DERIVE, role_node_id)).map(|(key, count)| (key.node, count)).collect()
+        let derived_famrole = Key::famrole(self.families().derived, role_node_id);
+        self.merged_out(source_node_id).into_iter().filter(|(key, _)| key.famrole == derived_famrole).map(|(key, count)| (key.node, count)).collect()
     }
     fn occurrences(&self, part_node_id: NodeId, role_node_id: NodeId) -> Vec<NodeId> {
-        self.merged_in(part_node_id).into_iter().filter(|(key, _)| key.famrole == Key::famrole(STRUCTURE, role_node_id)).map(|(key, _)| key.node).collect()
+        let part_famrole = Key::famrole(self.families().structure, role_node_id);
+        self.merged_in(part_node_id).into_iter().filter(|(key, _)| key.famrole == part_famrole).map(|(key, _)| key.node).collect()
     }
     fn matching(&self, constraints: &[(u8, NodeId, NodeId)], forbidden: &[(NodeId, NodeId)]) -> Vec<NodeId> {
         if constraints.is_empty() {
             return Vec::new();
         }
+        let structure_family = self.families().structure;
         let mut candidate_sets: Vec<Vec<NodeId>> = constraints.iter().map(|&(family, role_node_id, part_node_id)| {
             let famrole = Key::famrole(family, role_node_id);
             let mut candidates: Vec<NodeId> = self.merged_in(part_node_id).into_iter().filter(|(key, _)| key.famrole == famrole).map(|(key, _)| key.node).collect();
-            if family == STRUCTURE {
+            if family == structure_family {
                 for group_node_id in self.occurrences(part_node_id, KIND) {
                     candidates.extend(self.merged_in(group_node_id).into_iter().filter(|(key, _)| key.famrole == famrole).map(|(key, _)| key.node));
                 }
@@ -329,9 +352,9 @@ impl Read for View {
     }
 }
 
-/// La consolidation : rejouer les deltas d'une liste (du plus ancien au plus récent) dans UN calque.
-pub fn consolidate(layers: &[Arc<Layer>]) -> Result<Layer, MemoryError> {
-    let layout = layers.first().map(|layer| layer.layout()).unwrap_or_default();
+/// La consolidation : rejouer les deltas d'une liste (du plus ancien au plus récent) dans UN calque, de la
+/// disposition `layout` (celle de la base que ces calques recouvrent : une liste vide n'en a pas, D58).
+pub fn consolidate(layout: Layout, layers: &[Arc<Layer>]) -> Result<Layer, MemoryError> {
     let mut merged_layer = Layer::new(layout);
     for layer in layers {
         replay_into(&layer.sets, &mut merged_layer.sets, true)?;
@@ -372,6 +395,7 @@ fn replay_into(source_memory: &Memory, target_memory: &mut Memory, as_set: bool)
 /// dans un calque rejoué avant) devient un alias de l'existant, comptes sommés.
 pub fn consolidate_into_base(base: &Memory, layers: &[Arc<Layer>]) -> Result<(Memory, FxHashMap<NodeId, NodeId>), MemoryError> {
     let mut merged_memory = base.clone_all();
+    let structure_family = base.layout().families.structure;
     let mut alias: FxHashMap<NodeId, NodeId> = FxHashMap::default();
     let translate = |alias: &FxHashMap<NodeId, NodeId>, node_id: NodeId| -> NodeId { *alias.get(&node_id).unwrap_or(&node_id) };
     for layer in layers {
@@ -405,10 +429,10 @@ pub fn consolidate_into_base(base: &Memory, layers: &[Arc<Layer>]) -> Result<(Me
                 }
             }
         }
-        // 2. les autres arêtes (profil, nature, dérivé), ids traduits par l'alias
+        // 2. les autres arêtes (comptées, natures, dérivées, libres), ids traduits par l'alias
         for node_id in layer.adds.ids() {
             for (key, edge) in layer.adds.out(node_id).unwrap().iter() {
-                if key.family() == STRUCTURE {
+                if key.family() == structure_family {
                     continue;
                 }
                 let (source_node_id, target_node_id) = (translate(&alias, node_id), translate(&alias, key.node));

@@ -1,5 +1,9 @@
 # Mise à jour D57 — la famille statistique déclarée, le miroir sans PMI : ce qui a été fait dans ton code, et où reprendre
 
+> ⚠️ **Dépassée en partie par D58 (17 octobre 2026).** Les constantes de famille citées ici (`PROFIL`, `STRUCTURE`, `NATURE`,
+> `DERIVE`, `LAYOUT`) et le champ `projection` n'existent plus : les familles sont rangées dans la base et relues par le code. Ce qui
+> change dans ton code : `02-MISE-A-JOUR-D58.md`.
+
 > Décision : `SPECS-A-CADRER.md` D57 (15 octobre 2026). Le détail : roadmap 02 pas 2 (§2.1 à §2.4) et pas 3 (§3.1 à §3.3), §3.4.4 (`sleep`,
 > `pmi`, `closests`) ; roadmaps 05, 08, 10 ; `REALISATION-FINALE.md` §1.2.
 

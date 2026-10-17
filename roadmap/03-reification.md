@@ -33,13 +33,18 @@ dès le pas 6 de l'étape 2. Ce que ça donne :
 w = warm    { agent: earth, aspect: en_cours }           ← créé d'abord (feuille)
 b = believe { agent: scientists, patient: w }            ← w est une PARTIE
 
-in[w]  : STRUCTURE patient b                             ← w apparaît dans b
+in[w]  : structure patient b                             ← w apparaît dans b
 in[b]  : (rien)                                          ← b n'apparaît nulle part : PREMIER PLAN
-out[w] : PROFIL patient believe 1                        ← w a un PROFIL : il est patient de believe (projection)
-out[warm] : PROFIL patient believe 1                     ← et sa tête aussi (chaîne des têtes)
+out[w] : stats patient believe 1                         ← w a un profil : il est patient de believe (projection)
+out[warm] : stats patient believe 1                      ← et sa tête aussi (chaîne des têtes)
 ```
 
-- **Le premier plan se lit dans la tranche STRUCTURE entrante** : vide = contenu par personne.
+(`structure` et `stats` nomment la fonction de la famille ; son numéro est celui que la base a reçu à sa création, D58.)
+
+```
+```
+
+- **Le premier plan se lit dans la tranche `structure` entrante** : vide = contenu par personne.
 - **Un cycle est impossible par construction** : pour que `a` contienne `b`, `b` doit
   exister avant ; pour que `b` contienne `a`, `a` doit exister avant `b`. Et un composé ne
   se modifie jamais (I1) — il n'existe pas de `add_part`. `MemoryError::Cycle` (ex-D35)
@@ -56,12 +61,12 @@ out[warm] : PROFIL patient believe 1                     ← et sa tête aussi (
 /// 0 = premier plan ; sinon 1 + le minimum sur les contenants. Termine : un contenant a un id plus grand.
 pub fn depth(&self, compound_node_id: NodeId) -> Option<usize> {
     if !self.is_compound(compound_node_id) { return None; }
-    let container_node_ids: Vec<NodeId> = self.r#in(compound_node_id)?.family(STRUCTURE).map(|(key, _)| key.node).collect();
+    let container_node_ids: Vec<NodeId> = self.r#in(compound_node_id)?.family(self.layout.families.structure).map(|(key, _)| key.node).collect();
     if container_node_ids.is_empty() { return Some(0); }
     container_node_ids.iter().filter_map(|&container_node_id| self.depth(container_node_id)).min().map(|depth| depth + 1)
 }
 pub fn detours(&self, compound_node_id: NodeId, qualifier_role_node_ids: &[NodeId]) -> Vec<(NodeId, NodeId)>   // les parties dont le rôle est dans l'ensemble
-pub fn has_part(&self, compound_node_id: NodeId, role_node_id: NodeId, part_node_id: NodeId) -> bool   // out.get(Key::new(STRUCTURE, role, part))
+pub fn has_part(&self, compound_node_id: NodeId, role_node_id: NodeId, part_node_id: NodeId) -> bool   // out.get(Key::new(self.layout.families.structure, role, part))
 pub fn part(&self, compound_node_id: NodeId, role_node_id: NodeId) -> Option<NodeId>   // la première partie d'un rôle
 ```
 
@@ -76,7 +81,7 @@ pub fn part(&self, compound_node_id: NodeId, role_node_id: NodeId) -> Option<Nod
 /// Exemple : 71 donne 0 ; 70 donne 1 ; cat donne rien, ce n'est pas un composé.
 ///
 /// Ce qu'elle fait : le corps ci-dessus. Si le nœud n'est pas un composé, rien. Les contenants sont les cibles de la
-/// tranche STRUCTURE de la table entrante (les composés dont ce nœud est une partie). S'il n'y en a pas, 0. Sinon, 1
+/// tranche `families.structure` de la table entrante (les composés dont ce nœud est une partie). S'il n'y en a pas, 0. Sinon, 1
 /// plus la plus petite profondeur parmi les contenants (un appel récursif). La récursion termine toujours : un
 /// contenant a été créé après ses parties, donc il a un id plus grand.
 pub fn depth(&self, compound_node_id: NodeId) -> Option<usize> {
@@ -101,7 +106,7 @@ pub fn detours(&self, compound_node_id: NodeId, qualifier_role_node_ids: &[NodeI
 ///
 /// Exemple : (70, attribut, blue) donne vrai ; (70, attribut, red) donne faux.
 ///
-/// Ce qu'elle fait : prend la table sortante ; vrai si `get` sur la clé (STRUCTURE, rôle, partie) rend une arête ; faux
+/// Ce qu'elle fait : prend la table sortante ; vrai si `get` sur la clé (`families.structure`, rôle, partie) rend une arête ; faux
 /// si le nœud n'existe pas.
 pub fn has_part(&self, compound_node_id: NodeId, role_node_id: NodeId, part_node_id: NodeId) -> bool {
     todo!()
@@ -113,13 +118,13 @@ pub fn has_part(&self, compound_node_id: NodeId, role_node_id: NodeId, part_node
 ///
 /// Exemple : (71, agent) donne cat ; (71, lieu) donne rien.
 ///
-/// Ce qu'elle fait : prend la table sortante ; prend la tranche (STRUCTURE, rôle) ; rend le nœud de sa première arête.
+/// Ce qu'elle fait : prend la table sortante ; prend la tranche (`families.structure`, rôle) ; rend le nœud de sa première arête.
 pub fn part(&self, compound_node_id: NodeId, role_node_id: NodeId) -> Option<NodeId> {
     todo!()
 }
 ```
 
-`is_top_level` existe depuis l'étape 2 (`in[compound_node_id].family(STRUCTURE)` vide).
+`is_top_level` existe depuis l'étape 2 (`in[compound_node_id].family(self.layout.families.structure)` vide).
 
 **Vert quand :** `cargo test --lib` → 15 (14 + le mini-test ci-dessous, dans `memory/tests.rs`) :
 
@@ -127,8 +132,8 @@ pub fn part(&self, compound_node_id: NodeId, role_node_id: NodeId) -> Option<Nod
     #[test]
     fn nesting_is_read_from_in_structure() {
         let mut m = base(41);                                 // 31=warm 32=earth 33=believe 34=scientists 36=agent 37=patient (des nœuds touchés)
-        m.insert_compound(40, Skeleton::canonical(&LAYOUT, 31, &[(36, 32)]), 1).unwrap();          // warm{agent: earth}
-        m.insert_compound(41, Skeleton::canonical(&LAYOUT, 33, &[(36, 34), (37, 40)]), 1).unwrap(); // believe{…, patient: warm{…}}
+        m.insert_compound(40, Skeleton::canonical(&TEST_LAYOUT, 31, &[(36, 32)]), 1).unwrap();          // warm{agent: earth}
+        m.insert_compound(41, Skeleton::canonical(&TEST_LAYOUT, 33, &[(36, 34), (37, 40)]), 1).unwrap(); // believe{…, patient: warm{…}}
         assert!(!m.is_top_level(40) && m.is_top_level(41));
         assert_eq!((m.depth(40), m.depth(41), m.depth(32)), (Some(1), Some(0), None));
     }

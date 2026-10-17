@@ -1,6 +1,6 @@
 //! L'échelle (étape 8, D17) : la forme archivée de `Takalaya`, ouverte par mmap et lue EN PLACE.
-use crate::memory::{ArchivedAdj, ArchivedMemory, ArchivedNodeStore, Edge, Key};
-use crate::reserved::{KIND, PROFIL, STRUCTURE};
+use crate::memory::{ArchivedAdj, ArchivedMemory, ArchivedNodeStore, Edge, Families, Key};
+use crate::reserved::KIND;
 use crate::{ArchivedTakalaya, Count, NodeId, Takalaya, TakalayaError};
 use rkyv::rend::u32_le;
 use std::path::Path;
@@ -42,6 +42,11 @@ impl ArchivedView {
     fn memory(&self) -> &ArchivedMemory {
         &self.root().memory
     }
+    /// Les familles de la base archivée (D58), lues dans le fichier : un `u8` archivé est un `u8`.
+    fn families(&self) -> Families {
+        let archived_families = &self.memory().layout.families;
+        Families { structure: archived_families.structure, stats: archived_families.stats, nature: archived_families.nature, derived: archived_families.derived }
+    }
     fn node_out(&self, node_id: NodeId) -> Option<&ArchivedAdj<Edge>> {
         if node_id == 0 {
             return None;
@@ -70,14 +75,15 @@ impl ArchivedView {
         }
     }
     pub fn weight(&self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId) -> Option<Count> {
-        self.get(source_node_id, Key::new(PROFIL, role_node_id, target_node_id))
+        self.get(source_node_id, Key::new(self.families().stats, role_node_id, target_node_id))
     }
     pub fn weight_all(&self, source_node_id: NodeId, target_node_id: NodeId) -> Option<Count> {
         let adjacency = self.node_out(source_node_id)?;
+        let stats_family = self.families().stats;
         let mut sum = 0;
         let mut found = false;
         for (key, count) in self.iter(adjacency) {
-            if key.family() == PROFIL && key.node == target_node_id {
+            if key.family() == stats_family && key.node == target_node_id {
                 sum += count;
                 found = true;
             }
@@ -86,9 +92,10 @@ impl ArchivedView {
     }
     pub fn links_all(&self, source_node_id: NodeId) -> Vec<(NodeId, Count)> {
         let Some(adjacency) = self.node_out(source_node_id) else { return Vec::new() };
+        let stats_family = self.families().stats;
         let mut sums: rustc_hash::FxHashMap<NodeId, Count> = rustc_hash::FxHashMap::default();
         for (key, count) in self.iter(adjacency) {
-            if key.family() == PROFIL {
+            if key.family() == stats_family {
                 *sums.entry(key.node).or_insert(0) += count;
             }
         }
@@ -96,7 +103,8 @@ impl ArchivedView {
     }
     pub fn compound_count(&self, compound_node_id: NodeId) -> Option<Count> {
         let adjacency = self.node_out(compound_node_id)?;
-        self.iter(adjacency).find(|(key, _)| key.famrole == Key::famrole(STRUCTURE, KIND)).map(|(_, count)| count)
+        let kind_famrole = Key::famrole(self.families().structure, KIND);
+        self.iter(adjacency).find(|(key, _)| key.famrole == kind_famrole).map(|(_, count)| count)
     }
     /// Le nom d'une notion, lu dans les symboles archivés : son étiquette dans la langue des textes,
     /// sinon sa première étiquette (D55 — la même règle que la façade).

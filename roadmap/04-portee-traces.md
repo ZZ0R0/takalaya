@@ -50,10 +50,10 @@ d'origine, la date et la provenance.
 Après *« No dog can fly »* — `fly{agent: dog{quant: aucun}, modalité: possible, polarité: non}` :
 
 ```
-g = 60 : STRUCTURE kind dog 1 · STRUCTURE quant aucun 1
-e = 61 : STRUCTURE kind fly 1 · STRUCTURE agent 60 1 · STRUCTURE modalité possible 1 · STRUCTURE polarité non 1
-in[non] : STRUCTURE polarité 61                       ← « tous les événements niés » = une tranche
-out[dog] : PROFIL agent fly 1                          ← la projection passe par le groupe
+g = 60 : structure kind dog 1 · structure quant aucun 1
+e = 61 : structure kind fly 1 · structure agent 60 1 · structure modalité possible 1 · structure polarité non 1
+in[non] : structure polarité 61                       ← « tous les événements niés » = une tranche
+out[dog] : stats agent fly 1                           ← la projection passe par le groupe (stats : la famille comptée)
 ```
 
 Et *« plus d'une heure »* — `q = heure{valeur: 1, cmp: >}` : `numbers[id("1")] = 1.0` ;
@@ -155,7 +155,7 @@ parties) ; T4.5 (persistance : rien à faire).
 - `quantities(&self, source_node_id: NodeId, role_node_id: NodeId) -> Vec<(f64, NodeId, Option<NodeId>, Count)>` — *À quoi ça sert* : « qu'a-t-on lu comme
   poids du lynx ? » : chaque quantité atteinte par ce rôle, avec sa valeur, son unité, son comparateur éventuel et le nombre de fois où on l'a lue.
   *Exemple* : (lynx, weight) après trois lectures de 20 kg et une de 25 kg donne (20.0, kg, rien, 3) et (25.0, kg, rien, 1).
-  *Ce qu'elle fait* : pour chaque (cible, compte) de `links` de `Memory` (famille PROFIL) : la cible doit avoir une tête (l'unité) et une partie au rôle
+  *Ce qu'elle fait* : pour chaque (cible, compte) de `links` de `Memory` (la famille comptée, `self.families().stats`) : la cible doit avoir une tête (l'unité) et une partie au rôle
   valeur qui a une valeur numérique ; sinon on la saute (ce n'est pas une quantité). Le comparateur est la partie au rôle cmp, s'il y en a une.
   Rend (valeur, unité, comparateur ou rien, compte).
 - `mean_quantity(&self, source_node_id: NodeId, role_node_id: NodeId) -> Option<(f64, NodeId)>` — *À quoi ça sert* : la moyenne pondérée par les comptes,

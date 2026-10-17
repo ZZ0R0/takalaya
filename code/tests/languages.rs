@@ -1,7 +1,7 @@
 //! Étape 7, T7.1–T7.6 : plusieurs langues sur les mêmes notions ; les formes ; le son.
 #[path = "common/profile.rs"]
 mod profile;
-use profile::Profil;
+use profile::{Profil, FAMILIES};
 #[path = "common/languages.rs"]
 mod langues;
 use langues::Langues;
@@ -10,7 +10,7 @@ use takalaya::Takalaya;
 /// T7.1 — deux langues, deux notions… jusqu'à ce qu'une dénotation les lie.
 #[test]
 fn t7_01_two_languages_share_a_notion_when_denoted() {
-    let mut t = Takalaya::new("fr");
+    let mut t = Takalaya::new("fr", FAMILIES);
     let chat = t.intern_in("fr", "chat").unwrap();
     let cat = t.intern_in("en", "cat").unwrap();
     assert_ne!(chat, cat);
@@ -24,7 +24,7 @@ fn t7_01_two_languages_share_a_notion_when_denoted() {
 /// T7.2 — l'homonymie entre langues est séparée par la clé (langue, chaîne).
 #[test]
 fn t7_02_homonyms_across_languages() {
-    let mut t = Takalaya::new("fr");
+    let mut t = Takalaya::new("fr", FAMILIES);
     let chat_fr = t.intern_in("fr", "chat").unwrap();
     let chat_en = t.intern_in("en", "chat").unwrap();               // la discussion
     assert_ne!(chat_fr, chat_en);
@@ -36,7 +36,7 @@ fn t7_02_homonyms_across_languages() {
 /// T7.3 — la polysémie (2.5 amendé) : une étiquette, deux notions, par compte décroissant.
 #[test]
 fn t7_03_polysemy_candidates_ordered() {
-    let mut t = Takalaya::new("fr");
+    let mut t = Takalaya::new("fr", FAMILIES);
     let animal = t.intern_in("fr", "souris").unwrap();
     let device = t.intern_in("fr", "périphérique").unwrap();
     t.denote("fr", "souris", device, 140).unwrap();
@@ -49,7 +49,7 @@ fn t7_03_polysemy_candidates_ordered() {
 /// T7.4 — un mot inconnu : Levenshtein sur les étiquettes de la même langue, longueur voisine.
 #[test]
 fn t7_04_nearest_unknown_word() {
-    let mut t = Takalaya::new("fr");
+    let mut t = Takalaya::new("fr", FAMILIES);
     for w in ["chat", "chats", "chien", "chatte", "chapeau"] { t.intern_in("fr", w).unwrap(); }
     let n = t.nearest("fr", "chattes", 2);
     assert_eq!(n[0], ("chatte", 1));
@@ -61,7 +61,7 @@ fn t7_04_nearest_unknown_word() {
 /// T7.5 — les formes fléchies : lemme + traits, et la génération inverse.
 #[test]
 fn t7_05_forms() {
-    let mut t = Takalaya::new("fr");
+    let mut t = Takalaya::new("fr", FAMILIES);
     const NUMBER: u8 = 0; const PLURAL: u8 = 1;
     t.add_form("fr", "chats", "chat", &[(NUMBER, PLURAL)]).unwrap();
     assert_eq!(t.lemma_of("fr", "chats"), vec![("chat", vec![(NUMBER, PLURAL)])]);
@@ -75,7 +75,7 @@ fn t7_05_forms() {
 /// T7.6 — le son est une langue : les homophones ; `closests` n'est pas pollué.
 #[test]
 fn t7_06_sound_is_a_language() {
-    let mut t = Takalaya::new("fr");
+    let mut t = Takalaya::new("fr", FAMILIES);
     let ver = t.intern_in("fr", "ver").unwrap();
     let verre = t.intern_in("fr", "verre").unwrap();
     let vert = t.intern_in("fr", "vert").unwrap();

@@ -75,6 +75,7 @@ parent   : { cat → lynx, wolf → lynx }
 
    ```rust
    pub trait Read {
+       fn layout(&self) -> Layout;                                                               // la disposition de la base lue : ses familles (D58)
        fn links_typed(&self, source_node_id: NodeId) -> Vec<(NodeId, NodeId, Count)>;
        fn links(&self, source_node_id: NodeId, role_node_id: NodeId) -> Vec<(NodeId, Count)>;   // défaut : links_typed filtré sur le rôle
        fn out_count(&self, source_node_id: NodeId) -> Count;                                     // défaut : Σ des comptes de links_typed
@@ -93,11 +94,14 @@ parent   : { cat → lynx, wolf → lynx }
    ```
 
    *À quoi sert le trait* : `walk.rs` ne doit pas savoir s'il lit la base (`Memory`) ou une vue à calques (`View`, étape 8) — il lit « quelque chose
-   qui répond à ces 14 questions ». *Exemple* : `step(&memory, …)` et `step(&view, …)` sont le même code.
+   qui répond à ces 15 questions ». *Exemple* : `step(&memory, …)` et `step(&view, …)` sont le même code. La quinzième, `layout`, dit au
+   raisonneur où sont les familles de la base qu'il lit : `fill` en tire `families.structure` pour ses squelettes (D58).
    Les quatre méthodes « défaut » ont un corps dans le trait : `links` filtre `links_typed` sur le rôle demandé et garde (cible, compte) ; `out_count` somme les comptes
    de `links_typed` ; `part` cherche dans `parts` la première paire de ce rôle ; `is_compound` demande si `head` rend quelque chose. Elles existent pour que `View`
    (étape 8) n'ait pas à les écrire. L'`impl Read for Memory` les redéfinit toutes, chacune par un appel à la méthode de `Memory` du même nom : les versions directes de
-   `Memory` lisent une tranche au lieu de filtrer une liste, elles sont plus rapides.
+   `Memory` lisent une tranche au lieu de filtrer une liste, elles sont plus rapides. Quatre d'entre elles prennent une famille côté `Memory`
+   (`links_typed`, `links`, `out_count`, `derived`) : `Read for Memory` leur passe `self.layout.families.stats`, ou `.derived` pour `derived`,
+   la famille lue dans la base (D58) ; `layout` rend `Memory::layout(self)`.
 2. `step<R: Read + ?Sized>(memory: &R, frontier: &Frontier, operation: &Operation, cursors: &Cursors) -> Frontier` — *sert à* : UN pas de recherche :
    à partir des nœuds atteints (`frontier.partials`), avancer d'un lien selon `operation`, agréger, tronquer — et rendre la nouvelle frontière.
    Ne décide rien : quelle opération, combien de pas, c'est Cortex. *Exemple* : depuis `lynx` (score ∞), `Closest(2)` rend `[cat 3.42, wolf 3.14]` (le cas chiffré ci-dessus) ;
@@ -108,7 +112,7 @@ parent   : { cat → lynx, wolf → lynx }
    - Pour chaque partiel de la frontière, sauté si sa profondeur a déjà atteint `cursors.max_depth` :
    - `Follow` avec un rôle optionnel : pour chaque (rôle, cible, compte) de `links_typed` sur le nœud du partiel, en sautant les comptes nuls et, si un rôle est demandé,
      les autres rôles : `push` la cible, à la profondeur plus un, avec `series` du score du partiel et du compte, et le motif du partiel prolongé de ce rôle.
-   - `Closest` avec un nombre `keep` : prend `closests` du nœud sur la famille PROFIL, le trie par score décroissant puis par id, et n'en garde que les `keep` premiers.
+   - `Closest` avec un nombre `keep` : prend `closests` du nœud (sur la famille comptée de la base, que `Memory` lit dans son `Layout`), le trie par score décroissant puis par id, et n'en garde que les `keep` premiers.
      **C'est ici, et seulement ici, qu'on tronque** (D20). Chaque candidat gardé est poussé avec `series` du score et de sa similarité, le motif prolongé de `≈` (le rôle 8).
    - `Diffuse` : comme `Follow` sans rôle, mais chaque score est divisé par la masse sortante du nœud (`out_count`, au moins 1) : un hub diffuse peu à chacun.
    - `Compare` : ne fait rien ici (voir `compare`, pas 4).
@@ -138,7 +142,7 @@ motif `[assoc]`), `t5_02` (série : `c` à 1,333, profondeur 2), `t5_03` (parall
   profil du premier celui qui mène au second et prend son rôle ; s'il n'y en a pas, le pas venait de `Closest`, le rôle est `≈`.
 - `proximity<R: Read + ?Sized>(memory: &R, node_id: NodeId, region: &[NodeId]) -> Score` — *sert à* : « ce nœud est-il proche de ce groupe de nœuds ? » —
   un score, pour trier des candidats par contexte (étape 5 côté Cortex : `paris` est plus proche de `{capital, france}` que de `{guitar}`).
-  *Ce qu'elle fait* : calcule une fois `closests` du nœud sur PROFIL et ses liens de profil ; pour chaque membre de la région, additionne le score `closests` vers ce
+  *Ce qu'elle fait* : calcule une fois `closests` du nœud (la famille comptée) et ses liens de profil ; pour chaque membre de la région, additionne le score `closests` vers ce
   membre (0 s'il n'y est pas) et les comptes des liens directs vers ce membre ; rend la somme sur tous les membres.
 
 **Vert quand :** `t5_08` (`trace(hunt) == [lynx, cat, hunt]` ; `trace_roles` = `(lynx, ≈,
@@ -238,13 +242,13 @@ si on a lu 800 fois `manger{renard, souris, polarité: non}` → `No`. Les étap
 
 Les fonctions de la façade autour de `fill` :
 
-- **La question** n'est pas une fonction de la façade (D56) : c'est un squelette, `Skeleton::canonical(&LAYOUT, manger, &[(agent, renard), (patient, souris)])`,
+- **La question** n'est pas une fonction de la façade (D56) : c'est un squelette, `Skeleton::canonical(&t.memory().layout(), manger, &[(agent, renard), (patient, souris)])` (la disposition de la base, D58),
   construit par l'appelant avec des ids résolus. Un mot inconnu n'a pas d'id : la question n'existe pas.
 - `link_derived(&mut self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId, confidence: f32) -> Result<(), TakalayaError>` — *À quoi ça sert* :
   écrire à la main une arête de la famille DÉRIVÉ (ce que la nuit fera à l'étape 8) : « chat ≈ renard à 0,82 », ou « ce composé nié est une exception
   à ce schéma » (des composés : ce sont des ids comme les autres). Le compte stocké est la confiance multipliée par 1000, tronquée.
-  *Ce qu'elle fait* : `link` de `Memory` avec la famille DERIVE et ce compte.
-- `derived(&self, source_node_id: NodeId, role_node_id: NodeId) -> Vec<(NodeId, f32)>` — *Ce qu'elle fait* : `links` de `Memory` sur la famille DERIVE ;
+  *Ce qu'elle fait* : `let derived_family = self.families().derived;` puis `link` de `Memory` avec cette famille et ce compte.
+- `derived(&self, source_node_id: NodeId, role_node_id: NodeId) -> Vec<(NodeId, f32)>` — *Ce qu'elle fait* : `links` de `Memory` sur la famille dérivée de la base, `self.families().derived` ;
   chaque compte divisé par 1000 ; trié par confiance décroissante, puis par id.
 - `confidence(&self, node_id: NodeId) -> Option<f32>` — *À quoi ça sert* : la confiance d'un schéma (sa couverture, étape 8). *Ce qu'elle fait* : lit la colonne `confidence`
   de `Memory` (`set_confidence(&mut self, node_id: NodeId, confidence: f32)` insère ; `confidence(&self, node_id: NodeId) -> Option<f32>` lit ; toutes deux dans `columns.rs`).

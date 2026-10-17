@@ -3,9 +3,10 @@ use super::*;
 
 impl Memory {
     /// Le compte d'UNE arête : « combien de fois cette source a-t-elle eu ce rôle vers cette cible, dans cette famille ? »
-    /// La famille et le rôle sont des arguments : `Memory` ne sait pas lesquels la façade utilise (D54) ; c'est `Takalaya::weight`
-    /// qui passe `PROFIL` et le rôle qu'on lui a donné.
-    /// Exemple : (army, PROFIL, agent, build) rend `Some(3)` ; (army, PROFIL, lieu, build) rend `None` ; (army, NATURE, est, notion) rend `Some(1)`.
+    /// La famille et le rôle sont des arguments : `Memory` ne sait pas ce que veut dire une famille (D54) ; c'est
+    /// `Takalaya::weight` qui passe la famille comptée de la base (`families.stats`, D58) et le rôle qu'on lui a donné.
+    /// Exemple, dans une base dont la famille comptée est 1 et celle des natures 2 : (army, 1, agent, build) rend
+    /// `Some(3)` ; (army, 1, lieu, build) rend `None` ; (army, 2, est, notion) rend `Some(1)`.
     /// Ce qu'elle fait : prend la table sortante de la source (`None` si le nœud n'existe pas), y cherche l'arête
     /// (famille, rôle, cible) par `get`, rend son compte.
     pub fn weight(&self, source_node_id: NodeId, family: u8, role_node_id: NodeId, target_node_id: NodeId) -> Option<Count> {
@@ -23,9 +24,9 @@ impl Memory {
         }
         if found { Some(sum) } else { None }
     }
-    /// Le PMI d'une arête de la famille statistique (`Layout.stats`) : le cache posé par `global_pmi_update` ou le PMI vivant.
+    /// Le PMI d'une arête de la famille statistique (`families.stats` du `Layout`) : le cache posé par `global_pmi_update` ou le PMI vivant.
     pub fn pmi(&self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId) -> Option<PMI> {
-        self.out(source_node_id)?.get(Key::new(self.layout.stats, role_node_id, target_node_id)).map(|edge| edge.pmi)
+        self.out(source_node_id)?.get(Key::new(self.layout.families.stats, role_node_id, target_node_id)).map(|edge| edge.pmi)
     }
     /// « Cette arête existe-t-elle ? »
     pub fn has(&self, source_node_id: NodeId, family: u8, role_node_id: NodeId, target_node_id: NodeId) -> bool {

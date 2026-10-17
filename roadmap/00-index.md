@@ -26,14 +26,14 @@ takalaya/
 │   │   ├── lib.rs            ← la FAÇADE `Takalaya`, en trois couches (D56) : RÉSOUDRE (intern, role, id, vocabulary_id — la seule entrée des chaînes), ÉCRIRE et LIRE par ids, rôle explicite
 │   │   ├── ids.rs            ← `IdSpace` : le compteur « prochain numéro libre », un seul pour tout
 │   │   ├── symbols.rs        ← les chaînes : une `Language` par langue (labels, by_string, by_len, forms), `Symbols` = langs + of_notion ; bind, denote, candidates, nearest — AGNOSTIQUE : ne crée aucune langue (D55)
-│   │   ├── reserved.rs       ← le VOCABULAIRE de la façade (D54) : les 4 familles, la disposition `LAYOUT` (structure, kind, projection, stats — D57), le sens du compte par famille, les 55 réservés ; la table 0 `VOCABULARY` et `takes_vocabulary_value` (D55)
+│   │   ├── reserved.rs       ← le VOCABULAIRE de la façade (D54) : les 55 réservés, le sens du compte par fonction de famille ; la table 0 `VOCABULARY` et `takes_vocabulary_value` (D55) — AUCUNE famille : leurs numéros sont choisis par le remplisseur et rangés dans la base (D58)
 │   │   ├── memory/           ← le graphe en ENTIERS, AGNOSTIQUE (D54) : il reçoit des numéros de famille, jamais un sens :
-│   │   │   ├── mod.rs        ←   `Memory`, `MemoryError`, `link` (l'unique écriture), le PMI vivant
+│   │   │   ├── mod.rs        ←   `Families` et `Layout` (la disposition de la base, sans valeur par défaut — D58), `Memory`, `MemoryError`, `link` (l'unique écriture), le PMI vivant
 │   │   │   ├── adj.rs        ←   `Key`, `Edge`, `Adj<V>` — la forme unique de l'arête, les tranches ; `Adj<Edge>` en sortie, `Adj<Count>` en entrée (D57)
 │   │   │   ├── nodes.rs      ←   `Node` (out, in, margin), `NodeStore` (dense / creux)
 │   │   │   ├── reads.rs      ←   les lectures d'une famille : weight, links, links_all, links_typed, sources, out_count
-│   │   │   ├── pmi.rs        ←   la marge, update_pmi, global_pmi_update, closests — sur la famille `layout.stats` (D57)
-│   │   │   ├── compound.rs   ←   Skeleton, find, insert_compound, projection, matching, depth
+│   │   │   ├── pmi.rs        ←   la marge, update_pmi, global_pmi_update, closests — sur la famille `layout.families.stats` (D57, D58)
+│   │   │   ├── compound.rs   ←   Skeleton, find, insert_compound, projection (dans la famille comptée), matching, depth
 │   │   │   ├── columns.rs    ←   numbers, seen, provenance, surface, traits, motifs, confidence
 │   │   │   └── tests.rs      ←   les tests unitaires de Memory
 │   │   ├── walk.rs           ← étape 5 : step, trace, compare, plan, fill (générique sur `Read`)
@@ -44,7 +44,7 @@ takalaya/
 │   │   └── python.rs         ← étape 10 : le pont PyO3 (feature `python`)
 │   └── tests/                ← le contrat : takalaya.rs (étape 1), roles/compounds (2), reification (3),
 │                                scope (4), walk (5), languages (7), layers/night/archived (8), export (9),
-│                                pmi + python/ (10) — tous écrits et vérifiés sur la référence
+│                                pmi + families + python/ (10) — tous écrits et vérifiés sur la référence
 ├── roadmap/                  ← ce dossier
 ├── REALISATION-FINALE.md     ← LA RÉFÉRENCE de la forme finale (04/09) : structures, algorithmes, mesures
 ├── MODELE.md                 ← la forme des objets
@@ -94,6 +94,13 @@ plus de paires chaîne/id. Les tests jouent Cortex par les aides de `tests/commo
 (`profile.rs` pour le pas 3.4.5, `nature.rs` pour le pas 4, `compound.rs` pour les pas 7–8, puis `reification.rs`, `scope.rs`,
 `walk.rs`, `languages.rs`, `export.rs`) ; chaque fichier de test n'inclut que ceux de son étape, et compile dès qu'elle est codée.
 
+**Révision du 17 octobre 2026 (D58).** Les familles appartiennent à la base. Celui qui la remplit choisit, à sa création,
+le numéro de chacune des quatre fonctions de famille : `Takalaya::new("fr", Families { structure: 0, stats: 1, nature: 2,
+derived: 3 })`. Ces numéros sont sauvés dans le `Layout` de la base, et tout le code les y relit, `memory/` comme la façade,
+la nuit et le raisonneur ; aucun fichier de `src/` ne nomme une famille. Les tests jouent le remplisseur : `FAMILIES` est
+déclaré une fois dans `tests/common/profile.rs`. Toute autre valeur de 0 à 255 est une famille libre, que l'étape 10 sait
+écrire et lire.
+
 **Le découpage (6 septembre 2026).** `memory/` est découpé par famille — une famille, un
 fichier, un `impl Memory` — parce que les sous-modules voient les champs privés de
 `Memory` (définie dans `mod.rs`) : aucun `pub(crate)` à ajouter pour ça, et `mod.rs`
@@ -111,7 +118,7 @@ retiré. Ce qui revient plus tard revient **à son étape** (voir le tableau §3
 | Commande | Ce qu'elle fait |
 |---|---|
 | `cargo test --lib` | les tests unitaires **dans** `src/` (10 en fin d'étape 1, 16 en fin d'étape 2) |
-| `cargo test --test takalaya` | les 20 tests fonctionnels de `tests/takalaya.rs` (T1.1–T1.17) — puis `--test roles`, `compounds`, `reification`, `scope`, `walk`, `languages`, `layers`, `night`, `archived`, `export`, `pmi` |
+| `cargo test --test takalaya` | les 20 tests fonctionnels de `tests/takalaya.rs` (T1.1–T1.17) — puis `--test roles`, `compounds`, `reification`, `scope`, `walk`, `languages`, `layers`, `night`, `archived`, `export`, `pmi`, `families` |
 | `cargo test --test takalaya t1_06` | un seul test (préfixe du nom) |
 | `cargo test --release --test takalaya -- --ignored` | les 4 tests de performance (T1.18–T1.21) |
 | `cargo clippy` | l'analyse statique (rust-analyzer l'utilise aussi, voir `.vscode/settings.json`) |

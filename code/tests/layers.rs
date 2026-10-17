@@ -1,18 +1,21 @@
 //! Étape 8, T8.1–T8.11 et T8.14 : les calques, le pli, la consolidation (hash-consing compris).
 #[path = "common/profile.rs"]
 mod profile;
-use profile::Profil;
+use profile::{Profil, FAMILIES};
 #[path = "common/compound.rs"]
 mod compound;
 use compound::Composes;
 use std::sync::Arc;
 use takalaya::layer::{consolidate, consolidate_into_base, set_conflicts, freeze, Layer, Read, View};
-use takalaya::memory::Skeleton;
-use takalaya::reserved::{ASSOC, KIND, LAYOUT, PROFIL};
+use takalaya::memory::{Layout, Skeleton};
+use takalaya::reserved::{ASSOC, KIND};
+
+/// La disposition des calques de test : les familles du remplisseur, et le rôle de tête du vocabulaire.
+const TEST_LAYOUT: Layout = Layout { families: FAMILIES, kind: KIND };
 use takalaya::Takalaya;
 
 fn base() -> (Takalaya, u32, u32, u32, u32) {
-    let mut t = Takalaya::new("fr");
+    let mut t = Takalaya::new("fr", FAMILIES);
     t.assoc_s("guitare", "corde", 12_400).unwrap();
     t.assoc_s("luthier", "bois", 1).unwrap();
     t.assoc_s("micro", "son", 1).unwrap();
@@ -44,8 +47,8 @@ fn t8_02_rewind() {
     assert_eq!(v.weight(g, ASSOC, m), Some(1));
     v.rewind();
     assert_eq!(v.weight(g, ASSOC, m), None);
-    assert_eq!(base.weight(g, PROFIL, ASSOC, c), Some(12_400));
-    assert_eq!(base.weight(g, PROFIL, ASSOC, m), None);
+    assert_eq!(base.weight(g, FAMILIES.stats, ASSOC, c), Some(12_400));
+    assert_eq!(base.weight(g, FAMILIES.stats, ASSOC, m), None);
 }
 
 /// T8.3 — le masque : un sets cache le dessous, pas les adds posés au-dessus.
@@ -74,7 +77,7 @@ fn t8_04_two_contexts() {
 /// T8.5 — closests sur la vue : un voisin commun apporté par un calque compte.
 #[test]
 fn t8_05_closests_through_layers() {
-    let mut t = Takalaya::new("fr");
+    let mut t = Takalaya::new("fr", FAMILIES);
     t.assoc_s("math", "science", 2).unwrap(); t.assoc_s("math", "calcul", 3).unwrap();
     t.assoc_s("physique", "science", 4).unwrap();
     let (math, physique, calcul) = (t.id("math").unwrap(), t.id("physique").unwrap(), t.id("calcul").unwrap());
@@ -90,7 +93,7 @@ fn t8_05_closests_through_layers() {
 /// T8.6 — le gel est définitif : `freeze` consomme — voir le doc-test `compile_fail` de layer.rs.
 #[test]
 fn t8_06_freeze_consumes() {
-    let l = Layer::new(LAYOUT);
+    let l = Layer::new(TEST_LAYOUT);
     let frozen: Arc<Layer> = freeze(l);
     assert!(frozen.is_empty());
     // `l.adds.link(...)` ici ne compile pas : `l` a été déplacé dans `freeze`.
@@ -101,13 +104,13 @@ fn t8_06_freeze_consumes() {
 #[ignore]
 fn t8_07_fold_cost() {
     use std::time::Instant;
-    let mut t = Takalaya::new("fr");
+    let mut t = Takalaya::new("fr", FAMILIES);
     let names: Vec<String> = (0..20_000).map(|i| format!("n{i}")).collect();
     for i in 0..20_000usize { for j in 1..=20usize { let k = (i * 7 + j * 13) % 20_000; if k != i { t.assoc_s(&names[i], &names[k], 1).unwrap(); } } }
     let ids: Vec<u32> = (0..20_000).map(|i| t.id(&names[i]).unwrap()).collect();
     let base = Arc::new(t.into_memory());
     let tt = Instant::now(); let mut s = 0u64;
-    for i in 0..20_000 { s += base.weight(ids[i], PROFIL, ASSOC, ids[(i * 7 + 13) % 20_000]).unwrap_or(0) as u64; }
+    for i in 0..20_000 { s += base.weight(ids[i], FAMILIES.stats, ASSOC, ids[(i * 7 + 13) % 20_000]).unwrap_or(0) as u64; }
     let simple = tt.elapsed();
     let mut v = View::new(base.clone());
     for k in 0..3 { for i in (k..20_000).step_by(997) { v.accumulate(ids[i], ASSOC, ids[(i + 1) % 20_000], 1).unwrap(); } v.commit(); }
@@ -127,7 +130,7 @@ fn t8_08_consolidate_equals_view() {
     let mut v = View::new(base.clone());
     v.accumulate(g, ASSOC, c, 3).unwrap(); v.accumulate(g, ASSOC, l, 2).unwrap(); v.commit();
     v.replace(g, ASSOC, l, 0).unwrap(); v.accumulate(g, ASSOC, m, 7).unwrap(); v.commit();
-    let one = consolidate(&v.frozen).unwrap();
+    let one = consolidate(base.layout(), &v.frozen).unwrap();
     let mut w = View::new(base.clone());
     w.frozen.push(freeze(one));
     for (s, t) in [(g, c), (g, l), (g, m), (l, g)] { assert_eq!(w.weight(s, ASSOC, t), v.weight(s, ASSOC, t), "{s}→{t}"); }
@@ -136,7 +139,7 @@ fn t8_08_consolidate_equals_view() {
 /// T8.9 — un composé dit en calque, versé dans la base → fusionné au squelette existant.
 #[test]
 fn t8_09_compound_merges_into_base() {
-    let mut t = Takalaya::new("fr");
+    let mut t = Takalaya::new("fr", FAMILIES);
     let e = t.event_s("eat", &[("agent", "cat"), ("patient", "mouse")]).unwrap();
     let sk = t.skeleton_of(e).unwrap();
     let ids = t.ids_clone();
@@ -161,12 +164,12 @@ fn t8_10_readers_never_wait() {
     let mut v = View::new(current.read().unwrap().clone());
     v.accumulate(g, ASSOC, m, 1).unwrap(); v.commit();
     let old = current.read().unwrap().clone();
-    let reader = { let cur = current.clone(); std::thread::spawn(move || { let b = cur.read().unwrap().clone(); b.weight(g, PROFIL, ASSOC, c) }) };
+    let reader = { let cur = current.clone(); std::thread::spawn(move || { let b = cur.read().unwrap().clone(); b.weight(g, FAMILIES.stats, ASSOC, c) }) };
     let (nb, _) = consolidate_into_base(&old, &v.frozen).unwrap();          // construit À CÔTÉ
     assert_eq!(reader.join().unwrap(), Some(12_400));
     *current.write().unwrap() = Arc::new(nb);                                // bascule atomique
-    assert_eq!(current.read().unwrap().weight(g, PROFIL, ASSOC, m), Some(1));
-    assert_eq!(old.weight(g, PROFIL, ASSOC, m), None);                               // l'ancienne reste lisible pour qui la tient
+    assert_eq!(current.read().unwrap().weight(g, FAMILIES.stats, ASSOC, m), Some(1));
+    assert_eq!(old.weight(g, FAMILIES.stats, ASSOC, m), None);                               // l'ancienne reste lisible pour qui la tient
 }
 
 /// T8.11 — conflit de sets entre frères : l'ordre décide, et consolidate signale.
@@ -179,7 +182,7 @@ fn t8_11_set_conflicts_are_reported() {
     let siblings = vec![a.frozen[0].clone(), b.frozen[0].clone()];
     let conflicts = set_conflicts(&siblings);
     assert_eq!(conflicts.len(), 1);
-    let one = consolidate(&siblings).unwrap();
+    let one = consolidate(base.layout(), &siblings).unwrap();
     let mut w = View::new(base.clone()); w.frozen.push(freeze(one));
     assert_eq!(w.weight(g, ASSOC, l), Some(9));                              // le dernier de la liste gagne
 }
@@ -187,12 +190,12 @@ fn t8_11_set_conflicts_are_reported() {
 /// T8.14 — le hash-consing à la consolidation : deux calques créent le même composé → un id.
 #[test]
 fn t8_14_hash_consing_at_consolidation() {
-    let mut t = Takalaya::new("fr");
+    let mut t = Takalaya::new("fr", FAMILIES);
     t.accumulate_s("cat", "agent", "eat", 0).unwrap(); t.accumulate_s("mouse", "patient", "eat", 0).unwrap();
     let (eat, cat, mouse, agent, patient) = (t.id("eat").unwrap(), t.id("cat").unwrap(), t.id("mouse").unwrap(), t.vocabulary_id("agent").unwrap(), t.vocabulary_id("patient").unwrap());
     let ids = t.ids_clone();
     let base = Arc::new(t.into_memory());
-    let sk = Skeleton::canonical(&LAYOUT, eat, &[(agent, cat), (patient, mouse)]);
+    let sk = Skeleton::canonical(&TEST_LAYOUT, eat, &[(agent, cat), (patient, mouse)]);
     let mut a = View::new(base.clone()); let (ia, _) = a.compound(&ids, sk.clone(), 1).unwrap(); a.commit();
     let mut b = View::new(base.clone()); let (ib, _) = b.compound(&ids, sk.clone(), 1).unwrap(); b.commit();
     assert_ne!(ia, ib);                                                      // deux contextes, deux ids provisoires
@@ -201,6 +204,6 @@ fn t8_14_hash_consing_at_consolidation() {
     assert_eq!(nb.find(&sk), Some(ia));
     assert_eq!(nb.compound_count(ia), Some(2));
     assert!(nb.occurrences(mouse, patient) == vec![ia]);
-    assert_eq!(nb.weight(cat, PROFIL, agent, eat), Some(2));                         // la projection des deux
+    assert_eq!(nb.weight(cat, FAMILIES.stats, agent, eat), Some(2));                         // la projection des deux
     let _ = KIND;
 }

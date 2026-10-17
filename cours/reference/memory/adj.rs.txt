@@ -29,7 +29,7 @@ impl Key {
 }
 
 /// La valeur d'une arête SORTANTE : le compte, et le PMI (D38 : un cache, à côté du compte, un seul accès).
-/// Le PMI n'a de sens que dans la famille statistique (`Layout.stats`) ; ailleurs il reste à 0.0.
+/// Le PMI n'a de sens que dans la famille statistique (`families.stats` du `Layout`) ; ailleurs il reste à 0.0.
 #[derive(Clone, Copy, Default, Debug, PartialEq, Archive, Serialize, Deserialize)]
 pub struct Edge {
     pub count: Count,

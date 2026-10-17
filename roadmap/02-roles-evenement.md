@@ -8,6 +8,11 @@
 > C'est **la** refonte de la roadmap — la seule. **D54 (23 septembre)** : `memory/` est agnostique — aucune constante de famille ni de rôle
 > n'y entre ; la façade décide la disposition (`Layout`) et nomme les familles dans ses appels. **D57 (15 octobre)** : le `Layout` déclare aussi
 > la famille STATISTIQUE (`stats`) — une seule marge par nœud, un seul `z_alpha` ; et la table entrante, le miroir, ne porte que le compte (`Adj<Count>`).
+> **D58 (17 octobre)** : les familles appartiennent à la BASE. Celui qui la remplit choisit, à sa création, le numéro de chacune
+> des quatre fonctions de famille (`Families { structure, stats, nature, derived }`) ; ils sont rangés dans le `Layout` de la base,
+> et TOUT le code les y relit — la façade comprise. Plus aucune constante de famille : `PROFIL`, `NATURE`, `DERIVE`, `STRUCTURE`
+> et `LAYOUT` n'existent plus, et `projection` est fondu dans `stats`. Ce qui change dans ton code déjà écrit :
+> `short-updates/02-MISE-A-JOUR-D58.md`.
 
 **Objectif :** tout ce qu'on sait d'un nœud devient **une arête** `(famille, rôle, cible) →
 {count, pmi}` ; un nœud, c'est deux tables — `out` et `in` — dont les **familles** sont des
@@ -71,16 +76,21 @@ Les règles qui tiennent toute l'étape :
 
 - **Une arête = `(famille ‖ rôle, cible) → Edge { count, pmi }`** dans la table sortante, quelle que soit la famille ;
   son miroir, dans la table entrante de la cible, ne porte que le compte (D57 : personne ne lit le PMI d'un miroir).
-  STRUCTURE (l'identité, immuable), PROFIL (compté, PMI — l'étape 1), NATURE (déclaré,
-  monotone), DERIVE (la nuit, jetable). Un rôle est un nœud quelconque. Le compte est un `u32` dont le SENS dépend de
-  la famille, et c'est `reserved.rs` qui le dit : occurrences (PROFIL ; STRUCTURE sur la tête), 1 (NATURE ; STRUCTURE sur
-  une partie), millièmes de confiance (DERIVE).
+- **Une famille est un octet de la clé, et ce sont les données qui le choisissent (D58).** Les algorithmes de takalaya
+  servent quatre FONCTIONS de famille : `structure` (l'identité d'un composé, immuable), `stats` (ce qui est compté :
+  marge, PMI — l'étape 1), `nature` (déclaré, monotone), `derived` (la nuit, jetable). Quel octet porte quelle fonction,
+  c'est celui qui remplit la base qui le décide à sa création : `Takalaya::new("fr", Families { structure: 0, stats: 1,
+  nature: 2, derived: 3 })` dans les tests. Ces quatre numéros sont rangés dans la base, et le code les y relit
+  (`self.families().stats`) ; aucun fichier de `src/` n'en écrit un. Tout autre octet est une famille libre (étape 10).
+  Un rôle est un nœud quelconque. Le compte est un `u32` dont le SENS dépend de la fonction de la famille, et c'est
+  `reserved.rs` qui le dit : occurrences (`stats` ; `structure` sur la tête), 1 (`nature` ; `structure` sur une partie),
+  millièmes de confiance (`derived`).
 - **Une famille est une plage** du tableau trié ; un (famille, rôle) une sous-plage ; les
   cibles y sont triées. Lire = deux recherches binaires. Intersecter = une fusion.
 - **Une seule écriture**, `link` — `out[source]` et `in[target]`. Elle exige que **les trois
   nœuds existent** (source, cible, et le rôle) : c'est le tampon qui `touch` un nœud neuf.
-- **Rien n'a de type** : composé = a une arête `(STRUCTURE, kind, ·)` ; « est un verbe » =
-  `(NATURE, est, verbe)`. La nature d'un composé se **déduit de sa tête** (D52.3).
+- **Rien n'a de type** : composé = a une arête `(structure, kind, ·)` ; « est un verbe » =
+  `(nature, est, verbe)`. La nature d'un composé se **déduit de sa tête** (D52.3).
 - **`Memory` ne connaît ni chaîne ni allocation ; `Symbols` ne connaît pas le compteur.**
 
 ## L'objet en mémoire, avec des valeurs
@@ -89,33 +99,34 @@ Après `event("build", &[("agent","army"), ("patient","dam"), ("lieu","valley")]
 base neuve. Réservés posés par `new()` : rôles `1 kind … 20 attribut`, natures `21 réservé …
 35 unité`, portée `36..=46`, comparateurs `47..=52`, `53 supérieur, 54 inférieur, 55 axe`.
 Internés à la volée : `build 56`, `agent 57`, `army 58`, `patient 59`, `dam 60`, `lieu 61`,
-`valley 62` ; le composé reçoit `63`.
+`valley 62` ; le composé reçoit `63`. La base a été créée avec `Families { structure: 0, stats: 1, nature: 2, derived: 3 }` :
+c'est pourquoi l'octet du haut de chaque clé vaut 0, 1 ou 2. La colonne suivante nomme la fonction de cet octet.
 
 ```
 nodes[63].out   (le composé — un seul tableau, trié par (famille ‖ rôle, cible))
-  0x00_000001  STRUCTURE kind    56 build     1      ← sa tête ; LE COMPTE du composé est ici (D52.4)
-  0x00_000039  STRUCTURE agent   58 army      1      ← ses parties (toujours 1 = présente) : LE SQUELETTE = cette plage
-  0x00_00003B  STRUCTURE patient 60 dam       1
-  0x00_00003D  STRUCTURE lieu    62 valley    1
-  (pas de NATURE : « événement » se déduit — build est déclaré verbe par event(), D52.3)
+  0x00_000001  structure kind    56 build     1      ← sa tête ; LE COMPTE du composé est ici (D52.4)
+  0x00_000039  structure agent   58 army      1      ← ses parties (toujours 1 = présente) : LE SQUELETTE = cette plage
+  0x00_00003B  structure patient 60 dam       1
+  0x00_00003D  structure lieu    62 valley    1
+  (pas de nature : « événement » se déduit — build est déclaré verbe par event(), D52.3)
 nodes[63].in    (vide : contenu par personne — PREMIER PLAN)
 
 nodes[58].out   (army)
-  0x01_000039  PROFIL    agent   56 build     1      ← la PROJECTION : army a été agent de build 1 fois
-  0x02_000004  NATURE    est     22 notion    1      ← posé par le tampon à la création
+  0x01_000039  stats     agent   56 build     1      ← la PROJECTION : army a été agent de build 1 fois
+  0x02_000004  nature    est     22 notion    1      ← posé par le tampon à la création
 nodes[58].in
-  0x00_000039  STRUCTURE agent   63           1      ← « les composés où je suis agent » (miroir)
+  0x00_000039  structure agent   63           1      ← « les composés où je suis agent » (miroir)
 nodes[56].out   (build)
-  0x02_000004  NATURE    est     22 notion    1
-  0x02_000004  NATURE    est     33 verbe     1      ← posé par event() : c'est ÇA qui fait de 63 un événement
+  0x02_000004  nature    est     22 notion    1
+  0x02_000004  nature    est     33 verbe     1      ← posé par event() : c'est ÇA qui fait de 63 un événement
 nodes[56].in
-  0x00_000001  STRUCTURE kind    63           1      ← « les événements build » : build EST cette table
-  0x01_000039  PROFIL    agent   58 army      1      ← miroirs du profil
-  0x01_00003B  PROFIL    patient 60 dam       1
-  0x01_00003D  PROFIL    lieu    62 valley    1
+  0x00_000001  structure kind    63           1      ← « les événements build » : build EST cette table
+  0x01_000039  stats     agent   58 army      1      ← miroirs du profil
+  0x01_00003B  stats     patient 60 dam       1
+  0x01_00003D  stats     lieu    62 valley    1
 nodes[57].out   (agent)
-  0x02_000004  NATURE    est     22 notion    1      ← un rôle est une notion…
-  0x02_000004  NATURE    est     28 rôle      1      ← …déclarée rôle à sa première utilisation
+  0x02_000004  nature    est     22 notion    1      ← un rôle est une notion…
+  0x02_000004  nature    est     28 rôle      1      ← …déclarée rôle à sa première utilisation
 memory.skeletons : { fp64([(0x1,56),(0x39,58),(0x3B,60),(0x3D,62)]) → 63 }   ← vérifiée à la lecture (D52.5)
 ```
 
@@ -189,7 +200,7 @@ index inverse global, `of_notion` : notion → `[(langue, étiquette)]`. Un `Lab
 d'une étiquette **dans sa langue** : `(lang_id, label_id)` désigne une étiquette ; `label_id`
 seul ne veut rien dire.
 
-**`Symbols` ne crée aucune langue (D55).** C'est la façade qui crée ses tables : `Takalaya::new("fr")` crée d'abord la table 0,
+**`Symbols` ne crée aucune langue (D55).** C'est la façade qui crée ses tables : `Takalaya::new("fr", FAMILIES)` crée d'abord la table 0,
 « vocabulaire » (les 55 réservés et les noms de rôles), puis la table 1, « fr », la langue des textes. Les exemples de ce pas
 travaillent sur `Symbols` seul : la langue 0 y est « fr », créée à la main par `lang_id_or_create("fr")`.
 
@@ -480,12 +491,23 @@ pub fn notion_count(&self) -> usize {
 }
 
 // dans impl Symbols
-/// À quoi ça sert : les noms de l'étape 1, gardés pour ne pas casser ses tests.
+/// À quoi ça sert : « combien de notions ? », sous le nom de l'étape 1, gardé pour ne pas casser ses tests.
 ///
-/// Ce qu'elle fait : `len` rend `notion_count` ; `is_empty` rend vrai si `of_notion` est vide.
+/// Exemple : après `bind(0, "math", 1)` et `bind(0, "science", 2)`, `len()` rend 2 ; une seconde étiquette sur la
+/// notion 1, `bind(0, "maths", 1)`, ne change rien : 2 notions, 3 étiquettes.
+///
+/// Ce qu'elle fait : rend `self.notion_count()`.
 pub fn len(&self) -> usize {
     todo!()
 }
+
+// dans impl Symbols
+/// À quoi ça sert : « aucune notion ? », sous le nom de l'étape 1.
+///
+/// Exemple : `Symbols::new()` rend vrai, et encore vrai après `lang_id_or_create("fr")` : une langue n'est pas une
+/// notion ; après le premier `bind`, faux.
+///
+/// Ce qu'elle fait : rend `self.of_notion.is_empty()`.
 pub fn is_empty(&self) -> bool {
     todo!()
 }
@@ -537,6 +559,12 @@ pub fn denote(&mut self, lang_id: LangId, label_id: LabelId, node_id: NodeId, co
 }
 
 // dans impl Symbols
+/// À quoi ça sert : le nom d'une notion dans UNE langue donnée (la façade s'en sert pour `name_in` et `to_text_in`,
+/// étape 7) ; `name` ci-dessus rend le nom dans la langue de création, celle-ci dans la langue demandée.
+///
+/// Exemple : la notion 7 porte deux étiquettes, (1, « chat ») et (2, « cat ») ; `name_in(7, 2)` rend « cat » ;
+/// `name_in(7, 3)` rend rien (aucune étiquette en langue 3) ; `name_in(99, 1)` rend rien (99 n'a pas d'étiquette).
+///
 /// Ce qu'elle fait : prend la liste `of_notion` de la notion (rend rien si la notion n'a pas d'étiquette) ; y cherche
 /// la première paire dont la langue est `lang_id` ; rend le texte de cette étiquette par `label_text`. Une notion sans
 /// étiquette dans cette langue donne rien.
@@ -545,6 +573,12 @@ pub fn name_in(&self, node_id: NodeId, lang_id: LangId) -> Option<&str> {
 }
 
 // dans impl Symbols
+/// À quoi ça sert : toutes les notions nommées avec leur nom, pour `to_text` : c'est lui qui trie ensuite par nom.
+///
+/// Exemple : après « math » (1), « science » (2) et une seconde étiquette « maths » sur 1, l'itérateur donne deux paires,
+/// (1, « math ») et (2, « science »), dans un ordre quelconque (celui d'une table de hachage) ; jamais « maths », qui
+/// n'est pas la première étiquette de 1.
+///
 /// Ce qu'elle fait : parcourt les clés de `of_notion` (toutes les notions qui ont au moins une étiquette) et rend, pour
 /// chacune, la paire (id, `name`) : chaque nœud étiqueté, sans en sauter aucun.
 pub fn notions(&self) -> impl Iterator<Item = (NodeId, &str)> + '_ {
@@ -572,7 +606,7 @@ impl Takalaya {
         let mut symbols = Symbols::new();
         symbols.lang_id_or_create("vocabulaire");            // 0 — au pas 3.4, la constante VOCABULARY_NAME
         let lang = symbols.lang_id_or_create(lang_name);     // 1
-        Takalaya { ids: IdSpace::new(), symbols, memory: Memory::default(), lang }   // Memory::new(LAYOUT) : pas 2.4
+        Takalaya { ids: IdSpace::new(), symbols, memory: Memory::default(), lang }   // pas 2.4 : new reçoit `families`, Memory::new(Layout { families, kind: KIND })
     }
     /// LE TAMPON D'UNIFICATION. Chaîne connue → son id, rien consommé. Inconnue → un id neuf,
     /// injecté dans Memory, relié dans Symbols, déclaré notion (la ligne declare : au pas 4).
@@ -588,7 +622,8 @@ impl Takalaya {
 }
 ```
 
-Les tests de l'étape 1 construisent la base par `Takalaya::new("fr")` : c'est la seule fois où la langue est dite. Une lecture
+Les tests de l'étape 1 construisent la base par `Takalaya::new("fr", FAMILIES)` : c'est la seule fois où la langue est dite, et les
+numéros de famille aussi (D58 ; le second argument arrive au pas 2.4, d'ici là `new` ne prend que la langue). Une lecture
 (`weight`, `links`) traduit ses chaînes par `self.symbols.id_in(self.lang, text)`, qui ne crée rien. Une base reste **un** graphe pour
 toutes les langues : `lang` dit seulement dans quelle table chercher une chaîne nue (§3.4.2).
 
@@ -683,29 +718,30 @@ C'est ici que `memory.rs` devient un dossier : `mod.rs` (la struct, `link`), `ad
 `Memory` (définie dans `mod.rs`) ; `mod.rs` ré-exporte (`pub use adj::Key;` …) pour que
 `takalaya::memory::Key` reste le chemin public.
 
-### 2.1 — `src/reserved.rs` : le vocabulaire de la façade — les familles, la disposition, les réservés (D54)
+### 2.1 — `src/reserved.rs` : le vocabulaire de la façade — les 55 réservés, et aucune famille (D54, D58)
 
 **Où il vit, et pourquoi.** À la racine du crate (`src/reserved.rs`, déclaré `pub mod reserved;` dans `lib.rs`), **pas dans
 `memory/`**. C'est la règle D54 : `memory/` est **agnostique** — il ne connaît le sens d'aucune famille ni d'aucun rôle, il reçoit
-des numéros. Ce fichier est l'endroit où la façade décide, au « run », que la famille 1 est le profil, que le rôle 1 est `kind`,
-que le nœud 33 est `verbe`. Un autre projet qui n'a ni composés ni natures réutiliserait `memory/` tel quel avec son propre fichier.
+des numéros. Ce fichier est l'endroit où la façade fixe son vocabulaire : que le rôle 1 est `kind`, que le nœud 33 est `verbe`.
+
+**Pourquoi il ne contient aucune famille (D58).** Un numéro de famille n'est pas du vocabulaire : c'est un choix de celui qui
+remplit la base. Exemple : Cortex crée sa base avec `Families { structure: 0, stats: 1, nature: 2, derived: 3 }` ; un autre
+projet pourrait créer la sienne avec `stats: 5`. Si ce fichier écrivait `const PROFIL: u8 = 1`, le code de la façade lirait la
+famille 1 dans la base du second projet, alors que ses comptes sont en 5 : `weight` rendrait rien, sans erreur. Les numéros sont
+donc rangés dans la base elle-même (le `Layout`, §2.4), et tout le code les y relit. Les 55 réservés, eux, restent ici : `new` les
+crée dans le même ordre pour toutes les bases, donc `EST` vaut 4 dans toutes, et aucun réglage ne peut le faire changer.
 
 ```rust
-//! Le VOCABULAIRE de la façade : les quatre familles, la disposition, les 55 réservés — ids par construction.
+//! Le VOCABULAIRE de la façade : les 55 réservés — ids par construction. Aucune famille ici (D58).
 use crate::NodeId;
 
-// ── les familles (8 bits hauts de la clé) — des numéros CHOISIS ICI, pas dans memory/ (D54)
-pub const STRUCTURE: u8 = 0;   pub const PROFIL: u8 = 1;   pub const NATURE: u8 = 2;   pub const DERIVE: u8 = 3;
-/// La disposition que cette façade donne à `Memory` (D54, D57) : quelle famille porte l'identité d'un composé,
-/// quel rôle en est la tête, dans quelle famille la projection écrit, quelle famille est statistique
-/// (marge, z_alpha, PMI — la seule).
-pub const LAYOUT: crate::memory::Layout = crate::memory::Layout { structure: STRUCTURE, kind: KIND, projection: PROFIL, stats: PROFIL };
-
-// ── le SENS du compte d'une arête, par famille (D57) — memory/ range un u32, la façade sait ce qu'il vaut :
-//    STRUCTURE : sur l'arête de tête (rôle KIND), le nombre d'occurrences du composé ; sur une partie, toujours 1.
-//    PROFIL    : le nombre d'occurrences de « source →rôle→ cible » (projection des composés + accumulate).
-//    NATURE    : toujours 1 (un fait posé : « army est une notion »).
-//    DERIVE    : des millièmes de confiance (0,85 → 850), posés par la nuit, lus par `derived` en flottant.
+// ── le SENS du compte d'une arête, par FONCTION de famille (D57, D58) — memory/ range un u32, la façade sait ce
+//    qu'il vaut ; le numéro de chaque famille se lit dans `Families`, jamais ici :
+//    families.structure : sur l'arête de tête (rôle KIND), le nombre d'occurrences du composé ; sur une partie, toujours 1.
+//    families.stats     : le nombre d'occurrences de « source →rôle→ cible » (projection des composés + accumulate).
+//    families.nature    : toujours 1 (un fait posé : « army est une notion »).
+//    families.derived   : des millièmes de confiance (0,85 → 850), posés par la nuit, lus par `derived` en flottant.
+//    une famille libre  : ce que le remplisseur a décidé ; takalaya ne l'interprète pas.
 
 // ── les réservés : ids PAR CONSTRUCTION (Takalaya::new les interne en premier, dans cet ordre, dans la table VOCABULARY — D55, pas 3.4)
 // rôles 1..=20
@@ -733,11 +769,8 @@ pub const RESERVED_COUNT: NodeId = 55;
 pub fn is_reserved_role(node_id: NodeId) -> bool { (1..=ROLE_COUNT).contains(&node_id) || (SUPERIEUR..=AXE).contains(&node_id) }
 ```
 
-`LAYOUT` est une constante **de type `memory::Layout`** (défini au §2.4) : c'est la façade qui remplit une struct que `memory/`
-déclare sans en connaître les valeurs. `Takalaya::new` la passe à `Memory::new(LAYOUT)`. Le champ `stats` (D57) dit à `memory/`
-quelle famille a un sens statistique : c'est la seule dont `link` et `set` entretiennent la marge des nœuds et `z_alpha`, la seule
-qui a un PMI. `memory/` compare la famille reçue à ce champ, jamais à une constante : `grep PROFIL src/memory` rend toujours zéro ligne. Au pas 3.4, D55 ajoute à ce fichier
-`VOCABULARY`, `VOCABULARY_NAME` et `takes_vocabulary_value` (§3.4.4).
+Le test de la règle : `grep -rwE "PROFIL|NATURE|DERIVE|STRUCTURE|LAYOUT" src` rend zéro ligne. Au pas 3.4, D55 ajoute à ce
+fichier `VOCABULARY`, `VOCABULARY_NAME` et `takes_vocabulary_value` (§3.4.4).
 
 ### 2.2 — `memory/adj.rs` : l'arête et sa table
 
@@ -752,14 +785,20 @@ use std::collections::BTreeMap;
 pub struct Key { pub famrole: u32, pub node: NodeId }
 
 impl Key {
+    /// La clé d'une arête à partir de ses trois morceaux. Exemple : `Key::new(1, 58, 57)` (famille 1, agent, build) vaut
+    /// `Key { famrole: 16_777_274, node: 57 }` : 1 décalé de 24 bits (16 777 216) plus 58.
     pub fn new(family: u8, role_node_id: NodeId, node_id: NodeId) -> Key { Key { famrole: Key::famrole(family, role_node_id), node: node_id } }
+    /// La moitié haute de la clé : la famille dans l'octet du haut, le rôle dans les 24 bits du bas. C'est la borne
+    /// que `slice` reçoit. Exemple : `Key::famrole(1, 58)` vaut 16 777 274 ; `Key::famrole(2, 58)` vaut 33 554 490.
     pub fn famrole(family: u8, role_node_id: NodeId) -> u32 { (family as u32) << 24 | role_node_id }
+    /// Relire la famille d'une clé. Exemple : `Key::new(1, 58, 57).family()` vaut 1.
     pub fn family(&self) -> u8 { (self.famrole >> 24) as u8 }
+    /// Relire le rôle d'une clé : les 24 bits du bas. Exemple : `Key::new(1, 58, 57).role()` vaut 58.
     pub fn role(&self) -> NodeId { self.famrole & 0x00FF_FFFF }
 }
 
 /// La valeur d'une arête SORTANTE : le compte, et le PMI (D38 : un cache à côté du compte, un seul accès).
-/// Le PMI n'a de sens que dans la famille statistique (`Layout.stats`) ; ailleurs il reste à 0.0.
+/// Le PMI n'a de sens que dans la famille statistique (`families.stats` du `Layout`) ; ailleurs il reste à 0.0.
 #[derive(Clone, Copy, Default, Debug, PartialEq, Archive, Serialize, Deserialize)]
 pub struct Edge { pub count: Count, pub pmi: PMI }
 
@@ -793,14 +832,16 @@ range plus (D57). `impl<V: Copy + Default>` : les méthodes exigent que `V` se c
 et ait une valeur par défaut (`entry` crée l'entrée absente à `V::default()` : `Edge { count: 0, pmi: 0.0 }`, ou `0`).
 
 **Ce que chaque fonction réalise.** L'exemple : la table sortante de `army` est un `Small` de deux arêtes, triées par
-clé : d'abord (PROFIL, agent, build) avec un compte de 3, puis (NATURE, est, notion) avec un compte de 1.
+clé : d'abord (1, agent, build) avec un compte de 3, puis (2, est, notion) avec un compte de 1. `memory/` ne sait pas ce que
+veulent dire 1 et 2 ; dans la base de l'exemple, créée avec `Families { structure: 0, stats: 1, nature: 2, derived: 3 }`, 1 est
+la famille comptée et 2 celle des natures.
 
 ```rust
 // dans impl<V: Copy + Default> Adj<V>
 /// À quoi ça sert : lire une arête précise : « army a-t-il été agent de build, combien de fois ? » (`weight`,
 /// `has_part`, `is` s'en servent).
 ///
-/// Exemple : la clé (PROFIL, agent, build) donne l'arête de compte 3 ; la clé (PROFIL, patient, build) donne rien.
+/// Exemple : la clé (1, agent, build) donne l'arête de compte 3 ; la clé (1, patient, build) donne rien.
 ///
 /// Ce qu'elle fait : dans un `Small`, une recherche binaire sur la clé dans le tableau trié, et la valeur à l'index
 /// trouvé ; dans un `Large`, la recherche de l'arbre.
@@ -809,9 +850,13 @@ pub fn get(&self, key: Key) -> Option<&V> {
 }
 
 // dans impl<V: Copy + Default> Adj<V>
-/// À quoi ça sert : modifier une arête qui existe déjà (le PMI, étape 10).
+/// À quoi ça sert : modifier une arête qui existe déjà, sans jamais en créer : `update_pmi` écrit le PMI par elle.
 ///
-/// Ce qu'elle fait : la même recherche, en rendant une référence mutable ; rien si la clé est absente.
+/// Exemple : `get_mut(Key::new(1, agent, build))` rend `&mut` sur l'arête de compte 3 et `update_pmi` y pose
+/// `pmi = 1.15` ; `get_mut(Key::new(1, patient, build))` rend rien, et la table n'a toujours que deux arêtes
+/// (c'est `entry` qui crée).
+///
+/// Ce qu'elle fait : la même recherche que `get`, en rendant une référence mutable ; rien si la clé est absente.
 pub fn get_mut(&mut self, key: Key) -> Option<&mut V> {
     todo!()
 }
@@ -819,7 +864,7 @@ pub fn get_mut(&mut self, key: Key) -> Option<&mut V> {
 // dans impl<V: Copy + Default> Adj<V>
 /// À quoi ça sert : la consolidation (étape 8) : un remplacement dans un calque efface les ajouts du dessous.
 ///
-/// Exemple : retirer (PROFIL, agent, build) rend l'arête de compte 3 ; la table n'a plus qu'une arête.
+/// Exemple : retirer (1, agent, build) rend l'arête de compte 3 ; la table n'a plus qu'une arête.
 ///
 /// Ce qu'elle fait : dans un `Small`, recherche binaire puis retrait à l'index ; dans un `Large`, le retrait de
 /// l'arbre. Rend la valeur retirée, ou rien.
@@ -828,8 +873,11 @@ pub fn remove(&mut self, key: Key) -> Option<V> {
 }
 
 // dans impl<V: Copy + Default> Adj<V>
-/// À quoi ça sert : toute une famille d'un coup : le squelette d'un composé (STRUCTURE), le profil entier pour
+/// À quoi ça sert : toute une famille d'un coup : le squelette d'un composé (la famille `structure`), le profil entier pour
 /// `closests` et `global_pmi_update` (la famille `stats`).
+///
+/// Exemple : sur la table de l'exemple, `family(1)` donne une arête, (1, agent, build) 3 ; `family(2)`
+/// donne (2, est, notion) 1 ; `family(3)` ne donne rien.
 ///
 /// Ce qu'elle fait : calcule les deux bornes de la plage, la clé la plus basse de la famille (le numéro de famille
 /// décalé de 24 bits, rôle 0) et la plus haute (le même, rôle maximal), puis fait comme `slice` entre ces deux bornes.
@@ -840,6 +888,9 @@ pub fn family(&self, family: u8) -> Box<dyn Iterator<Item = (&Key, &V)> + '_> {
 // dans impl<V: Copy + Default> Adj<V>
 /// À quoi ça sert : tout parcourir (`clone_all`, la Snapshot, `to_text`).
 ///
+/// Exemple : sur la table de l'exemple, les deux arêtes dans cet ordre : (1, agent, build) 3, puis (2, est,
+/// notion) 1 : la clé de famille 1 est plus petite que celle de famille 2.
+///
 /// Ce qu'elle fait : rend un itérateur sur toutes les paires (clé, valeur), dans l'ordre trié, quelle que soit la
 /// variante.
 pub fn iter(&self) -> Box<dyn Iterator<Item = (&Key, &V)> + '_> {
@@ -847,12 +898,22 @@ pub fn iter(&self) -> Box<dyn Iterator<Item = (&Key, &V)> + '_> {
 }
 
 // dans impl<V: Copy + Default> Adj<V>
-/// À quoi ça sert : `edge_count`, et le test « aucune arête sortante » d'`insert_compound`.
+/// À quoi ça sert : le nombre d'arêtes d'une table : `edge_count` de `Memory` les additionne.
 ///
-/// Ce qu'elle fait : la longueur du tableau ou de l'arbre ; vrai si elle est nulle.
+/// Exemple : la table de l'exemple rend 2 ; la table sortante d'un nœud que `touch` vient de créer rend 0.
+///
+/// Ce qu'elle fait : la longueur du tableau (`Small`) ou de l'arbre (`Large`).
 pub fn len(&self) -> usize {
     todo!()
 }
+
+// dans impl<V: Copy + Default> Adj<V>
+/// À quoi ça sert : « aucune arête ? » : `insert_compound` (pas 6) refuse un composé dont le nœud a déjà des arêtes
+/// sortantes, et c'est ce test qu'il pose.
+///
+/// Exemple : la table de l'exemple rend faux ; celle d'un nœud neuf rend vrai.
+///
+/// Ce qu'elle fait : `self.len() == 0`.
 pub fn is_empty(&self) -> bool {
     todo!()
 }
@@ -874,6 +935,13 @@ pub fn freeze(&mut self) {
 
 ```rust
 // dans impl<V: Copy + Default> Adj<V>
+/// À quoi ça sert : la tranche d'un (famille, rôle) : « toutes les cibles de army en rôle agent, dans le profil »
+/// (`links`), « tous les composés dont build est la tête » (dans le miroir, `occurrences`). L'argument est le
+/// `famrole` d'une clé, obtenu par `Key::famrole(famille, rôle)`.
+///
+/// Exemple : `slice(Key::famrole(1, agent))` donne (1, agent, build) 3 ; `slice(Key::famrole(1, 
+/// patient))` ne donne rien ; `slice(Key::famrole(2, est))` donne (2, est, notion) 1.
+///
 /// Ce qu'elle fait : dans un `Small`, trouve la première position dont la clé a un `famrole` supérieur ou égal à celui
 /// demandé, puis la première position dont le `famrole` est strictement supérieur (deux `partition_point`, donc deux
 /// recherches binaires) ; la tranche du tableau entre ces deux positions est le résultat. Dans un `Large`, demande à
@@ -883,22 +951,31 @@ pub fn slice(&self, famrole: u32) -> Box<dyn Iterator<Item = (&Key, &V)> + '_> {
     todo!()
 }
 ```
-- **`entry` et le piège d'emprunt de l'étape (E0506).** Ce qu'elle doit faire : si la clé existe, rendre sa valeur ;
-  sinon l'insérer à sa place triée, à `V::default()`, et la rendre ; et si le tableau est plein (huit arêtes, `PROMOTE_AT`) et qu'il faut
-  insérer, passer d'abord en `Large`. Le piège : on ne peut pas remplacer `*self` pendant qu'on tient une référence sur
-  son tableau. La solution en trois temps, séparés :
-  1. *décider* : un booléen `must_promote`, vrai si la table est un `Small` d'au moins huit arêtes et que la clé n'y est
-     pas (recherche binaire) ;
-  2. *promouvoir* : si vrai, sortir le tableau de `self` par `std::mem::take` (d'où l'`impl Default`), le verser dans un
-     arbre, et remplacer `self` par ce `Large` ;
-  3. *insérer* : maintenant seulement, sur la variante courante : `Small` → recherche binaire, la valeur à l'index si
-     trouvée, sinon insertion de `(key, V::default())` à l'index rendu par la recherche ; `Large` → l'entrée de l'arbre,
-     créée par défaut si absente (`or_default`).
-  Le code du point 1, parce que le `matches!` avec garde n'est pas évident :
-  ```rust
-  let must_promote = matches!(self, Adj::Small(entries)
-      if entries.len() >= PROMOTE_AT && entries.binary_search_by_key(&key, |(entry_key, _)| *entry_key).is_err());
-  ```  ```
+```rust
+// dans impl<V: Copy + Default> Adj<V>
+/// À quoi ça sert : écrire une arête, qu'elle existe ou non : `link` et `set` l'appellent des deux côtés. C'est la seule
+/// fonction qui crée une entrée.
+///
+/// Exemple : `entry(Key::new(1, agent, build))` rend `&mut` sur l'arête de compte 3, rien n'est créé ;
+/// `entry(Key::new(1, patient, build))` insère `(clé, Edge { count: 0, pmi: 0.0 })` entre les deux arêtes
+/// existantes (sa clé se range là) et rend `&mut` dessus : le tableau a trois arêtes. Sur une `Adj<Count>` (le miroir),
+/// la valeur créée est `0`. La neuvième clé nouvelle d'un `Small` de huit entrées fait d'abord passer la table en
+/// `Large`.
+///
+/// Ce qu'elle fait, en trois temps séparés, à cause du piège d'emprunt E0506 (on ne peut pas remplacer `*self` pendant
+/// qu'on tient une référence sur son tableau) :
+/// 1. *décider* : un booléen `must_promote`, vrai si la table est un `Small` d'au moins `PROMOTE_AT` (8) entrées et que
+///    la clé n'y est pas (recherche binaire). Le code, parce que le `matches!` avec garde n'est pas évident :
+///    `let must_promote = matches!(self, Adj::Small(entries) if entries.len() >= PROMOTE_AT && entries.binary_search_by_key(&key, |(entry_key, _)| *entry_key).is_err());`
+/// 2. *promouvoir* : si vrai, sortir le tableau de `self` par `std::mem::take` (d'où l'`impl Default`), le verser dans
+///    un `BTreeMap` (`into_iter().collect()`), et remplacer `*self` par ce `Large` ;
+/// 3. *insérer* : maintenant seulement, sur la variante courante : `Small` → recherche binaire ; trouvée, la valeur à
+///    l'index ; sinon `insert(index, (key, V::default()))` à l'index rendu par la recherche, puis la valeur à cet index ;
+///    `Large` → `map.entry(key).or_default()`.
+pub fn entry(&mut self, key: Key) -> &mut V {
+    todo!()
+}
+```
 - **Pourquoi un `BTreeMap` pour le grand, et pas une table de hachage** : une table de hachage ne sait pas rendre une plage ; or un hub
   (la table entrante de `build`, un million d'événements) se lit par tranche (« tous les événements build dont l'agent est… »). Un arbre ordonné rend
   la plage entre deux clés en temps logarithmique.
@@ -917,7 +994,7 @@ use rustc_hash::FxHashMap;
 pub struct Node {
     pub(crate) out: Adj<Edge>,     // la table sortante : (clé, compte + PMI)
     pub(crate) r#in: Adj<Count>,   // la table entrante, le miroir : (clé, compte) — `in` est un mot-clé : r#in
-    pub(crate) margin: u64,        // Σ des comptes sortants + entrants de la famille `layout.stats` (D53, D57)
+    pub(crate) margin: u64,        // Σ des comptes sortants + entrants de la famille `layout.families.stats` (D53, D57)
 }
 
 /// La base est DENSE (ids 1, 2, 3… → un Vec indexé par id) ; un calque (étape 8) est CREUX (D52.1).
@@ -950,15 +1027,21 @@ pub fn get(&self, node_id: NodeId) -> Option<&Node> {
 }
 
 // dans impl NodeStore
-/// À quoi ça sert : la même chose pour écrire (`link`, `set_count`).
+/// À quoi ça sert : la même chose pour écrire : `link` et `set` prennent le nœud source par elle pour pousser une arête
+/// dans sa table sortante, puis le nœud cible pour le miroir.
 ///
-/// Ce qu'elle fait : identique, en mutable.
+/// Exemple : `get_mut(2)` rend le nœud de la case 2 en mutable ; `get_mut(0)` et `get_mut(9)` rendent rien, et rien
+/// n'est créé (c'est `touch` qui crée).
+///
+/// Ce qu'elle fait : identique à `get`, en mutable (`get_mut` du `Vec` ou de la table).
 pub fn get_mut(&mut self, node_id: NodeId) -> Option<&mut Node> {
     todo!()
 }
 
 // dans impl NodeStore
-/// À quoi ça sert : `exists` de `Memory`, les vérifications de `link`.
+/// À quoi ça sert : `exists` de `Memory`, et le refus `NENode` de `link` (un des trois nœuds n'existe pas).
+///
+/// Exemple : `contains(3)` est vrai ; `contains(4)` est faux ; `contains(0)` est faux, toujours.
 ///
 /// Ce qu'elle fait : vrai si `get` rend quelque chose.
 pub fn contains(&self, node_id: NodeId) -> bool {
@@ -991,7 +1074,20 @@ pub fn ids(&self) -> Box<dyn Iterator<Item = NodeId> + '_> {
 }
 ```
 
-### 2.4 — `memory/mod.rs` : la struct, la disposition
+### 2.4 — `memory/mod.rs` : la struct, la disposition de la base (ses familles)
+
+**Ce que la base sait d'elle-même (D58).** Une base est créée une fois, par celui qui la remplit, et il dit à ce moment quel octet
+porte chacune des quatre fonctions de famille. Ces quatre numéros sont rangés dans la base, `Memory.layout.families`, et sauvés avec
+elle. Exemple : Cortex crée sa base avec `Families { structure: 0, stats: 1, nature: 2, derived: 3 }`. Six mois plus tard, il la
+recharge : `memory.layout().families.stats` vaut 1, lu dans le fichier. Aucun code n'a eu besoin de savoir que c'était 1.
+
+**Pourquoi `kind` est à part.** `kind` est le rôle qui porte la tête d'un composé. Ce n'est pas un numéro de famille : c'est un
+nœud, le réservé n° 1, que `Takalaya::new` crée avant tout remplissage. Celui qui remplit la base ne peut pas le choisir, puisque
+le nœud n'existe pas encore quand il crée la base. C'est donc la façade qui le fournit : `Layout { families, kind: KIND }`.
+
+**Pourquoi il n'y a aucune valeur par défaut.** Une valeur par défaut serait un choix de familles écrit dans `memory/` : exactement
+ce que D54 interdit. `Layout` et `Families` n'implémentent donc pas `Default`, et `Memory` non plus : ses constructeurs posent chaque
+champ (`with_nodes`, ci-dessous).
 
 ```rust
 use crate::{ALPHA, Count, NodeId, PMI};
@@ -1013,15 +1109,19 @@ pub enum MemoryError {
     #[error("composé déjà posé")]  AlreadyCompound,          // insert_compound sur un nœud qui a déjà une structure
 }
 
-/// La DISPOSITION d'une base (D54, D57) : ce que la façade décide à la création et que `memory/` lit — jamais une constante.
-/// `structure` : la famille dont la tranche est l'identité d'un composé (le squelette) ; `kind` : le rôle, dans cette
-/// famille, qui porte la tête ; `projection` : la famille où l'existence d'un composé s'écrit sur ses parties ;
-/// `stats` : la famille STATISTIQUE, la seule dont `link` / `set` entretiennent la marge des nœuds et `z_alpha`, la seule qui a un PMI.
+/// Les familles d'une base (D58) : quatre numéros CHOISIS PAR CELUI QUI LA REMPLIT, à sa création, et sauvés avec elle.
+/// `structure` : la famille où un composé range sa tête et ses parties (son identité, le squelette) ;
+/// `stats` : la famille COMPTÉE (accumulate, la projection des composés) — marge, z_alpha, PMI : la seule ;
+/// `nature` : les « est un » (la façade la lit, pas memory/) ; `derived` : les déductions de la nuit (idem).
+/// Toute autre valeur de 0 à 255 est une famille LIBRE : rangée et lue, jamais interprétée.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Archive, Serialize, Deserialize)]
-pub struct Layout { pub structure: u8, pub kind: NodeId, pub projection: u8, pub stats: u8 }
-impl Default for Layout { fn default() -> Self { Layout { structure: 0, kind: 1, projection: 1, stats: 1 } } }
+pub struct Families { pub structure: u8, pub stats: u8, pub nature: u8, pub derived: u8 }
 
-#[derive(Default, Archive, Serialize, Deserialize)]
+/// La DISPOSITION d'une base (D54, D58) : ses familles, et le rôle qui porte la tête d'un composé (fourni par la façade).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Archive, Serialize, Deserialize)]
+pub struct Layout { pub families: Families, pub kind: NodeId }
+
+#[derive(Archive, Serialize, Deserialize)]                   // pas de Default (D58)
 pub struct Memory {
     pub(crate) nodes: NodeStore,
     pub(crate) layout: Layout,                               // posée par new(layout) ; sauvegardée avec la base
@@ -1029,36 +1129,92 @@ pub struct Memory {
     collisions: FxHashMap<u64, Vec<NodeId>>,                 // les rares empreintes partagées
     total_count: Count,
     update_count: Count,
-    z_alpha: f64,                                            // Σ marge^α sur la famille `stats` — entretenu par différence à chaque écriture de cette famille (D53.2, D57)
+    z_alpha: f64,                                            // Σ marge^α sur la famille `families.stats` — entretenu par différence (D53.2, D57)
     live_pmi: bool,                                          // étape 10
 }
 ```
 
-`Memory::new(layout: Layout) -> Memory` (la base dense) et `Memory::sparse(layout: Layout) -> Memory` (un calque, étape 8) prennent
-la disposition ; `layout(&self) -> Layout` la rend. **Aucune constante de famille ou de rôle dans ce dossier** : un `grep PROFIL src/memory`
-doit rendre zéro ligne, c'est le test de D54. Il n'y a pas de « capacité » en familles : une famille est un octet de la clé, ses 256 valeurs
-sont valides (D57).
-
-**Vert quand :** `cargo build` compile (les fonctions de l'étape 1 ne compilent plus — pas 3),
-et dans `memory/tests.rs` :
+Les deux fonctions de `Families`, à écrire sous la struct :
 
 ```rust
+impl Families {
+    /// declares — À quoi ça sert : « cette famille remplit-elle une des quatre fonctions ? ». La façade s'en sert à l'étape 10
+    /// pour refuser d'écrire dans une famille déclarée par la porte des familles libres.
+    /// Exemple : avec `Families { structure: 0, stats: 1, nature: 2, derived: 3 }`, `declares(1)` est vrai, `declares(4)` faux.
+    /// Ce qu'elle fait : vrai si `family` est égale à un des quatre champs.
+    pub fn declares(&self, family: u8) -> bool {
+        todo!()
+    }
+
+    /// are_distinct — À quoi ça sert : vérifier qu'aucune famille ne porte deux fonctions. Deux fonctions dans un même octet
+    /// mêleraient leurs arêtes : une nature compterait dans la marge, un composé dans le profil. `Takalaya::new` le vérifie.
+    /// Exemple : `{ 0, 1, 2, 3 }` rend vrai ; `{ structure: 0, stats: 1, nature: 1, derived: 3 }` rend faux.
+    /// Ce qu'elle fait : range les quatre numéros dans un tableau `[u8; 4]`, puis vérifie, pour chaque paire d'indices
+    /// `left < right`, que les deux valeurs diffèrent.
+    pub fn are_distinct(&self) -> bool {
+        todo!()
+    }
+}
+```
+
+**Ce qui change dans `lib.rs` à ce pas : `new` reçoit les familles.** C'est le seul endroit où la façade touche aux familles : elle les
+reçoit de celui qui crée la base et les range dans `Memory`. Ajoute `use memory::{Layout, Memory, MemoryError};` et `pub use
+memory::Families;` (les tests et Cortex construisent un `Families`), puis remplace ton `new` du pas 1.4 par celui-ci :
+
+```rust
+// dans impl Takalaya
+/// new — À quoi ça sert : une base neuve, dont les textes sont en `lang_name` (D55) et dont les arêtes sont rangées selon
+/// `families` (D58). Les deux sont des choix de celui qui remplit la base ; aucun n'a de valeur par défaut.
+/// Exemple : `Takalaya::new("fr", Families { structure: 0, stats: 1, nature: 2, derived: 3 })` : la table 0 « vocabulaire »,
+/// la table 1 « fr », et une `Memory` dont `layout().families.stats` vaut 1. `Takalaya::new("fr", Families { structure: 0,
+/// stats: 1, nature: 1, derived: 3 })` panique : deux fonctions dans la famille 1.
+/// Ce qu'elle fait : 1. `assert!(families.are_distinct(), "deux fonctions de famille partagent un numéro : {families:?}");` ;
+/// 2. crée les deux tables, comme au pas 1.4 ; 3. construit `Takalaya { …, memory: Memory::new(Layout { families, kind: KIND }), … }`
+///    — `kind` vient de `reserved.rs` (le réservé n° 1), pas de l'appelant. Les 55 réservés : pas 4.
+pub fn new(lang_name: &str, families: Families) -> Takalaya {
+    todo!()
+}
+```
+
+Les tests de l'étape 1 créent leurs bases par `Takalaya::new("fr", FAMILIES)` : `FAMILIES` est défini une fois, dans
+`code/tests/common/profile.rs`. Ils compilent à partir du pas 3.4.5, quand les fonctions de ce fichier existent.
+
+`Memory::new(layout: Layout) -> Memory` (la base dense) et `Memory::sparse(layout: Layout) -> Memory` (un calque, étape 8) prennent
+la disposition ; `layout(&self) -> Layout` la rend (pas 3.1). **Aucune constante de famille ou de rôle dans ce dossier** : `grep -rwE
+"PROFIL|NATURE|DERIVE|STRUCTURE" src` doit rendre zéro ligne, c'est le test de D54 et D58. Il n'y a pas de « capacité » en familles :
+une famille est un octet de la clé, ses 256 valeurs sont valides (D57).
+
+**Vert quand :** `cargo build` compile (les fonctions de l'étape 1 ne compilent plus — pas 3),
+et dans `memory/tests.rs`. Le test joue celui qui remplit une base : il choisit ses propres numéros de famille, en tête du fichier.
+
+```rust
+use super::*;
+
+const KIND: NodeId = 1;
+const EST: NodeId = 4;
+const ASSOC: NodeId = 2;
+/// Les familles de ce test : ses numéros à lui (D58), comme une base que Cortex remplirait.
+const FAMILIES: Families = Families { structure: 0, stats: 1, nature: 2, derived: 3 };
+const TEST_LAYOUT: Layout = Layout { families: FAMILIES, kind: KIND };
+
     #[test]
     fn adj_slices_and_promotes() {
         let mut adjacency: Adj<Edge> = Adj::default();                                     // une table SORTANTE : la valeur est un Edge
-        for index in 0..20u32 { adjacency.entry(Key::new(PROFIL, 5, 100 - index)).count = index; }   // rôle 5, cibles décroissantes
+        for index in 0..20u32 { adjacency.entry(Key::new(FAMILIES.stats, 5, 100 - index)).count = index; }   // rôle 5, cibles décroissantes
         assert!(matches!(adjacency, Adj::Large(_)));                                // promu après 8
-        assert_eq!(adjacency.get(Key::new(PROFIL, 5, 95)).map(|edge| edge.count), Some(5));
-        assert_eq!(adjacency.slice(Key::famrole(PROFIL, 5)).count(), 20);
-        assert_eq!(adjacency.slice(Key::famrole(PROFIL, 6)).count(), 0);
-        adjacency.entry(Key::new(NATURE, EST, 22));
-        assert_eq!(adjacency.family(NATURE).count(), 1);
+        assert_eq!(adjacency.get(Key::new(FAMILIES.stats, 5, 95)).map(|edge| edge.count), Some(5));
+        assert_eq!(adjacency.slice(Key::famrole(FAMILIES.stats, 5)).count(), 20);
+        assert_eq!(adjacency.slice(Key::famrole(FAMILIES.stats, 6)).count(), 0);
+        adjacency.entry(Key::new(FAMILIES.nature, EST, 22));
+        assert_eq!(adjacency.family(FAMILIES.nature).count(), 1);
         adjacency.freeze();
         assert!(matches!(adjacency, Adj::Small(_)));
-        let target_node_ids: Vec<NodeId> = adjacency.slice(Key::famrole(PROFIL, 5)).map(|(key, _)| key.node).collect();
+        let target_node_ids: Vec<NodeId> = adjacency.slice(Key::famrole(FAMILIES.stats, 5)).map(|(key, _)| key.node).collect();
         assert!(target_node_ids.windows(2).all(|pair| pair[0] < pair[1]));          // triés par cible
     }
 ```
+
+La suite du fichier est dans la référence, `cours/reference/memory/tests.rs.txt` : copie-la entière quand tes pas 3 à 6 sont écrits.
 
 ---
 
@@ -1070,6 +1226,7 @@ et dans `memory/tests.rs` :
 impl Memory {
     pub fn new(layout: Layout) -> Memory;
     pub fn sparse(layout: Layout) -> Memory;                     // étape 8
+    fn with_nodes(layout: Layout, nodes: NodeStore) -> Memory;   // le constructeur commun : pas de Default (D58)
     pub fn layout(&self) -> Layout;
     pub fn touch(&mut self, node_id: NodeId);                    // crée le nœud vide — la façade l'appelle après chaque ids.next()
     pub fn exists(&self, node_id: NodeId) -> bool;
@@ -1077,14 +1234,14 @@ impl Memory {
     pub fn r#in(&self, node_id: NodeId) -> Option<&Adj<Count>>;  // la table entrante : le compte seul (D57)
 
     /// Ajouter delta : out[source] (compte + PMI) et in[target] (le miroir : le compte seul). PUIS, si la famille est la
-    /// famille statistique déclarée (layout.stats, D57) : la marge des deux nœuds et le z_alpha. Les TROIS nœuds doivent exister.
+    /// famille statistique déclarée (layout.families.stats, D57, D58) : la marge des deux nœuds et le z_alpha. Les TROIS nœuds doivent exister.
     pub fn link(&mut self, source_node_id: NodeId, family: u8, role_node_id: NodeId, target_node_id: NodeId, delta: Count) -> Result<(), MemoryError> {
         self.validate_source_target(source_node_id, role_node_id, target_node_id)?;
         self.nodes.get_mut(source_node_id).unwrap().out.entry(Key::new(family, role_node_id, target_node_id)).count += delta;   // emprunt 1
         *self.nodes.get_mut(target_node_id).unwrap().r#in.entry(Key::new(family, role_node_id, source_node_id)) += delta;       // emprunt 2, après — un Count, pas un Edge
         self.total_count += delta;
         self.update_count += 1;
-        if family == self.layout.stats {
+        if family == self.layout.families.stats {
             let (m_source_old, m_target_old) = (self.margin(source_node_id), self.margin(target_node_id));
             self.nodes.get_mut(source_node_id).unwrap().margin += delta as u64;
             self.nodes.get_mut(target_node_id).unwrap().margin += delta as u64;
@@ -1109,36 +1266,99 @@ pub(crate) fn pow_alpha(margin: u64) -> f64 { const _: () = assert!(ALPHA == 0.7
 
 ```rust
 // dans impl Memory
-/// Ce qu'elle fait : `Memory { layout, ..Memory::default() }` — la disposition est le seul champ que la façade fournit
-/// ; le reste est vide.
+/// À quoi ça sert : la base, dense, de la façade. La disposition est le seul choix que `Memory` ne fait pas (D54) : la
+/// façade la lui donne, et c'est tout ce qu'elle lui donne.
+///
+/// Exemple : `Memory::new(Layout { families: Families { structure: 0, stats: 1, nature: 2, derived: 3 }, kind: 1 })` : aucun
+/// nœud, `z_alpha` à 0,0, `live_pmi` faux ; `exists(1)` est faux tant que `touch(1)` n'a pas été appelé.
+///
+/// Ce qu'elle fait : `Memory::with_nodes(layout, NodeStore::Dense(Vec::new()))`.
 pub fn new(layout: Layout) -> Memory {
     todo!()
 }
 
 // dans impl Memory
-/// À quoi ça sert : faire exister un nœud (voir `NodeStore::touch`).
+/// À quoi ça sert : une mémoire CREUSE, pour un calque de l'étape 8 (D52.1). Un calque touche quelques nœuds parmi des
+/// millions ; un `Vec` indexé par id lui ferait allouer toutes les cases jusqu'au plus grand id touché.
 ///
-/// Ce qu'elle fait : délègue au magasin.
+/// Exemple : un calque qui écrit sur les nœuds 3 et 2 000 000 : en `Dense`, deux millions de cases ; en `Sparse`, deux
+/// entrées dans une table de hachage. Tu peux la poser dès maintenant (une ligne) ou au pas 8 de l'étape 8.
+///
+/// Ce qu'elle fait : `Memory::with_nodes(layout, NodeStore::Sparse(FxHashMap::default()))`. Rien d'autre ne change :
+/// `link`, `set` et les lectures passent par `NodeStore`, qui a les deux variantes.
+pub fn sparse(layout: Layout) -> Memory {
+    todo!()
+}
+
+// dans impl Memory
+/// with_nodes — À quoi ça sert : le constructeur commun de `new` et `sparse`. `Memory` n'a pas de `Default` (D58 : une
+/// valeur par défaut contiendrait un `Layout` par défaut, c'est-à-dire des familles choisies dans `memory/`) ; ce
+/// constructeur pose donc chaque champ, une fois, au lieu de `..Memory::default()`.
+///
+/// Exemple : `with_nodes(layout, NodeStore::Dense(Vec::new()))` rend une base vide de cette disposition.
+///
+/// Ce qu'elle fait : rend `Memory { nodes, layout, … }` avec chaque autre champ à vide : les tables de hachage à
+/// `FxHashMap::default()`, `total_count` et `update_count` à 0, `z_alpha` à 0.0, `live_pmi` à faux. Quand un pas ajoute un
+/// champ à `Memory` (les colonnes du pas 4 de l'étape 4, les motifs de l'étape 5), il l'ajoute ici aussi : le compilateur
+/// le réclame.
+fn with_nodes(layout: Layout, nodes: NodeStore) -> Memory {
+    todo!()
+}
+
+// dans impl Memory
+/// À quoi ça sert : relire la disposition. La façade y lit les numéros de famille de la base (`layout().families.stats`) ;
+/// `compound.rs` (pas 5) en tire `families.structure` et `kind` ; un calque (étape 8) se crée avec celle de sa base.
+///
+/// Exemple : dans la base de l'exemple de `new`, `layout().families.stats` vaut 1 et `layout().kind` vaut 1.
+///
+/// Ce qu'elle fait : rend `self.layout` : `Layout` est `Copy` (quatre octets et un `NodeId`), on le copie.
+pub fn layout(&self) -> Layout {
+    todo!()
+}
+
+// dans impl Memory
+/// À quoi ça sert : faire exister un nœud. La façade l'appelle après chaque `ids.next()` ; un nœud qui n'a pas été
+/// touché n'est ni source, ni rôle, ni cible : `link` le refuse (`NENode`).
+///
+/// Exemple : après `touch(1)` et `touch(2)`, `touch(3)` : le tableau du magasin passe à quatre cases, la case 3 est un
+/// nœud vide (deux tables vides, marge 0) ; `touch(3)` une seconde fois ne change rien.
+///
+/// Ce qu'elle fait : délègue au magasin, `self.nodes.touch(node_id)`.
 pub fn touch(&mut self, node_id: NodeId) {
     todo!()
 }
 
 // dans impl Memory
-/// À quoi ça sert : les refus `NENode`.
+/// À quoi ça sert : « ce nœud existe-t-il ? » : les refus `NENode`, et la façade avant de créer un composé.
 ///
-/// Ce qu'elle fait : délègue à `contains`.
+/// Exemple : `exists(3)` est vrai après `touch(3)` ; `exists(4)` est faux ; `exists(0)` est faux, toujours.
+///
+/// Ce qu'elle fait : délègue à `self.nodes.contains(node_id)`.
 pub fn exists(&self, node_id: NodeId) -> bool {
     todo!()
 }
 
 // dans impl Memory
-/// À quoi ça sert : lire les deux tables d'un nœud. Rendent rien si le nœud n'existe pas : une lecture ne panique
-/// jamais.
+/// À quoi ça sert : lire la table sortante d'un nœud : toutes les lectures de `reads.rs` commencent par là. Rend rien si
+/// le nœud n'existe pas : une lecture ne panique jamais.
 ///
-/// Ce qu'elle fait : prennent le nœud par `get` et rendent une référence sur sa table sortante, ou entrante.
+/// Exemple : `out(army)` rend la table sortante de army, deux arêtes : (1, agent, build) compte 3, (2, est, notion)
+/// compte 1 ; `out(999)` rend rien.
+///
+/// Ce qu'elle fait : prend le nœud par `get` et rend une référence sur son champ `out`.
 pub fn out(&self, node_id: NodeId) -> Option<&Adj<Edge>> {
     todo!()
 }
+
+// dans impl Memory
+/// À quoi ça sert : lire la table entrante d'un nœud, le miroir : `sources` (« qui pointe vers build en rôle agent ? »)
+/// et `closests` la lisent. Le nom s'écrit `r#in` parce que `in` est un mot-clé de Rust ; le `r#` le rend utilisable
+/// comme nom.
+///
+/// Exemple : `r#in(build)` rend la table entrante de build : (1, agent, army) compte 3 : un compte seul, pas d'`Edge`
+/// (D57) ; `r#in(999)` rend rien.
+///
+/// Ce qu'elle fait : prend le nœud par `get` et rend une référence sur son champ `r#in`.
 pub fn r#in(&self, node_id: NodeId) -> Option<&Adj<Count>> {
     todo!()
 }
@@ -1160,14 +1380,14 @@ fn validate_source_target(&self, source_node_id: NodeId, role_node_id: NodeId, t
 /// qui en dépend. Elle ne sait pas ce que VEUT DIRE la famille qu'on lui donne ; elle sait seulement, par le `Layout`,
 /// si c'est la famille statistique.
 ///
-/// Exemple : (army, 1, agent, build, 1) avec `layout.stats` = 1 : dans la table sortante de `army`, l'arête (1, agent,
+/// Exemple : (army, 1, agent, build, 1) avec `layout.families.stats` = 1 : dans la table sortante de `army`, l'arête (1, agent,
 /// build) gagne 1, créée si absente ; dans la table entrante de `build`, le compte miroir sous la clé (1, agent, army)
-/// gagne 1 ; la famille 1 est `stats` : `margin` de army et de build gagnent 1, `z_alpha` gagne la différence.
-/// (army, 2, est, notion, 1) : les deux tables sont écrites de la même façon ; la famille 2 n'est pas `stats` : ni
+/// gagne 1 ; la famille 1 est `families.stats` : `margin` de army et de build gagnent 1, `z_alpha` gagne la différence.
+/// (army, 2, est, notion, 1) : les deux tables sont écrites de la même façon ; la famille 2 n'est pas `families.stats` : ni
 /// marge ni `z_alpha` ne bougent.
 ///
 /// Ce qu'elle fait : le corps ci-dessus. Les deux tables d'abord, pour toute famille ; puis, si `family ==
-/// self.layout.stats` : les deux anciennes marges sont lues avant d'écrire (pour la différence de `z_alpha`), les deux
+/// self.layout.families.stats` : les deux anciennes marges sont lues avant d'écrire (pour la différence de `z_alpha`), les deux
 /// marges montent de `delta`, `after_stats_write`. Les `get_mut` sont des emprunts mutables successifs sur
 /// `self.nodes`, jamais deux en même temps. Côté entrant, `entry` rend un `&mut Count` : on écrit `*… += delta`.
 pub fn link(&mut self, source_node_id: NodeId, family: u8, role_node_id: NodeId, target_node_id: NodeId, delta: Count) -> Result<(), MemoryError> {
@@ -1182,7 +1402,7 @@ pub fn link(&mut self, source_node_id: NodeId, family: u8, role_node_id: NodeId,
 ///
 /// Ce qu'elle fait : valider ; lire l'ancien compte par `weight` (0 si l'arête n'existe pas) ; poser `count` sur
 /// l'arête (`.count = count`) et sur son miroir (`*… = count`) par `entry` ; `update_count` monte de 1 ; `total_count`
-/// n'est pas touché (on ne sait pas de combien il a bougé ; accepté). Puis, si la famille est `self.layout.stats` :
+/// n'est pas touché (on ne sait pas de combien il a bougé ; accepté). Puis, si la famille est `self.layout.families.stats` :
 /// lire les deux anciennes marges ; sur chacun des deux nœuds, `margin = margin + count − previous_count` (l'addition
 /// avant la soustraction : un `u64` ne descend pas sous zéro) ; `after_stats_write`.
 pub fn set(&mut self, source_node_id: NodeId, family: u8, role_node_id: NodeId, target_node_id: NodeId, count: Count) -> Result<(), MemoryError> {
@@ -1190,24 +1410,42 @@ pub fn set(&mut self, source_node_id: NodeId, family: u8, role_node_id: NodeId, 
 }
 
 // dans impl Memory
-/// À quoi ça sert : ce qui suit toute écriture dans la famille statistique.
+/// À quoi ça sert : ce qui suit toute écriture dans la famille statistique, écrit une fois pour `link` et `set` : tenir
+/// `z_alpha` à jour par différence (D53.2), et, à l'étape 10, le PMI de l'arête écrite. Les deux derniers arguments
+/// sont les marges AVANT l'écriture, que `link` et `set` ont lues avant de les faire monter.
+///
+/// Exemple : `link(army, 1, agent, build, 1)` avec `margin(army)` = 10 et `margin(build)` = 20 avant : `link` fait
+/// passer les marges à 11 et 21, puis appelle `after_stats_write(army, agent, build, 10, 20)` ; `z_alpha` gagne
+/// (11^0,75 − 10^0,75) + (21^0,75 − 20^0,75) = 0,417 + 0,352 = 0,769.
 ///
 /// Ce qu'elle fait : lit les deux marges nouvelles ; ajoute à `z_alpha` la différence `pow_alpha(nouvelle) −
 /// pow_alpha(ancienne)` pour la source puis pour la cible (cours `10-z-alpha-entretenu.md`) ; puis, si `live_pmi`
 /// (étape 10), copie `z_alpha` dans une variable locale et pose le `pmi` de l'arête écrite, clé
-/// `Key::new(self.layout.stats, rôle, cible)`, par `get_mut` et `pmi_value`.
+/// `Key::new(self.layout.families.stats, rôle, cible)`, par `get_mut` et `pmi_value`.
 fn after_stats_write(&mut self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId, m_source_old: u64, m_target_old: u64) {
     todo!()
 }
 
 // dans impl Memory
-/// À quoi ça sert : la valeur entretenue, et la valeur exacte recomptée (une passe sur tous les nœuds) ; elles doivent
-/// coïncider à 1e-9 près.
+/// À quoi ça sert : le `z_alpha` entretenu : la somme des marges à la puissance 0,75, le dénominateur de la formule du
+/// PMI (cours 09). Lu par `update_pmi` à chaque calcul, sans rien parcourir.
 ///
-/// Ce qu'elle fait : rendre `self.z_alpha` ; sommer `pow_alpha(margin(id))` sur `nodes.ids()`.
+/// Exemple : deux nœuds de marge 10 et 20, les autres à 0 : `z_alpha()` vaut 5,623 + 9,457 = 15,08 ; `pow_alpha(0)`
+/// vaut 0, les nœuds sans arête de profil ne pèsent rien.
+///
+/// Ce qu'elle fait : rend `self.z_alpha`.
 pub fn z_alpha(&self) -> f64 {
     todo!()
 }
+
+// dans impl Memory
+/// À quoi ça sert : la même valeur, recomptée depuis zéro : une passe sur tous les nœuds. `global_pmi_update` la pose
+/// dans `self.z_alpha` pour effacer les micro-écarts de l'entretien par différence ; le test T2.19 compare les deux.
+///
+/// Exemple : sur la base de l'exemple, 15,08 aussi ; après 100 000 écritures, l'entretenue et la recomptée diffèrent de
+/// moins de 1e-9.
+///
+/// Ce qu'elle fait : somme `pow_alpha(self.margin(id))` sur `self.nodes.ids()`.
 pub fn z_alpha_recount(&self) -> f64 {
     todo!()
 }
@@ -1215,6 +1453,9 @@ pub fn z_alpha_recount(&self) -> f64 {
 // fonction libre, hors de tout impl
 /// À quoi ça sert : `m^0,75` en deux racines carrées au lieu d'un `powf` : mesuré, l'ingestion de 100 000 événements
 /// reste à 180 ms avec l'entretien de la marge (elle passait à 336 ms avec `powf`).
+///
+/// Exemple : `pow_alpha(16)` vaut √16 · √√16 = 4 · 2 = 8, et 16^0,75 vaut bien 8 ; `pow_alpha(10)` vaut 5,623 ;
+/// `pow_alpha(0)` vaut 0.
 ///
 /// Ce qu'elle fait : `√m · √√m`. Un `assert!` à la compilation vérifie que `ALPHA` vaut 0,75.
 pub(crate) fn pow_alpha(margin: u64) -> f64 {
@@ -1273,9 +1514,9 @@ pub fn weight_all(&self, source_node_id: NodeId, family: u8, target_node_id: Nod
 /// À quoi ça sert : lire le PMI en cache d'une arête de la famille statistique.
 ///
 /// Exemple : (army, agent, build) donne le PMI posé par `global_pmi_update` (ou 0.0 avant le premier sommeil) ; il n'y a
-/// pas d'argument famille : la clé est construite avec `self.layout.stats`.
+/// pas d'argument famille : la clé est construite avec `self.layout.families.stats`.
 ///
-/// Ce qu'elle fait : comme `weight`, avec la clé `Key::new(self.layout.stats, rôle, cible)`, en rendant le champ `pmi`
+/// Ce qu'elle fait : comme `weight`, avec la clé `Key::new(self.layout.families.stats, rôle, cible)`, en rendant le champ `pmi`
 /// au lieu du compte.
 pub fn pmi(&self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId) -> Option<PMI> {
     todo!()
@@ -1284,6 +1525,9 @@ pub fn pmi(&self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: 
 // dans impl Memory
 /// À quoi ça sert : « cette arête existe-t-elle ? » — la façade s'en sert pour les natures (« build est-il déclaré
 /// verbe ? »), `compound.rs` pour `has_part`.
+///
+/// Exemple : (build, 2, est, verbe) est vrai après `declare(build, VERBE)` ; (army, 1, agent, dam) est faux ; (army, 1,
+/// agent, build) est vrai même si `set` a ramené son compte à 0 : l'arête reste.
 ///
 /// Ce qu'elle fait : `weight(…).is_some()`.
 pub fn has(&self, source_node_id: NodeId, family: u8, role_node_id: NodeId, target_node_id: NodeId) -> bool {
@@ -1357,7 +1601,8 @@ pub fn global_links_count(&self, family: u8) -> usize {
 }
 ```
 
-Le `set` et l'`accumulate` de l'étape 1 n'existent plus dans `Memory` : ce sont `set(…, PROFIL, …)` et `link(…, PROFIL, …)`, et c'est la façade (§3.4) qui écrit `PROFIL`.
+Le `set` et l'`accumulate` de l'étape 1 n'existent plus dans `Memory` : ce sont `set(…, famille, …)` et `link(…, famille, …)`, et c'est la
+façade (§3.4) qui leur passe la famille comptée de la base, relue dans son `Layout` (`self.families().stats`, D58).
 
 ### 3.3 — `pmi.rs` : la marge, le PMI et `closests` — sur la famille statistique du `Layout`
 
@@ -1372,8 +1617,8 @@ impl Memory {
 }
 ```
 
-**Ce que chaque fonction réalise.** Rien ici ne nomme une famille : chaque fonction lit `self.layout.stats`, le numéro que la façade a déclaré à la
-création. Que ce soit la famille 1 (le profil) qui ait un sens statistique est une décision de la façade, écrite une fois dans `reserved.rs` (`stats: PROFIL`) ;
+**Ce que chaque fonction réalise.** Rien ici ne nomme une famille : chaque fonction lit `self.layout.families.stats`, le numéro que celui
+qui a rempli la base a choisi à sa création. Que ce soit la famille 1 qui soit comptée est une décision rangée dans la base (D58) ;
 `memory/` ne fait que la lire (D57).
 
 ```rust
@@ -1383,7 +1628,7 @@ création. Que ce soit la famille 1 (le profil) qui ait un sens statistique est 
 /// `outbound_count + inbound_count` de l'étape 1 (D53 : stockée, pas recalculée — recalculer coûterait le degré du
 /// nœud, une milliseconde sur un hub à un million d'arêtes).
 ///
-/// Exemple : avec `layout.stats` = 1, les arêtes de famille 1 sortantes de army font 3 + 1 + 2, les entrantes font 4 :
+/// Exemple : avec `layout.families.stats` = 1, les arêtes de famille 1 sortantes de army font 3 + 1 + 2, les entrantes font 4 :
 /// `margin(army)` vaut 10 ; l'arête (2, est, notion) n'y compte pas ; `margin(agent)` vaut 0 (un rôle n'est ni source
 /// ni cible d'une arête, il est dans la clé).
 ///
@@ -1393,7 +1638,11 @@ pub fn margin(&self, node_id: NodeId) -> u64 {
 }
 
 // dans impl Memory
-/// À quoi ça sert : la formule du cours 09, inchangée.
+/// À quoi ça sert : la formule du cours 09, inchangée, sous forme de fonction pure : quatre nombres entrent, le PMI
+/// sort. `update_pmi` et `after_stats_write` l'appellent ; le test du cours la vérifie seule.
+///
+/// Exemple : `pmi_value(3, 10, 20, 100.0)` vaut ln 3 + ln 100 − ln 10 − 0,75 · ln 20 = 1,099 + 4,605 − 2,303 − 2,247
+/// = 1,154 ; `pmi_value(1, 50, 50, 100.0)` donnerait −2,24 : rendu 0 ; `pmi_value(0, 10, 20, 100.0)` vaut 0.
 ///
 /// Ce qu'elle fait : si le compte, une des deux marges ou `z_alpha` est nul, rend 0 ; sinon le logarithme du compte,
 /// plus celui de `z_alpha`, moins celui de la marge source, moins `ALPHA` fois celui de la marge cible ; ramené à 0
@@ -1406,7 +1655,11 @@ pub(crate) fn pmi_value(count: Count, m_source: u64, m_target: u64, z_alpha: f64
 /// À quoi ça sert : recalculer le PMI d'une seule arête de la famille statistique (le test T2.15 et le cours). Depuis
 /// D53 et D53.2, elle ne parcourt plus rien : deux champs et le `z_alpha` entretenu.
 ///
-/// Ce qu'elle fait : construit la clé `Key::new(self.layout.stats, rôle, cible)` ; lit le compte de l'arête dans la
+/// Exemple : army →agent→ build compte 3, `margin(army)` = 10, `margin(build)` = 20, `z_alpha` = 100 :
+/// `update_pmi(army, agent, build)` écrit 1,154 dans le champ `pmi` de l'arête, et `pmi(army, agent, build)` le rend
+/// ensuite ; `update_pmi(army, lieu, build)` rend `Err(NENode)` : pas d'arête.
+///
+/// Ce qu'elle fait : construit la clé `Key::new(self.layout.families.stats, rôle, cible)` ; lit le compte de l'arête dans la
 /// table sortante (refus `NENode` si elle n'existe pas) ; lit les deux marges ; calcule la valeur avec `self.z_alpha` ;
 /// l'écrit dans le champ `pmi` de l'arête, prise par `get_mut` (pas `entry` : une lecture qui rate ne crée rien).
 pub fn update_pmi(&mut self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId) -> Result<(), MemoryError> {
@@ -1417,9 +1670,12 @@ pub fn update_pmi(&mut self, source_node_id: NodeId, role_node_id: NodeId, targe
 /// À quoi ça sert : le « sommeil » : tous les PMI des arêtes de la famille statistique, en temps proportionnel au
 /// nombre d'arêtes. C'est `sleep()` côté façade.
 ///
+/// Exemple : une base de trois arêtes de profil et une de nature : trois `update_pmi`, l'arête de nature garde `pmi`
+/// à 0,0 ; T2.15 vérifie les quatre valeurs du cours 09 après `sleep()`.
+///
 /// Ce qu'elle fait : pose `self.z_alpha = self.z_alpha_recount()` — la resynchronisation qui efface les micro-écarts
 /// de l'entretien par différence ; puis, pour chaque id, copie d'abord la liste de ses clés de la plage
-/// `family(self.layout.stats)` dans un `Vec<Key>` (`Key` est `Copy` ; un `Vec` de références garderait l'emprunt
+/// `family(self.layout.families.stats)` dans un `Vec<Key>` (`Key` est `Copy` ; un `Vec` de références garderait l'emprunt
 /// pendant `update_pmi` : E0502), puis appelle `update_pmi` sur chacune (`expect` : une arête lue dans `out` a toujours
 /// un compte).
 pub fn global_pmi_update(&mut self) {
@@ -1435,7 +1691,7 @@ pub fn global_pmi_update(&mut self) {
 /// candidat est physique, avec un score de 1/(1/2 + 1/4) pour science plus 1/(1/3 + 1/1) pour calcul, soit 2,083.
 ///
 /// Ce qu'elle fait : prend le nœud source, `s_node` (une liste vide s'il n'existe pas) ; une table `scores` de candidat
-/// vers score. Pour chaque arête `edge_sv` de la plage `family(self.layout.stats)` de la table sortante de la source
+/// vers score. Pour chaque arête `edge_sv` de la plage `family(self.layout.families.stats)` de la table sortante de la source
 /// (sa clé est `key_sv`, sa cible `v`), en sautant les comptes nuls : prend le nœud cible `v_node`, et dans sa table
 /// entrante, la tranche de la même clé (même famille, même rôle) : ce sont tous les nœuds qui pointent vers `v` avec ce
 /// rôle. La table entrante est une `Adj<Count>` : chaque entrée de la tranche est `(key_cv, &w_cv)`, un compte, pas un
@@ -1447,12 +1703,13 @@ pub fn closests(&self, source_node_id: NodeId) -> Vec<(NodeId, f32)> {
 }
 ```
 
-**Vert quand :** `cargo test --lib` (tes tests de `memory/tests.rs`, avec des **numéros** de famille définis dans le test : `const PROFIL: u8 = 1;` et
-`LAYOUT { …, stats: PROFIL }` — le test décide, pas `memory/`) : `link_adds_up_and_roles_are_slices`, `margin_and_z_alpha_follow_the_stats_family_only`
-(une arête NATURE ne bouge ni la marge ni `z_alpha` ; `z_alpha()` égal à `z_alpha_recount()` à 1e-9 ; `pmi(35, 31, 34)` vaut `Some(0.0)` avant
+**Vert quand :** `cargo test --lib` (tes tests de `memory/tests.rs`, avec des **numéros** de famille définis dans le test : `const FAMILIES:
+Families = Families { structure: 0, stats: 1, nature: 2, derived: 3 };` et `TEST_LAYOUT = Layout { families: FAMILIES, kind: KIND }` — le test
+décide, pas `memory/`) : `link_adds_up_and_roles_are_slices`, `margin_and_z_alpha_follow_the_stats_family_only`
+(une arête de la famille `FAMILIES.nature` ne bouge ni la marge ni `z_alpha` ; `z_alpha()` égal à `z_alpha_recount()` à 1e-9 ; `pmi(35, 31, 34)` vaut `Some(0.0)` avant
 `global_pmi_update()` et un nombre ≥ 0 après), `closest_is_harmonic`.
 
-### 3.4 — `lib.rs` : les deux tables (D55), la couche « résoudre » et le profil par ids (D56) — c'est ICI que la famille et la langue sont nommées
+### 3.4 — `lib.rs` : les deux tables (D55), la couche « résoudre » et le profil par ids (D56) — la façade relit ses familles dans la base (D58)
 
 Ce pas a deux parties. La première (3.4.1 à 3.4.4) décide **dans quelle table de `Symbols` chaque chaîne est cherchée**, et pose la seule couche
 où une chaîne entre : « résoudre ». La seconde (3.4.5) remplace les fonctions de l'étape 1 par l'écriture et la lecture **par ids, rôle explicite**.
@@ -1479,7 +1736,8 @@ langue, comme `memory/` choisissait une famille avant D54.
 
 #### 3.4.2 — La décision (D55) : deux tables, la langue des textes fixée à la construction
 
-`Takalaya::new` prend le nom de la langue des textes : `Takalaya::new("fr")`. Il crée **deux tables** dans `Symbols`, dans cet ordre :
+`Takalaya::new` prend le nom de la langue des textes (et, depuis le pas 2.4, les familles de la base, D58) : `Takalaya::new("fr", FAMILIES)`.
+Il crée **deux tables** dans `Symbols`, dans cet ordre :
 
 - la **table 0**, nommée « vocabulaire » : les 55 réservés, et les noms de rôles créés au run (« agent », « patient »). Ce sont les mots du
   schéma de la base, ceux qui arrivent comme *nom de rôle* ou *nom de nature* dans un appel ;
@@ -1558,7 +1816,7 @@ endroit : la couche « résoudre ». Toutes les autres fonctions publiques prenn
 Le même cas qu'en 3.4.1, côté Cortex, « le temps est beau » puis « il est parti » :
 
 ```rust
-let mut t = Takalaya::new("fr");
+let mut t = Takalaya::new("fr", Families { structure: 0, stats: 1, nature: 2, derived: 3 });
 let (etre, temps, beau) = (t.intern("être")?, t.intern("temps")?, t.intern("beau")?);   // trois MOTS : 56, 57, 58
 let (agent, attribut) = (t.role("agent")?, t.role("attribut")?);                       // deux NOMS DE RÔLE : 59 (créé), 20 (réservé)
 t.event(etre, &[(agent, temps), (attribut, beau)])?;
@@ -1693,11 +1951,20 @@ vu 3 fois et « army patient build » vu 2 fois, `weight("army", "build")` renda
 **`accumulate` garde son nom, pas sa signature.** L'ancienne écrivait dans le rôle `assoc` sans le dire, et `accumulate_role` était la vraie
 fonction. Il n'en reste qu'une : `accumulate(source, rôle, cible, n)`, par ids, le rôle en argument. La co-occurrence de l'étape 1 s'écrit
 `accumulate(math, ASSOC, science, 2)` : le rôle est visible dans l'appel. (Le `link` de `Memory`, qui prend en plus la famille, est la couche du
-dessous ; `accumulate` l'appelle avec `PROFIL`.)
+dessous ; `accumulate` l'appelle avec la famille comptée de la base, `self.families().stats`.)
 
 **Les deux règles de la façade.** Une écriture prend des ids déjà résolus ; elle vérifie la règle des rôles fermés (`check_value`) puis délègue à
-`Memory` en nommant la famille : **c'est la façade qui écrit `PROFIL`** (D54) dans `self.memory.link(source, PROFIL, rôle, cible, count)`. Une
-lecture prend des ids et rend des ids ; un id inconnu rend rien ou une liste vide, jamais une panique.
+`Memory` en lui passant la famille de sa fonction, **relue dans la base** (D58) : `accumulate` passe `self.families().stats`, la famille comptée
+que celui qui a rempli la base a choisie à sa création. Aucune fonction n'écrit un numéro de famille. Une lecture prend des ids et rend des ids ;
+un id inconnu rend rien ou une liste vide, jamais une panique.
+
+**Où la façade trouve la famille : `families`.** C'est la première fonction du bloc. Elle relit les quatre numéros dans le `Layout` de la base,
+`self.memory.layout().families`. Exemple : dans une base créée par `Takalaya::new("fr", Families { structure: 0, stats: 1, nature: 2, derived: 3 })`,
+`self.families().stats` vaut 1 ; dans une base créée avec `stats: 5`, il vaut 5, et `weight` lit la famille 5 sans qu'une ligne change.
+
+**Un piège d'emprunt, dans les écritures.** `self.memory.link(source, self.families().stats, …)` demande `self.memory` en mutable pendant que
+l'argument relit `self` : écris d'abord `let stats_family = self.families().stats;`, puis `self.memory.link(source, stats_family, …)`. Les lectures
+(`&self` des deux côtés) n'ont pas ce problème.
 
 **Quand utiliser `accumulate`, quand utiliser `event`** (D56). Un fait lu dans une phrase (« l'armée construit le barrage ») passe par `event` (pas 7) :
 le composé est créé, et sa projection écrit elle-même `army →agent→ build` dans le profil. `accumulate` sert aux relations qui ne viennent pas d'une
@@ -1705,7 +1972,10 @@ phrase : la co-occurrence de deux mots dans une fenêtre (le rôle `ASSOC`), une
 le fait deux fois.
 
 Dans les exemples : `army` = 56, `build` = 57, `agent` = 58, `patient` = 59, `dam` = 60, après `accumulate(56, 58, 57, 3)` (army agent build,
-3 fois) et `accumulate(56, 59, 57, 2)` (army patient build, 2 fois).
+3 fois) et `accumulate(56, 59, 57, 2)` (army patient build, 2 fois). Ce sont les ids de la base complète, où `new` a d'abord créé les 55
+réservés (pas 4). **À ce pas, ta base n'a pas encore les réservés** : le premier mot interné reçoit l'id 1. Mesuré sur une base au pas 3.4.5,
+`intern("army")`, `intern("build")`, `role("agent")`, `role("patient")`, `intern("dam")` rendent 1, 2, 3, 4, 5, et `allocated()` vaut ensuite 6.
+Les tests ne dépendent pas de ces valeurs : ils relisent les ids par `id` et `vocabulary_id`.
 
 **Le bloc à copier dans `lib.rs`.** Ces fonctions vont dans ton `impl Takalaya` (pas dans un second `impl` : copie l'intérieur du bloc) ;
 `sorted_by_count` va **après** l'accolade fermante de l'`impl`, au niveau du fichier. Chaque `todo!()` est à remplacer par ton code ; tant qu'il
@@ -1713,6 +1983,17 @@ est là, le fichier compile et la fonction s'arrête si on l'appelle.
 
 ```rust
 impl Takalaya {
+    // ════ la disposition de la base ════
+
+    /// families — À quoi ça sert : les numéros de famille de cette base, choisis par celui qui l'a remplie, à sa création (D58).
+    /// Toute fonction de la façade qui parle à `Memory` y lit sa famille : aucune n'en écrit le numéro.
+    /// Exemple : après `Takalaya::new("fr", Families { structure: 0, stats: 1, nature: 2, derived: 3 })`, `families().stats` vaut 1 ;
+    /// une base rechargée par `load` rend les mêmes quatre numéros, lus dans le fichier.
+    /// Ce qu'elle fait : rend `self.memory.layout().families` (`Families` est `Copy`).
+    pub fn families(&self) -> Families {
+        todo!()
+    }
+
     // ════ écrire : par ids, le rôle toujours en argument ════
 
     /// accumulate — À quoi ça sert : ajouter `count` au lien `source →rôle→ cible` du profil. C'est la seule écriture du
@@ -1721,8 +2002,9 @@ impl Takalaya {
     /// `accumulate(56, POLARITE, nn, 1)`, avec « nn » un mot du texte, est refusé par `NotInVocabulary("nn")`.
     /// `accumulate(56, 58, 56, 1)` (army agent army) est refusé par `Memory(Reflexive)`, l'erreur de `Memory`.
     /// Ce qu'elle fait : 1. `self.check_value(role_node_id, target_node_id)?` ;
-    /// 2. `self.memory.link(source_node_id, PROFIL, role_node_id, target_node_id, count)?` — le `?` convertit le
-    ///    `MemoryError` en `TakalayaError` (le `#[from]` de l'enum) ; 3. rend `Ok(())`.
+    /// 2. `let stats_family = self.families().stats;` (avant l'appel : voir le piège d'emprunt) ;
+    /// 3. `self.memory.link(source_node_id, stats_family, role_node_id, target_node_id, count)?` — le `?` convertit le
+    ///    `MemoryError` en `TakalayaError` (le `#[from]` de l'enum) ; 4. rend `Ok(())`.
     pub fn accumulate(&mut self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId, count: Count) -> Result<(), TakalayaError> {
         todo!()
     }
@@ -1739,8 +2021,8 @@ impl Takalaya {
     /// dans chaque arête sortante (`Edge.pmi`) et n'est pas mis à jour à chaque écriture : `sleep` le remet à jour d'un coup.
     /// Exemple : avant `sleep()`, `pmi(56, 58, 57)` rend `Some(0.0)` (jamais calculé) ; après, un nombre (T2.15 vérifie
     /// les quatre valeurs du cours 09).
-    /// Ce qu'elle fait : `self.memory.global_pmi_update()` — sans argument : `memory/` sait, par `LAYOUT.stats`, que la
-    /// famille statistique est PROFIL (D57).
+    /// Ce qu'elle fait : `self.memory.global_pmi_update()` — sans argument : `memory/` lit la famille comptée dans le
+    /// `Layout` de la base (`layout.families.stats`, D57, D58).
     pub fn sleep(&mut self) {
         todo!()
     }
@@ -1749,14 +2031,14 @@ impl Takalaya {
 
     /// weight — À quoi ça sert : le compte d'un lien pour UN rôle précis.
     /// Exemple : `weight(56, 58, 57)` (army agent build) rend `Some(3)` ; `weight(56, 58, 60)` (army agent dam) rend `None`.
-    /// Ce qu'elle fait : rend `self.memory.weight(source_node_id, PROFIL, role_node_id, target_node_id)`.
+    /// Ce qu'elle fait : rend `self.memory.weight(source_node_id, self.families().stats, role_node_id, target_node_id)`.
     pub fn weight(&self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId) -> Option<Count> {
         todo!()
     }
 
     /// weight_all — À quoi ça sert : le compte d'un lien, TOUS rôles additionnés ; le nom le dit.
     /// Exemple : `weight_all(56, 57)` (army → build) rend `Some(5)` : 3 en agent + 2 en patient ; `weight_all(56, 60)` rend `None`.
-    /// Ce qu'elle fait : rend `self.memory.weight_all(source_node_id, PROFIL, target_node_id)`.
+    /// Ce qu'elle fait : rend `self.memory.weight_all(source_node_id, self.families().stats, target_node_id)`.
     pub fn weight_all(&self, source_node_id: NodeId, target_node_id: NodeId) -> Option<Count> {
         todo!()
     }
@@ -1766,21 +2048,21 @@ impl Takalaya {
     /// Exemple : `pmi(56, ASSOC, 57)` rend `None` : aucun lien `assoc` n'a été écrit ; après `sleep()`, `pmi(56, 58, 57)`
     /// rend un nombre.
     /// Ce qu'elle fait : rend `self.memory.pmi(source_node_id, role_node_id, target_node_id)` — pas de famille : le PMI
-    /// n'existe que dans `LAYOUT.stats`, c'est-à-dire PROFIL (D57).
+    /// n'existe que dans la famille comptée, que `memory/` lit dans le `Layout` (D57, D58).
     pub fn pmi(&self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId) -> Option<PMI> {
         todo!()
     }
 
     /// links — À quoi ça sert : les cibles d'un rôle, avec leurs comptes, les plus fortes d'abord.
     /// Exemple : `links(56, 58)` (army, agent) rend `[(57, 3)]` ; `links(56, lieu)` rend `[]`.
-    /// Ce qu'elle fait : rend `sorted_by_count(self.memory.links(source_node_id, PROFIL, role_node_id))`.
+    /// Ce qu'elle fait : rend `sorted_by_count(self.memory.links(source_node_id, self.families().stats, role_node_id))`.
     pub fn links(&self, source_node_id: NodeId, role_node_id: NodeId) -> Vec<(NodeId, Count)> {
         todo!()
     }
 
     /// links_all — À quoi ça sert : les cibles, tous rôles additionnés, les plus fortes d'abord.
     /// Exemple : `links_all(56)` rend `[(57, 5)]`.
-    /// Ce qu'elle fait : rend `sorted_by_count(self.memory.links_all(source_node_id, PROFIL))`.
+    /// Ce qu'elle fait : rend `sorted_by_count(self.memory.links_all(source_node_id, self.families().stats))`.
     pub fn links_all(&self, source_node_id: NodeId) -> Vec<(NodeId, Count)> {
         todo!()
     }
@@ -1789,43 +2071,46 @@ impl Takalaya {
     /// proches d'abord. Rend tous les candidats : c'est l'appelant qui garde les k premiers (D20).
     /// Exemple : avec math →assoc→ science 2, math →assoc→ calcul 3, physique →assoc→ science 4, physique →assoc→ calcul 1,
     /// `closests(math)` rend `[(physique, 4/3 + 0,75)]` (le score se calcule dans `Memory::closests`, pas 3.3).
-    /// Ce qu'elle fait : 1. `let mut results = self.memory.closests(source_node_id);` (la famille vient de `LAYOUT.stats`, D57) ;
+    /// Ce qu'elle fait : 1. `let mut results = self.memory.closests(source_node_id);` (la famille vient du `Layout`, D57, D58) ;
     /// 2. trie par score décroissant avec `total_cmp` (un `f32` n'a pas d'ordre total : `cmp` n'existe pas), puis par id
     ///    croissant à score égal ; 3. rend `results`.
     pub fn closests(&self, source_node_id: NodeId) -> Vec<(NodeId, f32)> {
         todo!()
     }
 
-    /// notion_count — À quoi ça sert : le nombre de nœuds nommés, sans les 55 réservés. Un rôle créé au run (« agent ») compte.
+    /// notion_count — À quoi ça sert : le nombre de nœuds nommés. Un rôle créé au run (« agent ») compte ; les 55 réservés,
+    /// à partir du pas 4, ne comptent pas.
     /// Exemple : une base neuve rend 0 ; après l'exemple, 5 (army, build, dam, agent, patient).
-    /// Ce qu'elle fait : rend `self.symbols.notion_count() - RESERVED.len()`.
+    /// Ce qu'elle fait, À CE PAS : rend `self.symbols.notion_count()`. Au pas 4, quand `new` crée les 55 réservés, elle
+    /// devient `self.symbols.notion_count() - RESERVED.len()` : le tableau `RESERVED` n'existe qu'à partir de ce pas.
     pub fn notion_count(&self) -> usize {
         todo!()
     }
 
     /// global_links_count — À quoi ça sert : le nombre d'arêtes du profil, dans toute la base.
     /// Exemple : après l'exemple, 2 : army →agent→ build et army →patient→ build sont deux arêtes.
-    /// Ce qu'elle fait : rend `self.memory.global_links_count(PROFIL)`.
+    /// Ce qu'elle fait : rend `self.memory.global_links_count(self.families().stats)`.
     pub fn global_links_count(&self) -> usize {
         todo!()
     }
 
     /// allocated — À quoi ça sert : le prochain id libre, pour les tests (« une partie invalide n'a pas consommé d'id »).
-    /// Exemple : une base neuve rend 56 (les 55 réservés ont pris 1 à 55) ; après l'exemple, 61.
+    /// Exemple, à ce pas : une base neuve rend 1 ; après l'exemple, 6. Au pas 4, une base neuve rend 56 (les 55 réservés ont
+    /// pris 1 à 55) et l'exemple mène à 61.
     /// Ce qu'elle fait : rend `self.ids.allocated()`.
     pub fn allocated(&self) -> u32 {
         todo!()
     }
 
     /// memory — À quoi ça sert : laisser les tests d'intégration lire la couche du dessous.
-    /// Exemple : `t.memory().links_all(56, PROFIL)` rend les mêmes liens que `t.links_all(56)`, sans le tri.
+    /// Exemple : `t.memory().links_all(56, t.families().stats)` rend les mêmes liens que `t.links_all(56)`, sans le tri.
     /// Ce qu'elle fait : rend `&self.memory`.
     pub fn memory(&self) -> &Memory {
         todo!()
     }
 }
 
-/// sorted_by_count — fonction libre, après l'`impl` : le tri D19, écrit une fois pour `links` et `links_all`.
+/// sorted_by_count — À quoi ça sert : le tri D19, écrit une fois pour `links` et `links_all`. Fonction libre, après l'`impl`.
 /// À compte égal, on départage par id et non par nom : le tri par nom est de la présentation, il appartient à l'appelant.
 /// Exemple : `[(57, 2), (60, 5), (58, 2)]` rend `[(60, 5), (57, 2), (58, 2)]`.
 /// Ce qu'elle fait : 1. `results.sort_by(|left, right| right.1.cmp(&left.1).then_with(|| left.0.cmp(&right.0)));` —
@@ -1851,7 +2136,8 @@ lettres. Ces fichiers ne sont pas dans `src/` : takalaya n'a pas d'API par chaî
 pub mod ids;  pub mod memory;  pub mod reserved;  pub mod symbols;
 
 use ids::IdSpace;
-use memory::{Memory, MemoryError};                                            // Skeleton : à partir du pas 5
+use memory::{Layout, Memory, MemoryError};                                    // Skeleton : à partir du pas 5
+pub use memory::Families;                                                     // D58 : Cortex et les tests construisent leurs familles
 pub use reserved::*;
 use symbols::{SymbolError, Symbols};
 
@@ -1862,10 +2148,10 @@ pub enum TakalayaError { Symbol(#[from] SymbolError), Memory(#[from] MemoryError
 pub struct Takalaya { ids: IdSpace, symbols: Symbols, memory: Memory, lang: LangId }
 
 impl Takalaya {
-    pub fn new(lang_name: &str) -> Takalaya                                   // pas 1.4 ; les 55 réservés : pas 4
+    pub fn new(lang_name: &str, families: Families) -> Takalaya              // pas 1.4 ; `families` : pas 2.4 ; les 55 réservés : pas 4
     fn notion_in(…)                                                           // pas 1.4 (la ligne declare(NOTION) : pas 4)
     pub fn intern / id / role / vocabulary_id / name / text_lang ; fn role_name / check_value     // pas 3.4.4 (la déclaration `rôle` : pas 4)
-    pub fn accumulate / replace / weight / weight_all / pmi / links / links_all / closests / notion_count / global_links_count / allocated / memory / sleep   // pas 3.4.5
+    pub fn families / accumulate / replace / weight / weight_all / pmi / links / links_all / closests / notion_count / global_links_count / allocated / memory / sleep   // pas 3.4.5
     pub fn to_text / save / load                                              // étape 1, to_text adapté au pas 1.4
     fn declare / has_nature ; pub fn is / members / role_count               // pas 4
     pub fn compound / event / group / find / compound_count / is_compound / skeleton_of / head / parts / occurrences / is_top_level / render   // pas 7
@@ -1877,21 +2163,24 @@ fn sorted_by_count(…)                                                         
 **`role` s'écrit en deux temps.** Au pas 3.4, `role` = `self.notion_in(VOCABULARY, name)` ; au pas 4, il gagne
 `if !self.has_nature(node_id, ROLE) { self.declare(node_id, ROLE)?; }`.
 
-**Vert quand :** **`cargo test --test takalaya` → 20/20** (les tests passent par `common/profile.rs`), `cargo test --lib` (10 tests de `symbols.rs` ;
+**Vert quand :** **`cargo test --test takalaya` → 19/20** à ce pas, **20/20 au pas 4** (les tests passent par `common/profile.rs`). Le test qui
+attend, T1.10, compte les notions après trois `assoc_s` et attend 4 (math, science, calcul, physique). À ce pas, la base n'a pas encore ses
+55 réservés : `assoc_s` appelle `role("assoc")`, qui crée « assoc » comme un rôle neuf, et `notion_count` rend 5. Au pas 4, « assoc » est le
+réservé n° 2, créé par `new`, et `notion_count` ne compte plus les réservés : 4. `cargo test --lib` (10 tests de `symbols.rs` ;
 tes tests de memory : une aide `base(count: NodeId) -> Memory` qui `touch` `1..=count` ; rôle `ASSOC` ; `NENode` sur un id inconnu ; le miroir lu
 dans `in`), et :
 
 ```rust
     #[test]
-    fn accumulate_adds_up_and_roles_are_slices() {
-        let mut memory = base(40);                     // base() : Memory::new(LAYOUT) où LAYOUT est une const DU TEST, et touch(1..=40)
-        memory.link(35, PROFIL, 31, 34, 1).unwrap();   // PROFIL : `const PROFIL: u8 = 1;` en tête du fichier de tests — le test décide
-        memory.link(35, PROFIL, 32, 34, 2).unwrap();
-        assert_eq!(memory.weight(35, PROFIL, 31, 34), Some(1));
-        assert_eq!(memory.weight_all(35, PROFIL, 34), Some(3));
-        assert_eq!(memory.weight(34, PROFIL, 31, 35), None);   // dirigé
-        assert_eq!(memory.links(35, PROFIL, 31), vec![(34, 1)]);
-        assert_eq!(memory.global_links_count(PROFIL), 2);
+    fn link_adds_up_and_roles_are_slices() {
+        let mut memory = base(40);                             // base() : Memory::new(TEST_LAYOUT), une const DU TEST, et touch(1..=40)
+        memory.link(35, FAMILIES.stats, 31, 34, 1).unwrap();   // FAMILIES : la const du test (pas 2.4) — le test décide des numéros
+        memory.link(35, FAMILIES.stats, 32, 34, 2).unwrap();
+        assert_eq!(memory.weight(35, FAMILIES.stats, 31, 34), Some(1));
+        assert_eq!(memory.weight_all(35, FAMILIES.stats, 34), Some(3));
+        assert_eq!(memory.weight(34, FAMILIES.stats, 31, 35), None);   // dirigé
+        assert_eq!(memory.links(35, FAMILIES.stats, 31), vec![(34, 1)]);
+        assert_eq!(memory.global_links_count(FAMILIES.stats), 2);
     }
 ```
 
@@ -1909,7 +2198,8 @@ dans `in`), et :
 
 Rien ne change dans `memory/` : une nature s'écrit avec le `link` que tu as déjà (pas 3.1), et se lit avec `has` et `sources` (pas 3.2).
 
-**La base qui sert d'exemple jusqu'au pas 8.** `let mut t = Takalaya::new("en");` crée les 55 réservés, ids 1 à 55. Puis
+**La base qui sert d'exemple jusqu'au pas 8.** `let mut t = Takalaya::new("en", FAMILIES);` (les familles des tests : `structure` 0,
+`stats` 1, `nature` 2, `derived` 3) crée les 55 réservés, ids 1 à 55. Puis
 `t.intern("build")` → 56, `t.intern("army")` → 57, `t.intern("dam")` → 58, `t.role("agent")` → 59, `t.role("patient")` → 60.
 
 ### 4.1 — Ce qu'est une nature, et où elle est rangée
@@ -1917,20 +2207,21 @@ Rien ne change dans `memory/` : une nature s'écrit avec le `link` que tu as dé
 **Une nature, c'est la catégorie d'un nœud** : « build est un verbe », « army est une notion », « agent est un rôle ». Cortex s'en sert pour
 filtrer : `matching` (pas 8) peut demander « seulement les événements » ; `event` (pas 7) déclare que sa tête est un verbe.
 
-**Une nature est une arête ordinaire**, dans la famille `NATURE` (le numéro 2), avec le rôle `est` (l'id 4), vers le nœud de la nature
-(`verbe` est l'id 33). Après « build est un verbe », sur le disque :
+**Une nature est une arête ordinaire**, dans la famille des natures de la base (`families.nature` : le numéro 2 dans la base de
+l'exemple), avec le rôle `est` (l'id 4), vers le nœud de la nature (`verbe` est l'id 33). Après « build est un verbe », sur le disque :
 
 ```
-out[56] : (NATURE, est, 33) compte 1      ← dans la table sortante de build : « build est un verbe »
-in[33]  : (NATURE, est, 56) compte 1      ← le miroir, dans la table entrante de verbe
+out[56] : (2, est, 33) compte 1      ← dans la table sortante de build : « build est un verbe »
+in[33]  : (2, est, 56) compte 1      ← le miroir, dans la table entrante de verbe
 ```
 
-Le miroir rend une question gratuite : « quels sont tous les verbes ? » est la tranche `(NATURE, est)` de la table entrante de 33, c'est-à-dire
-`self.memory.sources(VERBE, NATURE, EST)`.
+Le miroir rend une question gratuite : « quels sont tous les verbes ? » est la tranche `(2, est)` de la table entrante de 33, c'est-à-dire
+`self.memory.sources(VERBE, self.families().nature, EST)`.
 
 **Pourquoi ces fonctions vont dans `lib.rs` et pas dans un fichier de `memory/`.** Pour `Memory`, `(2, 4, 33)` est un triplet de nombres comme
-un autre : il ne sait pas que 2 veut dire « nature » ni que 4 veut dire « est » (D54). Celui qui le sait, c'est la façade, par les constantes de
-`reserved.rs`. Donc `declare` et `has_nature` sont des méthodes de `Takalaya`, privées : Cortex ne les appelle pas directement.
+un autre : il ne sait pas que 2 veut dire « nature » ni que 4 veut dire « est » (D54). Celui qui le sait, c'est la façade : elle lit dans la
+base quelle famille porte les natures (`self.families().nature`, D58), et elle connaît le rôle `EST` par `reserved.rs`. Donc `declare` et
+`has_nature` sont des méthodes de `Takalaya`, privées : Cortex ne les appelle pas directement.
 
 **Un composé n'a jamais d'arête de nature.** L'événement « l'armée construit le barrage » (le composé 61, créé au pas 7) est un événement
 **parce que sa tête, build, est un verbe**. Rien n'est écrit sur 61 : sa nature se déduit en lisant sa tête. Sur 100 000 phrases, cela fait
@@ -1985,12 +2276,14 @@ pub const RESERVED: [&str; 55] = [
 /// À quoi ça sert : écrire « ce nœud est un … ». C'est la seule façon de poser une nature. Rien ne la retire :
 /// il n'y a pas de fonction inverse.
 ///
-/// Exemple : `declare(56, VERBE)` écrit (NATURE, est, 33) dans la table sortante de build, et le miroir dans la
+/// Exemple : `declare(56, VERBE)` écrit (2, est, 33) dans la table sortante de build, et le miroir dans la
 /// table entrante de verbe. L'appeler une seconde fois fait passer le compte de l'arête à 2 : sans effet, puisque
 /// `has_nature` ne regarde que la présence de l'arête. `declare(21, RESERVE)` est refusé par `MemoryError::Reflexive`.
 ///
-/// Ce qu'elle fait : une seule ligne, `self.memory.link(node_id, NATURE, EST, nature_node_id, 1)`. L'erreur de
-/// `Memory` (un nœud qui n'existe pas, un lien d'un nœud vers lui-même) est rendue telle quelle.
+/// Ce qu'elle fait : deux lignes, `let nature_family = self.families().nature;` puis
+/// `self.memory.link(node_id, nature_family, EST, nature_node_id, 1)` (la famille lue avant l'emprunt mutable de
+/// `self.memory`, §3.4.5). L'erreur de `Memory` (un nœud qui n'existe pas, un lien d'un nœud vers lui-même) est
+/// rendue telle quelle.
 fn declare(&mut self, node_id: NodeId, nature_node_id: NodeId) -> Result<(), MemoryError> {
     todo!()
 }
@@ -2000,7 +2293,7 @@ fn declare(&mut self, node_id: NodeId, nature_node_id: NodeId) -> Result<(), Mem
 /// Exemple : `has_nature(56, VERBE)` est vrai après `declare(56, VERBE)` ; `has_nature(57, VERBE)` est faux ;
 /// `has_nature(1, ROLE)` est vrai (posé par `new`).
 ///
-/// Ce qu'elle fait, À CE PAS : rend `self.memory.has(node_id, NATURE, EST, nature_node_id)`.
+/// Ce qu'elle fait, À CE PAS : rend `self.memory.has(node_id, self.families().nature, EST, nature_node_id)`.
 /// Au pas 7, elle gagne la déduction par la tête pour les composés (le tableau du §4.1).
 fn has_nature(&self, node_id: NodeId, nature_node_id: NodeId) -> bool {
     todo!()
@@ -2009,12 +2302,13 @@ fn has_nature(&self, node_id: NodeId, nature_node_id: NodeId) -> bool {
 /// À quoi ça sert : créer une base vide, prête à recevoir des textes en `lang_name`, avec ses 55 réservés aux ids
 /// 1 à 55 et leurs natures.
 ///
-/// Exemple : après `new("en")` : `allocated()` vaut 56 (le prochain id libre) ; `vocabulary_id("kind")` vaut 1 et
+/// Exemple : après `new("en", FAMILIES)` : `allocated()` vaut 56 (le prochain id libre) ; `vocabulary_id("kind")` vaut 1 et
 /// `vocabulary_id("axe")` 55 ; `is(1, ROLE)` et `is(1, RESERVE)` sont vrais ; `is(33, ROLE)` est faux (verbe est une
 /// nature, pas un rôle) ; `notion_count()` vaut 0 ; `role_count()` vaut 23.
 ///
 /// Ce qu'elle fait :
-///   1. Ce qu'elle fait déjà depuis le pas 3.4 : refuser "vocabulaire", créer les deux tables, construire la struct.
+///   1. Ce qu'elle fait déjà depuis le pas 3.4 : refuser "vocabulaire", vérifier `families.are_distinct()` (pas 2.4),
+///      créer les deux tables, construire la struct avec `Memory::new(Layout { families, kind: KIND })`.
 ///      La struct doit être dans une variable mutable (`let mut takalaya = Takalaya { … };`) : on écrit dedans ensuite.
 ///   2. Pour chaque nom de `RESERVED`, dans l'ordre : `let node_id = takalaya.ids.next();` ;
 ///      `takalaya.memory.touch(node_id);` ; `takalaya.symbols.bind(VOCABULARY, nom, node_id)`.
@@ -2026,7 +2320,7 @@ fn has_nature(&self, node_id: NodeId, nature_node_id: NodeId) -> bool {
 ///   4. Rend `takalaya`.
 /// Les `unwrap()` sur `bind` et `declare` sont justifiés ici : ces écritures ne peuvent pas échouer (tous les nœuds
 /// existent, aucune n'est réflexive) ; si elles échouaient, ce serait un bug de `new` lui-même.
-pub fn new(lang_name: &str) -> Takalaya {
+pub fn new(lang_name: &str, families: Families) -> Takalaya {
     todo!()
 }
 
@@ -2045,7 +2339,7 @@ pub fn is(&self, node_id: NodeId, nature_node_id: NodeId) -> bool {
 /// Exemple : `members(ROLE)` donne les 23 rôles réservés, puis 59 et 60 (agent, patient) : 25 ids, triés.
 /// `members(VERBE)` donne une liste vide tant qu'aucun `event` n'a déclaré de verbe (pas 7).
 ///
-/// Ce qu'elle fait : prend `self.memory.sources(nature_node_id, NATURE, EST)` (la tranche entrante de la nature) ;
+/// Ce qu'elle fait : prend `self.memory.sources(nature_node_id, self.families().nature, EST)` (la tranche entrante de la nature) ;
 /// la trie par id (`sort`) ; la rend.
 pub fn members(&self, nature_node_id: NodeId) -> Vec<NodeId> {
     todo!()
@@ -2055,13 +2349,24 @@ pub fn members(&self, nature_node_id: NodeId) -> Vec<NodeId> {
 ///
 /// Exemple : une base neuve donne 23 (les 20 rôles 1 à 20, plus supérieur, inférieur, axe) ; après `role("agent")`, 24.
 ///
-/// Ce qu'elle fait : rend `self.memory.sources(ROLE, NATURE, EST).len()`.
+/// Ce qu'elle fait : rend `self.memory.sources(ROLE, self.families().nature, EST).len()`.
 pub fn role_count(&self) -> usize {
+    todo!()
+}
+
+/// notion_count — la retouche de ce pas. À quoi ça sert : le nombre de nœuds nommés, sans les 55 réservés que `new` crée
+/// désormais. Un rôle créé au run (« agent ») compte toujours.
+///
+/// Exemple : après `new("en", FAMILIES)`, 0 (les 55 réservés sont nommés mais ne comptent pas) ; après `assoc_s("math",
+/// "science", 1)`, 2 : « assoc » est le réservé n° 2, il n'est plus créé à la volée (T1.10 passe à ce pas).
+///
+/// Ce qu'elle fait : rend `self.symbols.notion_count() - RESERVED.len()` — remplace le corps écrit au §3.4.5.
+pub fn notion_count(&self) -> usize {
     todo!()
 }
 ```
 
-**Les deux retouches.**
+**Les retouches** (en plus de `notion_count`, ci-dessus).
 
 - Dans `notion_in`, après le `bind`, ajoute `self.declare(node_id, NOTION)?;` : toute notion créée par le tampon est déclarée `notion`.
   Exemple : après `intern("army")`, `is(57, NOTION)` est vrai, et `members(NOTION)` contient 57.
@@ -2069,7 +2374,8 @@ pub fn role_count(&self) -> usize {
   `if !self.has_nature(node_id, ROLE) { self.declare(node_id, ROLE)?; }` puis rends `Ok(node_id)`.
   Exemple : `role("agent")` crée 59 et le déclare rôle ; le rappeler rend 59 sans redéclarer ; `role("kind")` rend 1, déjà rôle.
 
-**Vert quand :** `cargo test --test roles` → **10/10**. Ce que chaque test vérifie :
+**Vert quand :** `cargo test --test roles` → **10/10**, et `cargo test --test takalaya` → **20/20** (T1.10 passe : « assoc » est réservé). Ce que chaque
+test de `roles` vérifie :
 
 - **T2.1** — les ids des réservés : `vocabulary_id("kind")` vaut 1 … `vocabulary_id("axe")` vaut 55 ; `kind` est réservé et rôle, `verbe` est
   réservé mais pas rôle ; `id("kind")` rend rien (un nom du vocabulaire n'est pas un mot des textes) ; `notion_count()` et `global_links_count()`
@@ -2099,25 +2405,29 @@ Rien n'écrit encore de composé : c'est le pas 6. Ici tu écris seulement de qu
 ### 5.1 — Ce qu'est un composé, sur le disque
 
 **Un composé est un nœud sans nom qui représente une structure** : une phrase, un groupe nominal, une quantité. « L'armée construit le barrage »
-sera le composé 61. Il n'a pas d'étiquette dans `Symbols` ; tout ce qu'il est tient dans sa table sortante, famille `STRUCTURE` (le numéro 0) :
+sera le composé 61. Il n'a pas d'étiquette dans `Symbols` ; tout ce qu'il est tient dans sa table sortante, dans la famille des structures de la base (`families.structure` : le numéro 0 dans
+la base de l'exemple) :
 
 ```
-out[61] : (STRUCTURE, kind,    56) compte 1   ← sa TÊTE : build. Le compte de cette arête = combien de fois la phrase a été lue.
-          (STRUCTURE, agent,   57) compte 1   ← army, en rôle agent
-          (STRUCTURE, patient, 58) compte 1   ← dam, en rôle patient
-in[56]  : (STRUCTURE, kind,    61)            ← les miroirs, dans la table entrante de chaque partie :
-in[57]  : (STRUCTURE, agent,   61)               « army est agent dans 61 »
-in[58]  : (STRUCTURE, patient, 61)
+out[61] : (0, kind,    56) compte 1   ← sa TÊTE : build. Le compte de cette arête = combien de fois la phrase a été lue.
+          (0, agent,   57) compte 1   ← army, en rôle agent
+          (0, patient, 58) compte 1   ← dam, en rôle patient
+in[56]  : (0, kind,    61)            ← les miroirs, dans la table entrante de chaque partie :
+in[57]  : (0, agent,   61)               « army est agent dans 61 »
+in[58]  : (0, patient, 61)
 ```
 
 Trois questions se lisent directement sur ces tables :
 
-- **« est-ce un composé ? »** — le nœud a-t-il une arête `(STRUCTURE, kind, ·)` ? 61 oui, army (57) non ;
+- **« est-ce un composé ? »** — le nœud a-t-il une arête `(0, kind, ·)` ? 61 oui, army (57) non ;
 - **« combien de fois a-t-il été lu ? »** — le compte de cette arête `kind` ;
-- **« dans quels composés army est-il agent ? »** — la tranche `(STRUCTURE, agent)` de la table **entrante** de 57 : `[61]`.
+- **« dans quels composés army est-il agent ? »** — la tranche `(0, agent)` de la table **entrante** de 57 : `[61]`.
 
-**`memory/` ne connaît pas les numéros 0 et 1.** La famille de structure et le rôle de tête sont ceux du `Layout` (pas 2.4) :
-`self.layout.structure` et `self.layout.kind`. Tu n'écris jamais `STRUCTURE` ni `KIND` dans ce fichier.
+**`memory/` ne connaît pas les numéros 0 et 1.** La famille de structure et le rôle de tête sont ceux du `Layout` de la base (pas 2.4) :
+`self.layout.families.structure` et `self.layout.kind`. Tu n'écris jamais un numéro de famille ni `KIND` dans ce fichier.
+
+Dans les exemples de ce pas et du suivant, `layout` désigne la disposition de la base de l'exemple, `Layout { families: FAMILIES,
+kind: 1 }` : `self.layout` dans `Memory`, `self.memory.layout()` dans la façade, `TEST_LAYOUT` dans `memory/tests.rs`.
 
 ### 5.2 — Le squelette et l'empreinte
 
@@ -2128,8 +2438,8 @@ s'appelle le *hash-consing*. Pour l'appliquer, il faut pouvoir comparer deux str
 **Le squelette** est cette forme comparable : la liste des clés du composé (la tête et les parties), **triée**. Les deux lectures donnent la même :
 
 ```
-Skeleton::canonical(&LAYOUT, 56, &[(60, 58), (59, 57)])     ← patient d'abord
-Skeleton::canonical(&LAYOUT, 56, &[(59, 57), (60, 58)])     ← agent d'abord
+Skeleton::canonical(&layout, 56, &[(60, 58), (59, 57)])     ← patient d'abord
+Skeleton::canonical(&layout, 56, &[(59, 57), (60, 58)])     ← agent d'abord
    → Skeleton([ Key { famrole: (0 << 24) | 1,  node: 56 },   ← la tête : kind vaut 1, le plus petit rôle, donc toujours en premier
                 Key { famrole: (0 << 24) | 59, node: 57 },   ← agent
                 Key { famrole: (0 << 24) | 60, node: 58 } ])  ← patient
@@ -2161,12 +2471,12 @@ pub struct Skeleton(pub Vec<Key>);
 /// À quoi ça sert : construire le squelette d'une structure donnée par sa tête et ses parties, dans n'importe quel
 /// ordre. C'est lui que `find` cherche et que `insert_compound` (pas 6) range.
 ///
-/// Exemple : `canonical(&LAYOUT, 56, &[(60, 58), (59, 57)])` et `canonical(&LAYOUT, 56, &[(59, 57), (60, 58)])`
+/// Exemple : `canonical(&layout, 56, &[(60, 58), (59, 57)])` et `canonical(&layout, 56, &[(59, 57), (60, 58)])`
 /// rendent le même squelette, celui du §5.2.
 ///
 /// Ce qu'elle fait :
-///   1. transforme chaque paire (rôle, partie) en `Key::new(layout.structure, rôle, partie)` et les met dans un `Vec` ;
-///   2. y ajoute la clé de la tête, `Key::new(layout.structure, layout.kind, head_node_id)` ;
+///   1. transforme chaque paire (rôle, partie) en `Key::new(layout.families.structure, rôle, partie)` et les met dans un `Vec` ;
+///   2. y ajoute la clé de la tête, `Key::new(layout.families.structure, layout.kind, head_node_id)` ;
 ///   3. trie le `Vec` (`sort_unstable` : l'ordre des clés égales n'a pas d'importance) ; ne retire pas les doublons ;
 ///   4. rend `Skeleton(keys)`.
 pub fn canonical(layout: &Layout, head_node_id: NodeId, parts: &[(NodeId, NodeId)]) -> Skeleton {
@@ -2178,7 +2488,7 @@ pub fn canonical(layout: &Layout, head_node_id: NodeId, parts: &[(NodeId, NodeId
 /// même empreinte ; deux squelettes différents en ont presque toujours une différente.
 ///
 /// Exemple : les deux squelettes du §5.2 ont la même empreinte ; celui de « army construit dam » avec les rôles
-/// échangés, `canonical(&LAYOUT, 56, &[(59, 58), (60, 57)])`, en a une autre.
+/// échangés, `canonical(&layout, 56, &[(59, 58), (60, 57)])`, en a une autre.
 ///
 /// Ce qu'elle fait : crée un `rustc_hash::FxHasher::default()` ; pour chaque clé, dans l'ordre du `Vec`, appelle
 /// `key.famrole.hash(&mut hasher)` puis `key.node.hash(&mut hasher)` ; rend `hasher.finish()`.
@@ -2192,7 +2502,7 @@ pub fn fingerprint(&self) -> u64 {
 ///
 /// Exemple : le squelette du §5.2 donne `Some(56)`.
 ///
-/// Ce qu'elle fait : calcule `Key::famrole(layout.structure, layout.kind)` ; cherche (`find`) la première clé qui a ce
+/// Ce qu'elle fait : calcule `Key::famrole(layout.families.structure, layout.kind)` ; cherche (`find`) la première clé qui a ce
 /// `famrole` ; rend son `node`.
 pub fn head(&self, layout: &Layout) -> Option<NodeId> {
     todo!()
@@ -2216,9 +2526,9 @@ Les lectures de `Memory`, dans un `impl Memory { … }` du même fichier. Les ex
 // dans impl Memory
 /// À quoi ça sert : le `famrole` de l'arête de tête, calculé une fois, pour ne pas le réécrire dans chaque fonction.
 ///
-/// Exemple : avec `LAYOUT`, rend `(0 << 24) | 1`, c'est-à-dire 1.
+/// Exemple : dans la base de l'exemple (`families.structure` 0, `kind` 1), rend `(0 << 24) | 1`, c'est-à-dire 1.
 ///
-/// Ce qu'elle fait : rend `Key::famrole(self.layout.structure, self.layout.kind)`.
+/// Ce qu'elle fait : rend `Key::famrole(self.layout.families.structure, self.layout.kind)`.
 fn kind_famrole(&self) -> u32 {
     todo!()
 }
@@ -2259,7 +2569,7 @@ pub fn compound_count(&self, compound_node_id: NodeId) -> Option<Count> {
 ///
 /// Exemple : `parts(61)` rend `[(59, 57), (60, 58)]` ; `parts(57)` rend `[]`.
 ///
-/// Ce qu'elle fait : si la table sortante existe, parcourt sa famille `self.layout.structure` (`family(…)`), écarte
+/// Ce qu'elle fait : si la table sortante existe, parcourt sa famille `self.layout.families.structure` (`family(…)`), écarte
 /// l'arête dont `key.role()` vaut `self.layout.kind`, rend `(key.role(), key.node)` pour les autres ; sinon une liste vide.
 pub fn parts(&self, compound_node_id: NodeId) -> Vec<(NodeId, NodeId)> {
     todo!()
@@ -2271,7 +2581,7 @@ pub fn parts(&self, compound_node_id: NodeId) -> Vec<(NodeId, NodeId)> {
 ///
 /// Exemple : `skeleton_of(61)` rend le squelette du §5.2 ; `skeleton_of(57)` rend `None`.
 ///
-/// Ce qu'elle fait : copie (`*key`) toutes les clés de la famille `self.layout.structure` de la table sortante dans un
+/// Ce qu'elle fait : copie (`*key`) toutes les clés de la famille `self.layout.families.structure` de la table sortante dans un
 /// `Vec<Key>` ; s'il est vide, rend `None` ; sinon `Some(Skeleton(keys))`. Les clés sont déjà triées : la table l'est.
 pub fn skeleton_of(&self, compound_node_id: NodeId) -> Option<Skeleton> {
     todo!()
@@ -2283,7 +2593,7 @@ pub fn skeleton_of(&self, compound_node_id: NodeId) -> Option<Skeleton> {
 /// Exemple : `occurrences(57, 59)` (army, agent) rend `[61]` ; `occurrences(56, 1)` (build, kind) rend tous les
 /// composés dont build est la tête.
 ///
-/// Ce qu'elle fait : rend `self.sources(part_node_id, self.layout.structure, role_node_id)` (la lecture de la table
+/// Ce qu'elle fait : rend `self.sources(part_node_id, self.layout.families.structure, role_node_id)` (la lecture de la table
 /// entrante écrite au pas 3.2).
 pub fn occurrences(&self, part_node_id: NodeId, role_node_id: NodeId) -> Vec<NodeId> {
     todo!()
@@ -2297,7 +2607,7 @@ pub fn occurrences(&self, part_node_id: NodeId, role_node_id: NodeId) -> Vec<Nod
 /// Exemple : `is_top_level(61)` rend vrai : aucun composé ne contient 61. `is_top_level(57)` rend faux : army n'est pas
 /// un composé.
 ///
-/// Ce qu'elle fait : vrai si `self.is_compound(id)` ET si la famille `self.layout.structure` de sa table entrante est
+/// Ce qu'elle fait : vrai si `self.is_compound(id)` ET si la famille `self.layout.families.structure` de sa table entrante est
 /// vide (`family(…).next().is_none()`) ; une table entrante absente compte comme vide.
 pub fn is_top_level(&self, compound_node_id: NodeId) -> bool {
     todo!()
@@ -2309,7 +2619,7 @@ pub fn is_top_level(&self, compound_node_id: NodeId) -> bool {
 /// Exemple : (61, le squelette du §5.2) rend vrai ; (61, le squelette des rôles échangés) rend faux.
 ///
 /// Ce qu'elle fait : prend la table sortante (faux si elle n'existe pas) ; compare les clés de sa famille
-/// `self.layout.structure` aux clés du squelette, une à une, dans l'ordre : les deux listes sont triées, donc
+/// `self.layout.families.structure` aux clés du squelette, une à une, dans l'ordre : les deux listes sont triées, donc
 /// `iterateur_des_clés.eq(skeleton.0.iter().copied())` suffit.
 fn skeleton_matches(&self, compound_node_id: NodeId, skeleton: &Skeleton) -> bool {
     todo!()
@@ -2318,8 +2628,8 @@ fn skeleton_matches(&self, compound_node_id: NodeId, skeleton: &Skeleton) -> boo
 // dans impl Memory
 /// À quoi ça sert : « ce composé existe-t-il déjà ? » — le hash-consing, sans rien créer.
 ///
-/// Exemple : `find(&canonical(&LAYOUT, 56, &[(60, 58), (59, 57)]))` rend `Some(61)` ;
-/// `find(&canonical(&LAYOUT, 56, &[(59, 57)]))` rend `None` (pas la même structure : une partie de moins).
+/// Exemple : `find(&canonical(&layout, 56, &[(60, 58), (59, 57)]))` rend `Some(61)` ;
+/// `find(&canonical(&layout, 56, &[(59, 57)]))` rend `None` (pas la même structure : une partie de moins).
 ///
 /// Ce qu'elle fait :
 ///   1. calcule `skeleton.fingerprint()` ;
@@ -2340,13 +2650,13 @@ que la tête est la première clé :
 ```rust
 #[test]
 fn skeleton_is_order_independent() {
-    let first_skeleton = Skeleton::canonical(&LAYOUT, 34, &[(32, 36), (31, 35)]);
-    let second_skeleton = Skeleton::canonical(&LAYOUT, 34, &[(31, 35), (32, 36)]);
+    let first_skeleton = Skeleton::canonical(&TEST_LAYOUT, 34, &[(32, 36), (31, 35)]);
+    let second_skeleton = Skeleton::canonical(&TEST_LAYOUT, 34, &[(31, 35), (32, 36)]);
     assert_eq!(first_skeleton, second_skeleton);
     assert_eq!(first_skeleton.fingerprint(), second_skeleton.fingerprint());
-    assert_ne!(first_skeleton.fingerprint(), Skeleton::canonical(&LAYOUT, 34, &[(31, 36), (32, 35)]).fingerprint());
-    assert_eq!(first_skeleton.0[0], Key::new(STRUCTURE, KIND, 34)); // kind = 1 : le plus petit rôle, donc premier
-    assert_eq!(first_skeleton.head(&LAYOUT), Some(34));
+    assert_ne!(first_skeleton.fingerprint(), Skeleton::canonical(&TEST_LAYOUT, 34, &[(31, 36), (32, 35)]).fingerprint());
+    assert_eq!(first_skeleton.0[0], Key::new(FAMILIES.structure, KIND, 34)); // kind = 1 : le plus petit rôle, donc premier
+    assert_eq!(first_skeleton.head(&TEST_LAYOUT), Some(34));
 }
 ```
 
@@ -2369,11 +2679,12 @@ tête : c'est elle que `compound_count` lit, et elle seule que `bump` augmente.
 
 ### 6.2 — La projection
 
-**Le problème.** Le profil (la famille `PROFIL`, celle de `weight` et de `closests`) ne doit pas ignorer les phrases. Après « l'armée construit le
+**Le problème.** Le profil (la famille comptée, `families.stats`, celle de `weight` et de `closests`) ne doit pas ignorer les phrases. Après « l'armée construit le
 barrage », `weight(army, agent, build)` doit valoir 1 : army a été agent de build.
 
-**La projection** écrit ces liens à partir du composé. Pour chaque partie, une arête `partie →rôle→ tête` dans la famille `self.layout.projection`
-(`PROFIL` dans `LAYOUT`) :
+**La projection** écrit ces liens à partir du composé. Pour chaque partie, une arête `partie →rôle→ tête` dans la famille comptée,
+`self.layout.families.stats` (D58 : il n'y a plus de champ `projection` à part ; une occurrence lue dans une phrase est une occurrence
+comptée, et T2.15 exige que les marges suivent la projection) :
 
 ```
 après insert_compound(61, …) :   army(57) →agent(59)→ build(56)    compte +1
@@ -2398,9 +2709,9 @@ united_states              rien   ← une partie de la partie, pas sa tête
 // dans impl Memory
 /// À quoi ça sert : poser un composé neuf, dont l'id existe déjà (créé par la façade : `ids.next()` puis `touch`).
 ///
-/// Exemple : sur la base du pas 4, après `touch(61)`, `insert_compound(61, canonical(&LAYOUT, 56, &[(59, 57), (60, 58)]), 1)`
+/// Exemple : sur la base du pas 4, après `touch(61)`, `insert_compound(61, canonical(&layout, 56, &[(59, 57), (60, 58)]), 1)`
 /// écrit les trois arêtes du §5.1, range l'empreinte, et projette : ensuite `compound_count(61)` vaut `Some(1)`,
-/// `weight(57, PROFIL, 59, 56)` vaut `Some(1)`, `find(…le même squelette…)` rend `Some(61)`.
+/// `weight(57, 1, 59, 56)` (1 : la famille comptée de la base) vaut `Some(1)`, `find(…le même squelette…)` rend `Some(61)`.
 /// Refus : un nœud du squelette (partie ou rôle) qui n'existe pas → `NENode` ; un id qui a déjà des arêtes sortantes
 /// → `AlreadyCompound`. Dans les deux cas, rien n'est écrit.
 ///
@@ -2409,9 +2720,9 @@ united_states              rien   ← une partie de la partie, pas sa tête
 ///      `key.node` et `key.role()` existent (sinon `NENode`) ; la table sortante de `compound_node_id` est vide
 ///      (sinon `AlreadyCompound`). Vérifier d'abord évite de laisser un composé à moitié écrit.
 ///   2. Prendre la tête : `skeleton.head(&self.layout)` (sinon `NENode`).
-///   3. Écrire l'arête de tête avec le compte : `self.link(id, self.layout.structure, self.layout.kind, tête, count)?`.
+///   3. Écrire l'arête de tête avec le compte : `self.link(id, self.layout.families.structure, self.layout.kind, tête, count)?`.
 ///   4. Écrire chaque partie avec le compte 1 : pour chaque clé dont `key.role() != self.layout.kind`,
-///      `self.link(id, self.layout.structure, key.role(), key.node, 1)?`. Les miroirs écrits par `link` sont les
+///      `self.link(id, self.layout.families.structure, key.role(), key.node, 1)?`. Les miroirs écrits par `link` sont les
 ///      occurrences du pas 5.
 ///   5. Ranger l'empreinte : `let fingerprint = skeleton.fingerprint();` ; si `self.skeletons` ne la contient pas,
 ///      `self.skeletons.insert(fingerprint, id)` ; sinon `self.collisions.entry(fingerprint).or_default().push(id)`.
@@ -2425,12 +2736,12 @@ pub fn insert_compound(&mut self, compound_node_id: NodeId, skeleton: Skeleton, 
 /// À quoi ça sert : compter une lecture de plus d'un composé déjà posé (c'est ce que fait le hash-consing quand `find`
 /// le retrouve), et projeter cette lecture.
 ///
-/// Exemple : `bump(61, 2)` : `compound_count(61)` passe de 1 à 3, et `weight(57, PROFIL, 59, 56)` (army →agent→ build)
+/// Exemple : `bump(61, 2)` : `compound_count(61)` passe de 1 à 3, et `weight(57, 1, 59, 56)` (army →agent→ build)
 /// passe de 1 à 3. `bump(57, 1)` est refusé par `NENode` : army n'est pas un composé.
 ///
 /// Ce qu'elle fait :
 ///   1. prend la tête : `self.head(id).ok_or(MemoryError::NENode)?` ;
-///   2. `self.link(id, self.layout.structure, self.layout.kind, tête, count)?` : le compte de l'arête de tête monte ;
+///   2. `self.link(id, self.layout.families.structure, self.layout.kind, tête, count)?` : le compte de l'arête de tête monte ;
 ///   3. `self.project(id, count)`.
 pub fn bump(&mut self, compound_node_id: NodeId, count: Count) -> Result<(), MemoryError> {
     todo!()
@@ -2446,7 +2757,7 @@ pub fn bump(&mut self, compound_node_id: NodeId, count: Count) -> Result<(), Mem
 ///   1. prend la tête du composé (sinon `NENode`) ;
 ///   2. pour chaque (rôle, partie) de `self.parts(id)` :
 ///        a. `let mut current = partie;`
-///        b. en boucle : si `current != tête`, écrit `self.link(current, self.layout.projection, rôle, tête, count)?` ;
+///        b. en boucle : si `current != tête`, écrit `self.link(current, self.layout.families.stats, rôle, tête, count)?` ;
 ///           puis, si `current` a une tête (`self.head(current)`), `current` devient cette tête et on recommence ;
 ///           sinon on sort de la boucle ;
 ///   3. rend `Ok(())`.
@@ -2468,20 +2779,20 @@ attend le pas 8 : laisse-la en commentaire jusque-là.
 #[test]
 fn compound_projects_on_head_chain() {
     let mut m = base(41); // 31=agent 32=patient 33=attribut 34=build 35=army 36=dam 37=united_states
-    m.insert_compound(40, Skeleton::canonical(&LAYOUT, 35, &[(33, 37)]), 1).unwrap(); // army{attribut: united_states}
-    m.insert_compound(41, Skeleton::canonical(&LAYOUT, 34, &[(31, 40), (32, 36)]), 1).unwrap(); // build{agent: 40, patient: dam}
-    assert_eq!(m.weight(40, PROFIL, 31, 34), Some(1)); // le groupe est agent de build
-    assert_eq!(m.weight(35, PROFIL, 31, 34), Some(1)); // ET army, sa tête
-    assert_eq!(m.weight(37, PROFIL, 31, 34), None); // pas le modificateur
+    m.insert_compound(40, Skeleton::canonical(&TEST_LAYOUT, 35, &[(33, 37)]), 1).unwrap(); // army{attribut: united_states}
+    m.insert_compound(41, Skeleton::canonical(&TEST_LAYOUT, 34, &[(31, 40), (32, 36)]), 1).unwrap(); // build{agent: 40, patient: dam}
+    assert_eq!(m.weight(40, FAMILIES.stats, 31, 34), Some(1)); // le groupe est agent de build (la projection écrit dans la famille comptée)
+    assert_eq!(m.weight(35, FAMILIES.stats, 31, 34), Some(1)); // ET army, sa tête
+    assert_eq!(m.weight(37, FAMILIES.stats, 31, 34), None); // pas le modificateur
     assert!(m.occurrences(36, 32).contains(&41)); // dam apparaît en patient dans 41
     assert!(m.is_compound(41) && m.head(41) == Some(34));
     assert_eq!(m.compound_count(41), Some(1));
-    assert_eq!(m.find(&Skeleton::canonical(&LAYOUT, 34, &[(32, 36), (31, 40)])), Some(41));
+    assert_eq!(m.find(&Skeleton::canonical(&TEST_LAYOUT, 34, &[(32, 36), (31, 40)])), Some(41));
     m.bump(41, 2).unwrap();
     assert_eq!(m.compound_count(41), Some(3));
-    assert_eq!(m.weight(35, PROFIL, 31, 34), Some(3));
+    assert_eq!(m.weight(35, FAMILIES.stats, 31, 34), Some(3));
     assert!(m.is_top_level(41) && !m.is_top_level(40));
-    // assert_eq!(m.matching(&[(STRUCTURE, 31, 35)], &[]), vec![41]); // ← pas 8
+    // assert_eq!(m.matching(&[(FAMILIES.structure, 31, 35)], &[]), vec![41]); // ← pas 8 : « army agent » trouve 41 via le groupe
 }
 ```
 
@@ -2527,7 +2838,7 @@ un trou dans la numérotation (T3.5 à l'étape 3 le vérifie avec `allocated()`
 ///
 /// Ce qu'elle fait :
 ///   1. pour chaque (rôle, partie) : `self.check_value(rôle, partie)?` ;
-///   2. `let skeleton = Skeleton::canonical(&LAYOUT, head_node_id, parts);` ;
+///   2. `let skeleton = Skeleton::canonical(&self.memory.layout(), head_node_id, parts);` (la disposition de la base, D58) ;
 ///   3. si `self.memory.find(&skeleton)` rend un id : `self.memory.bump(id, count)?` et rend `Ok((id, false))` ;
 ///   4. sinon, AVANT d'allouer : pour chaque clé du squelette, si `key.node` ou `key.role()` n'existe pas
 ///      (`self.memory.exists`), rend `Err(MemoryError::NENode.into())` ;
@@ -2578,7 +2889,7 @@ pub fn group(&mut self, noun_node_id: NodeId, parts: &[(NodeId, NodeId)]) -> Res
 /// Exemple : `find(56, &[(60, 58), (59, 57)])` rend `Some(61)` ; `find(56, &[(59, 57)])` rend `None` : une partie de
 /// moins, ce n'est pas la même structure (pour « contient au moins », c'est `matching`, au pas 8).
 ///
-/// Ce qu'elle fait : rend `self.memory.find(&Skeleton::canonical(&LAYOUT, head_node_id, parts))`.
+/// Ce qu'elle fait : rend `self.memory.find(&Skeleton::canonical(&self.memory.layout(), head_node_id, parts))`.
 pub fn find(&self, head_node_id: NodeId, parts: &[(NodeId, NodeId)]) -> Option<NodeId> {
     todo!()
 }
@@ -2658,7 +2969,7 @@ pub fn occurrences(&self, node_id: NodeId, role_node_id: NodeId) -> Vec<NodeId> 
 /// faux : army n'a pas de tête ; `has_nature(61, ROLE)` faux : rôle ne se déduit pas.
 ///
 /// Ce qu'elle fait :
-///   1. si `self.memory.has(node_id, NATURE, EST, nature_node_id)`, rend vrai ;
+///   1. si `self.memory.has(node_id, self.families().nature, EST, nature_node_id)`, rend vrai ;
 ///   2. traduit la nature demandée en la nature que la tête doit avoir : EVENEMENT → VERBE, GROUPE → NOM,
 ///      QUANTITE → UNITE, COMPOSE → 0 (aucune condition) ; pour toute autre nature, rend faux ;
 ///   3. si `self.memory.head(node_id)` ne rend rien, rend faux ;
@@ -2680,6 +2991,10 @@ lesquels `self.memory.is_compound(id)` est vrai.
 corps provisoire ; tu le remplaceras au pas 8 :
 
 ```rust
+// dans impl Takalaya
+/// matching — À quoi ça sert : chercher les composés qui contiennent au moins les parties demandées (la subsomption, pas 8).
+/// Exemple : `matching(Some(56), &[(60, 58)], &[], &[])` rendra `[61, 64]` au pas 8 ; à ce pas, l'appeler arrête le test.
+/// Ce qu'elle fait, À CE PAS : rien (`todo!()`) ; son corps s'écrit au pas 8, §8.2.
 pub fn matching(&self, head_node_id: Option<NodeId>, parts: &[(NodeId, NodeId)], forbidden: &[(NodeId, NodeId)], natures: &[NodeId]) -> Vec<NodeId> {
     todo!() // pas 8
 }
@@ -2720,27 +3035,28 @@ La base des exemples : celle du pas 7, plus `united_states` = 62, le groupe 63 =
   composé » s'appelle la *subsomption*.
 
 **Comment `matching` répond sans parcourir tous les composés.** Chaque condition de la question est une tranche d'une table **entrante** :
-« patient dam » est la tranche `(STRUCTURE, patient)` de `in[58]`, la liste des composés où dam est patient ; « de tête build » est la tranche
-`(STRUCTURE, kind)` de `in[56]`. La réponse est l'intersection de ces listes :
+« patient dam » est la tranche `(0, patient)` de `in[58]` (0 : la famille des structures de la base de l'exemple), la liste des composés
+où dam est patient ; « de tête build » est la tranche `(0, kind)` de `in[56]`. La réponse est l'intersection de ces listes :
 
 ```
-(STRUCTURE, patient, 58)  → in[58] tranche (STRUCTURE, patient) → [61, 64]
-(STRUCTURE, kind,    56)  → in[56] tranche (STRUCTURE, kind)    → [61, 64]
+(0, patient, 58)  → in[58] tranche (0, patient) → [61, 64]
+(0, kind,    56)  → in[56] tranche (0, kind)    → [61, 64]
                                                      intersection → [61, 64]
 ```
 
 **Les groupes de tête.** « Où army est-il agent ? » doit trouver 61 **et** 64, car l'agent de 64 est un groupe dont army est la tête. La
-tranche `(STRUCTURE, agent)` de `in[57]` ne contient que 61. On y ajoute donc, pour chaque groupe dont army est la tête (`occurrences(57, kind)`
+tranche `(0, agent)` de `in[57]` ne contient que 61. On y ajoute donc, pour chaque groupe dont army est la tête (`occurrences(57, kind)`
 = `[63]`), la même tranche de ce groupe (`in[63]` en agent = `[64]`). Résultat : `[61, 64]`. Un seul niveau de groupe est suivi.
 
 **Les parties interdites.** `forbidden` exclut les composés qui contiennent une paire (rôle, partie) donnée. Exemple : `forbidden = [(POLARITE, NON)]`
 écarte « l'armée ne construit pas le barrage » (étape 4) des réponses.
 
-**Les natures.** Une contrainte de nature `(NATURE, est, ÉVÉNEMENT)` lit la tranche entrante de la nature. **Piège** : un composé n'a jamais
+**Les natures.** Une contrainte de nature `(2, est, ÉVÉNEMENT)` (2 : la famille des natures de la base) lit la tranche entrante de la nature. **Piège** : un composé n'a jamais
 d'arête de nature (pas 4, §4.1), donc `natures = [EVENEMENT]` **seule** ne rend rien. Une nature ne sert qu'à filtrer des notions, ou avec une tête.
 
 **`Memory` reste agnostique** : il reçoit des contraintes `(famille, rôle, nœud)` en nombres, et ne lit `self.layout` que pour l'extension aux
-groupes (la famille de structure et le rôle de tête). C'est la façade qui dit « la tête, c'est `(STRUCTURE, KIND, …)` ».
+groupes (`families.structure` et `kind`). C'est la façade qui construit « la tête, c'est `(families.structure, KIND, …)` », avec la famille lue
+dans la base.
 
 ### 8.2 — Les fonctions
 
@@ -2750,20 +3066,20 @@ groupes (la famille de structure et le rôle de tête). C'est la façade qui dit
 /// Une contrainte (famille, rôle, nœud) veut dire « le candidat a l'arête (famille, rôle, nœud) dans sa table sortante » ;
 /// elle se lit dans la table entrante du nœud.
 ///
-/// Exemple : `matching(&[(STRUCTURE, 1, 56), (STRUCTURE, 60, 58)], &[])` rend `[61, 64]` ; `matching(&[(STRUCTURE, 59, 57)], &[])`
+/// Exemple (0 : la famille des structures de la base) : `matching(&[(0, 1, 56), (0, 60, 58)], &[])` rend `[61, 64]` ; `matching(&[(0, 59, 57)], &[])`
 /// rend `[61, 64]` (64 par le groupe 63) ; `matching(&[], &[])` rend `[]`.
 ///
 /// Ce qu'elle fait :
 ///   1. si `constraints` est vide, rend une liste vide ;
 ///   2. pour chaque contrainte (famille, rôle, nœud), construit la liste de ses candidats :
 ///        a. `self.sources(nœud, famille, rôle)` ;
-///        b. si `famille == self.layout.structure` : pour chaque groupe de `self.occurrences(nœud, self.layout.kind)`,
+///        b. si `famille == self.layout.families.structure` : pour chaque groupe de `self.occurrences(nœud, self.layout.kind)`,
 ///           y ajoute `self.sources(groupe, famille, rôle)` ;
 ///        c. trie la liste (`sort_unstable`) et retire les doublons (`dedup`) ;
 ///   3. trie les listes par longueur, la plus courte d'abord (`sort_by_key(|liste| liste.len())`) ;
 ///   4. garde les ids de la plus courte qui sont présents dans toutes les autres (`binary_search`, les listes sont triées) ;
 ///   5. écarte ceux qui contiennent une paire de `forbidden` (`self.has_part(id, rôle, partie)`, écrit à l'étape 3 —
-///      en attendant, `self.has(id, self.layout.structure, rôle, partie)` fait la même chose) ;
+///      en attendant, `self.has(id, self.layout.families.structure, rôle, partie)` fait la même chose) ;
 ///   6. rend la liste.
 /// Idiome : `let (smallest, others) = candidate_sets.split_first().unwrap();` sépare la plus courte des autres.
 pub fn matching(&self, constraints: &[(u8, NodeId, NodeId)], forbidden: &[(NodeId, NodeId)]) -> Vec<NodeId> {
@@ -2778,8 +3094,9 @@ pub fn matching(&self, constraints: &[(u8, NodeId, NodeId)], forbidden: &[(NodeI
 /// rend `[]` (999 n'existe pas : sa table entrante est vide).
 ///
 /// Ce qu'elle fait :
-///   1. construit un `Vec<(u8, NodeId, NodeId)>` de contraintes : si une tête est donnée, `(STRUCTURE, KIND, tête)` ;
-///      pour chaque (rôle, partie), `(STRUCTURE, rôle, partie)` ; pour chaque nature, `(NATURE, EST, nature)` ;
+///   1. lit `let families = self.families();` puis construit un `Vec<(u8, NodeId, NodeId)>` de contraintes : si une tête
+///      est donnée, `(families.structure, KIND, tête)` ; pour chaque (rôle, partie), `(families.structure, rôle, partie)` ;
+///      pour chaque nature, `(families.nature, EST, nature)` ;
 ///   2. `let mut results = self.memory.matching(&contraintes, forbidden);` ;
 ///   3. trie par compte décroissant : `results.sort_by_key(|&id| std::cmp::Reverse(self.memory.compound_count(id).unwrap_or(0)))` ;
 ///   4. rend `results`.
@@ -2809,7 +3126,7 @@ doit survivre, et le test qui le vérifie :
 | les composés, leurs comptes, leurs empreintes | les arêtes, `skeletons`, `collisions` | T2.12 : `find` retrouve l'événement, son compte vaut 2 |
 
 Si un `load` échoue à la compilation avec « the trait `Archive` is not implemented », c'est qu'un champ ajouté depuis l'étape 1 n'a pas les
-trois `derive` : ajoute-les sur son type (`Layout`, `Node`, `NodeStore`, `Adj`, `Key`, `Edge`, `Language`, `Label`, `Form`, `IdSpace`).
+trois `derive` : ajoute-les sur son type (`Families`, `Layout`, `Node`, `NodeStore`, `Adj`, `Key`, `Edge`, `Language`, `Label`, `Form`, `IdSpace`).
 
 `Takalaya` n'a pas d'`impl Default` (D55) : une valeur par défaut choisirait une langue en silence. Si ton code de l'étape 1 en a un, retire-le.
 
@@ -2843,10 +3160,11 @@ trois `derive` : ajoute-les sur son type (`Layout`, `Node`, `NodeStore`, `Adj`, 
 | **4** | des natures réservées de plus ; `columns.rs` (numbers, seen, provenance, surface, traits) | `number`, `quantity` |
 | **5** | `walk.rs` lit `matching`, les tranches, `closests(node_id)` | la trace |
 | **7** | rien | `intern_in(lang, text)` : d'autres langues que celle des textes, après les tables 0 et 1 ; `langs` s'allonge |
-| **8** | `NodeStore::Sparse` pour un calque ; `Adj::freeze` ; la nuit écrit `DERIVE` | `resolve` |
+| **8** | `NodeStore::Sparse` pour un calque ; `Adj::freeze` ; la nuit écrit dans `families.derived` | `resolve` |
 
 **Le vocabulaire de l'étape** : *arête* = `(famille ‖ rôle, cible) → {count, pmi}` en sortie, `→ count` en entrée (D57) ; *famille* =
-un régime d'écriture, une plage ; *tranche* = une plage `(famille, rôle)` ; *profil* = PROFIL
-(l'héritage de l'étape 1) ; *structure* = STRUCTURE (le squelette) ; *nature* = déclaré, déduit
+un régime d'écriture, une plage, dont le numéro est choisi par celui qui remplit la base (D58) ; *tranche* = une plage
+`(famille, rôle)` ; *profil* = la famille comptée, `families.stats` (l'héritage de l'étape 1) ; *structure* = la famille
+`families.structure` (le squelette) ; *nature* = déclaré, déduit
 pour un composé ; *dérivé* = la nuit ; *projection* = l'écriture automatique du profil depuis la
 structure, sur la chaîne des têtes ; *tampon d'unification* = `notion_in` + `IdSpace`.

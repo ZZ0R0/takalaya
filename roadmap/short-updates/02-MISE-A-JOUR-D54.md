@@ -1,5 +1,9 @@
 # Mise à jour D54 — `memory/` agnostique : ce qui a été fait dans tes fichiers, et où reprendre
 
+> ⚠️ **Dépassée en partie par D58 (17 octobre 2026).** Les constantes de famille citées ici (`PROFIL`, `STRUCTURE`, `NATURE`,
+> `DERIVE`, `LAYOUT`) et le champ `projection` n'existent plus : les familles sont rangées dans la base et relues par le code. Ce qui
+> change dans ton code : `02-MISE-A-JOUR-D58.md`.
+
 > Décision : `SPECS-A-CADRER.md` D54. La roadmap 02 (pas 2 à 8), 00, 03, 08 sont réécrites. Cette note dit ce qui a changé
 > **dans `code/src/`** — je l'ai appliqué moi-même, à ta demande — et ce qu'il te reste à faire. Les deux notes D53 et D53.2 sont
 > incluses dedans (marge, `z_alpha`) : elles ne sont plus à appliquer séparément.

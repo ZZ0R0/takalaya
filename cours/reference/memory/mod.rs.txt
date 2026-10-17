@@ -1,10 +1,11 @@
 //! Le graphe en entiers — une arête, deux tables, des tranches (D51, D52) — et RIEN d'autre (D54) :
 //! `memory/` ne connaît le sens d'aucune famille ni d'aucun rôle. Il reçoit des numéros, il compte,
-//! il indexe, il calcule des statistiques sur la famille que le `Layout` lui DÉCLARE (D57). Le vocabulaire
-//! (quelle famille est le profil, quel rôle est `kind`, les 55 réservés) est dans `crate::reserved`, côté façade.
+//! il indexe, il calcule des statistiques sur la famille que le `Layout` de la base lui DÉCLARE (D57, D58).
+//! Les numéros de famille sont choisis par celui qui remplit la base, à sa création, et sauvés avec elle ;
+//! le rôle `kind` et les 55 réservés sont le vocabulaire de la façade (`crate::reserved`).
 //!
 //! Découpé : `adj` (la forme de l'arête), `nodes` (le nœud, le magasin), `reads` (les lectures d'une
-//! famille), `pmi` (la marge, le PMI, `closests` — sur `layout.stats`), `compound` (le squelette, l'empreinte, la subsomption —
+//! famille), `pmi` (la marge, le PMI, `closests` — sur `layout.families.stats`), `compound` (le squelette, l'empreinte, la subsomption —
 //! paramétrés par `Layout`), `columns` (les valeurs, les motifs).
 use crate::{ALPHA, Count, NodeId, PMI};
 use rkyv::{Archive, Deserialize, Serialize};
@@ -34,26 +35,45 @@ pub enum MemoryError {
     AlreadyCompound,
 }
 
-/// La disposition d'une base (D54, D57) : ce que la façade décide À LA CRÉATION et que `memory/` lit — jamais une constante.
-/// `structure` : la famille dont la tranche est l'identité d'un composé (le squelette) ;
-/// `kind` : le rôle, dans cette famille, qui porte la tête ; `projection` : la famille où l'existence
-/// d'un composé s'écrit sur ses parties (« army a été agent de build ») ; `stats` : la famille STATISTIQUE,
-/// la seule dont `link` / `set` entretiennent la marge des nœuds et le `z_alpha`, la seule qui a un PMI.
+/// Les familles d'une base (D58) : quatre numéros CHOISIS PAR CELUI QUI LA REMPLIT, à sa création, et sauvés
+/// avec elle. takalaya ne connaît aucune de leurs valeurs : il connaît quatre FONCTIONS, et lit ici quel numéro
+/// remplit chacune. Toute autre valeur de 0 à 255 est une famille LIBRE : rangée et lue, jamais interprétée.
+/// `structure` : la famille où un composé range sa tête et ses parties — son identité (le squelette) ;
+/// `stats` : la famille COMPTÉE : les occurrences (`accumulate`, et la projection de chaque composé sur ses
+///           parties) ; la seule dont `link` / `set` entretiennent la marge et le `z_alpha`, la seule qui a un PMI ;
+/// `nature` : la famille des « est un » (`declare`, `is`, `members`) — `memory/` ne la lit pas, la façade si ;
+/// `derived` : la famille où la nuit écrit ses déductions (≈, instance, exception) — `memory/` ne la lit pas.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Archive, Serialize, Deserialize)]
-pub struct Layout {
+pub struct Families {
     pub structure: u8,
-    pub kind: NodeId,
-    pub projection: u8,
     pub stats: u8,
+    pub nature: u8,
+    pub derived: u8,
 }
 
-impl Default for Layout {
-    fn default() -> Self {
-        Layout { structure: 0, kind: 1, projection: 1, stats: 1 }
+impl Families {
+    /// Vrai si `family` remplit une des quatre fonctions ; faux pour une famille libre.
+    pub fn declares(&self, family: u8) -> bool {
+        family == self.structure || family == self.stats || family == self.nature || family == self.derived
+    }
+    /// Vrai si les quatre numéros sont différents : deux fonctions dans une même famille mêleraient leurs arêtes.
+    pub fn are_distinct(&self) -> bool {
+        let numbers = [self.structure, self.stats, self.nature, self.derived];
+        (0..4).all(|left| (left + 1..4).all(|right| numbers[left] != numbers[right]))
     }
 }
 
-#[derive(Default, Archive, Serialize, Deserialize)]
+/// La disposition d'une base (D54, D58) : ses familles, et le rôle qui porte la tête d'un composé.
+/// `kind` n'est pas un choix de remplissage : c'est un nœud du vocabulaire (le réservé « kind »), que
+/// `Takalaya::new` crée avant tout remplissage ; la façade le fournit. Aucune valeur par défaut : une base
+/// reçoit sa disposition à sa création, comme sa langue (D55).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Archive, Serialize, Deserialize)]
+pub struct Layout {
+    pub families: Families,
+    pub kind: NodeId,
+}
+
+#[derive(Archive, Serialize, Deserialize)]
 pub struct Memory {
     pub(crate) nodes: NodeStore,
     pub(crate) layout: Layout,
@@ -80,11 +100,31 @@ pub struct Memory {
 impl Memory {
     /// Une base dense, avec la disposition que l'appelant décide.
     pub fn new(layout: Layout) -> Memory {
-        Memory { layout, ..Memory::default() }
+        Memory::with_nodes(layout, NodeStore::Dense(Vec::new()))
     }
     /// Une mémoire CREUSE — pour un calque (étape 8, D52.1) — de même disposition.
     pub fn sparse(layout: Layout) -> Memory {
-        Memory { layout, nodes: NodeStore::Sparse(FxHashMap::default()), ..Memory::default() }
+        Memory::with_nodes(layout, NodeStore::Sparse(FxHashMap::default()))
+    }
+    /// Le constructeur commun : la disposition et le magasin donnés, tout le reste vide.
+    fn with_nodes(layout: Layout, nodes: NodeStore) -> Memory {
+        Memory {
+            nodes,
+            layout,
+            skeletons: FxHashMap::default(),
+            collisions: FxHashMap::default(),
+            total_count: 0,
+            update_count: 0,
+            z_alpha: 0.0,
+            live_pmi: false,
+            motifs: FxHashMap::default(),
+            confidence: FxHashMap::default(),
+            numbers: FxHashMap::default(),
+            seen: FxHashMap::default(),
+            provenance: FxHashMap::default(),
+            surface: FxHashMap::default(),
+            traits: FxHashMap::default(),
+        }
     }
     pub fn layout(&self) -> Layout {
         self.layout
@@ -185,7 +225,7 @@ impl Memory {
 
     // ── les DEUX écritures ─────────────────────────────────────────────────────────
     /// Ajouter `delta` : `out[source]` (compte + PMI) et `in[target]` (le miroir : le compte seul). Puis, si la famille
-    /// est la famille statistique déclarée (`layout.stats`, D57) : la marge des deux nœuds et le z_alpha.
+    /// est la famille statistique déclarée (`layout.families.stats`, D57) : la marge des deux nœuds et le z_alpha.
     /// Le rôle est un nœud : il doit exister.
     pub fn link(&mut self, source_node_id: NodeId, family: u8, role_node_id: NodeId, target_node_id: NodeId, delta: Count) -> Result<(), MemoryError> {
         self.validate_source_target(source_node_id, role_node_id, target_node_id)?;
@@ -193,7 +233,7 @@ impl Memory {
         *self.nodes.get_mut(target_node_id).unwrap().r#in.entry(Key::new(family, role_node_id, source_node_id)) += delta;
         self.total_count += delta;
         self.update_count += 1;
-        if family == self.layout.stats {
+        if family == self.layout.families.stats {
             let (m_source_old, m_target_old) = (self.margin(source_node_id), self.margin(target_node_id));
             self.nodes.get_mut(source_node_id).unwrap().margin += delta as u64;
             self.nodes.get_mut(target_node_id).unwrap().margin += delta as u64;
@@ -209,7 +249,7 @@ impl Memory {
         self.nodes.get_mut(source_node_id).unwrap().out.entry(Key::new(family, role_node_id, target_node_id)).count = count;
         *self.nodes.get_mut(target_node_id).unwrap().r#in.entry(Key::new(family, role_node_id, source_node_id)) = count;
         self.update_count += 1;
-        if family == self.layout.stats {
+        if family == self.layout.families.stats {
             let (m_source_old, m_target_old) = (self.margin(source_node_id), self.margin(target_node_id));
             for node_id in [source_node_id, target_node_id] {
                 let node = self.nodes.get_mut(node_id).unwrap();
@@ -237,7 +277,7 @@ impl Memory {
         self.z_alpha += pow_alpha(m_source) - pow_alpha(m_source_old) + pow_alpha(m_target) - pow_alpha(m_target_old);
         if self.live_pmi {
             let z_alpha = self.z_alpha;
-            if let Some(edge) = self.nodes.get_mut(source_node_id).unwrap().out.get_mut(Key::new(self.layout.stats, role_node_id, target_node_id)) {
+            if let Some(edge) = self.nodes.get_mut(source_node_id).unwrap().out.get_mut(Key::new(self.layout.families.stats, role_node_id, target_node_id)) {
                 edge.pmi = Self::pmi_value(edge.count, m_source, m_target, z_alpha);
             }
         }

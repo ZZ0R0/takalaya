@@ -1,7 +1,7 @@
 //! Étape 2, T2.1–T2.10 : le profil par rôle et la nature (le contrat du pas 4). Le contrat vise la façade.
 #[path = "common/profile.rs"]
 mod profile;
-use profile::Profil;
+use profile::{Profil, FAMILIES};
 #[path = "common/nature.rs"]
 mod nature;
 use nature::Nature;
@@ -12,7 +12,7 @@ use takalaya::symbols::SymbolError;
 /// T2.1 — les réservés ont leurs ids par construction : 1..=34, dans l'ordre de RESERVED.
 #[test]
 fn t2_01_reserved_ids_by_construction() {
-    let t = Takalaya::new("fr");
+    let t = Takalaya::new("fr", FAMILIES);
     assert_eq!(t.vocabulary_id("kind"), Some(1));
     assert_eq!(t.vocabulary_id("assoc"), Some(2));
     assert_eq!(t.vocabulary_id("is_a"), Some(3));
@@ -37,7 +37,7 @@ fn t2_01_reserved_ids_by_construction() {
 /// T2.2 — un lien de profil typé : la tranche d'un rôle.
 #[test]
 fn t2_02_typed_link_is_a_slice() {
-    let mut t = Takalaya::new("fr");
+    let mut t = Takalaya::new("fr", FAMILIES);
     t.accumulate_s("army", "agent", "build", 1).unwrap();
     assert_eq!(t.links_s("army", "agent"), vec![("build", 1)]);
     assert_eq!(t.weight_s("army", "agent", "build"), Some(1));
@@ -48,7 +48,7 @@ fn t2_02_typed_link_is_a_slice() {
 /// T2.3 — deux rôles vers la même cible : deux arêtes ; `weight` (étape 1) les somme.
 #[test]
 fn t2_03_two_roles_two_edges_summed_by_weight() {
-    let mut t = Takalaya::new("fr");
+    let mut t = Takalaya::new("fr", FAMILIES);
     t.accumulate_s("army", "agent", "build", 1).unwrap();
     t.accumulate_s("army", "patient", "build", 2).unwrap();
     assert_eq!(t.global_links_count(), 2);
@@ -61,7 +61,7 @@ fn t2_03_two_roles_two_edges_summed_by_weight() {
 /// T2.4 — un rôle inconnu à la lecture ne crée rien.
 #[test]
 fn t2_04_unknown_role_read_creates_nothing() {
-    let mut t = Takalaya::new("fr");
+    let mut t = Takalaya::new("fr", FAMILIES);
     t.accumulate_s("army", "agent", "build", 1).unwrap();
     let (n, r) = (t.notion_count(), t.role_count());
     assert!(t.links_s("army", "zzz").is_empty());
@@ -72,7 +72,7 @@ fn t2_04_unknown_role_read_creates_nothing() {
 /// T2.5 — `closests` compte les voisins communs DANS LE MÊME RÔLE.
 #[test]
 fn t2_05_closests_are_per_role() {
-    let mut t = Takalaya::new("fr");
+    let mut t = Takalaya::new("fr", FAMILIES);
     t.accumulate_s("chat", "agent", "courir", 3).unwrap();
     t.accumulate_s("renard", "agent", "courir", 2).unwrap();
     t.accumulate_s("souris", "patient", "courir", 4).unwrap();
@@ -86,7 +86,7 @@ fn t2_05_closests_are_per_role() {
 /// T2.6 — la nature se lit, ne se flague pas ; les rôles sont déclarés à l'usage.
 #[test]
 fn t2_06_nature_is_read() {
-    let mut t = Takalaya::new("fr");
+    let mut t = Takalaya::new("fr", FAMILIES);
     t.accumulate_s("army", "agent", "build", 1).unwrap();
     assert!(t.is_s("army", "notion") && t.is_s("build", "notion"));
     let agent = t.vocabulary_id("agent").unwrap();             // D55 : un nom de rôle va dans le vocabulaire
@@ -104,7 +104,7 @@ fn t2_06_nature_is_read() {
 /// T2.7 — les erreurs des couches remontent inchangées ; persistance des rôles.
 #[test]
 fn t2_07_errors_and_persistence() {
-    let mut t = Takalaya::new("fr");
+    let mut t = Takalaya::new("fr", FAMILIES);
     assert_eq!(t.accumulate_s("", "agent", "build", 1), Err(TakalayaError::Symbol(SymbolError::EmptyName)));
     assert_eq!(t.accumulate_s("x", "agent", "x", 1), Err(TakalayaError::Memory(MemoryError::Reflexive)));
     t.accumulate_s("army", "agent", "build", 1).unwrap();
@@ -129,7 +129,7 @@ fn t2_07_errors_and_persistence() {
 /// Un mot du texte égal à un nom du vocabulaire est une notion à part ; la valeur d'un rôle fermé est un mot du vocabulaire.
 #[test]
 fn t2_08_vocabulary_and_text_language_are_two_tables() {
-    let mut t = Takalaya::new("fr");
+    let mut t = Takalaya::new("fr", FAMILIES);
     assert_eq!(t.text_lang(), "fr");
     // « le temps est beau » : le MOT temps n'est pas le RÔLE temps
     let (mot_temps, beau) = (t.intern("temps").unwrap(), t.intern("beau").unwrap());
@@ -154,7 +154,7 @@ fn t2_08_vocabulary_and_text_language_are_two_tables() {
     assert_eq!(back.text_lang(), "fr");
     assert_eq!(back.id("temps"), Some(mot_temps));
     // une autre langue de textes : le même vocabulaire, aux mêmes ids
-    let en = Takalaya::new("en");
+    let en = Takalaya::new("en", FAMILIES);
     assert_eq!((en.text_lang(), en.vocabulary_id("temps"), en.vocabulary_id("non")), ("en", Some(TEMPS), Some(NON)));
 }
 
@@ -162,14 +162,14 @@ fn t2_08_vocabulary_and_text_language_are_two_tables() {
 #[test]
 #[should_panic]
 fn t2_09_vocabulary_is_not_a_text_language() {
-    let _ = Takalaya::new("vocabulaire");
+    let _ = Takalaya::new("vocabulaire", FAMILIES);
 }
 
 /// T2.10 — D56 : l'API par ids, le rôle toujours explicite. Rien n'est caché : `weight` lit UN rôle,
 /// `weight_all` les somme. (La même base nourrie par un `event` : T2.20, dans compounds.rs, au pas 7.)
 #[test]
 fn t2_10_ids_api_roles_explicit() {
-    let mut t = Takalaya::new("en");
+    let mut t = Takalaya::new("en", FAMILIES);
     let (army, build) = (t.intern("army").unwrap(), t.intern("build").unwrap());
     let (agent, patient) = (t.role("agent").unwrap(), t.role("patient").unwrap());
     t.accumulate(army, agent, build, 3).unwrap();

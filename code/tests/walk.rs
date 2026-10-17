@@ -1,7 +1,7 @@
 //! Étape 5, T5.1–T5.16 : les primitives du raisonneur — step, trace, motifs, compare, plan, fill.
 #[path = "common/profile.rs"]
 mod profile;
-use profile::Profil;
+use profile::{Profil, FAMILIES};
 #[path = "common/compound.rs"]
 mod compound;
 use compound::Composes;
@@ -21,7 +21,7 @@ fn c(width: usize, max_depth: u32, threshold: f32) -> Cursors { Cursors { width,
 /// T5.1 — le cas chiffré de 3.5.3.2 : seuil 5 → science (8) reste, physique (3) tombe.
 #[test]
 fn t5_01_follow_with_threshold() {
-    let mut t = Takalaya::new("fr");
+    let mut t = Takalaya::new("fr", FAMILIES);
     t.assoc_s("math", "science", 8).unwrap();
     t.assoc_s("math", "physique", 3).unwrap();
     let f = step(t.memory(), &Frontier::start(t.id("math").unwrap()), &Operation::Follow(None), &c(10, 3, 5.0));
@@ -34,7 +34,7 @@ fn t5_01_follow_with_threshold() {
 /// T5.2 — la série : a →2→ b →4→ c → c à 1,333.
 #[test]
 fn t5_02_series() {
-    let mut t = Takalaya::new("fr");
+    let mut t = Takalaya::new("fr", FAMILIES);
     t.assoc_s("a", "b", 2).unwrap();
     t.assoc_s("b", "c", 4).unwrap();
     let f1 = step(t.memory(), &Frontier::start(t.id("a").unwrap()), &Operation::Follow(None), &c(10, 3, 0.0));
@@ -47,7 +47,7 @@ fn t5_02_series() {
 /// T5.3 — le parallèle : a→b→d (1,333) et a→c→d (0,75) → d à 2,083 (T1.8 rejoué en deux pas).
 #[test]
 fn t5_03_parallel_sums() {
-    let mut t = Takalaya::new("fr");
+    let mut t = Takalaya::new("fr", FAMILIES);
     t.assoc_s("a", "b", 2).unwrap(); t.assoc_s("b", "d", 4).unwrap();
     t.assoc_s("a", "c", 3).unwrap(); t.assoc_s("c", "d", 1).unwrap();
     let f1 = step(t.memory(), &Frontier::start(t.id("a").unwrap()), &Operation::Follow(None), &c(10, 3, 0.0));
@@ -59,7 +59,7 @@ fn t5_03_parallel_sums() {
 /// T5.4 — les curseurs : profondeur 1 → plus rien au second pas ; largeur 1 → un seul partiel.
 #[test]
 fn t5_04_cursors() {
-    let mut t = Takalaya::new("fr");
+    let mut t = Takalaya::new("fr", FAMILIES);
     t.assoc_s("a", "b", 2).unwrap(); t.assoc_s("a", "c", 3).unwrap(); t.assoc_s("b", "d", 4).unwrap();
     let a = t.id("a").unwrap();
     let f1 = step(t.memory(), &Frontier::start(a), &Operation::Follow(None), &c(10, 1, 0.0));
@@ -72,7 +72,7 @@ fn t5_04_cursors() {
 }
 
 fn lynx_base() -> Takalaya {
-    let mut t = Takalaya::new("fr");
+    let mut t = Takalaya::new("fr", FAMILIES);
     for (s, o, w) in [("lynx", "forest", 3), ("lynx", "prey", 2), ("lynx", "fur", 4), ("lynx", "claw", 2),
                       ("cat", "fur", 5), ("cat", "claw", 3), ("cat", "mouse", 4),
                       ("wolf", "forest", 4), ("wolf", "prey", 5), ("wolf", "pack", 3)] {
@@ -113,7 +113,7 @@ fn t5_06_lynx_hunts() {
 #[test]
 #[ignore]
 fn t5_07_perf_step() {
-    let mut t = Takalaya::new("fr");
+    let mut t = Takalaya::new("fr", FAMILIES);
     let names: Vec<String> = (0..100_000).map(|i| format!("n{i}")).collect();
     for i in 0..100_000usize { for j in 1..=20usize { let k = (i * 7919 + j * 104_729) % 100_000; let k = if k == i { (k + 1) % 100_000 } else { k };
         t.assoc_s(&names[i], &names[k], ((i + j) % 97) as u32 + 1).unwrap(); } }
@@ -139,7 +139,7 @@ fn t5_08_trace() {
 /// T5.9 — la proximité à une région.
 #[test]
 fn t5_09_proximity() {
-    let mut t = Takalaya::new("fr");
+    let mut t = Takalaya::new("fr", FAMILIES);
     for (s, o, w) in [("paris", "capital", 5), ("paris", "france", 6), ("paris", "seine", 2), ("lyon", "france", 3), ("lyon", "rhone", 2), ("guitar", "string", 4)] {
         t.assoc_s(s, o, w).unwrap();
     }
@@ -175,7 +175,7 @@ fn t5_10_motifs_reorder() {
 /// T5.11 — un motif inconnu vaut 1,0 et n'est pas dans la table ; 1,0 retire.
 #[test]
 fn t5_11_motif_defaults() {
-    let mut t = Takalaya::new("fr");
+    let mut t = Takalaya::new("fr", FAMILIES);
     assert_eq!(t.memory().motif_confidence(&[ASSOC, IS_A], None), 1.0);
     t.set_motif_s(&["assoc", "is_a"], 0.5).unwrap();
     assert_eq!(t.motifs_s().len(), 1);
@@ -186,7 +186,7 @@ fn t5_11_motif_defaults() {
 /// T5.12 — persistance et texte de la table.
 #[test]
 fn t5_12_motifs_persist() {
-    let mut t = Takalaya::new("fr");
+    let mut t = Takalaya::new("fr", FAMILIES);
     t.set_motif_s(&["≈", "agent"], 0.8).unwrap();
     t.set_motif_for_s(&["is_a", "kind"], "manger", 0.9).unwrap();
     assert!(t.to_text().contains("motifs:\n"));
@@ -201,7 +201,7 @@ fn t5_12_motifs_persist() {
 /// T5.13 — compare par les quantités : lynx 20 kg < cheetah 50 kg.
 #[test]
 fn t5_13_compare_quantities() {
-    let mut t = Takalaya::new("fr");
+    let mut t = Takalaya::new("fr", FAMILIES);
     let q20 = t.quantity_s("kg", "20", None).unwrap();
     let q50 = t.quantity_s("kg", "50", None).unwrap();
     t.accumulate_q_s("lynx", "weight", q20, 1).unwrap();
@@ -214,7 +214,7 @@ fn t5_13_compare_quantities() {
 /// T5.14 — compare par un composé de comparaison, via is_a et ≈ ; sans lui : Unknown.
 #[test]
 fn t5_14_compare_by_order_path() {
-    let mut t = Takalaya::new("fr");
+    let mut t = Takalaya::new("fr", FAMILIES);
     t.accumulate_s("claw", "is_a", "blade", 3).unwrap();
     t.link_derived_s("blade", "≈", "knife", 0.7).unwrap();
     let (gun, claw, leth) = (t.id("gun").unwrap_or(0), 0, 0); let _ = (gun, claw, leth);
@@ -230,7 +230,7 @@ fn t5_14_compare_by_order_path() {
 /// T5.15 — le plan « moyenne CSV » (3.6.1) : l'arbre attendu ; un cycle ne boucle pas.
 #[test]
 fn t5_15_plan_tree() {
-    let mut t = Takalaya::new("fr");
+    let mut t = Takalaya::new("fr", FAMILIES);
     for (a, r, b, w) in [("mean_col", "requires", "read_rows", 5), ("mean_col", "requires", "sum", 4), ("mean_col", "requires", "divide", 3),
                          ("read_rows", "sequence", "open", 3), ("read_rows", "sequence", "read_line", 2), ("read_rows", "sequence", "parse_field", 1),
                          ("sum", "sequence", "add", 2), ("divide", "requires", "count", 1),
@@ -250,7 +250,7 @@ fn t5_15_plan_tree() {
 /// T5.16 — combler un trou (REALISATION §5) : « le renard mange-t-il la souris ? »
 #[test]
 fn t5_16_fill_a_hole() {
-    let mut t = Takalaya::new("fr");
+    let mut t = Takalaya::new("fr", FAMILIES);
     for _ in 0..340 { t.event_s("manger", &[("agent", "chat"), ("patient", "souris")]).unwrap(); }
     for _ in 0..80 { t.event_s("manger", &[("agent", "renard"), ("patient", "lapin")]).unwrap(); }
     for _ in 0..25 { t.event_s("manger", &[("agent", "carnivore"), ("patient", "rongeur")]).unwrap(); }   // « les carnivores mangent des rongeurs », lu

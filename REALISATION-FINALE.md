@@ -57,7 +57,7 @@ chacune de ses parties. Trois champs, une entrée de `nodes` :
 nodes[e1] = { head: courir,
               parts: [(agent, g1), (après, g2), (aspect, en_cours), (durée, q1), (manière, lentement)],   ← trié
               count: 1,
-              outbound: { patient: {voir: 1} },        ← son PROFIL : e1 est patient de voir (§1.3)
+              outbound: { patient: {voir: 1} },        ← son profil : e1 est patient de voir (§1.3)
               occurrences: { patient: {e2} } }         ← qui me contient : e2, en patient
 nodes[g1].occurrences  = { agent: {e1} }
 nodes[courir].occurrences = { kind: {e1, … tous les événements courir} }
@@ -91,42 +91,45 @@ impl<V: Copy + Default> Adj<V> {                                           // V 
 pub struct Node { pub(crate) out: Adj<Edge>, pub(crate) r#in: Adj<Count>, pub(crate) margin: u64 }   // le miroir : le compte seul ; la marge de la famille `stats`
 
 pub enum NodeStore { Dense(Vec<Node>), Sparse(FxHashMap<NodeId, Node>) }   // base dense (ids denses, sauvegarde déterministe) ; calque creux (D52.1)
-pub struct Layout { pub structure: u8, pub kind: NodeId, pub projection: u8, pub stats: u8 }   // la DISPOSITION, donnée par la façade (D54, D57)
+pub struct Families { pub structure: u8, pub stats: u8, pub nature: u8, pub derived: u8 }   // CHOISIES par le remplisseur à la création (D58)
+pub struct Layout { pub families: Families, pub kind: NodeId }   // la DISPOSITION : les familles, et le rôle de tête (fourni par la façade)
 pub struct Memory {
     nodes:      NodeStore,
-    layout:     Layout,                           // structure 0, kind 1, projection 1, stats 1 — sauvegardée avec la base
+    layout:     Layout,                           // sauvegardée avec la base ; aucune valeur par défaut (D58)
     z_alpha:    f64,                              // Σ marge^α sur la famille `stats`, entretenu par différence (D53.2)
-    skeletons:  FxHashMap<u64, NodeId>,           // empreinte 64 bits de la tranche STRUCTURE → id, VÉRIFIÉE (D52.5)
+    skeletons:  FxHashMap<u64, NodeId>,           // empreinte 64 bits de la tranche `structure` → id, VÉRIFIÉE (D52.5)
     collisions: FxHashMap<u64, Vec<NodeId>>,      // les rares empreintes partagées
     numbers:    FxHashMap<NodeId, f64>,           // colonnes de VALEURS (étape 4 : + surface, seen, provenance, confidence)
 }
 
-pub const STRUCTURE: u8 = 0;  pub const PROFIL: u8 = 1;  pub const NATURE: u8 = 2;  pub const DERIVE: u8 = 3;
+// aucune constante de famille (D58) : les tests et Cortex choisissent, par exemple Families { structure: 0, stats: 1, nature: 2, derived: 3 }
 pub const KIND: NodeId = 1;   pub const ASSOC: NodeId = 2;   pub const IS_A: NodeId = 3;   pub const EST: NodeId = 4;   // … 18
 ```
 
-`in[chat]`, tel qu'il est en mémoire — **un seul tableau trié** :
+`in[chat]`, tel qu'il est en mémoire — **un seul tableau trié** — dans une base créée avec `structure: 0` et `stats: 1` :
 
 ```
-  famrole          famille | rôle     nœud            count
-  0x00_000001      STRUCTURE kind     chat{bleu}#g1     12   ┐ « les groupes dont je suis la tête »
-  0x00_000001      STRUCTURE kind     chat{noir}#g7      7   ┘
-  0x00_000013      STRUCTURE agent    courir#e1          1   ┐ « les événements où je suis agent »
-  0x00_000013      STRUCTURE agent    manger#e4          1   ┘
-  0x01_000003      PROFIL    is_a     chaton            70   ┐ « chat est une table : ses sous-catégories »
-  0x01_000003      PROFIL    is_a     siamois           40   ┘
+  famrole          famille   | rôle   nœud            count
+  0x00_000001      structure kind     chat{bleu}#g1     12   ┐ « les groupes dont je suis la tête »
+  0x00_000001      structure kind     chat{noir}#g7      7   ┘
+  0x00_000013      structure agent    courir#e1          1   ┐ « les événements où je suis agent »
+  0x00_000013      structure agent    manger#e4          1   ┘
+  0x01_000003      stats     is_a     chaton            70   ┐ « chat est une table : ses sous-catégories »
+  0x01_000003      stats     is_a     siamois           40   ┘
 ```
 
-Ce que les anciens champs deviennent : `head` = l'arête `(STRUCTURE, kind, tête)` ;
+Ce que les anciens champs deviennent : `head` = l'arête `(structure, kind, tête)` ;
 `count` du composé = **le compte de cette arête `kind` seule** (les parties portent `1`,
-D52.4) ; `parts` = `out.family(STRUCTURE)` ; `occurrences` = `in.family(STRUCTURE)` ;
-`outbound`/`inbound` = la famille `PROFIL` ; `natures`/`members` = la famille `NATURE` —
+D52.4) ; `parts` = `out.family(structure)` ; `occurrences` = `in.family(structure)` ;
+`outbound`/`inbound` = la famille `stats` ; `natures`/`members` = la famille `nature` —
 **jamais sur un composé : sa nature se déduit de sa tête** (`kind → verbe` = événement,
 `kind → nom` = groupe, `kind → unité` = quantité, D52.3 — la déduction vit dans la FAÇADE, D54) ; UNE marge par nœud et UN `z_alpha`
-(`Node.margin`, `Memory.z_alpha`), entretenus par `link`/`set` quand la famille écrite est `layout.stats` (D53, D57). `memory/` ne nomme
-aucune famille : la façade lui passe `Layout { structure, kind, projection, stats }` à la création et écrit `PROFIL`, `STRUCTURE`… dans
-ses appels. Le sens du compte dépend de la famille, et c'est `reserved.rs` qui le dit (D57) : STRUCTURE = occurrences du composé sur la
-tête, 1 sur une partie ; PROFIL = occurrences ; NATURE = 1 ; DERIVE = millièmes de confiance.
+(`Node.margin`, `Memory.z_alpha`), entretenus par `link`/`set` quand la famille écrite est `layout.families.stats` (D53, D57). Aucun
+code ne nomme une famille (D58) : celui qui remplit la base choisit ses quatre numéros à sa création (`Takalaya::new(langue, families)`),
+ils sont sauvés dans le `Layout` de la base, et `memory/`, la façade, la nuit, le raisonneur les y relisent (`self.families().stats`,
+`memory.layout().families`). Toute autre valeur est une famille libre (étape 10). Le sens du compte dépend de la fonction de la famille,
+et c'est `reserved.rs` qui le dit (D57) : `structure` = occurrences du composé sur la tête, 1 sur une partie ; `stats` = occurrences ;
+`nature` = 1 ; `derived` = millièmes de confiance.
 
 **Une seule écriture bas niveau** : `link(src, famille, rôle, dst, +n)` — `out[src]` et
 `in[dst]`, miroir (`Reflexive`, `NENode`). `replace`/`accumulate` de la façade (profil, D56), `declare`
@@ -134,8 +137,8 @@ tête, 1 sur une partie ; PROFIL = occurrences ; NATURE = 1 ; DERIVE = millième
 l'appellent toutes ; les invariants de famille sont vérifiés avant.
 
 **⚠️ La direction consignée est inversée** (MODELE §2.3 et roadmap 02 écrivaient
-`chat →agent→ e`). Ici le composé *contient* (sa tranche `STRUCTURE` sortante) et la
-partie *est contenue* (sa tranche `STRUCTURE` entrante) : ce n'est pas une arête de profil.
+`chat →agent→ e`). Ici le composé *contient* (sa tranche `structure` sortante) et la
+partie *est contenue* (sa tranche `structure` entrante) : ce n'est pas une arête de profil.
 Le profil ne porte que des agrégats.
 
 ### 1.3 — Les deux niveaux, et la projection sur les têtes (D44)
@@ -168,7 +171,7 @@ marginal voulu (« combien de fois `chat`, groupé ou non, est agent de `courir`
 > toutes. L'identité d'un composé **est** sa structure.
 
 ```rust
-pub struct Skeleton(Vec<Key>);          // la tranche STRUCTURE sortante, triée — (kind, tête) compris
+pub struct Skeleton(Vec<Key>);          // la tranche `structure` sortante, triée — (kind, tête) compris
 impl Skeleton {
     pub fn canonical(head: NodeId, parts: Vec<(NodeId, NodeId)>) -> Skeleton   // pousse (kind, head) + (rôle, partie), trie
     pub fn fingerprint(&self) -> u64                                           // hachage 64 bits des clés triées — VÉRIFIÉ ensuite (D52.5)
@@ -176,11 +179,11 @@ impl Skeleton {
 ```
 
 - `find(&sk) -> Option<NodeId>` : `fp = sk.fingerprint()` ; le candidat `skeletons[fp]`
-  puis ceux de `collisions[fp]` : comparer `out[id].family(STRUCTURE)` (déjà triée) à `sk`
+  puis ceux de `collisions[fp]` : comparer `out[id].family(structure)` (déjà triée) à `sk`
   **clé à clé** ; égal → `Some(id)`. La comparaison rend l'index exact malgré une
   collision — c'est pourquoi 64 bits suffisent (D52.5).
-- `insert_compound(id, sk, count)` : `link(id, STRUCTURE, kind, tête, count)` puis
-  `link(id, STRUCTURE, rôle, partie, 1)` pour chaque partie (miroirs = les occurrences ;
+- `insert_compound(id, sk, count)` : `link(id, structure, kind, tête, count)` puis
+  `link(id, structure, rôle, partie, 1)` pour chaque partie (miroirs = les occurrences ;
   **aucune nature déclarée sur le composé**, D52.3), la projection (§1.3),
   `skeletons[fp] = id` (ou `collisions`). L'`id` vient de `IdSpace` (§3.1), alloué par la
   façade : `compound(sk, count)` = `find` → `bump(id, count)` (count + profil) ou
@@ -329,7 +332,7 @@ même tampon (`ids.next()`, `touch`, `insert_compound`) sans toucher `Symbols`.
   `1..=20` (`kind, assoc, is_a, est, dénote, de, traduit, ≈, instance, exception, polarité,
   modalité, temps, aspect, quant, valeur, cmp, contexte, tête, attribut`), natures `21..=35`,
   portée `36..=46`, comparateurs `47..=52`, `supérieur, inférieur, axe` `53..=55`.
-- **Deux tables à la construction (D55)** : `Takalaya::new(lang_name)` crée la table 0,
+- **Deux tables à la construction (D55)** : `Takalaya::new(lang_name, families)` (les familles : D58) crée la table 0,
   « vocabulaire » (les 55 réservés et les noms de rôles créés au run), puis la table 1, la
   langue des textes, gardée dans `Takalaya.lang` et sauvée avec la base. Un mot du texte égal
   à un nom du vocabulaire (« temps », « de », « non ») est une notion à part ; la valeur d'un
@@ -390,7 +393,7 @@ arêtes et composés neufs, `confidence` pour les flottants dérivés (la seule 
 `s(a, b)` = score harmonique (D21) sur le profil avec les **PMI** à la place des comptes
 (sinon les hubs dominent), **par rôle** (`chat →agent→ courir` et `renard →agent→ courir`
 comptent ; agent contre patient, non), normalisé par le score de `a` avec lui-même → [0, 1].
-Écrit `a →≈→ b` (compte ⌊1000·s⌋), 50 par notion — **famille `DERIVE`** (D51), jamais dans le profil.
+Écrit `a →≈→ b` (compte ⌊1000·s⌋), 50 par notion — **famille `derived`** (D51), jamais dans le profil.
 
 **Fusion** : `s(a,b) ≥ 0,9` et `s(b,a) ≥ 0,9` et (même langue d'étiquettes) ou (langues
 différentes **et** une ancre commune : nombre, nom propre, lien interlangue, identifiant
@@ -422,7 +425,7 @@ Pour chaque tête `v`, en parallèle :
    Les deux sont gardés : deux affirmations.
 5. Écrire : `compound(S, num[S])` dans le calque — **le hash-consing dédoublonne** les
    candidats venus d'instances différentes — ; `confidence[S] = cov` ; `S →instance→ c`
-   (famille `DERIVE`) pour les 8 instances les plus fortes. Sa nature « schéma » est son
+   (famille `derived`) pour les 8 instances les plus fortes. Sa nature « schéma » est son
    **calque** (D52.3 : on ne déclare rien sur un composé) ; `motif{…}` de même.
 6. **Niveau** : jamais stocké ; Σ des pas `is_a` depuis les instances.
 

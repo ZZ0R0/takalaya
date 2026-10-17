@@ -15,7 +15,7 @@ impl Memory {
     }
     /// Le PMI d'UNE arête de la famille statistique, depuis les marges stockées et le z_alpha entretenu — aucun parcours.
     pub fn update_pmi(&mut self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId) -> Result<(), MemoryError> {
-        let key = Key::new(self.layout.stats, role_node_id, target_node_id);
+        let key = Key::new(self.layout.families.stats, role_node_id, target_node_id);
         let count = self.out(source_node_id).and_then(|adjacency| adjacency.get(key)).map(|edge| edge.count).ok_or(MemoryError::NENode)?;
         let (m_source, m_target) = (self.margin(source_node_id), self.margin(target_node_id));
         let pmi = Self::pmi_value(count, m_source, m_target, self.z_alpha);
@@ -27,7 +27,7 @@ impl Memory {
         self.z_alpha = self.z_alpha_recount();
         let node_ids: Vec<NodeId> = self.nodes.ids().collect();
         for source_node_id in node_ids {
-            let keys: Vec<Key> = self.nodes.get(source_node_id).unwrap().out.family(self.layout.stats).map(|(key, _)| *key).collect(); // copier les clés d'abord
+            let keys: Vec<Key> = self.nodes.get(source_node_id).unwrap().out.family(self.layout.families.stats).map(|(key, _)| *key).collect(); // copier les clés d'abord
             for key in keys {
                 self.update_pmi(source_node_id, key.role(), key.node).expect("une arête de out a toujours un compte");
             }
@@ -38,7 +38,7 @@ impl Memory {
     pub fn closests(&self, source_node_id: NodeId) -> Vec<(NodeId, f32)> {
         let Some(s_node) = self.nodes.get(source_node_id) else { return Vec::new() };
         let mut scores: FxHashMap<NodeId, f32> = FxHashMap::default();
-        for (key_sv, edge_sv) in s_node.out.family(self.layout.stats) {
+        for (key_sv, edge_sv) in s_node.out.family(self.layout.families.stats) {
             if edge_sv.count == 0 {
                 continue;
             }

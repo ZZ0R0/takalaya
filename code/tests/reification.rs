@@ -1,7 +1,7 @@
 //! Étape 3, T3.1–T3.7 : une partie est un composé ; premier plan ; profondeur ; détours.
 #[path = "common/profile.rs"]
 mod profile;
-use profile::Profil;
+use profile::{Profil, FAMILIES};
 #[path = "common/nature.rs"]
 mod nature;
 use nature::Nature;
@@ -17,7 +17,7 @@ use takalaya::memory::MemoryError;
 /// T3.1 — « Scientists believe that the earth is warming » : l'enchâssé n'est pas de premier plan.
 #[test]
 fn t3_01_embedded_is_not_top_level() {
-    let mut t = Takalaya::new("fr");
+    let mut t = Takalaya::new("fr", FAMILIES);
     let w = t.event_s("warm", &[("agent", "earth"), ("aspect", "en_cours")]).unwrap();
     // event_ids exige des ids EXISTANTS : on crée « scientists » d'abord (0 n'est jamais un nœud)
     assert_eq!(t.event_ids_s("believe", &[("agent", 0), ("patient", w)]), Err(TakalayaError::Memory(MemoryError::NENode)));
@@ -32,7 +32,7 @@ fn t3_01_embedded_is_not_top_level() {
 /// T3.2 — les participants d'un enchâssement se lisent, rendus récursivement.
 #[test]
 fn t3_02_participants_render_nested() {
-    let mut t = Takalaya::new("fr");
+    let mut t = Takalaya::new("fr", FAMILIES);
     let w = t.event_s("warm", &[("agent", "earth")]).unwrap();
     t.accumulate_s("scientists", "assoc", "science", 1).unwrap();
     let sci = t.id("scientists").unwrap();
@@ -47,7 +47,7 @@ fn t3_02_participants_render_nested() {
 /// T3.3 — « la terre se réchauffe-t-elle ? » → NON : teste l'absence.
 #[test]
 fn t3_03_question_finds_no_top_level_fact() {
-    let mut t = Takalaya::new("fr");
+    let mut t = Takalaya::new("fr", FAMILIES);
     let w = t.event_s("warm", &[("agent", "earth")]).unwrap();
     t.accumulate_s("scientists", "assoc", "science", 1).unwrap();
     let sci = t.id("scientists").unwrap();
@@ -66,7 +66,7 @@ fn t3_03_question_finds_no_top_level_fact() {
 /// T3.4 — trois niveaux : « I think that she knows that he lied ».
 #[test]
 fn t3_04_three_levels() {
-    let mut t = Takalaya::new("fr");
+    let mut t = Takalaya::new("fr", FAMILIES);
     let lie = t.event_s("lie", &[("agent", "he")]).unwrap();
     t.accumulate_s("she", "assoc", "person", 1).unwrap();
     let she = t.id("she").unwrap();
@@ -84,7 +84,7 @@ fn t3_04_three_levels() {
 /// T3.5 — un cycle ne PEUT PAS s'écrire : une partie doit exister avant, et un composé ne se modifie pas.
 #[test]
 fn t3_05_cycles_are_impossible_by_construction() {
-    let mut t = Takalaya::new("fr");
+    let mut t = Takalaya::new("fr", FAMILIES);
     let a = t.event_s("a", &[("agent", "x")]).unwrap();
     t.accumulate_s("b", "patient", "y", 1).unwrap();   // « b » et « patient » existent déjà : le refus ne créera RIEN
     let phantom = a + 1_000;                              // un id non alloué
@@ -100,7 +100,7 @@ fn t3_05_cycles_are_impossible_by_construction() {
 /// T3.6 — le détour est une partie du GROUPE, pas de la classe.
 #[test]
 fn t3_06_detour_belongs_to_the_group() {
-    let mut t = Takalaya::new("fr");
+    let mut t = Takalaya::new("fr", FAMILIES);
     let g = t.group_s("mouse", &[("attribut", "blue")]).unwrap();
     t.accumulate_s("cat", "assoc", "animal", 1).unwrap();
     let cat = t.id("cat").unwrap();
@@ -117,7 +117,7 @@ fn t3_06_detour_belongs_to_the_group() {
 /// T3.7 — la relative : « the cat that sleeps » = cat{attribut: sleep{agent: cat}} ; matching par la tête.
 #[test]
 fn t3_07_relative_clause_and_matching_through_head() {
-    let mut t = Takalaya::new("fr");
+    let mut t = Takalaya::new("fr", FAMILIES);
     let sleep = t.event_s("sleep", &[("agent", "cat")]).unwrap();
     let cat = t.id("cat").unwrap();
     let g = t.compound(cat, &[(t.vocabulary_id("attribut").unwrap(), sleep)], 1).unwrap().0;

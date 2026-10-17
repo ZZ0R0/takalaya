@@ -73,10 +73,11 @@ pub type SnapshotLabel = (u16, String, Vec<(u32, u32)>);
 pub struct Snapshot {
     pub langs: Vec<String>,                                // les noms : langs[lang_index].name
     pub text_lang: String,                                 // la langue des textes (D55) : l'import reconstruit la base avec elle
+    pub families: Families,                                // les familles de la base (D58) : l'import la reconstruit rangée pareil
     pub labels: Vec<SnapshotLabel>,                        // construites en parcourant chaque Language — triées
     pub heads: Vec<(u32, u32, u32)>,                       // (composé, tête, compte) — par composé
     pub parts: Vec<(u32, u32, u32)>,                       // (composé, rôle, partie) — triées
-    pub edges: Vec<(u8, u32, u32, u32, u32)>,              // (famille, source, rôle, cible, compte) — hors structure, triées
+    pub edges: Vec<(u8, u32, u32, u32, u32)>,              // (famille, source, rôle, cible, compte) — toutes sauf la structure, libres comprises, triées
     pub numbers: Vec<(u32, f64)>,
 }
 ```
@@ -86,14 +87,16 @@ Tout **trié** ; ni `pmi`, ni `confidence`, ni miroirs.
 - `snapshot(&self) -> Snapshot` — *sert à* : la base **à plat et triée**, sans rien de dérivé (ni `pmi`, ni `confidence`, ni miroirs, ni ids d'allocation) : deux bases de même
   contenu donnent les mêmes octets, même produites par deux processus (le `HashMap` de `by_string` a un ordre aléatoire par processus ; ici tout est trié). C'est ce qu'on `diff` d'une nuit à l'autre.
   *Ce qu'elle fait* : les étiquettes : pour chaque langue (avec son index) et chaque étiquette de la langue, un triplet (index de la langue, la chaîne copiée, la liste `denotes`
-  copiée) ; la liste triée. Les tables du graphe : pour chaque nœud, pour chaque arête de sa table sortante : si c'est (STRUCTURE, kind), un triplet dans `heads` (composé, tête, compte) ;
-  si c'est une autre arête STRUCTURE, un triplet dans `parts` (composé, rôle, partie) ; si la famille est PROFIL, NATURE ou DERIVE, un quintuplet dans `edges` (famille, source, rôle,
-  cible, compte) ; les tables entrantes ne sont jamais lues (ce sont des miroirs). Les trois listes triées. `numbers` : chaque nœud qui a une valeur numérique, avec elle, trié par id.
-  `langs` : les noms des langues, dans l'ordre (« vocabulaire » d'abord). `text_lang` : `text_lang()`, le nom de la langue des textes.
+  copiée) ; la liste triée. Les tables du graphe, avec `let families = self.families();` lu une fois : pour chaque nœud, pour chaque arête de sa table
+  sortante : si sa famille est `families.structure` et son rôle `KIND`, un triplet dans `heads` (composé, tête, compte) ; si c'est une autre arête de
+  `families.structure`, un triplet dans `parts` (composé, rôle, partie) ; toute autre arête (comptée, nature, dérivée, ou d'une famille libre), un
+  quintuplet dans `edges` (famille, source, rôle, cible, compte) ; les tables entrantes ne sont jamais lues (ce sont des miroirs). Les trois listes triées. `numbers` : chaque nœud qui a une valeur numérique, avec elle, trié par id.
+  `langs` : les noms des langues, dans l'ordre (« vocabulaire » d'abord). `text_lang` : `text_lang()`, le nom de la langue des textes. `families` :
+  `self.families()`, les quatre numéros de la base (D58).
 - `export_snapshot(&self, path: &Path) -> Result<(), TakalayaError>` — *À quoi ça sert* : écrire la Snapshot. *Ce qu'elle fait* : sérialise `snapshot()` avec rkyv et écrit les octets.
 - `import_snapshot(path: &Path) -> Result<Takalaya, TakalayaError>` — *sert à* : reconstruire une base **par l'API** depuis une Snapshot : les ids sont recréés (pas conservés),
   toutes les vérifications des couches rejouent. *Exemple* : `import_snapshot(export_snapshot(base))` répond comme `base` (`weight_all`, `weight`, compte des composés, `mean_quantity`, `notion_count`) avec d'autres ids.
-  *Ce qu'elle fait* : lit le fichier et désérialise une `Snapshot` (dans un tampon aligné, comme `load`). Part d'un `Takalaya::new(&snapshot.text_lang)` — la même langue des textes que la base exportée (D55) —, et d'une table `id_map` d'ancien id vers nouvel id,
+  *Ce qu'elle fait* : lit le fichier et désérialise une `Snapshot` (dans un tampon aligné, comme `load`). Part d'un `Takalaya::new(&snapshot.text_lang, snapshot.families)` — la même langue des textes (D55) et les mêmes familles (D58) que la base exportée —, et d'une table `id_map` d'ancien id vers nouvel id,
   où les 55 réservés sont déjà associés à eux-mêmes. Puis rejoue, dans cet ordre :
   1. Les étiquettes, dans l'ordre trié. Pour chaque étiquette et chaque notion qu'elle désigne : si l'ancien id a déjà un nouvel id (une notion vue sous une autre étiquette), on ne crée
      rien : l'étiquette existe dans cette langue → `denote` avec le nouvel id et le compte ; sinon `bind`. Si l'ancien id est nouveau : si la chaîne existe déjà dans cette langue, le
@@ -101,8 +104,9 @@ Tout **trié** ; ni `pmi`, ni `confidence`, ni miroirs.
   2. Les valeurs numériques, recopiées sur les nouveaux ids.
   3. Les composés, par ancien id croissant (les parties ont été créées avant leurs contenants) : les parties du composé prises dans `parts`, traduites par `id_map` ; `compound` (par ids) avec
      la tête traduite et le compte ; le nouvel id inscrit dans `id_map`.
-  4. Les autres arêtes, traduites. Une arête PROFIL : la projection des composés en a déjà écrit une partie ; on n'ajoute que la différence entre le compte de la Snapshot et le
-     compte présent. Une arête NATURE : `declare`, si la nature n'est pas déjà posée. Une arête DERIVE : comme PROFIL, sur `derived`.
+  4. Les autres arêtes, traduites. Une arête de la famille `snapshot.families.nature` : `declare`, si la nature n'est pas déjà posée. Toute autre
+     (comptée, dérivée, libre) : on n'ajoute que la différence entre le compte de la Snapshot et le compte présent, lu par `self.memory.weight` dans
+     sa famille — la projection des composés a déjà écrit une partie des comptes de la famille comptée.
 
 **PIÈGE :** avec `nodes: Vec<Node>` (D52.1) et des tranches triées, `save` **est déjà**
 déterministe dans un processus ; la Snapshot ajoute le déterminisme **entre** processus

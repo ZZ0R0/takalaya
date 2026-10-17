@@ -1,7 +1,7 @@
 //! Étape 9, T9.1–T9.5 : le voisinage JSON, la trace JSON, la Snapshot déterministe.
 #[path = "common/profile.rs"]
 mod profile;
-use profile::Profil;
+use profile::{Profil, FAMILIES};
 #[path = "common/nature.rs"]
 mod nature;
 use nature::Nature;
@@ -20,7 +20,7 @@ use takalaya::Takalaya;
 fn braces_balanced(s: &str) -> bool { let (mut a, mut b) = (0i32, 0i32); for c in s.chars() { match c { '{' => a += 1, '}' => a -= 1, '[' => b += 1, ']' => b -= 1, _ => {} } if a < 0 || b < 0 { return false; } } a == 0 && b == 0 }
 
 fn perf_base() -> Takalaya {
-    let mut t = Takalaya::new("fr");
+    let mut t = Takalaya::new("fr", FAMILIES);
     let names: Vec<String> = (0..5_000).map(|i| format!("n{i}")).collect();
     for i in 0..5_000usize { for j in 1..=20usize { let k = (i * 7919 + j * 104_729) % 5_000; if k != i { t.assoc_s(&names[i], &names[k], ((i + j) % 97) as u32 + 1).unwrap(); } } }
     t
@@ -51,7 +51,7 @@ fn t9_02_k_zero() {
 /// T9.3 — la trace du déroulé lynx : ordre, motif, score.
 #[test]
 fn t9_03_trace_json() {
-    let mut t = Takalaya::new("fr");
+    let mut t = Takalaya::new("fr", FAMILIES);
     for (s, o, w) in [("lynx", "fur", 4), ("lynx", "claw", 2), ("cat", "fur", 5), ("cat", "claw", 3)] { t.assoc_s(s, o, w).unwrap(); }
     for _ in 0..6 { t.event_s("hunt", &[("agent", "cat"), ("patient", "mouse")]).unwrap(); }
     let (lynx, hunt, agent) = (t.id("lynx").unwrap(), t.id("hunt").unwrap(), t.vocabulary_id("agent").unwrap());

@@ -1,7 +1,7 @@
 //! Étape 2, T2.8–T2.20 : le composé (hash-consing), la projection, les occurrences, matching (le contrat des pas 7 et 8).
 #[path = "common/profile.rs"]
 mod profile;
-use profile::Profil;
+use profile::{Profil, FAMILIES};
 #[path = "common/nature.rs"]
 mod nature;
 use nature::Nature;
@@ -9,13 +9,12 @@ use nature::Nature;
 mod compound;
 use compound::Composes;
 use std::time::Instant;
-use takalaya::reserved::LAYOUT;
 use takalaya::{Takalaya, TakalayaError, EVENEMENT, VERBE};
 
 /// T2.8 — même structure, participants dans l'ordre inverse → même id, compte 2.
 #[test]
 fn t2_08_same_skeleton_same_id() {
-    let mut t = Takalaya::new("fr");
+    let mut t = Takalaya::new("fr", FAMILIES);
     let (a, created_a) = t.compound_s("eat", &[("agent", "cat"), ("patient", "mouse")], 1).unwrap();
     let (b, created_b) = t.compound_s("eat", &[("patient", "mouse"), ("agent", "cat")], 1).unwrap();
     assert_eq!(a, b);
@@ -27,7 +26,7 @@ fn t2_08_same_skeleton_same_id() {
 /// T2.9 — trois distinctions : rôles inversés, groupe ≠ classe, tête sans partie ≠ notion.
 #[test]
 fn t2_09_distinct_skeletons_distinct_ids() {
-    let mut t = Takalaya::new("fr");
+    let mut t = Takalaya::new("fr", FAMILIES);
     let (a, _) = t.compound_s("eat", &[("agent", "cat"), ("patient", "mouse")], 1).unwrap();
     let (b, _) = t.compound_s("eat", &[("agent", "mouse"), ("patient", "cat")], 1).unwrap();
     assert_ne!(a, b);
@@ -42,12 +41,12 @@ fn t2_09_distinct_skeletons_distinct_ids() {
 /// T2.10 — `skeleton_of(find(sk)) == sk` ; une partie invalide ne crée rien.
 #[test]
 fn t2_10_skeleton_roundtrip_and_refusal() {
-    let mut t = Takalaya::new("fr");
+    let mut t = Takalaya::new("fr", FAMILIES);
     let (e, _) = t.compound_s("eat", &[("agent", "cat"), ("patient", "mouse")], 1).unwrap();
     assert_eq!(t.find_s("eat", &[("patient", "mouse"), ("agent", "cat")]), Some(e));
     assert_eq!(t.find_s("eat", &[("agent", "cat")]), None);            // pas la même structure
     let sk = t.skeleton_of(e).unwrap();
-    assert_eq!(sk.head(&LAYOUT), t.id("eat"));
+    assert_eq!(sk.head(&t.memory().layout()), t.id("eat"));
     let (n, l) = (t.notion_count(), t.global_links_count());
     assert_eq!(t.compound_s("eat", &[("agent", "")], 1), Err(TakalayaError::Symbol(takalaya::symbols::SymbolError::EmptyName)));
     assert_eq!((t.notion_count(), t.global_links_count()), (n, l));
@@ -58,7 +57,7 @@ fn t2_10_skeleton_roundtrip_and_refusal() {
 /// T2.11 — le rendu, le texte, et « un composé n'a pas de nom ».
 #[test]
 fn t2_11_render_and_text() {
-    let mut t = Takalaya::new("fr");
+    let mut t = Takalaya::new("fr", FAMILIES);
     let g = t.group_s("mouse", &[("attribut", "blue")]).unwrap();
     let e = t.event_s("eat", &[("agent", "cat"), ("patient", "blue mouse")]).unwrap();
     let _ = g;
@@ -75,7 +74,7 @@ fn t2_11_render_and_text() {
 /// T2.12 — persistance : squelettes, empreintes, occurrences, comptes.
 #[test]
 fn t2_12_persistence_of_compounds() {
-    let mut t = Takalaya::new("fr");
+    let mut t = Takalaya::new("fr", FAMILIES);
     let e = t.event_s("eat", &[("agent", "cat"), ("patient", "mouse")]).unwrap();
     t.event_s("eat", &[("agent", "cat"), ("patient", "mouse")]).unwrap();
     let path = std::env::temp_dir().join("takalaya_t2_12.rkyv");
@@ -91,7 +90,7 @@ fn t2_12_persistence_of_compounds() {
 /// T2.13 — la projection : le groupe ET sa tête reçoivent le profil ; pas le modificateur.
 #[test]
 fn t2_13_projection_on_head_chain() {
-    let mut t = Takalaya::new("fr");
+    let mut t = Takalaya::new("fr", FAMILIES);
     let g = t.group_s("army", &[("attribut", "united_states")]).unwrap();
     let e = t.event_ids_s("build", &[("agent", g)]).unwrap();
     assert_eq!(t.weight_s("army", "agent", "build"), Some(1));
@@ -103,7 +102,7 @@ fn t2_13_projection_on_head_chain() {
 /// T2.14 — les deux lectures : somme sur les rôles / tranche par rôle.
 #[test]
 fn t2_14_two_readings() {
-    let mut t = Takalaya::new("fr");
+    let mut t = Takalaya::new("fr", FAMILIES);
     t.accumulate_s("army", "agent", "build", 1).unwrap();
     t.accumulate_s("army", "patient", "build", 2).unwrap();
     assert_eq!(t.weight_all_s("army", "build"), Some(3));
@@ -114,7 +113,7 @@ fn t2_14_two_readings() {
 /// T2.15 — les marges suivent la projection (PMI non nul des deux côtés).
 #[test]
 fn t2_15_margins_follow_projection() {
-    let mut t = Takalaya::new("fr");
+    let mut t = Takalaya::new("fr", FAMILIES);
     let g = t.group_s("army", &[("attribut", "united_states")]).unwrap();
     t.event_ids_s("build", &[("agent", g)]).unwrap();
     t.accumulate_s("dam", "patient", "build", 5).unwrap();
@@ -126,7 +125,7 @@ fn t2_15_margins_follow_projection() {
 /// T2.16 — les occurrences et les participants.
 #[test]
 fn t2_16_occurrences_and_participants() {
-    let mut t = Takalaya::new("fr");
+    let mut t = Takalaya::new("fr", FAMILIES);
     let e = t.event_s("build", &[("agent", "army"), ("patient", "dam"), ("lieu", "valley")]).unwrap();
     assert_eq!(t.occurrences_s("dam", "patient"), vec![e]);
     let ps = t.participants_s(e);
@@ -137,7 +136,7 @@ fn t2_16_occurrences_and_participants() {
 /// T2.17 — matching : la subsomption.
 #[test]
 fn t2_17_matching_subsumes() {
-    let mut t = Takalaya::new("fr");
+    let mut t = Takalaya::new("fr", FAMILIES);
     let e = t.event_s("build", &[("agent", "army"), ("patient", "dam"), ("lieu", "valley")]).unwrap();
     assert_eq!(t.matching_s(Some("build"), &[("patient", "dam")], &[], &[]), vec![e]);
     assert_eq!(t.matching_s(None, &[("patient", "dam"), ("lieu", "valley")], &[], &[]), vec![e]);
@@ -150,7 +149,7 @@ fn t2_17_matching_subsumes() {
 /// T2.18 — « army » trouve l'événement dont l'agent est le GROUPE army{…}.
 #[test]
 fn t2_18_matching_through_head_groups() {
-    let mut t = Takalaya::new("fr");
+    let mut t = Takalaya::new("fr", FAMILIES);
     let g = t.group_s("army", &[("attribut", "united_states")]).unwrap();
     let e = t.event_ids_s("build", &[("agent", g)]).unwrap();
     assert_eq!(t.matching_s(Some("build"), &[("agent", "army")], &[], &[]), vec![e]);
@@ -160,7 +159,7 @@ fn t2_18_matching_through_head_groups() {
 /// T2.20 — D56, par ids : un événement nourrit le profil par la projection (D44), en plus des écritures directes.
 #[test]
 fn t2_20_event_feeds_the_profile() {
-    let mut t = Takalaya::new("en");
+    let mut t = Takalaya::new("en", FAMILIES);
     let (army, build, dam) = (t.intern("army").unwrap(), t.intern("build").unwrap(), t.intern("dam").unwrap());
     let (agent, patient) = (t.role("agent").unwrap(), t.role("patient").unwrap());
     t.accumulate(army, agent, build, 3).unwrap();
@@ -175,7 +174,7 @@ fn t2_20_event_feeds_the_profile() {
 #[test]
 #[ignore]
 fn t2_19_perf_matching() {
-    let mut t = Takalaya::new("fr");
+    let mut t = Takalaya::new("fr", FAMILIES);
     let names: Vec<String> = (0..20_000).map(|i| format!("n{i}")).collect();
     let verbs = ["build", "eat", "see", "give", "take"];
     let tt = Instant::now();

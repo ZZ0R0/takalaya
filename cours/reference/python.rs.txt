@@ -1,5 +1,5 @@
 //! Le pont PyO3 (étape 10, B10.1) : une classe Python `Takalaya` qui enveloppe LA FAÇADE — jamais `Memory`.
-use crate::{Takalaya, TakalayaError};
+use crate::{Families, Takalaya, TakalayaError};
 use pyo3::create_exception;
 use pyo3::exceptions::PyException;
 use pyo3::prelude::*;
@@ -17,9 +17,17 @@ pub struct PyTakalaya(Takalaya);
 
 #[pymethods]
 impl PyTakalaya {
+    /// `Takalaya("fr", structure=0, stats=1, nature=2, derived=3)` : la langue des textes et les quatre familles,
+    /// nommées — deux choix de remplissage, sans valeur par défaut (D55, D58).
     #[new]
-    fn new(lang_name: &str) -> Self {
-        PyTakalaya(Takalaya::new(lang_name))
+    #[pyo3(signature = (lang_name, *, structure, stats, nature, derived))]
+    fn new(lang_name: &str, structure: u8, stats: u8, nature: u8, derived: u8) -> Self {
+        PyTakalaya(Takalaya::new(lang_name, Families { structure, stats, nature, derived }))
+    }
+    /// Les familles de la base : un dict `{"structure": …, "stats": …, "nature": …, "derived": …}`.
+    fn families(&self) -> std::collections::HashMap<&'static str, u8> {
+        let families = self.0.families();
+        [("structure", families.structure), ("stats", families.stats), ("nature", families.nature), ("derived", families.derived)].into_iter().collect()
     }
     // ── 1. résoudre : le seul endroit où une chaîne entre ────────────────────────────
     fn intern(&mut self, text: &str) -> PyResult<u32> {
@@ -59,6 +67,10 @@ impl PyTakalaya {
     fn group(&mut self, noun: u32, parts: Vec<(u32, u32)>) -> PyResult<u32> {
         Ok(self.0.group(noun, &parts)?)
     }
+    /// Étape 10 : une famille LIBRE (D58) — une famille déclarée est refusée.
+    fn accumulate_in_family(&mut self, source: u32, family: u8, role: u32, target: u32, count: u32) -> PyResult<()> {
+        Ok(self.0.accumulate_in_family(source, family, role, target, count)?)
+    }
     fn night(&mut self) -> String {
         format!("{:?}", self.0.night())
     }
@@ -77,6 +89,12 @@ impl PyTakalaya {
     }
     fn links_all(&self, source: u32) -> Vec<(u32, u32)> {
         self.0.links_all(source)
+    }
+    fn weight_in_family(&self, source: u32, family: u8, role: u32, target: u32) -> Option<u32> {
+        self.0.weight_in_family(source, family, role, target)
+    }
+    fn links_in_family(&self, source: u32, family: u8, role: u32) -> Vec<(u32, u32)> {
+        self.0.links_in_family(source, family, role)
     }
     fn closests(&self, source: u32) -> Vec<(u32, f32)> {
         self.0.closests(source)

@@ -1,14 +1,14 @@
 //! Étape 10, T10.7–T10.9 : le PMI — la formule du cours 09, les marges vivantes, la vitesse.
 #[path = "common/profile.rs"]
 mod profile;
-use profile::Profil;
+use profile::{Profil, FAMILIES};
 use std::time::Instant;
 use takalaya::Takalaya;
 
 /// T10.7 — les quatre valeurs du cours 09 §7 (g→c 12, c→g 3, g→m 2, p→m 8) : 0,893 / 0 / 0 / 1,545.
 #[test]
 fn t10_07_pmi_matches_the_course() {
-    let mut t = Takalaya::new("fr");
+    let mut t = Takalaya::new("fr", FAMILIES);
     t.assoc_s("guitare", "corde", 12).unwrap();
     t.assoc_s("corde", "guitare", 3).unwrap();
     t.assoc_s("guitare", "musique", 2).unwrap();
@@ -20,7 +20,7 @@ fn t10_07_pmi_matches_the_course() {
     assert!((p("guitare", "musique") - 0.0).abs() < 1e-6);
     assert!((p("piano", "musique") - 1.545).abs() < 1e-3, "{}", p("piano", "musique"));
     // le PMI vivant donne les MÊMES valeurs, sans passe globale
-    let mut u = Takalaya::new("fr");
+    let mut u = Takalaya::new("fr", FAMILIES);
     u.enable_live_pmi();
     u.assoc_s("guitare", "corde", 12).unwrap(); u.assoc_s("corde", "guitare", 3).unwrap();
     u.assoc_s("guitare", "musique", 2).unwrap(); u.assoc_s("piano", "musique", 8).unwrap();
@@ -34,7 +34,7 @@ fn t10_07_pmi_matches_the_course() {
 /// T10.8 — après un replace à la baisse, z_alpha entretenu par différence = z_alpha recompté.
 #[test]
 fn t10_08_z_alpha_stays_exact() {
-    let mut t = Takalaya::new("fr");
+    let mut t = Takalaya::new("fr", FAMILIES);
     t.enable_live_pmi();
     for i in 0..200u32 { t.assoc_s(&format!("a{i}"), &format!("b{}", i % 17), i % 9 + 1).unwrap(); }
     t.replace_assoc_s("a5", "b5", 1).unwrap();
@@ -48,7 +48,7 @@ fn t10_08_z_alpha_stays_exact() {
 #[test]
 #[ignore]
 fn t10_09_pmi_read_speed() {
-    let mut t = Takalaya::new("fr");
+    let mut t = Takalaya::new("fr", FAMILIES);
     let names: Vec<String> = (0..20_000).map(|i| format!("n{i}")).collect();
     t.enable_live_pmi();
     let tt = Instant::now();

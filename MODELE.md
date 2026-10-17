@@ -54,26 +54,30 @@ la brique **B2** accumule.
 
 ```
 nodes[courir#1].out  (trié par (famille ‖ rôle, cible))
-  STRUCTURE kind    courir        1     ← QUE CONTIENT-IL ? sa tête et ses parties : l'identité, immuable
-  STRUCTURE agent   chat{bleu}    1
-  STRUCTURE après   souris{verte} 1     (les parties portent 1 ; le compte du composé est sur `kind`, D52.4)
-  (pas de NATURE : « événement » se DÉDUIT — sa tête `courir` est déclarée `verbe`, D52.3)
+  structure kind    courir        1     ← QUE CONTIENT-IL ? sa tête et ses parties : l'identité, immuable
+  structure agent   chat{bleu}    1
+  structure après   souris{verte} 1     (les parties portent 1 ; le compte du composé est sur `kind`, D52.4)
+  (pas de nature : « événement » se DÉDUIT — sa tête `courir` est déclarée `verbe`, D52.3)
 nodes[courir#1].in
   (vide : premier plan)                 ← OÙ EST-IL CONTENU ? / QUI L'A COMPTÉ ? — rien
 nodes[chat].out
-  PROFIL    is_a    félin       900     ← QU'A-T-ON COMPTÉ ? l'évidence de corpus : comptes, PMI, closests
-  PROFIL    agent   courir      340     ← la projection : chaque occurrence nourrit la chaîne des têtes
-  NATURE    est     nom           4 120  ← QU'A-T-ON DÉCLARÉ ? sans compte de corpus, monotone
-  DERIVE    ≈       lynx        710     ← QU'A ÉTABLI LA NUIT ? jetable, dans un calque
+  stats     is_a    félin       900     ← QU'A-T-ON COMPTÉ ? l'évidence de corpus : comptes, PMI, closests
+  stats     agent   courir      340     ← la projection : chaque occurrence nourrit la chaîne des têtes
+  nature    est     nom           4 120  ← QU'A-T-ON DÉCLARÉ ? sans compte de corpus, monotone
+  derived   ≈       lynx        710     ← QU'A ÉTABLI LA NUIT ? jetable, dans un calque
 ```
+
+La colonne de gauche nomme la FONCTION de chaque famille, pas un numéro (D58) : celui qui remplit la base choisit, à sa
+création, quel octet porte chaque fonction (`Families { structure: 0, stats: 1, nature: 2, derived: 3 }` dans les tests),
+et le code le relit dans la base. Un autre octet est une famille libre, que takalaya range sans l'interpréter.
 
 - **Une famille est une plage** du tableau trié ; un (famille, rôle) une sous-plage ; les
   cibles y sont triées. Lire = deux recherches binaires ; intersecter = une fusion.
-- **L'empreinte** d'un composé = le hachage de sa tranche `STRUCTURE` (hash-consing, D42).
-- **Le profil** est l'étape 1 : la tranche `PROFIL ‖ assoc`.
+- **L'empreinte** d'un composé = le hachage de sa tranche `structure` (hash-consing, D42).
+- **Le profil** est l'étape 1 : la tranche `stats ‖ assoc`.
 
 **Le triplet typé de l'étape 2** est le profil avec un rôle : `(math, identité, science, 2)`
-= `out[math] ∋ (PROFIL ‖ identité, science) → 2`. **Le groupe nominal, l'événement, la quantité,
+= `out[math] ∋ (stats ‖ identité, science) → 2`. **Le groupe nominal, l'événement, la quantité,
 le schéma** sont le même objet : un composé.
 
 ```

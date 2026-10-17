@@ -12,8 +12,9 @@ L'ingestion écrit dedans, le raisonneur lit dedans, `marche.py` devient la **po
 au-dessus de `walk.rs`. La thèse en miniature : *les quatre démonstrations de `penser.py`
 tournent sur takalaya sans changer leur code.*
 
-**Le contrat, c'est les tests** : `code/tests/pmi.rs` (T10.7–T10.9, Rust) et
-`code/tests/python/test_takalaya.py` (T10.1–T10.3, Python) ; T10.4–T10.6 sont côté `poc/`.
+**Le contrat, c'est les tests** : `code/tests/pmi.rs` (T10.7–T10.9, Rust), `code/tests/families.rs` (T10.10–T10.12, les familles
+libres et l'indépendance aux numéros de famille, D58) et `code/tests/python/test_takalaya.py` (T10.1–T10.3 et T10.10, Python) ;
+T10.4–T10.6 sont côté `poc/`.
 
 | Commande | Quoi |
 |---|---|
@@ -48,8 +49,8 @@ poc/penser.py           ──►  les quatre démonstrations, inchangées
 ## Pas 1 — `memory/mod.rs` : le PMI vivant (D38, D38.5), sur la famille statistique du `Layout` (D57)
 
 Le cours complet : `../cours/09-pmi.md`. Depuis l'étape 2 (D53, D53.2, D57) : `pmi_value`, `update_pmi`, `global_pmi_update()` et `Edge.pmi`
-existent ; la marge de la famille statistique (`layout.stats`) est **stockée** dans le nœud (`Node.margin`) et `Memory.z_alpha` est entretenu
-par différence par `link` et `set` — qui appellent tous deux `after_stats_write` quand la famille écrite est `layout.stats`. Ce pas branche le
+existent ; la marge de la famille statistique (`layout.families.stats`) est **stockée** dans le nœud (`Node.margin`) et `Memory.z_alpha` est entretenu
+par différence par `link` et `set` — qui appellent tous deux `after_stats_write` quand la famille écrite est `layout.families.stats`. Ce pas branche le
 **vivant** : un drapeau et quatre lignes dans `after_stats_write`.
 
 ```rust
@@ -79,7 +80,7 @@ pub fn enable_live_pmi(&mut self) {
 // dans impl Memory
 /// Ce qui change : après l'entretien de `z_alpha` (étape 2), si `live_pmi` : copie `z_alpha` dans une variable locale
 /// (on va emprunter `self.nodes` en mutable juste après, et on ne peut plus lire un champ de `self` pendant cet
-/// emprunt) ; prend l'arête écrite par `get_mut` sur la table sortante de la source, clé `Key::new(self.layout.stats,
+/// emprunt) ; prend l'arête écrite par `get_mut` sur la table sortante de la source, clé `Key::new(self.layout.families.stats,
 /// rôle, cible)` ; pose son `pmi` par `pmi_value(compte, marge source, marge cible, z_alpha)`. Aucune constante de
 /// famille : la famille est celle que le `Layout` déclare statistique (D57).
 fn after_stats_write(&mut self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId, m_source_old: u64, m_target_old: u64) {
@@ -109,7 +110,97 @@ vivant : référence **0,46 s** ; 1 000 lectures `pmi` < 1 ms).
 
 ---
 
-## Pas 2 — `python.rs` : le pont PyO3
+## Pas 2 — `lib.rs` : les familles libres (D58)
+
+**Ce qu'est une famille libre.** Une base déclare quatre familles à sa création, une par fonction que takalaya sait servir : `structure`,
+`stats`, `nature`, `derived` (`Families`, roadmap 02 pas 2.4). Un octet de famille vaut de 0 à 255 : les 252 autres valeurs sont des
+familles que la base ne déclare pas. takalaya les range et les lit comme les autres, mais ne leur applique aucune règle : ni marge, ni PMI,
+ni projection, ni règle de valeur des rôles fermés. Le sens est celui que Cortex leur donne.
+
+**Un cas réel.** Cortex veut garder « ce document cite ce mot, 2 fois » sans que ça compte dans le profil du mot (le profil est la co-occurrence
+dans les textes ; une citation n'en est pas une). Il choisit la famille 4, non déclarée, et écrit `accumulate_in_family(rapport_2026, 4, cite,
+army, 2)`. `weight(rapport_2026, cite, army)` rend rien (la famille comptée ne la voit pas), `weight_in_family(rapport_2026, 4, cite, army)` rend
+2, et la marge d'army n'a pas bougé.
+
+**Pourquoi refuser une famille déclarée.** Écrire dans la famille des structures par cette porte modifierait un composé sans passer par
+`compound` : son empreinte ne correspondrait plus à sa tranche. Écrire dans la famille comptée contournerait `check_value`. Chaque famille
+déclarée s'écrit par sa fonction (`accumulate`, `event`, `declare`, la nuit). Les lectures, elles, acceptent toute famille : lire ne casse rien.
+
+D'abord, une variante de plus dans `TakalayaError` :
+
+```rust
+    #[error("famille déclarée par la base, à écrire par sa fonction : {0}")]
+    DeclaredFamily(u8),
+```
+
+Puis le bloc à copier dans ton `impl Takalaya` :
+
+```rust
+impl Takalaya {
+    /// check_free_family — À quoi ça sert : le refus commun des deux écritures libres : une famille déclarée s'écrit par sa
+    /// fonction, qui porte sa règle.
+    /// Exemple : avec `Families { structure: 0, stats: 1, nature: 2, derived: 3 }`, `check_free_family(4)` rend `Ok(())` ;
+    /// `check_free_family(1)` rend `Err(DeclaredFamily(1))`.
+    /// Ce qu'elle fait : si `self.families().declares(family)`, rend `Err(TakalayaError::DeclaredFamily(family))` ; sinon `Ok(())`.
+    fn check_free_family(&self, family: u8) -> Result<(), TakalayaError> {
+        todo!()
+    }
+
+    /// accumulate_in_family — À quoi ça sert : `source →rôle→ cible`, +count, dans une famille libre.
+    /// Exemple : `accumulate_in_family(rapport_2026, 4, cite, army, 2)` puis `(…, 1)` : `weight_in_family(rapport_2026, 4, cite, army)`
+    /// vaut 3 ; `z_alpha()` et `global_links_count()` n'ont pas bougé ; `accumulate_in_family(rapport_2026, 1, cite, army, 1)` rend
+    /// `Err(DeclaredFamily(1))`.
+    /// Ce qu'elle fait : 1. `self.check_free_family(family)?` ; 2. `self.memory.link(source_node_id, family, role_node_id,
+    /// target_node_id, count)?` ; 3. rend `Ok(())`. Pas de `check_value` : la règle des rôles fermés est une règle de la famille
+    /// comptée, pas d'une famille libre.
+    pub fn accumulate_in_family(&mut self, source_node_id: NodeId, family: u8, role_node_id: NodeId, target_node_id: NodeId, count: Count) -> Result<(), TakalayaError> {
+        todo!()
+    }
+
+    /// replace_in_family — À quoi ça sert : poser un compte exact dans une famille libre (une correction).
+    /// Exemple : après la valeur 3 ci-dessus, `replace_in_family(rapport_2026, 4, cite, army, 1)` : `weight_in_family(…)` vaut 1.
+    /// Ce qu'elle fait : comme `accumulate_in_family`, avec `self.memory.set` au lieu de `self.memory.link`.
+    pub fn replace_in_family(&mut self, source_node_id: NodeId, family: u8, role_node_id: NodeId, target_node_id: NodeId, count: Count) -> Result<(), TakalayaError> {
+        todo!()
+    }
+
+    /// weight_in_family — À quoi ça sert : le compte d'un lien dans une famille quelconque, libre ou déclarée.
+    /// Exemple : `weight_in_family(rapport_2026, 4, cite, army)` rend `Some(1)` ; `weight_in_family(army, 1, agent, build)` rend le même
+    /// compte que `weight(army, agent, build)` dans une base dont la famille comptée est 1.
+    /// Ce qu'elle fait : rend `self.memory.weight(source_node_id, family, role_node_id, target_node_id)`.
+    pub fn weight_in_family(&self, source_node_id: NodeId, family: u8, role_node_id: NodeId, target_node_id: NodeId) -> Option<Count> {
+        todo!()
+    }
+
+    /// links_in_family — À quoi ça sert : les cibles d'un rôle dans une famille quelconque, les plus fortes d'abord (D19).
+    /// Exemple : `links_in_family(rapport_2026, 4, cite)` rend `[(army, 1)]`.
+    /// Ce qu'elle fait : rend `sorted_by_count(self.memory.links(source_node_id, family, role_node_id))`.
+    pub fn links_in_family(&self, source_node_id: NodeId, family: u8, role_node_id: NodeId) -> Vec<(NodeId, Count)> {
+        todo!()
+    }
+
+    /// sources_in_family — À quoi ça sert : le sens inverse : qui pointe vers cette cible par ce rôle, dans cette famille. C'est la
+    /// lecture du miroir, gratuite.
+    /// Exemple : `sources_in_family(army, 4, cite)` rend `[rapport_2026]` : les documents qui citent army.
+    /// Ce qu'elle fait : prend `self.memory.sources(target_node_id, family, role_node_id)`, la trie par id, la rend.
+    pub fn sources_in_family(&self, target_node_id: NodeId, family: u8, role_node_id: NodeId) -> Vec<NodeId> {
+        todo!()
+    }
+}
+```
+
+**Ce que le reste de la base en fait.** `save` et `load` gardent les familles libres comme les autres : elles sont des arêtes. La Snapshot de
+l'étape 9 exporte toutes les familles sauf la structure, libres comprises, et l'import les rejoue (roadmap 09, pas 3). La nuit ne les lit pas.
+
+**Vert quand :** `cargo test --test families` → 3/3 : `t10_10` (la famille 4 se range, se lit, se remplace ; les quatre familles déclarées sont
+refusées ; ni la marge ni `z_alpha` ne bougent ; elle survit à `save`/`load` et à la Snapshot), `t10_11` (deux bases remplies pareil, l'une avec
+les familles 0, 1, 2, 3, l'autre avec 7, 5, 3, 1, rendent les mêmes `weight`, `pmi`, `closests`, composés, natures, dérivés et `to_text` ; sur le
+disque, army →agent→ build est rangé sous l'octet 1 dans l'une, sous l'octet 5 dans l'autre), `t10_12` (deux fonctions sur un même numéro :
+`new` panique).
+
+---
+
+## Pas 3 — `python.rs` : le pont PyO3
 
 - `Cargo.toml` : `pyo3` **optionnel derrière une feature** (sinon `cargo test` ne lie plus —
   l'éditeur de liens cherche `libpython`) — **PIÈGE** : `cargo add pyo3 --optional` crée une
@@ -133,7 +224,7 @@ vivant : référence **0,46 s** ; 1 000 lectures `pmi` < 1 ms).
 
 ```python
 import takalaya
-t = takalaya.Takalaya("fr")                                   # la langue des textes, une fois
+t = takalaya.Takalaya("fr", structure=0, stats=1, nature=2, derived=3)   # la langue des textes et les familles, une fois
 army, build, dam = t.intern("army"), t.intern("build"), t.intern("dam")
 agent, patient = t.role("agent"), t.role("patient")           # 1. résoudre
 e = t.event(build, [(agent, army), (patient, dam)])           # 2. écrire, par ids
@@ -145,7 +236,9 @@ façade) — aucune logique ici :
 
 | méthode Python | délégation |
 |---|---|
-| `Takalaya(lang_name)` (`#[new] fn new(lang_name: &str) -> Self`) | `PyTakalaya(Takalaya::new(lang_name))` |
+| `Takalaya(lang_name, *, structure, stats, nature, derived)` (`#[new] #[pyo3(signature = (lang_name, *, structure, stats, nature, derived))]`) | `PyTakalaya(Takalaya::new(lang_name, Families { structure, stats, nature, derived }))` — le `*` rend les quatre familles obligatoires et nommées : `Takalaya("fr", 0, 1, 2, 3)` est refusé, on ne peut pas les intervertir |
+| `families()` | un `dict` : `[("structure", families.structure), …].into_iter().collect()` dans une `HashMap<&'static str, u8>` |
+| **familles libres** : `accumulate_in_family(s, famille, rôle, c, n)`, `weight_in_family(s, famille, rôle, c)`, `links_in_family(s, famille, rôle)` | délégation directe (pas 2) |
 | **résoudre** : `intern(text)`, `role(name)`, `intern_in(lang, text)` | `Ok(self.0.intern(text)?)` — le `?` convertit `TakalayaError` en `TakalayaException` |
 | `id(text)`, `vocabulary_id(name)`, `candidates(lang, text)` | délégation ; `candidates` : `.to_vec()` |
 | `name(id) -> Option<str>`, `render(id)` | `self.0.name(id).map(str::to_string)` — Python veut des `String` |
@@ -162,12 +255,14 @@ Python de l'exception `TakalayaException` (pris par `module.py().get_type`). C'e
 **Vert quand :** `t10_01` (depuis Python : `accumulate(math, assoc, science, …)` ×2 → `weight == 5`,
 `links_all`, `name`), `t10_02` (`intern("")` et le réflexif lèvent `TakalayaError`), `t10_03`
 (`closests`, les comptes, `save`/`load`, `to_text`, `event` par ids + `render` + `has_nature` +
-`matching` + `weight` + `candidates`).
+`matching` + `weight` + `candidates`), `t10_10` (une base aux familles 7, 5, 3, 1 rend ce `dict` par `families()` ; la famille libre 4 s'écrit
+et se lit ; écrire dans la famille 5, déclarée, lève `TakalayaError`).
 
 ---
 
-## Pas 3 — `poc/` : la bascule (Cortex)
+## Pas 4 — `poc/` : la bascule (Cortex)
 
+0. Cortex choisit les familles de sa base, une fois, dans sa configuration : `Takalaya("fr", structure=0, stats=1, nature=2, derived=3)`.
 1. `comptage.py::ecrire` écrit **aussi** un `.rkyv` (`save`) à côté du `.npz`.
 2. `graph.py::Graphe` devient une façade sur `Takalaya` : `lire` → `links`, `modifier` →
    `replace`, `lire_dossier` → `load`.
@@ -186,7 +281,7 @@ modifie, la sortie change »), `t10_06` (les rôles apparaissent dans la démons
 
 ## Fin d'étape — et fin de la roadmap
 
-- [ ] T10.1–T10.9 verts · `.npz` retiré · **commit + push des deux dépôts.**
+- [ ] T10.1–T10.12 verts · `.npz` retiré · **commit + push des deux dépôts.**
 - [ ] Ce qui reste `⬜` est côté Cortex : la politique de consolidation (5.7.3), les valeurs
       initiales de la table des motifs (3.5.11.6), la réalisation de surface (3.6.2), les
       seuils de la nuit ajustés par M1–M3 (SPEC 8.1 #27).

@@ -841,6 +841,10 @@ pub struct Node { out: Adj, r#in: Adj }
 | `NATURE = 2` | « je suis un X » (rôle `est`) | déclarations | monotone | `new()`, `number()`, l'extracteur (`verbe`, `nom`…) — **jamais sur un composé** (D52.3) |
 | `DERIVE = 3` | « la nuit a établi X » : `≈`, `instance`, `exception`, `alias` ; les hypothèses d'une question | ⌊1000·confiance⌋ | jetable (calque) | la nuit, le raisonneur |
 
+⚠️ *D58 : ces quatre numéros ne sont plus des constantes du code. Ce sont les valeurs que les tests (et Cortex, s'il les
+garde) donnent à `Families { structure, stats, nature, derived }` à la création d'une base ; la colonne « famille » se lit
+désormais comme une fonction (`families.structure`, `families.stats`, `families.nature`, `families.derived`).*
+
 **Ce qui disparaît** : `head`, `parts`, `count`, `occurrences`, `outbound`, `inbound`, les
 marges stockées, `natures`/`members`, `RoleId` u16 et sa table, les flags, `kinds[]`, le
 rôle `nature`, `Occurrences`, tout enum de type — et **le Levenshtein des squelettes**
@@ -956,7 +960,8 @@ structure, kind, projection }`, fixée par la façade à `Memory::new(layout)`, 
 par `compound.rs` (`self.layout.structure`…), jamais une constante. `Skeleton::canonical(&layout, …)`,
 `Skeleton::head(&layout)`.
 
-**Le vocabulaire.** `src/reserved.rs`, à la racine du crate (plus dans `memory/`) : les quatre numéros
+**Le vocabulaire.** ⚠️ *Amendé par D58 : les numéros de famille ne sont plus dans `reserved.rs` ; ils sont dans le
+`Layout` de chaque base, choisis par celui qui la remplit, et le code les y relit.* `src/reserved.rs`, à la racine du crate (plus dans `memory/`) : les quatre numéros
 de famille, `LAYOUT`, les 55 réservés. `lib.rs`, `walk.rs`, `night.rs`, `layer.rs`, `export.rs`,
 `archive.rs` — les modules de politique — l'importent et écrivent `PROFIL`, `STRUCTURE`… dans leurs
 appels : c'est un choix d'argument, comme choisir le rôle `agent`. Les natures (« build est un
@@ -1097,7 +1102,8 @@ D54 est respectée. Les fonctions statistiques perdent leur paramètre famille :
 génériques le gardent (`weight`, `weight_all`, `has`, `links`, `links_all`, `links_typed`, `sources`, `out_count`,
 `global_links_count`) : là, il varie vraiment (`is` lit NATURE, `parts` lit STRUCTURE, `derived` lit DERIVE).
 `FAMILIES` et `MemoryError::BadFamily` disparaissent : une famille est un octet de la clé, ses 256 valeurs sont valides.
-`reserved.rs` : `LAYOUT = Layout { structure: STRUCTURE, kind: KIND, projection: PROFIL, stats: PROFIL }`.
+`reserved.rs` : `LAYOUT = Layout { structure: STRUCTURE, kind: KIND, projection: PROFIL, stats: PROFIL }`. ⚠️ *Amendé par
+D58 : `projection` fusionne dans `stats`, `LAYOUT` disparaît, les familles sont un champ `families` du `Layout` de la base.*
 
 **La règle, volet 2 — `Adj<V>`.** L'adjacence devient générique sur sa valeur : `Node { out: Adj<Edge>, in: Adj<Count>,
 margin: u64 }`. Une entrée sortante fait 16 octets (clé 8, compte 4, PMI 4), une entrée entrante 12 (clé 8, compte 4).
@@ -1120,6 +1126,71 @@ perfs + pont Python verts, clippy 0 ; T2.19 : 388 ms avant, 360 ms après (même
 bruit près). `margin_and_z_alpha_follow_the_stats_family_only` (memory/tests.rs) est le test : une arête NATURE ne
 bouge ni la marge ni `z_alpha`. (Roadmap 02 pas 2, 3 et §3.4.4 ; 08 ; 10 ; REALISATION §1.2 ; MODELE §4 ;
 `cours/10-z-alpha-entretenu.md`.)
+
+## D58 — Les familles appartiennent à la base : celui qui la remplit les choisit à sa création, takalaya les relit `✅` (17 octobre 2026, validé)
+
+**⚠️ Amende D54 (« Le vocabulaire » : les numéros de famille et `LAYOUT` dans `reserved.rs`, écrits en dur par la façade)
+et D57 volet 1 (`projection` et `stats`, deux champs pour une seule famille).** Demande de l'utilisateur : « que les familles
+deviennent des FAMILLES au sens de REMPLISSAGE des données dans la base de données et pas au sens programmatique (comme le
+fait d'utiliser PROFIL dans le code, ce qui n'a pas de sens) ». Validé le 17 octobre (« ok ça me va »), avec les familles
+libres à l'étape 10.
+
+**Le constat, sur l'exemple de D57.** Une base créée par `Takalaya::new("fr")` recevait `LAYOUT = { structure: 0, kind: 1,
+projection: 1, stats: 1 }`, sauvé dans le fichier avec les nœuds. La façade, elle, écrivait le même 1 sous le nom `PROFIL`,
+compilé dans ses fonctions : `lib.rs` 20 fois, `layer.rs` 24, `export.rs` 16, `night.rs` 14, `archive.rs` 6, `walk.rs` 3.
+Deux sources pour un seul nombre. Une base créée avec `stats: 2` aurait vu sa marge et son PMI entretenus sur la famille 2
+par `memory/`, pendant que `accumulate` et `weight` écrivaient et lisaient la famille 1 : un PMI faux, sans aucune erreur.
+Et `memory/mod.rs` gardait une valeur par défaut cachée, `impl Default for Layout { structure: 0, kind: 1, projection: 1,
+stats: 1 }` (nécessaire à `Memory { layout, ..Memory::default() }`) : un choix de familles, et même d'un rôle, dans
+`memory/`, contre D54.
+
+**La règle.**
+
+1. **Les familles sont une donnée de la base.** `Families { structure, stats, nature, derived }` : quatre numéros, un par
+   FONCTION que les algorithmes de takalaya servent. `structure` : la famille où un composé range sa tête et ses parties ;
+   `stats` : la famille comptée (`accumulate`, la projection des composés ; marge, `z_alpha`, PMI, `closests`) ;
+   `nature` : les « est un » (`declare`, `is`, `members`) ; `derived` : les déductions de la nuit. Les numéros sont choisis
+   par celui qui remplit la base, à sa création, et sauvés avec elle. Toute autre valeur de 0 à 255 est une famille LIBRE.
+2. **`kind` n'est pas un choix de remplissage.** C'est le rôle réservé « kind », un nœud que `Takalaya::new` crée avant tout
+   remplissage : le remplisseur ne peut pas le connaître au moment de créer la base. D'où `Layout { families: Families,
+   kind: NodeId }` : les familles du remplisseur, et le rôle de tête fourni par la façade. Les autres rôles réservés
+   (`EST`, `POLARITE`…) restent des constantes : leurs ids sont les mêmes dans toutes les bases, par construction, et aucun
+   réglage ne peut les faire diverger d'une base à l'autre.
+3. **Aucune valeur par défaut.** Ni `Layout`, ni `Families`, ni `Memory` n'implémentent `Default` ; `Memory::new(layout)` et
+   `Memory::sparse(layout)` passent par un constructeur commun, `with_nodes`, qui pose chaque champ. Comme la langue (D55) :
+   `Takalaya::new(lang_name, families)`, qui refuse deux fonctions dans une même famille (`assert!(families.are_distinct())`).
+   Python : `Takalaya("fr", structure=0, stats=1, nature=2, derived=3)`, arguments nommés obligatoires.
+4. **`projection` fusionne dans `stats`.** Les deux valaient 1 et désignaient la même chose ; aucun test ni aucune spec ne les
+   séparait, et T2.15 (« les marges suivent la projection ») exige leur égalité. Un champ, un sens : la famille où l'on compte.
+5. **Tout le code lit la base.** La façade : `self.families().stats` (`Takalaya::families()`, public, relit `memory.layout()`).
+   La nuit : `let families = memory.layout().families;` en tête de chaque travail. Le raisonneur : `Read::layout()`, que
+   `Memory` et `View` implémentent. La vue : `View::families()`. L'archive mappée : les familles lues dans le fichier. La
+   Snapshot emporte `families` ; l'import refait la base avec elles. `consolidate(layout, layers)` reçoit la disposition
+   au lieu de la deviner (une liste vide n'en a pas). `reserved.rs` ne contient plus aucune famille : le sens du compte y est
+   décrit par fonction (`families.stats` : des occurrences…). Le test : `grep -rwE "PROFIL|NATURE|DERIVE|STRUCTURE|LAYOUT"
+   src` rend zéro ligne.
+6. **Les familles libres (étape 10).** `accumulate_in_family(s, famille, rôle, c, n)` et `replace_in_family` écrivent dans
+   une famille que la base ne déclare pas, sans marge, sans PMI, sans règle de valeur ; une famille déclarée est refusée,
+   `TakalayaError::DeclaredFamily(famille)` : elle s'écrit par sa fonction (`accumulate`, `event`, `declare`, la nuit), qui
+   porte sa règle. `weight_in_family`, `links_in_family`, `sources_in_family` lisent n'importe quelle famille : une lecture
+   ne casse rien. La Snapshot exporte toutes les familles sauf la structure, libres comprises, et l'import les rejoue.
+
+**Ce qui ne change pas.** L'API de D56 (`accumulate(s, rôle, c, n)`, `weight(s, rôle, c)`…) : Cortex n'écrit aucun numéro
+de famille pour les quatre fonctions. Les octets d'une base qui garde les numéros 0, 1, 2, 3. `Adj<V>`, la marge, `z_alpha`.
+
+**Les tests.** Les tests jouent le remplisseur : `FAMILIES = Families { structure: 0, stats: 1, nature: 2, derived: 3 }`
+déclaré une fois dans `tests/common/profile.rs`, et chaque `Takalaya::new("fr")` devient `Takalaya::new("fr", FAMILIES)`
+(102 créations, 3 en Python). `code/tests/families.rs` : T10.10 (une famille libre, 4 « provenance », se range, se lit,
+survit au disque et à la Snapshot ; les quatre familles déclarées sont refusées ; ni la marge ni `z_alpha` ne bougent),
+T10.11 (deux bases remplies pareil, l'une en 0, 1, 2, 3, l'autre en 7, 5, 3, 1, rendent les mêmes `weight`, `pmi`,
+`closests`, composés, natures, dérivés, `to_text` ; sur le disque, army →agent→ build est sous l'octet 1 dans l'une et 5
+dans l'autre), T10.12 (deux fonctions dans un même numéro : `new` refuse). Python : `t10_10`.
+
+**Chiffres (référence, 129 tests + 9 perfs + pont Python 4/4, clippy 0).** Mesuré en alternant la version D57 et la version
+D58 sur la même machine : T2.19, 8 passes chacune, médiane 151 ms des deux côtés ; pli à 3 étages (T8.7), 6 passes,
+médiane 4,1 ms avant et 3,9 ms après ; T1.18 1,59 s et 1,61 s ; nuit (T8.19) 2,06 à 2,14 s des deux côtés ; PMI vivant
+(T10.9) 157 et 158 ms. Lire un octet dans le `Layout` au lieu d'une constante ne se mesure pas.
+(Roadmap 00, 02 pas 2 à 8, 03 à 10, 10 pas 2 ; REALISATION §1.2 ; MODELE §4 ; `short-updates/02-MISE-A-JOUR-D58.md`.)
 
 ---
 

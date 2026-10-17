@@ -10,7 +10,7 @@ pub struct Node {
     pub(crate) out: Adj<Edge>,
     /// La table entrante, le miroir : (clé, compte) — le PMI d'un miroir n'est lu par personne (D57).
     pub(crate) r#in: Adj<Count>,
-    /// La marge : Σ des comptes sortants + entrants de la famille statistique (`Layout.stats`), entretenue par
+    /// La marge : Σ des comptes sortants + entrants de la famille statistique (`families.stats` du `Layout`), entretenue par
     /// `link` / `set` quand c'est cette famille qu'on écrit (D53, D57). C'est le `m(x)` du PMI.
     pub(crate) margin: u64,
 }

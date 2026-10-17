@@ -2,7 +2,7 @@
 #![allow(dead_code)]
 use crate::profile::Profil;
 use takalaya::memory::Skeleton;
-use takalaya::{NodeId, Takalaya, TakalayaError, LAYOUT};
+use takalaya::{NodeId, Takalaya, TakalayaError};
 
 pub trait Parcours {
     /// Le squelette d'une question, sans rien créer : rien si un nom est inconnu.
@@ -22,7 +22,7 @@ impl Parcours for Takalaya {
             let role = self.vocabulary_id(role)?;
             Some((role, self.value_id(role, part)?))
         }).collect();
-        Some(Skeleton::canonical(&LAYOUT, head, &parts?))
+        Some(Skeleton::canonical(&self.memory().layout(), head, &parts?))
     }
     fn set_motif_s(&mut self, roles: &[&str], confidence: f32) -> Result<(), TakalayaError> {
         let roles: Vec<NodeId> = roles.iter().map(|role| self.role(role)).collect::<Result<_, _>>()?;
