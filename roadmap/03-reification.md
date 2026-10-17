@@ -41,9 +41,6 @@ out[warm] : stats patient believe 1                      ← et sa tête aussi (
 
 (`structure` et `stats` nomment la fonction de la famille ; son numéro est celui que la base a reçu à sa création, D58.)
 
-```
-```
-
 - **Le premier plan se lit dans la tranche `structure` entrante** : vide = contenu par personne.
 - **Un cycle est impossible par construction** : pour que `a` contienne `b`, `b` doit
   exister avant ; pour que `b` contienne `a`, `a` doit exister avant `b`. Et un composé ne
@@ -57,20 +54,7 @@ out[warm] : stats patient believe 1                      ← et sa tête aussi (
 
 ## Pas 1 — `memory/compound.rs` : `depth`, `detours`, `has_part`, `part`
 
-```rust
-/// 0 = premier plan ; sinon 1 + le minimum sur les contenants. Termine : un contenant a un id plus grand.
-pub fn depth(&self, compound_node_id: NodeId) -> Option<usize> {
-    if !self.is_compound(compound_node_id) { return None; }
-    let container_node_ids: Vec<NodeId> = self.r#in(compound_node_id)?.family(self.layout.families.structure).map(|(key, _)| key.node).collect();
-    if container_node_ids.is_empty() { return Some(0); }
-    container_node_ids.iter().filter_map(|&container_node_id| self.depth(container_node_id)).min().map(|depth| depth + 1)
-}
-pub fn detours(&self, compound_node_id: NodeId, qualifier_role_node_ids: &[NodeId]) -> Vec<(NodeId, NodeId)>   // les parties dont le rôle est dans l'ensemble
-pub fn has_part(&self, compound_node_id: NodeId, role_node_id: NodeId, part_node_id: NodeId) -> bool   // out.get(Key::new(self.layout.families.structure, role, part))
-pub fn part(&self, compound_node_id: NodeId, role_node_id: NodeId) -> Option<NodeId>   // la première partie d'un rôle
-```
-
-**Ce que chaque fonction réalise.** L'exemple : `g = mouse{attribut: blue}` (id 70), `e = eat{agent: cat, patient: g}` (id 71).
+Quatre lectures de `Memory`, à ajouter dans l'`impl Memory` de `compound.rs`. **Ce que chaque fonction réalise.** L'exemple : `g = mouse{attribut: blue}` (id 70), `e = eat{agent: cat, patient: g}` (id 71).
 
 ```rust
 // dans impl Memory
@@ -80,10 +64,13 @@ pub fn part(&self, compound_node_id: NodeId, role_node_id: NodeId) -> Option<Nod
 ///
 /// Exemple : 71 donne 0 ; 70 donne 1 ; cat donne rien, ce n'est pas un composé.
 ///
-/// Ce qu'elle fait : le corps ci-dessus. Si le nœud n'est pas un composé, rien. Les contenants sont les cibles de la
-/// tranche `families.structure` de la table entrante (les composés dont ce nœud est une partie). S'il n'y en a pas, 0. Sinon, 1
-/// plus la plus petite profondeur parmi les contenants (un appel récursif). La récursion termine toujours : un
-/// contenant a été créé après ses parties, donc il a un id plus grand.
+/// Ce qu'elle fait :
+///   1. si le nœud n'est pas un composé (`is_compound`), rend rien ;
+///   2. les contenants : les nœuds de la plage `family(self.layout.families.structure)` de sa table entrante (`r#in`),
+///      c'est-à-dire les composés dont ce nœud est une partie, copiés dans un `Vec` ;
+///   3. s'il n'y en a aucun, rend `Some(0)` : premier plan ;
+///   4. sinon, rend 1 plus la plus petite profondeur parmi les contenants, par un appel récursif sur chacun (`filter_map`,
+///      `min`). La récursion termine toujours : un contenant a été créé après ses parties, donc il a un id plus grand.
 pub fn depth(&self, compound_node_id: NodeId) -> Option<usize> {
     todo!()
 }
@@ -143,14 +130,48 @@ pub fn part(&self, compound_node_id: NodeId, role_node_id: NodeId) -> Option<Nod
 
 ## Pas 2 — `lib.rs` : `top_level`, `depth`, `detours`, et la question qui teste l'absence
 
-- `top_level(&self, verb_node_id: NodeId) -> Vec<NodeId>` — *À quoi ça sert* : les phrases de premier plan dont c'est le verbe, les plus lues d'abord.
-  *Ce qu'elle fait* : prend les occurrences du verbe au rôle `kind` (tous les composés dont il est la tête) ; ne garde que ceux
-  qui sont de premier plan ; trie par compte décroissant.
-- `depth(&self, compound_node_id: NodeId) -> Option<usize>` — délégué à `Memory`.
-  `detours(&self, compound_node_id: NodeId) -> Vec<(NodeId, NodeId)>` — *Ce qu'elle fait* : `detours` de `Memory` avec la constante `QUALIFIERS` ;
-  rend les paires (rôle, partie) par ids (D56 ; l'affichage est à l'appelant, par `render`). La constante, dans `lib.rs`, est
-  **`pub const QUALIFIERS: [NodeId; 5] = [ATTRIBUT, QUANT, VALEUR, CMP, CONTEXTE]`** (des réservés : `attribut`
-  est le rôle 20 depuis l'étape 2).
+**Une constante d'abord**, au niveau du fichier, sous `RESERVED` : la liste des rôles « qualificatifs ». Leurs parties sont des détours
+(une précision sur un participant), pas des participants. Ce sont des réservés : `attribut` est le rôle 20 depuis l'étape 2.
+
+```rust
+/// Les rôles « de qualification » : leurs parties sont des détours (étape 3), pas des participants.
+pub const QUALIFIERS: [NodeId; 5] = [ATTRIBUT, QUANT, VALEUR, CMP, CONTEXTE];
+```
+
+Puis les trois fonctions, dans ton `impl Takalaya`. L'exemple : `w = warm{agent: earth}` est enchâssé dans `b = believe{agent: scientists,
+patient: w}` ; `g = mouse{attribut: blue}`.
+
+```rust
+impl Takalaya {
+    /// top_level — À quoi ça sert : les phrases de premier plan dont ce verbe est la tête, les plus lues d'abord. C'est ce qui
+    /// sépare « des scientifiques croient que la terre se réchauffe » (un fait de premier plan) de « la terre se réchauffe »
+    /// (une proposition enchâssée, qui n'est pas affirmée).
+    /// Exemple : `top_level(believe)` rend `[b]` ; `top_level(warm)` rend `[]` : `w` existe, mais seulement comme partie de `b`.
+    /// Relire la phrase enchâssée fait monter le compte de `w`, pas son plan : `top_level(warm)` reste vide (T3.3).
+    /// Ce qu'elle fait : 1. prend `self.memory.occurrences(verb_node_id, KIND)` : tous les composés dont ce verbe est la tête ;
+    /// 2. ne garde que ceux pour lesquels `self.memory.is_top_level(id)` est vrai ; 3. les trie par compte décroissant
+    /// (`sort_by_key` avec `std::cmp::Reverse(self.memory.compound_count(id).unwrap_or(0))`) ; 4. rend la liste.
+    pub fn top_level(&self, verb_node_id: NodeId) -> Vec<NodeId> {
+        todo!()
+    }
+
+    /// depth — À quoi ça sert : la profondeur d'enchâssement d'un composé, pour Cortex (0 : premier plan).
+    /// Exemple : `depth(b)` rend `Some(0)` ; `depth(w)` rend `Some(1)` ; `depth(earth)` rend `None` (une notion, pas un composé).
+    /// Ce qu'elle fait : rend `self.memory.depth(compound_node_id)`.
+    pub fn depth(&self, compound_node_id: NodeId) -> Option<usize> {
+        todo!()
+    }
+
+    /// detours — À quoi ça sert : les qualificatifs d'un composé (« bleue » dans « la souris bleue »), séparés de ses
+    /// participants. Par ids (D56) : l'affichage est à l'appelant, par `render`.
+    /// Exemple : `detours(g)` rend `[(ATTRIBUT, blue)]` ; `detours(b)` rend `[]` (agent et patient sont des participants).
+    /// Ce qu'elle fait : rend `self.memory.detours(compound_node_id, &QUALIFIERS)`.
+    pub fn detours(&self, compound_node_id: NodeId) -> Vec<(NodeId, NodeId)> {
+        todo!()
+    }
+}
+```
+
 - La question « la terre se réchauffe-t-elle ? » n'est pas une fonction de plus :
   `matching_s(Some("warm"), &[("agent","earth")], &[], &[])` **filtré** par `is_top_level`.
   Écris-la dans le test, pas dans la façade — la politique est à Cortex.

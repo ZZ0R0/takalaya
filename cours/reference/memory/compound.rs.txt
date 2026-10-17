@@ -162,7 +162,7 @@ impl Memory {
         let head_node_id = self.head(compound_node_id).ok_or(MemoryError::NENode)?;
         self.link(compound_node_id, self.layout.families.structure, self.layout.kind, head_node_id, count)
     }
-    /// Chaque partie, et chaque tête de sa chaîne, reçoit `partie →rôle→ tête` dans la famille de projection.
+    /// Chaque partie, et chaque tête de sa chaîne, reçoit `partie →rôle→ tête` dans la famille comptée (`families.stats`, D58).
     fn project(&mut self, compound_node_id: NodeId, count: Count) -> Result<(), MemoryError> {
         let head_node_id = self.head(compound_node_id).ok_or(MemoryError::NENode)?;
         for (role_node_id, part_node_id) in self.parts(compound_node_id) {

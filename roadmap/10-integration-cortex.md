@@ -53,52 +53,61 @@ existent ; la marge de la famille statistique (`layout.families.stats`) est **st
 par différence par `link` et `set` — qui appellent tous deux `after_stats_write` quand la famille écrite est `layout.families.stats`. Ce pas branche le
 **vivant** : un drapeau et quatre lignes dans `after_stats_write`.
 
-```rust
-// Memory (mod.rs)
-live_pmi: bool,                                                     // déclaré à l'étape 2, faux jusqu'ici
-pub fn enable_live_pmi(&mut self);                                  // le drapeau
-fn after_stats_write(&mut self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId, m_source_old: u64, m_target_old: u64);
-pub fn z_alpha(&self) -> f64;                                       // l'entretenu
-pub fn z_alpha_recount(&self) -> f64;                               // le recompté
-// Takalaya
-pub fn enable_live_pmi(&mut self);
-pub fn z_alpha(&self) -> (f64, f64);                                // (entretenu, recompté)
-```
+**Ce qui existe, et ce qui change.** `live_pmi: bool` est un champ de `Memory` depuis l'étape 2, faux dans `with_nodes`. `z_alpha()` et
+`z_alpha_recount()` existent aussi (roadmap 02, §3.1). Ce pas ajoute le drapeau, la branche « vivante » de `after_stats_write`, et deux
+fonctions de la façade.
 
-**Ce que chaque fonction réalise.** *Le problème* : `pmi` lit le cache `Edge.pmi` rempli par `sleep()` — entre deux nuits, une arête neuve a un PMI
-à 0. *La solution* : quand `live_pmi` est vrai, chaque écriture recalcule le PMI de **cette** arête depuis les marges à jour et le `z_alpha` entretenu
-(la somme des marges^α, le terme global de la formule) — trois logarithmes, pas de passe globale. *Exemple* : après `enable_live_pmi()`,
-`accumulate(chat, ASSOC, souris, 3)` → `pmi(chat, ASSOC, souris)` est déjà juste (T10.7 : 0,893) ; sur 200 liens et deux `replace`, `z_alpha` entretenu =
-recompté à 1e-6 près (T10.8).
+**Le problème, et la solution.** `pmi` lit le cache `Edge.pmi` rempli par `sleep()` : entre deux nuits, une arête neuve a un PMI à 0. Quand
+`live_pmi` est vrai, chaque écriture dans la famille comptée recalcule le PMI de cette arête-là, depuis les marges à jour et le `z_alpha`
+entretenu (la somme des marges^α, le terme global de la formule) : trois logarithmes, pas de passe globale.
 
 ```rust
-/// Ce qu'elle fait : met `live_pmi` à vrai. (Les arêtes écrites avant gardent leur cache jusqu'au prochain `sleep`.)
+// dans impl Memory
+/// enable_live_pmi — À quoi ça sert : allumer le PMI vivant : désormais chaque écriture pose le PMI de l'arête écrite.
+/// Exemple : après `enable_live_pmi()`, `accumulate(chat, ASSOC, souris, 3)` suffit pour que `pmi(chat, ASSOC, souris)` vaille
+/// 0,893 (T10.7), sans `sleep`.
+/// Ce qu'elle fait : met `self.live_pmi` à vrai. Les arêtes écrites avant gardent leur cache jusqu'au prochain `sleep` : la
+/// façade fait donc un `global_pmi_update()` juste avant.
 pub fn enable_live_pmi(&mut self) {
     todo!()
 }
 
 // dans impl Memory
-/// Ce qui change : après l'entretien de `z_alpha` (étape 2), si `live_pmi` : copie `z_alpha` dans une variable locale
-/// (on va emprunter `self.nodes` en mutable juste après, et on ne peut plus lire un champ de `self` pendant cet
-/// emprunt) ; prend l'arête écrite par `get_mut` sur la table sortante de la source, clé `Key::new(self.layout.families.stats,
-/// rôle, cible)` ; pose son `pmi` par `pmi_value(compte, marge source, marge cible, z_alpha)`. Aucune constante de
-/// famille : la famille est celle que le `Layout` déclare statistique (D57).
+/// after_stats_write — la retouche de ce pas. À quoi ça sert : après l'entretien de `z_alpha` (étape 2), poser le PMI de l'arête
+/// qui vient d'être écrite, si le PMI vivant est allumé.
+/// Exemple : `live_pmi` vrai, `link(chat, 1, assoc, souris, 3)` : l'entrée (1, assoc, souris) de la table sortante de chat passe
+/// de `Edge { count: 0, pmi: 0.0 }` à `Edge { count: 3, pmi: 0.893 }` dans la base du cours 09.
+/// Ce qu'elle fait : 1. comme à l'étape 2 : lit les deux marges nouvelles et ajoute à `z_alpha` la différence des `pow_alpha` ;
+/// 2. si `self.live_pmi` : copie `z_alpha` dans une variable locale (on va emprunter `self.nodes` en mutable juste après, et on
+///    ne peut plus lire un champ de `self` pendant cet emprunt) ; prend l'arête par `get_mut` sur la table sortante de la source,
+///    clé `Key::new(self.layout.families.stats, rôle, cible)` ; pose son `pmi` par `Self::pmi_value(compte, marge source, marge
+///    cible, z_alpha)`. Aucune constante de famille : la famille est celle que le `Layout` déclare (D57, D58).
 fn after_stats_write(&mut self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId, m_source_old: u64, m_target_old: u64) {
     todo!()
 }
+```
 
-// dans impl Memory
-/// la valeur entretenue ; la somme, nœud par nœud, de `pow_alpha(margin(node_id))`.
-pub fn z_alpha(&self) -> f64 {
-    todo!()
-}
-pub fn z_alpha_recount(&self) -> f64 {
-    todo!()
+Dans `lib.rs` :
+
+```rust
+impl Takalaya {
+    /// enable_live_pmi — À quoi ça sert : allumer le PMI vivant depuis Cortex.
+    /// Exemple : `t.sleep(); t.enable_live_pmi();` puis chaque `accumulate` tient son PMI à jour.
+    /// Ce qu'elle fait : appelle `self.memory.enable_live_pmi()`.
+    pub fn enable_live_pmi(&mut self) {
+        todo!()
+    }
+
+    /// z_alpha — À quoi ça sert : vérifier l'entretien par différence : la valeur entretenue et la valeur recomptée, côte à côte.
+    /// Exemple (T10.8) : après 200 liens et deux `replace`, `z_alpha()` rend deux nombres égaux à 1e-6 près.
+    /// Ce qu'elle fait : rend `(self.memory.z_alpha(), self.memory.z_alpha_recount())`.
+    pub fn z_alpha(&self) -> (f64, f64) {
+        todo!()
+    }
 }
 ```
-- `global_pmi_update()` — *rappel* : elle remet `z_alpha` à la valeur recomptée, ce qui efface toute dérive.
-- Façade : `enable_live_pmi` délégué ; `z_alpha` rend la paire (`memory.z_alpha()`, `memory.z_alpha_recount()`) ; `sleep` appelle
-  `global_pmi_update()`.
+
+`global_pmi_update()` — rappel : elle remet `z_alpha` à la valeur recomptée, ce qui efface toute dérive ; `sleep` l'appelle.
 
 La **dérive** de D38.5 : une arête écrite avant que les marges bougent garde un PMI périmé ;
 `sleep()` (= `global_pmi_update`) la remet à zéro chaque nuit (B8.4 #2).
@@ -231,26 +240,201 @@ e = t.event(build, [(agent, army), (patient, dam)])           # 2. écrire, par 
 t.weight(army, agent, build), t.render(e)                     # 3. lire, par ids ; afficher
 ```
 
-Chaque méthode `#[pymethods]` traduit les types Python (un `list[tuple[int, int]]` devient un `Vec<(u32, u32)>` sans aide) et délègue à `self.0` (la
-façade) — aucune logique ici :
+Chaque méthode traduit les types Python (un `list[tuple[int, int]]` devient un `Vec<(u32, u32)>` sans aide) et délègue à `self.0` (la
+façade) : aucune logique ici. L'en-tête du fichier :
 
-| méthode Python | délégation |
-|---|---|
-| `Takalaya(lang_name, *, structure, stats, nature, derived)` (`#[new] #[pyo3(signature = (lang_name, *, structure, stats, nature, derived))]`) | `PyTakalaya(Takalaya::new(lang_name, Families { structure, stats, nature, derived }))` — le `*` rend les quatre familles obligatoires et nommées : `Takalaya("fr", 0, 1, 2, 3)` est refusé, on ne peut pas les intervertir |
-| `families()` | un `dict` : `[("structure", families.structure), …].into_iter().collect()` dans une `HashMap<&'static str, u8>` |
-| **familles libres** : `accumulate_in_family(s, famille, rôle, c, n)`, `weight_in_family(s, famille, rôle, c)`, `links_in_family(s, famille, rôle)` | délégation directe (pas 2) |
-| **résoudre** : `intern(text)`, `role(name)`, `intern_in(lang, text)` | `Ok(self.0.intern(text)?)` — le `?` convertit `TakalayaError` en `TakalayaException` |
-| `id(text)`, `vocabulary_id(name)`, `candidates(lang, text)` | délégation ; `candidates` : `.to_vec()` |
-| `name(id) -> Option<str>`, `render(id)` | `self.0.name(id).map(str::to_string)` — Python veut des `String` |
-| **écrire** : `accumulate(s, rôle, c, n)`, `replace(s, rôle, c, n)`, `event(verbe, parts)`, `group(nom, parts)`, `night()` | délégation ; `night` : `format!("{:?}", …)` |
-| **lire** : `weight(s, rôle, c)`, `weight_all(s, c)`, `pmi(s, rôle, c)`, `links(s, rôle)`, `links_all(s)`, `closests(s)` | délégation directe |
-| `matching(tête, parts, interdites, natures)` | `self.0.matching(head, &parts, &forbidden, &natures)` |
-| `has_nature(id, nature)` (`#[pyo3(name = "has_nature")] fn is`) | `self.0.is(node_id, nature)` |
-| `resolve(id)`, `notion_count()`, `global_links_count()`, `to_text()` | délégation directe |
-| `save(path)`, `load(path)` (`#[staticmethod]`) | `std::path::Path::new(path)` ; `load` rend `PyTakalaya(Takalaya::load(…)?)` |
+```rust
+//! Le pont PyO3 (étape 10, B10.1) : une classe Python `Takalaya` qui enveloppe LA FAÇADE — jamais `Memory`.
+use crate::{Families, Takalaya, TakalayaError};
+use pyo3::create_exception;
+use pyo3::exceptions::PyException;
+use pyo3::prelude::*;
 
-`#[pymodule] fn takalaya(module: &Bound<'_, PyModule>)` — *Ce qu'elle fait* : enregistre la classe `PyTakalaya` dans le module, puis y ajoute, sous le nom `TakalayaError`, le type
-Python de l'exception `TakalayaException` (pris par `module.py().get_type`). C'est tout ce que Python voit.
+create_exception!(takalaya, TakalayaException, PyException); // PAS « MemoryError » : ce nom existe déjà en Python
+
+impl From<TakalayaError> for PyErr {
+    /// from — À quoi ça sert : faire du `?` sur une erreur de la façade une exception Python. Exemple : `intern("")` lève
+    /// `TakalayaError` avec le message « nom vide ». Ce qu'elle fait : rend `TakalayaException::new_err(error.to_string())`.
+    fn from(error: TakalayaError) -> PyErr {
+        todo!()
+    }
+}
+
+/// La classe Python : la façade, dans une struct-tuple.
+#[pyclass(name = "Takalaya")]
+pub struct PyTakalaya(Takalaya);
+```
+
+Les méthodes. Pour chacune, « À quoi ça sert » est celui de la fonction de la façade du même nom ; l'exemple est donné côté Python.
+
+```rust
+#[pymethods]
+impl PyTakalaya {
+    /// new — À quoi ça sert : créer une base depuis Python, avec sa langue et ses familles, nommées (D55, D58).
+    /// Exemple : `Takalaya("fr", structure=0, stats=1, nature=2, derived=3)` ; `Takalaya("fr", 0, 1, 2, 3)` est refusé : le `*`
+    /// de la signature rend les quatre familles nommées et obligatoires, on ne peut pas les intervertir.
+    /// Ce qu'elle fait : rend `PyTakalaya(Takalaya::new(lang_name, Families { structure, stats, nature, derived }))`.
+    #[new]
+    #[pyo3(signature = (lang_name, *, structure, stats, nature, derived))]
+    fn new(lang_name: &str, structure: u8, stats: u8, nature: u8, derived: u8) -> Self {
+        todo!()
+    }
+    /// families — À quoi ça sert : relire les familles de la base. Exemple : rend `{"structure": 0, "stats": 1, "nature": 2,
+    /// "derived": 3}`. Ce qu'elle fait : `let families = self.0.families();` puis les quatre paires (nom, numéro) collectées dans une
+    /// `HashMap`.
+    fn families(&self) -> std::collections::HashMap<&'static str, u8> {
+        todo!()
+    }
+    // ── 1. résoudre : le seul endroit où une chaîne entre ──
+    /// intern — Exemple : `m.intern("math")` rend un entier. Ce qu'elle fait : `Ok(self.0.intern(text)?)` : le `?` convertit
+    /// l'erreur en exception. À quoi ça sert : la façade.
+    fn intern(&mut self, text: &str) -> PyResult<u32> {
+        todo!()
+    }
+    /// id — Exemple : `m.id("inconnu")` rend `None`. Ce qu'elle fait : `self.0.id(text)`. À quoi ça sert : la façade.
+    fn id(&self, text: &str) -> Option<u32> {
+        todo!()
+    }
+    /// role — Exemple : `m.role("agent")`. Ce qu'elle fait : `Ok(self.0.role(name)?)`. À quoi ça sert : la façade.
+    fn role(&mut self, name: &str) -> PyResult<u32> {
+        todo!()
+    }
+    /// vocabulary_id — Exemple : `m.vocabulary_id("assoc")` rend 2. Ce qu'elle fait : `self.0.vocabulary_id(name)`. À quoi ça sert : la façade.
+    fn vocabulary_id(&self, name: &str) -> Option<u32> {
+        todo!()
+    }
+    /// intern_in — Exemple : `m.intern_in("en", "cat")`. Ce qu'elle fait : `Ok(self.0.intern_in(lang_name, text)?)`. À quoi ça sert : la façade.
+    fn intern_in(&mut self, lang_name: &str, text: &str) -> PyResult<u32> {
+        todo!()
+    }
+    /// candidates — Exemple : `m.candidates("fr", "army")` rend `[(army, 1)]`. Ce qu'elle fait : `self.0.candidates(…).to_vec()` :
+    /// Python veut une liste, pas une tranche empruntée. À quoi ça sert : la façade.
+    fn candidates(&self, lang_name: &str, text: &str) -> Vec<(u32, u32)> {
+        todo!()
+    }
+    /// name — Exemple : `m.name(science)` rend « science ». Ce qu'elle fait : `self.0.name(node_id).map(str::to_string)` : Python veut
+    /// une `String`. À quoi ça sert : la façade.
+    fn name(&self, node_id: u32) -> Option<String> {
+        todo!()
+    }
+    /// render — Exemple : `m.render(e)` rend « build{agent: army, patient: dam} ». Ce qu'elle fait : `self.0.render(node_id)`.
+    /// À quoi ça sert : la façade.
+    fn render(&self, node_id: u32) -> String {
+        todo!()
+    }
+    // ── 2. écrire, par ids ──
+    /// accumulate — Exemple : `m.accumulate(math, assoc, science, 2)`. Ce qu'elle fait : `Ok(self.0.accumulate(source, role, target,
+    /// count)?)`. À quoi ça sert : la façade.
+    fn accumulate(&mut self, source: u32, role: u32, target: u32, count: u32) -> PyResult<()> {
+        todo!()
+    }
+    /// replace — Exemple : `m.replace(math, assoc, science, 10)`. Ce qu'elle fait : `Ok(self.0.replace(…)?)`. À quoi ça sert : la façade.
+    fn replace(&mut self, source: u32, role: u32, target: u32, count: u32) -> PyResult<()> {
+        todo!()
+    }
+    /// event — Exemple : `m.event(build, [(agent, army), (patient, dam)])`. Ce qu'elle fait : `Ok(self.0.event(verb, &parts)?)`.
+    /// À quoi ça sert : la façade.
+    fn event(&mut self, verb: u32, parts: Vec<(u32, u32)>) -> PyResult<u32> {
+        todo!()
+    }
+    /// group — Exemple : `m.group(mouse, [(attribut, blue)])`. Ce qu'elle fait : `Ok(self.0.group(noun, &parts)?)`. À quoi ça sert : la façade.
+    fn group(&mut self, noun: u32, parts: Vec<(u32, u32)>) -> PyResult<u32> {
+        todo!()
+    }
+    /// accumulate_in_family — Exemple : `m.accumulate_in_family(rapport, 4, cite, army, 2)`. Ce qu'elle fait :
+    /// `Ok(self.0.accumulate_in_family(…)?)`. À quoi ça sert : la façade, pas 2.
+    fn accumulate_in_family(&mut self, source: u32, family: u8, role: u32, target: u32, count: u32) -> PyResult<()> {
+        todo!()
+    }
+    /// night — Exemple : `m.night()` rend « NightReport { aliases: 0, … } ». Ce qu'elle fait : `format!("{:?}", self.0.night())`.
+    /// À quoi ça sert : la façade.
+    fn night(&mut self) -> String {
+        todo!()
+    }
+    // ── 3. lire, par ids ──
+    /// weight — Exemple : `m.weight(math, assoc, science)` rend 5. Ce qu'elle fait : `self.0.weight(source, role, target)`. À quoi ça sert : la façade.
+    fn weight(&self, source: u32, role: u32, target: u32) -> Option<u32> {
+        todo!()
+    }
+    /// weight_all — Exemple : `m.weight_all(math, calcul)` rend 3. Ce qu'elle fait : `self.0.weight_all(source, target)`. À quoi ça sert : la façade.
+    fn weight_all(&self, source: u32, target: u32) -> Option<u32> {
+        todo!()
+    }
+    /// pmi — Exemple : `m.pmi(math, assoc, science)` après `night()`. Ce qu'elle fait : `self.0.pmi(source, role, target)`. À quoi ça sert : la façade.
+    fn pmi(&self, source: u32, role: u32, target: u32) -> Option<f32> {
+        todo!()
+    }
+    /// links — Exemple : `m.links(army, agent)` rend `[(build, 1)]`. Ce qu'elle fait : `self.0.links(source, role)`. À quoi ça sert : la façade.
+    fn links(&self, source: u32, role: u32) -> Vec<(u32, u32)> {
+        todo!()
+    }
+    /// links_all — Exemple : `m.links_all(math)` rend `[(science, 5)]`. Ce qu'elle fait : `self.0.links_all(source)`. À quoi ça sert : la façade.
+    fn links_all(&self, source: u32) -> Vec<(u32, u32)> {
+        todo!()
+    }
+    /// weight_in_family — Exemple : `m.weight_in_family(rapport, 4, cite, army)` rend 2. Ce qu'elle fait :
+    /// `self.0.weight_in_family(…)`. À quoi ça sert : la façade, pas 2.
+    fn weight_in_family(&self, source: u32, family: u8, role: u32, target: u32) -> Option<u32> {
+        todo!()
+    }
+    /// links_in_family — Exemple : `m.links_in_family(rapport, 4, cite)` rend `[(army, 2)]`. Ce qu'elle fait :
+    /// `self.0.links_in_family(…)`. À quoi ça sert : la façade, pas 2.
+    fn links_in_family(&self, source: u32, family: u8, role: u32) -> Vec<(u32, u32)> {
+        todo!()
+    }
+    /// closests — Exemple : `m.closests(math)[0]` vaut `(physique, 4/3 + 0.75)`. Ce qu'elle fait : `self.0.closests(source)`.
+    /// À quoi ça sert : la façade.
+    fn closests(&self, source: u32) -> Vec<(u32, f32)> {
+        todo!()
+    }
+    /// matching — Exemple : `m.matching(build, [(patient, dam)], [], [])` rend `[e]`. Ce qu'elle fait :
+    /// `self.0.matching(head, &parts, &forbidden, &natures)`. À quoi ça sert : la façade.
+    fn matching(&self, head: Option<u32>, parts: Vec<(u32, u32)>, forbidden: Vec<(u32, u32)>, natures: Vec<u32>) -> Vec<u32> {
+        todo!()
+    }
+    /// is — PIÈGE : `is` est un mot-clé Python : la méthode est exposée sous `has_nature`. Exemple : `m.has_nature(build, verbe)` est
+    /// vrai après un `event`. Ce qu'elle fait : `self.0.is(node_id, nature)`. À quoi ça sert : la façade.
+    #[pyo3(name = "has_nature")]
+    fn is(&self, node_id: u32, nature: u32) -> bool {
+        todo!()
+    }
+    /// resolve — Exemple : `m.resolve(voiture)` rend auto le jour d'un alias. Ce qu'elle fait : `self.0.resolve(node_id)`. À quoi ça sert : la façade.
+    fn resolve(&self, node_id: u32) -> u32 {
+        todo!()
+    }
+    /// notion_count — Exemple : 4 après les quatre mots de T10.3. Ce qu'elle fait : `self.0.notion_count()`. À quoi ça sert : la façade.
+    fn notion_count(&self) -> usize {
+        todo!()
+    }
+    /// global_links_count — Exemple : 4 dans T10.3. Ce qu'elle fait : `self.0.global_links_count()`. À quoi ça sert : la façade.
+    fn global_links_count(&self) -> usize {
+        todo!()
+    }
+    /// to_text — Exemple : contient « math\n ». Ce qu'elle fait : `self.0.to_text()`. À quoi ça sert : la façade.
+    fn to_text(&self) -> String {
+        todo!()
+    }
+    /// save — Exemple : `m.save("/tmp/base.rkyv")`. Ce qu'elle fait : `Ok(self.0.save(std::path::Path::new(path))?)`. À quoi ça sert : la façade.
+    fn save(&self, path: &str) -> PyResult<()> {
+        todo!()
+    }
+    /// load — Exemple : `Takalaya.load("/tmp/base.rkyv")` : une méthode de la classe, pas d'un objet (`#[staticmethod]`). Ce qu'elle
+    /// fait : `Ok(PyTakalaya(Takalaya::load(std::path::Path::new(path))?))`. À quoi ça sert : la façade.
+    #[staticmethod]
+    fn load(path: &str) -> PyResult<Self> {
+        todo!()
+    }
+}
+
+/// takalaya — À quoi ça sert : le point d'entrée du module Python. PIÈGE : le nom de cette fonction DOIT être le nom du module
+/// importé (= le nom de la crate). Exemple : `import takalaya` puis `takalaya.Takalaya(…)` et `takalaya.TakalayaError`.
+/// Ce qu'elle fait : enregistre la classe (`module.add_class::<PyTakalaya>()?`), puis ajoute, sous le nom `TakalayaError`, le type
+/// Python de l'exception (`module.py().get_type::<TakalayaException>()`) ; rend `Ok(())`.
+#[pymodule]
+fn takalaya(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    todo!()
+}
+```
 
 **Vert quand :** `t10_01` (depuis Python : `accumulate(math, assoc, science, …)` ×2 → `weight == 5`,
 `links_all`, `name`), `t10_02` (`intern("")` et le réflexif lèvent `TakalayaError`), `t10_03`

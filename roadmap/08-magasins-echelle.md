@@ -63,7 +63,7 @@ vue             :  corde 12 403 · luthier 0 · micro 1
 ## Pas 1 — `layer.rs` : `Layer`, `View`, `freeze`, le pli, `impl Read for View`
 
 ```rust
-pub struct Layer { pub adds: Memory, pub sets: Memory }              // Layer::new(layout: Layout) = deux Memory::sparse(layout) ; layout()()
+pub struct Layer { pub adds: Memory, pub sets: Memory }              // les ajouts, et les remplacements qui masquent le dessous
 pub fn freeze(layer: Layer) -> Arc<Layer>
 pub struct View { pub base: Arc<Memory>, pub frozen: Vec<Arc<Layer>>, pub open: Option<Layer> }
 ```
@@ -77,7 +77,8 @@ impl View {
     fn layers_top_down(&self) -> Vec<&Layer>;
     fn fold_out(&self, source_node_id: NodeId, key: Key) -> Option<Count>;                       // LE PLI
     fn keys_of<V: Copy + Default>(&self, node_id: NodeId, table: &dyn Fn(&Memory, NodeId) -> Option<&crate::memory::Adj<V>>) -> Vec<Key>;   // V = Edge (sortante) ou Count (entrante), D57
-    fn keys_out(&self, node_id: NodeId) -> Vec<Key>;   fn keys_in(&self, node_id: NodeId) -> Vec<Key>;
+    fn keys_out(&self, node_id: NodeId) -> Vec<Key>;
+    fn keys_in(&self, node_id: NodeId) -> Vec<Key>;
     pub fn merged_out(&self, source_node_id: NodeId) -> Vec<(Key, Count)>;
     pub fn merged_in(&self, target_node_id: NodeId) -> Vec<(Key, Count)>;
     pub fn weight(&self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId) -> Option<Count>;
@@ -90,7 +91,8 @@ impl View {
     pub fn find(&self, skeleton: &Skeleton) -> Option<NodeId>;
     fn head_chains(&self, parts: &[(NodeId, NodeId)]) -> Vec<(NodeId, NodeId)>;
     pub fn compound(&mut self, ids: &IdSpace, skeleton: Skeleton, count: Count) -> Result<(NodeId, bool), MemoryError>;
-    pub fn commit(&mut self);   pub fn rewind(&mut self);
+    pub fn commit(&mut self);
+    pub fn rewind(&mut self);
 }
 impl Read for View { /* les méthodes du trait de l'étape 5, par le pli — plus `layout` (D58) */ }
 ```
@@ -102,21 +104,45 @@ Chaque fonction est expliquée une par une dans la liste qui suit.
 
 ```rust
 // dans impl Layer
-/// À quoi ça sert : un calque vide : deux mémoires creuses (D52.1 : un tableau dense de 100 millions de cases pour 3
+/// new — À quoi ça sert : un calque vide : deux mémoires creuses (D52.1 : un tableau dense de 100 millions de cases pour 3
 /// nœuds touchés coûterait 6 Go).
 ///
-/// Ce qu'elle fait : deux `Memory::sparse(layout)`, l'une pour les ajouts, l'autre pour les remplacements — la
-/// disposition de la base recouverte (`View::new` la prend sur `base.layout()`). `is_empty` : vrai si les deux n'ont
-/// aucune arête.
+/// Exemple : `Layer::new(base.layout())` : `adds` et `sets` vides, de la disposition de la base (mêmes familles, D58).
+///
+/// Ce qu'elle fait : rend `Layer { adds: Memory::sparse(layout), sets: Memory::sparse(layout) }` : l'une pour les ajouts,
+/// l'autre pour les remplacements.
 pub fn new(layout: Layout) -> Layer {
     todo!()
 }
 
-// fonction libre, hors de tout impl
-/// À quoi ça sert : geler. Après, personne ne peut écrire : c'est le type qui l'interdit, un `Arc<Layer>` ne donne
-/// jamais de référence mutable.
+// dans impl Layer
+/// layout — À quoi ça sert : la disposition du calque, celle de la base qu'il recouvre.
 ///
-/// Ce qu'elle fait : met le calque dans un `Arc`.
+/// Exemple : `Layer::new(l).layout()` rend `l`.
+///
+/// Ce qu'elle fait : rend `self.adds.layout()`.
+pub fn layout(&self) -> Layout {
+    todo!()
+}
+
+// dans impl Layer
+/// is_empty — À quoi ça sert : « ce calque a-t-il reçu une écriture ? » : `commit` ne gèle pas un calque vide.
+///
+/// Exemple : un calque neuf rend vrai ; après un `accumulate` sur la vue, faux.
+///
+/// Ce qu'elle fait : vrai si `self.adds.edge_count()` et `self.sets.edge_count()` valent 0.
+pub fn is_empty(&self) -> bool {
+    todo!()
+}
+
+// fonction libre, hors de tout impl
+/// freeze — À quoi ça sert : geler. Après, personne ne peut écrire : c'est le type qui l'interdit, un `Arc<Layer>` ne
+/// donne jamais de référence mutable.
+///
+/// Exemple : `let gelé = freeze(calque);` ; `calque` n'est plus utilisable (il a été déplacé), `gelé.adds.link(…)` ne compile
+/// pas (T8.6, un doc-test `compile_fail`).
+///
+/// Ce qu'elle fait : rend `Arc::new(layer)`.
 pub fn freeze(layer: Layer) -> Arc<Layer> {
     todo!()
 }
@@ -134,17 +160,19 @@ fn families(&self) -> Families {
 }
 
 // dans impl View
-/// À quoi ça sert : la vue d'un contexte : la base partagée, aucun calque gelé, un calque ouvert vide.
+/// new — À quoi ça sert : la vue d'un contexte : la base partagée, aucun calque gelé, un calque ouvert vide.
 ///
-/// Ce qu'elle fait : construit la struct ainsi.
+/// Exemple : `View::new(Arc::new(t.into_memory()))` : `frozen` vide, `open` = un calque vide de la disposition de la base.
+///
+/// Ce qu'elle fait : `let open = Some(Layer::new(base.layout()));` puis rend `View { base, frozen: Vec::new(), open }`.
 pub fn new(base: Arc<Memory>) -> View {
     todo!()
 }
 
 // dans impl View
-/// À quoi ça sert : l'ordre de lecture, du plus récent au plus ancien.
+/// layers_top_down — À quoi ça sert : l'ordre de lecture, du plus récent au plus ancien.
 ///
-/// Exemple : v3, v2, v1.
+/// Exemple : sur l'exemple, `[v3, v2, v1]`.
 ///
 /// Ce qu'elle fait : l'ouvert s'il existe, puis les gelés parcourus à l'envers.
 fn layers_top_down(&self) -> Vec<&Layer> {
@@ -152,7 +180,7 @@ fn layers_top_down(&self) -> Vec<&Layer> {
 }
 
 // dans impl View
-/// À quoi ça sert : le pli : la valeur d'une arête telle que ce contexte la voit, à travers toute la pile.
+/// fold_out — À quoi ça sert : le pli : la valeur d'une arête telle que ce contexte la voit, à travers toute la pile.
 ///
 /// Exemple : pour (guitare, assoc, corde) : v3 n'a rien ; v2 n'a rien ; v1 ajoute 3 ; la base a 12 400 : résultat 12
 /// 403. Pour luthier : v3 rien ; v2 remplace par 0 : on s'arrête là, résultat 0 ; le +2 de v1, en dessous, n'est jamais
@@ -168,8 +196,8 @@ fn fold_out(&self, source_node_id: NodeId, key: Key) -> Option<Count> {
 }
 
 // dans impl View
-/// À quoi ça sert : « quelles arêtes existent pour ce nœud, quelque part dans la pile ? » : l'union des clés, avant de
-/// les plier une à une.
+/// keys_of — À quoi ça sert : « quelles arêtes existent pour ce nœud, quelque part dans la pile ? » : l'union des clés,
+/// avant de les plier une à une.
 ///
 /// Exemple : pour guitare, côté sortant : corde, luthier, micro (trié).
 ///
@@ -182,7 +210,27 @@ fn keys_of<V: Copy + Default>(&self, node_id: NodeId, table: &dyn Fn(&Memory, No
 }
 
 // dans impl View
-/// À quoi ça sert : la table sortante telle que ce contexte la voit.
+/// keys_out — À quoi ça sert : les clés sortantes d'un nœud, dans toute la pile.
+///
+/// Exemple : `keys_out(guitare)` rend les clés vers corde, luthier et micro.
+///
+/// Ce qu'elle fait : rend `self.keys_of(node_id, &|memory, node_id| memory.out(node_id))`.
+fn keys_out(&self, node_id: NodeId) -> Vec<Key> {
+    todo!()
+}
+
+// dans impl View
+/// keys_in — À quoi ça sert : les clés entrantes d'un nœud, dans toute la pile.
+///
+/// Exemple : `keys_in(corde)` rend la clé (1, assoc, guitare).
+///
+/// Ce qu'elle fait : rend `self.keys_of(node_id, &|memory, node_id| memory.r#in(node_id))`.
+fn keys_in(&self, node_id: NodeId) -> Vec<Key> {
+    todo!()
+}
+
+// dans impl View
+/// merged_out — À quoi ça sert : la table sortante telle que ce contexte la voit.
 ///
 /// Exemple : guitare donne (corde, 12 403) et (micro, 1) ; luthier, à 0, est écarté.
 ///
@@ -194,8 +242,10 @@ pub fn merged_out(&self, source_node_id: NodeId) -> Vec<(Key, Count)> {
 }
 
 // dans impl View
-/// À quoi ça sert : la table entrante vue par le contexte, mais calculée côté source : le miroir `in` d'un calque n'est
-/// jamais lu, la table sortante est la seule vérité.
+/// merged_in — À quoi ça sert : la table entrante vue par le contexte, mais calculée côté source : le miroir `in` d'un
+/// calque n'est jamais lu, la table sortante est la seule vérité.
+///
+/// Exemple : `merged_in(corde)` rend ((1, assoc, guitare), 12 403) : le compte vient du pli de l'arête guitare →assoc→ corde.
 ///
 /// Ce qu'elle fait : pour chaque clé de `keys_in` (dont le nœud est une source), le pli de l'arête inverse : `fold_out`
 /// sur cette source, avec la même famille et le même rôle, et le nœud demandé comme cible ; même règle de conservation
@@ -205,58 +255,95 @@ pub fn merged_in(&self, target_node_id: NodeId) -> Vec<(Key, Count)> {
 }
 
 // dans impl View
-/// À quoi ça sert : les lectures de l'étape 1 sur une vue (T8.1).
+/// weight — À quoi ça sert : le compte d'un lien, tel que ce contexte le voit (T8.1).
 ///
-/// Ce qu'elle fait : `fold_out` de la clé (`self.families().stats`, rôle, cible) ; `merged_out` filtré sur la famille
-/// comptée (lue une fois, hors de la fermeture du filtre) et la cible, sommé, rien s'il n'y a aucune arête.
+/// Exemple : `weight(guitare, assoc, corde)` rend `Some(12 403)` ; `weight(guitare, assoc, luthier)` rend `Some(0)`.
+///
+/// Ce qu'elle fait : rend `self.fold_out(source_node_id, Key::new(self.families().stats, role_node_id, target_node_id))`.
 pub fn weight(&self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId) -> Option<Count> {
     todo!()
 }
+
+// dans impl View
+/// weight_all — À quoi ça sert : le compte d'un lien, tous rôles additionnés, tel que ce contexte le voit.
+///
+/// Exemple : `weight_all(guitare, corde)` rend `Some(12 403)` ; `weight_all(guitare, piano)` rend rien.
+///
+/// Ce qu'elle fait : `let stats_family = self.families().stats;` (lue une fois, hors de la fermeture du filtre) ; prend
+/// `merged_out(source)`, garde les clés de cette famille dont la cible est demandée ; rien s'il n'y en a aucune, sinon la
+/// somme des comptes.
 pub fn weight_all(&self, source_node_id: NodeId, target_node_id: NodeId) -> Option<Count> {
     todo!()
 }
 
 // dans impl View
-/// À quoi ça sert : l'ouvert, recréé s'il a été jeté.
+/// open_mut — À quoi ça sert : l'ouvert, recréé s'il a été jeté.
 ///
-/// Ce qu'elle fait : rend l'ouvert, en le créant s'il est absent.
+/// Exemple : après `self.open = None`, `open_mut()` rend un calque neuf et le garde comme ouvert.
+///
+/// Ce qu'elle fait : `let layout = self.base.layout();` puis rend `self.open.get_or_insert_with(|| Layer::new(layout))`.
 fn open_mut(&mut self) -> &mut Layer {
     todo!()
 }
 
 // dans impl View
-/// À quoi ça sert : dans un calque creux, `link` refuse un nœud absent ; on fait exister les trois nœuds avant
-/// d'écrire.
+/// touch_edge — À quoi ça sert : dans un calque creux, `link` refuse un nœud absent ; on fait exister les trois nœuds
+/// avant d'écrire.
 ///
-/// Ce qu'elle fait : trois `touch`.
+/// Exemple : `touch_edge(&mut ouvert.adds, guitare, assoc, micro)` : les trois existent dans `adds`, même si `adds` était vide.
+///
+/// Ce qu'elle fait : `touch` de la source, du rôle et de la cible.
 fn touch_edge(delta_memory: &mut Memory, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId) {
     todo!()
 }
 
 // dans impl View
-/// À quoi ça sert : écrire `+count` dans l'ouvert seulement ; la base et les gelés ne bougent jamais.
+/// accumulate — À quoi ça sert : écrire `+count` dans l'ouvert seulement ; la base et les gelés ne bougent jamais.
 ///
-/// Exemple : après `accumulate` de (guitare, assoc, micro, 1) sur la vue, la vue lit 1 pour micro, et la base ne
-/// connaît pas micro.
+/// Exemple : après `accumulate(guitare, assoc, micro, 1)` sur la vue, la vue lit 1 pour micro, et la base ne connaît pas
+/// micro.
 ///
-/// Ce qu'elle fait : lit d'abord `let stats_family = self.families().stats;` (après `open_mut`, la vue est empruntée en
-/// mutable : on ne peut plus la relire) ; prend l'ouvert ; `touch_edge` dans ses `adds` ; `link` dans ses `adds` avec
-/// `stats_family`. `replace` fait pareil dans les `sets` avec `set` (ce qui masque tout ce qui est en dessous).
-/// `link_derived` fait pareil dans les `adds` avec `self.families().derived`.
+/// Ce qu'elle fait : 1. `let stats_family = self.families().stats;` (après `open_mut`, la vue est empruntée en mutable : on
+/// ne peut plus la relire) ; 2. `let open_layer = self.open_mut();` ; 3. `touch_edge` dans `open_layer.adds` ; 4. rend
+/// `open_layer.adds.link(source_node_id, stats_family, role_node_id, target_node_id, count)`.
 pub fn accumulate(&mut self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId, count: Count) -> Result<(), MemoryError> {
     todo!()
 }
 
 // dans impl View
-/// À quoi ça sert : le hash-consing à travers la pile : un composé né dans un calque est retrouvé.
+/// replace — À quoi ça sert : poser un compte exact dans l'ouvert ; il masque tout ce qui est en dessous.
 ///
-/// Ce qu'elle fait : `find` dans les `adds` de chaque calque, du haut vers le bas ; sinon dans la base.
+/// Exemple : après `replace(guitare, assoc, luthier, 0)`, la vue lit 0, même si v1 ajoutait 2 et la base 0.
+///
+/// Ce qu'elle fait : comme `accumulate`, dans `open_layer.sets`, avec `set` au lieu de `link`.
+pub fn replace(&mut self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId, count: Count) -> Result<(), MemoryError> {
+    todo!()
+}
+
+// dans impl View
+/// link_derived — À quoi ça sert : une arête dérivée dans l'ouvert (un ≈ calculé dans ce contexte).
+///
+/// Exemple : `link_derived(chat, SIMILAIRE, renard, 820)` : `derived(chat, SIMILAIRE)` lu sur la vue contient `(renard, 820)`.
+///
+/// Ce qu'elle fait : comme `accumulate`, dans `open_layer.adds`, avec la famille `self.families().derived` (lue avant).
+pub fn link_derived(&mut self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId, count: Count) -> Result<(), MemoryError> {
+    todo!()
+}
+
+// dans impl View
+/// find — À quoi ça sert : le hash-consing à travers la pile : un composé né dans un calque est retrouvé.
+///
+/// Exemple : `eat{cat, mouse}` créé dans l'ouvert (id 90) : `find(&son squelette)` rend `Some(90)` ; un squelette inconnu,
+/// rien.
+///
+/// Ce qu'elle fait : `find` dans les `adds` de chaque calque, du haut vers le bas ; le premier trouvé gagne ; sinon
+/// `self.base.find(skeleton)`.
 pub fn find(&self, skeleton: &Skeleton) -> Option<NodeId> {
     todo!()
 }
 
 // dans impl View
-/// À quoi ça sert : la projection (D44) a besoin des têtes de chaque partie ; dans une vue, la tête peut vivre dans la
+/// head_chains — À quoi ça sert : la projection (D44) a besoin des têtes de chaque partie ; dans une vue, la tête peut vivre dans la
 /// base et la partie dans un calque. On lit donc les chaînes dans toute la vue avant d'emprunter l'ouvert en mutable ;
 /// sinon E0502.
 ///
@@ -269,10 +356,12 @@ fn head_chains(&self, parts: &[(NodeId, NodeId)]) -> Vec<(NodeId, NodeId)> {
 }
 
 // dans impl View
-/// À quoi ça sert : `event` et `group` dans une vue : le rappel ou la création, dans l'ouvert.
+/// compound — À quoi ça sert : `event` et `group` dans une vue : le rappel ou la création, dans l'ouvert.
 ///
 /// Exemple : deux vues créent `eat{cat, mouse}` chacune dans son calque : deux ids ; la consolidation (pas 2) les
-/// réunit. Ce qu'elle fait, si `find` trouve le composé : calcule les chaînes de têtes de ses parties (toute la vue) ;
+/// réunit.
+///
+/// Ce qu'elle fait, si `find` trouve le composé : calcule les chaînes de têtes de ses parties (toute la vue) ;
 /// prend l'ouvert ; y fait exister le composé, `kind` et la tête ; y écrit `+count` sur l'arête (`families.structure`,
 /// kind, tête) ; puis, pour chaque (rôle, nœud) des chaînes, sauf la tête elle-même, y fait exister les trois nœuds et
 /// écrit `+count` sur (`families.stats`, rôle, tête) depuis ce nœud : la projection. Les deux familles sont lues en tête
@@ -285,24 +374,67 @@ pub fn compound(&mut self, ids: &IdSpace, skeleton: Skeleton, count: Count) -> R
 }
 
 // dans impl View
-/// À quoi ça sert : « nouvelle version » : l'ouvert devient un gelé, un ouvert neuf commence.
+/// commit — À quoi ça sert : « nouvelle version » : l'ouvert devient un gelé, un ouvert neuf commence.
 ///
-/// Ce qu'elle fait : sort l'ouvert de la vue (`take`) ; s'il n'est pas vide, le gèle et le pousse dans les gelés ; met
-/// un calque neuf comme ouvert. `rewind`
+/// Exemple : après `accumulate(…)` puis `commit()`, `frozen` a un calque de plus et l'ouvert est vide ; `commit()` sur un ouvert
+/// vide ne gèle rien.
 ///
-/// À quoi ça sert : « oublie ce que je viens de faire » : jeter l'ouvert (T8.2 : la base n'a pas bougé).
-///
-/// Ce qu'elle fait : remplace l'ouvert par un calque neuf.
+/// Ce qu'elle fait : sort l'ouvert de la vue (`take`) ; s'il n'est pas vide, le gèle et le pousse dans `frozen` ; met un calque
+/// neuf, `Layer::new(self.base.layout())`, comme ouvert.
 pub fn commit(&mut self) {
     todo!()
 }
+
+// dans impl View
+/// rewind — À quoi ça sert : « oublie ce que je viens de faire » : jeter l'ouvert (T8.2 : la base n'a pas bougé).
+///
+/// Exemple : `accumulate(guitare, assoc, micro, 1)` puis `rewind()` : la vue ne connaît plus micro.
+///
+/// Ce qu'elle fait : remplace l'ouvert par `Some(Layer::new(self.base.layout()))`.
+pub fn rewind(&mut self) {
+    todo!()
+}
 ```
-- **`Read for View`** — *À quoi ça sert* : `walk.rs` lit une vue comme une base (le trait de l'étape 5). Tout passe par le pli. *Ce que chaque méthode fait* : `layout`,
-  celui de la base (D58 : le raisonneur y lit les familles) ; `links_typed`, `merged_out` filtré sur la famille comptée, rendu en (rôle, cible, compte) ; `closests`, le même algorithme que `Memory` mais avec `merged_out` pour les arêtes de la source et `merged_in` pour les
-  candidats qui pointent vers la même cible avec le même rôle ; `motif_confidence`, celle de la base ; `head`, la clé (`families.structure`, kind) dans `merged_out` ; `parts`, `merged_out`
-  dans `families.structure`, sans kind ; `compound_count`, le pli de (`families.structure`, kind, tête) ; `numeric`, la base, sinon le premier calque qui a la valeur ;
-  `derived`, `merged_out` sur (`families.derived`, rôle) ; `occurrences`, `merged_in` sur (`families.structure`, rôle) ; chaque famille lue une fois par `self.families()`,
-  avant la fermeture qui filtre ; `matching`, l'algorithme de l'étape 2 réécrit sur `merged_in`, avec `parts` pour les interdits.
+**`impl Read for View`** — `walk.rs` lit une vue comme une base (le trait de l'étape 5). Tout passe par le pli. À quoi sert chaque méthode
+et son exemple sur une base : le trait, roadmap 05 pas 1 ; ici, ce que chacune fait sur une vue. Chaque famille est lue une fois par
+`self.families()`, avant la fermeture qui filtre.
+
+```rust
+impl Read for View {
+    /// layout — Ce qu'elle fait : rend `self.base.layout()` (D58 : le raisonneur y lit les familles). Exemple : celle de la base.
+    /// À quoi ça sert : le trait.
+    fn layout(&self) -> Layout { todo!() }
+    /// links_typed — Ce qu'elle fait : `merged_out(source)` filtré sur la famille comptée, rendu en (rôle, cible, compte).
+    /// Exemple : sur l'exemple, `(assoc, corde, 12 403)` et `(assoc, micro, 1)`. À quoi ça sert : le trait.
+    fn links_typed(&self, source_node_id: NodeId) -> Vec<(NodeId, NodeId, Count)> { todo!() }
+    /// closests — Ce qu'elle fait : le même algorithme que `Memory::closests` (roadmap 02 §3.3), avec `merged_out` pour les arêtes
+    /// de la source et `merged_in` pour les candidats qui pointent vers la même cible avec le même rôle.
+    /// Exemple : T8.5 : un voisin apporté par un calque compte. À quoi ça sert : le trait.
+    fn closests(&self, source_node_id: NodeId) -> Vec<(NodeId, f32)> { todo!() }
+    /// motif_confidence — Ce qu'elle fait : celle de la base, `self.base.motif_confidence(…)`. Exemple : 1,0 par défaut. À quoi ça sert : le trait.
+    fn motif_confidence(&self, role_node_ids: &[NodeId], head_node_id: Option<NodeId>) -> f32 { todo!() }
+    /// head — Ce qu'elle fait : la cible de la clé (`families.structure`, kind) dans `merged_out`. Exemple : `head(90)` rend eat.
+    /// À quoi ça sert : le trait.
+    fn head(&self, compound_node_id: NodeId) -> Option<NodeId> { todo!() }
+    /// parts — Ce qu'elle fait : les clés de `merged_out` dans `families.structure`, sauf `kind`, en (rôle, partie).
+    /// Exemple : `parts(90)` rend `[(agent, cat), (patient, mouse)]`. À quoi ça sert : le trait.
+    fn parts(&self, compound_node_id: NodeId) -> Vec<(NodeId, NodeId)> { todo!() }
+    /// compound_count — Ce qu'elle fait : le pli de (`families.structure`, kind, tête). Exemple : 1 après une création. À quoi ça sert : le trait.
+    fn compound_count(&self, compound_node_id: NodeId) -> Option<Count> { todo!() }
+    /// numeric — Ce qu'elle fait : la valeur dans la base, sinon dans les `adds` du premier calque (du haut) qui l'a.
+    /// Exemple : `Some(20.0)`. À quoi ça sert : le trait.
+    fn numeric(&self, node_id: NodeId) -> Option<f64> { todo!() }
+    /// derived — Ce qu'elle fait : `merged_out` sur la tranche (`families.derived`, rôle), en (cible, compte).
+    /// Exemple : `[(renard, 820)]`. À quoi ça sert : le trait.
+    fn derived(&self, source_node_id: NodeId, role_node_id: NodeId) -> Vec<(NodeId, Count)> { todo!() }
+    /// occurrences — Ce qu'elle fait : `merged_in` de la partie, sur la tranche (`families.structure`, rôle), en ids.
+    /// Exemple : `occurrences(cat, agent)` rend `[90]`. À quoi ça sert : le trait.
+    fn occurrences(&self, part_node_id: NodeId, role_node_id: NodeId) -> Vec<NodeId> { todo!() }
+    /// matching — Ce qu'elle fait : l'algorithme de l'étape 2 (roadmap 02 §8.2) réécrit sur `merged_in` ; les interdits par
+    /// `parts`. Exemple : `matching(&[(0, kind, eat)], &[])` rend `[90]`. À quoi ça sert : le trait.
+    fn matching(&self, constraints: &[(u8, NodeId, NodeId)], forbidden: &[(NodeId, NodeId)]) -> Vec<NodeId> { todo!() }
+}
+```
 
 **PIÈGE :** `Memory::sparse(layout)` pour un calque ; un `Vec<Node>` de 100 M pour 1 000 nœuds
 touchés coûterait 6 Go (D52.1).
@@ -333,16 +465,32 @@ d'une partie peut vivre dans la base : la projection y échouerait (`NENode`). L
 
 ```rust
 // dans impl Memory
-/// À quoi ça sert : rejouer une arête telle quelle, la famille étant dans la clé.
+/// link_raw — À quoi ça sert : rejouer une arête telle quelle, la famille étant dans la clé (le rejeu d'un calque ne sait
+/// pas à quelle fonction appartient chaque famille, et n'a pas à le savoir).
 ///
-/// Ce qu'elle fait : `link` avec la famille, le rôle et le nœud extraits de la clé. `set_raw(&mut self, source_node_id:
-/// NodeId, key: Key, count: Count)` fait pareil avec `set_count`. Toutes deux `pub(crate)`.
+/// Exemple : `link_raw(guitare, Key::new(1, assoc, corde), 3)` fait la même chose que `link(guitare, 1, assoc, corde, 3)`.
+///
+/// Ce qu'elle fait : rend `self.link(source_node_id, key.family(), key.role(), key.node, delta)`.
 pub(crate) fn link_raw(&mut self, source_node_id: NodeId, key: Key, delta: Count) -> Result<(), MemoryError> {
     todo!()
 }
 
 // dans impl Memory
-/// À quoi ça sert : poser un composé sans projection.
+/// set_raw — À quoi ça sert : la même chose pour un remplacement.
+///
+/// Exemple : `set_raw(guitare, Key::new(1, assoc, luthier), 0)` pose le compte 0.
+///
+/// Ce qu'elle fait : rend `self.set(source_node_id, key.family(), key.role(), key.node, count)`.
+pub(crate) fn set_raw(&mut self, source_node_id: NodeId, key: Key, count: Count) -> Result<(), MemoryError> {
+    todo!()
+}
+
+// dans impl Memory
+/// insert_compound_raw — À quoi ça sert : poser un composé sans projection.
+///
+/// Exemple : dans un calque, `insert_compound_raw(90, &squelette de eat{cat, mouse}, 1)` écrit la tête et les deux parties de
+/// 90, mais pas `cat →agent→ eat` : la vue écrit elle-même la projection (`head_chains`), parce que la tête d'une partie peut
+/// vivre dans la base.
 ///
 /// Ce qu'elle fait : la tête du squelette (refus `NENode` s'il n'en a pas) ; refus `NENode` si le composé n'existe pas,
 /// `AlreadyCompound` s'il a déjà une tête ; `link` de l'arête (`self.layout.families.structure`, kind, tête) avec le compte, puis de chaque
@@ -352,15 +500,21 @@ pub(crate) fn insert_compound_raw(&mut self, compound_node_id: NodeId, skeleton:
 }
 
 // dans impl Memory
-/// À quoi ça sert : `+count` sans projection.
+/// bump_raw — À quoi ça sert : `+count` sur un composé, sans projection.
 ///
-/// Ce qu'elle fait : `link` de (`self.layout.families.structure`, kind, tête) seul.
+/// Exemple : `bump_raw(90, 1)` : `compound_count(90)` passe de 1 à 2 ; les profils de cat et mouse ne bougent pas.
+///
+/// Ce qu'elle fait : prend la tête (`head`, refus `NENode` si ce n'est pas un composé) ; `link` de
+/// (`self.layout.families.structure`, `self.layout.kind`, tête) avec `count`, seul.
 pub(crate) fn bump_raw(&mut self, compound_node_id: NodeId, count: Count) -> Result<(), MemoryError> {
     todo!()
 }
 
 // dans impl Memory
-/// À quoi ça sert : la base neuve de la nuit part d'une copie ; les lecteurs continuent sur l'ancienne (T8.10).
+/// clone_all — À quoi ça sert : la base neuve de la nuit part d'une copie ; les lecteurs continuent sur l'ancienne (T8.10).
+///
+/// Exemple : `let neuve = base.clone_all();` puis un `link` sur `neuve` : `base` n'a pas bougé ; avant ce `link`, les deux
+/// rendent les mêmes `weight`, la même marge et le même `z_alpha`.
 ///
 /// Ce qu'elle fait : une mémoire neuve de même forme (dense ou creuse) ; pour chaque nœud, le fait exister, puis
 /// recopie chaque arête de sa table sortante et de sa table entrante (en faisant exister la cible avant, et en écrivant
@@ -371,8 +525,8 @@ pub fn clone_all(&self) -> Memory {
 }
 
 // dans impl Memory
-/// À quoi ça sert : après une fusion d'alias, les colonnes (nombres, dates, provenance…) doivent suivre les ids
-/// survivants.
+/// copy_columns_from — À quoi ça sert : après une fusion d'alias, les colonnes (nombres, dates, provenance…) doivent
+/// suivre les ids survivants.
 ///
 /// Exemple : 57 vu du jour 1000 au jour 1000, 56 du jour 2000 au jour 2000, 57 fusionné dans 56 : 56 vu du jour 1000 au
 /// jour 2000.
@@ -385,7 +539,7 @@ pub(crate) fn copy_columns_from(&mut self, source: &Memory, translate: &dyn Fn(N
 }
 
 // fonction libre, hors de tout impl
-/// À quoi ça sert : plusieurs calques deviennent un seul calque équivalent (T8.8 : consolider donne la même lecture que
+/// consolidate — À quoi ça sert : plusieurs calques deviennent un seul calque équivalent (T8.8 : consolider donne la même lecture que
 /// la vue).
 ///
 /// Exemple : v1 puis v2 donnent un calque avec corde +3 en ajout et luthier = 0 en remplacement ; le luthier +2 a
@@ -399,7 +553,9 @@ pub fn consolidate(layout: Layout, layers: &[Arc<Layer>]) -> Result<Layer, Memor
 }
 
 // fonction libre, hors de tout impl
-/// À quoi ça sert : recopier toutes les arêtes d'une mémoire dans une autre, en remplacement ou en ajout.
+/// replay_into — À quoi ça sert : recopier toutes les arêtes d'une mémoire dans une autre, en remplacement ou en ajout.
+///
+/// Exemple : `replay_into(&v1.adds, &mut résultat.adds, false)` ajoute corde +3 et luthier +2 aux ajouts du résultat.
 ///
 /// Ce qu'elle fait : pour chaque nœud source et chaque arête de sa table sortante : fait exister les trois nœuds dans
 /// la cible, puis `set_raw` ou `link_raw`.
@@ -408,9 +564,11 @@ fn replay_into(source_memory: &Memory, target_memory: &mut Memory, as_set: bool)
 }
 
 // fonction libre, hors de tout impl
-/// À quoi ça sert : la nuit côté données : les calques du jour versés dans une base neuve, avec le hash-consing : un
-/// composé né dans deux calques (`eat{cat, mouse}` deux fois) devient un seul id, compte 2, occurrences réunies
-/// (T8.14). Rend aussi la table des ids fusionnés.
+/// consolidate_into_base — À quoi ça sert : la nuit côté données : les calques du jour versés dans une base neuve, avec
+/// le hash-consing. Rend aussi la table des ids fusionnés.
+///
+/// Exemple (T8.14) : deux calques créent chacun `eat{cat, mouse}`, ids 90 et 91 : la base neuve n'a que 90, compte 2, les
+/// occurrences réunies, `cat →agent→ eat` à 2 ; la table rendue contient `91 → 90`.
 ///
 /// Ce qu'elle fait : une copie de la base par `clone_all` ; une table `alias` d'id fusionné vers id survivant ; une
 /// fonction `translate` qui rend l'alias d'un id, ou l'id. Puis, par calque, dans l'ordre :
@@ -428,7 +586,7 @@ pub fn consolidate_into_base(base: &Memory, layers: &[Arc<Layer>]) -> Result<(Me
 }
 
 // fonction libre, hors de tout impl
-/// À quoi ça sert : signaler les arêtes que deux contextes ont remplacées chacun de leur côté (D40.8 : le dernier
+/// set_conflicts — À quoi ça sert : signaler les arêtes que deux contextes ont remplacées chacun de leur côté (D40.8 : le dernier
 /// gagne, mais on le dit).
 ///
 /// Exemple : `v_a.sets { guitare → corde = 5 }` et `v_b.sets { guitare → corde = 9 }` → `[(guitare, Key{1‖assoc,
@@ -480,7 +638,7 @@ mouse}` → un id, compte 2, occurrences réunies, projection sommée).
 
 ```rust
 // fonction libre, hors de tout impl
-/// À quoi ça sert : « à quel point `b` ressemble-t-il à `a` ? », entre 0 et 1 — le `closests` de l'étape 1, mais
+/// similarity — À quoi ça sert : « à quel point `b` ressemble-t-il à `a` ? », entre 0 et 1 — le `closests` de l'étape 1, mais
 /// normalisé (divisé par le score de `a` avec lui-même) et sur les PMI quand ils existent (le bruit des mots fréquents
 /// s'efface).
 ///
@@ -502,7 +660,7 @@ pub fn similarity(memory: &Memory, source_node_id: NodeId, use_pmi: bool) -> Vec
 }
 
 // fonction libre, hors de tout impl
-/// À quoi ça sert : décider quelles notions sont la même chose (deux étiquettes, une notion : `auto`/`voiture`, une
+/// alias — À quoi ça sert : décider quelles notions sont la même chose (deux étiquettes, une notion : `auto`/`voiture`, une
 /// faute de frappe) — sans les toucher encore : une table `b → a`.
 ///
 /// Exemple : `alias(&memory, 0.9, true, &allowed)` → `{voiture → auto}` (le plus petit id survit) ; deux notions à 3
@@ -520,7 +678,7 @@ pub fn alias(memory: &Memory, threshold: f32, use_pmi: bool, allowed: &dyn Fn(No
 }
 
 // fonction libre, hors de tout impl
-/// À quoi ça sert : appliquer la table : une base neuve où `voiture` n'existe plus, ses arêtes sommées sur `auto`, et
+/// merge_aliases — À quoi ça sert : appliquer la table : une base neuve où `voiture` n'existe plus, ses arêtes sommées sur `auto`, et
 /// les composés qui en parlaient réempreints (`conduire{voiture}` et `conduire{auto}` deviennent un seul, compte 2).
 ///
 /// Exemple : après, `weight_all_s("auto", "roue") == 20` (10 + 10). Rend aussi la table étendue aux composés fusionnés,
@@ -544,7 +702,7 @@ pub fn merge_aliases(memory: &Memory, alias: &FxHashMap<NodeId, NodeId>) -> Resu
 }
 
 // fonction libre, hors de tout impl
-/// À quoi ça sert : matérialiser `≈` : pour chaque notion, ses 50 plus proches écrits comme arêtes DÉRIVÉES dans un
+/// similaires — À quoi ça sert : matérialiser `≈` : pour chaque notion, ses 50 plus proches écrits comme arêtes DÉRIVÉES dans un
 /// calque — `fill` (étape 5) les lit au lieu de recalculer `closests`.
 ///
 /// Exemple : chat ≈ renard avec un compte de 820, c'est-à-dire 0,82 fois 1000.
@@ -557,7 +715,7 @@ pub fn similaires(memory: &Memory, top: usize, use_pmi: bool) -> Layer {
 }
 
 // dans impl Symbols
-/// À quoi ça sert : après la fusion, les étiquettes doivent pointer sur le survivant : `"voiture"` dénote maintenant
+/// redirect — À quoi ça sert : après la fusion, les étiquettes doivent pointer sur le survivant : `"voiture"` dénote maintenant
 /// `auto` — les deux noms restent, une seule notion.
 ///
 /// Exemple : `labels["voiture"].denotes == [(voiture, 5)]` → `[(auto, 5)]` ; `of_notion[auto]` contient les deux
@@ -571,31 +729,60 @@ pub fn redirect(&mut self, alias: &FxHashMap<NodeId, NodeId>) {
     todo!()
 }
 
-/// À quoi ça sert : le jour, avant la fusion physique, une lecture demande « quel est le vrai id de celui-ci ? ».
-///
-/// Exemple : `resolve(voiture) == auto` après `compute_aliases`.
-///
-/// Ce qu'elle fait : suit la table `alias` de la façade (celle du jour) jusqu'au survivant, avec une garde à 64 pas.
-pub fn resolve(&self, node_id: NodeId) -> NodeId {
-    todo!()
-}
+```
 
-/// À quoi ça sert : calculer la table et la garder pour la journée (la fusion attend la nuit) ; seule la façade voit
-/// les étiquettes, donc c'est elle qui exige la même langue.
-///
-/// Ce qu'elle fait : une fermeture `allowed` qui accepte deux notions si la première a une langue (`lang_of`) et que la
-/// seconde a la même ; appelle `night::alias` sur la base avec le seuil, sur les PMI, et cette fermeture ; verse le
-/// résultat dans la table `alias` de la façade ; rend le nombre d'alias trouvés.
-pub fn compute_aliases(&mut self, threshold: f32) -> usize {
-    todo!()
-}
+Dans `lib.rs` : `Takalaya` gagne le champ `alias: FxHashMap<NodeId, NodeId>` (les alias du jour, `FxHashMap::default()` dans `new`), et
+la struct du rapport de la nuit :
 
-/// À quoi ça sert : verser un calque dérivé dans la base — la nuit écrit des calques comme le jour, puis les consolide.
-///
-/// Ce qu'elle fait : gèle le calque, le consolide dans la base par `consolidate_into_base`, et remplace la base par le
-/// résultat.
-fn apply_layer(&mut self, layer: layer::Layer) {
-    todo!()
+```rust
+/// Ce que la nuit rapporte.
+#[derive(Debug, Default)]
+pub struct NightReport { pub aliases: usize, pub similar_edges: usize, pub schemas: usize, pub exceptions: usize, pub motifs: usize }
+```
+
+```rust
+impl Takalaya {
+    /// into_memory — À quoi ça sert : rendre la base pour une vue, dans les tests : `View::new(Arc::new(t.into_memory()))`. Consomme
+    /// la façade (`self`, pas `&self`) : la base ne peut plus être écrite par elle.
+    /// Exemple : `let base = Arc::new(t.into_memory());` puis `View::new(base.clone())`.
+    /// Ce qu'elle fait : rend `self.memory`.
+    pub fn into_memory(self) -> Memory {
+        todo!()
+    }
+
+    /// ids_clone — À quoi ça sert : un compteur d'ids qui continue au même point, pour `View::compound` et `night::schemas` (ils
+    /// créent des composés hors de la façade).
+    /// Exemple : si `allocated()` vaut 90, `ids_clone().next()` rend 90.
+    /// Ce qu'elle fait : rend `IdSpace::starting_at(self.ids.allocated())`.
+    pub fn ids_clone(&self) -> IdSpace {
+        todo!()
+    }
+
+    /// resolve — À quoi ça sert : le jour, avant la fusion physique, une lecture demande « quel est le vrai id de celui-ci ? ».
+    /// Exemple : `resolve(voiture)` rend auto après `compute_aliases` ; `resolve(chat)` rend chat.
+    /// Ce qu'elle fait : suit la table `alias` de la façade (celle du jour) jusqu'au survivant, avec une garde à 64 pas.
+    pub fn resolve(&self, node_id: NodeId) -> NodeId {
+        todo!()
+    }
+
+    /// compute_aliases — À quoi ça sert : calculer la table et la garder pour la journée (la fusion attend la nuit) ; seule la
+    /// façade voit les étiquettes, donc c'est elle qui exige la même langue.
+    /// Exemple : `auto` et `voiture` à 12 voisins identiques : `compute_aliases(0.9)` rend 1, et `resolve(voiture)` rend auto.
+    /// Ce qu'elle fait : 1. une fermeture `allowed(a, b)` vraie si `self.symbols.lang_of(a)` existe et vaut `lang_of(b)` ;
+    /// 2. `night::alias(&self.memory, threshold, true, &allowed)` ; 3. verse le résultat dans `self.alias` (`extend`) ; 4. rend le
+    /// nombre d'alias trouvés.
+    pub fn compute_aliases(&mut self, threshold: f32) -> usize {
+        todo!()
+    }
+
+    /// apply_layer — À quoi ça sert : verser un calque dérivé dans la base — la nuit écrit des calques comme le jour, puis les
+    /// consolide.
+    /// Exemple : le calque des similaires (50 ≈ par notion) est versé : `derived(chat, SIMILAIRE)` lu sur la base les contient.
+    /// Ce qu'elle fait : `layer::consolidate_into_base(&self.memory, &[layer::freeze(layer)])`, puis remplace `self.memory` par la
+    /// base rendue (la table d'alias rendue est ignorée : un calque dérivé ne crée pas de composé en double).
+    fn apply_layer(&mut self, layer: layer::Layer) {
+        todo!()
+    }
 }
 ```
 
@@ -607,11 +794,7 @@ fn apply_layer(&mut self, layer: layer::Layer) {
 
 ## Pas 4 — `night.rs` : `schemas`, `exceptions`, `motifs`, et `Takalaya::night()`
 
-- `parents(memory: &Memory, node_id: NodeId, pmi_min: f32) -> Vec<NodeId>` : les `is_a` de PMI ≥ seuil, 3 au plus — **et le plus fort reste
-  toujours** si le seuil vide la liste (petites bases) ; sans PMI : par compte.
-- `chain(memory: &Memory, part_node_id: NodeId, pmi_min: f32) -> Vec<(NodeId, usize)>` : `(part, 0)` ; la tête si groupe
-  `(head, 1)` ; puis les parents, **niveau 1, 2, 3**
-  (PIÈGE corrigé : le premier parent est au niveau 1).
+- `parents` et `chain` : les ancêtres d'une partie, en blocs ci-dessous.
 - `schemas(memory: &Memory, ids: &IdSpace, support_min: usize, pmi_min: f32) -> (Layer, Vec<SchemaStats>)`
   (`SchemaStats { id: NodeId, support: usize, num: Count, coverage: f32, level: usize }`) : par tête (`rayon`), les
   instances (`occurrences(head_node_id, KIND)`), ≤ 4 rôles, le produit des chaînes (`combinations(&chain_lengths)`, ≤ 256), `num`,
@@ -632,11 +815,41 @@ fn apply_layer(&mut self, layer: layer::Layer) {
   `consolidate_into_base(&memory, &[freeze(layer)])`. **PIÈGE :** `edge_count()` compte les
   arêtes sortantes — pas de `/ 2`.
 
-**Ce que chaque fonction réalise** (`parents`, `chain` : ci-dessus) :
+**Ce que chaque fonction réalise.** Le type du rapport des schémas, en tête de `night.rs` :
+
+```rust
+/// Un schéma retenu : son id, son support (nombre d'instances), son numérateur (comptes), sa couverture, son niveau.
+pub struct SchemaStats { pub id: NodeId, pub support: usize, pub num: Count, pub coverage: f32, pub level: usize }
+```
 
 ```rust
 // fonction libre, hors de tout impl
-/// À quoi ça sert : le produit des chaînes : pour un composé à deux parties dont les chaînes font 3 et 2, les 6 façons
+/// parents — À quoi ça sert : les parents `is_a` d'une notion, pour l'abstraction : les plus sûrs d'abord.
+/// Exemple : chat is_a félin (PMI 2,1), carnivore (1,4), problème (0,2) : `parents(chat, 1.0)` rend `[félin, carnivore]` ; si
+/// aucun n'atteignait le seuil, le plus fort resterait (petites bases) ; sans PMI posé, l'ordre est celui des comptes.
+/// Ce qu'elle fait : 1. `let families = memory.layout().families;` ; les arêtes de la tranche `(families.stats, IS_A)` de la
+/// table sortante, en (parent, pmi, compte) ; 2. si l'une a un PMI positif : tri par PMI décroissant, puis on garde celles qui
+/// atteignent `pmi_min` ; si aucune, on garde la première seule ; 3. sinon (aucun PMI), tri par compte décroissant ; 4. rend
+/// les trois premiers parents.
+pub fn parents(memory: &Memory, node_id: NodeId, pmi_min: f32) -> Vec<NodeId> {
+    todo!()
+}
+
+// fonction libre, privée
+/// chain — À quoi ça sert : la chaîne d'ancêtres d'une partie, avec le niveau de chacun : ce que `schemas` généralise.
+/// Exemple : pour `chat{attribut: noir}` : `[(le groupe, 0), (chat, 1), (félin, 2), (carnivore, 2), (animal, 3)]` ; pour chat
+/// seul : `[(chat, 0), (félin, 1), (carnivore, 1), (animal, 2)]`.
+/// Ce qu'elle fait : 1. la liste commence par `(partie, 0)` ; 2. si la partie a une tête (c'est un groupe), `(tête, 1)` est
+/// ajoutée et la recherche part de la tête ; 3. puis trois fois au plus : le niveau monte de 1 ; chaque `parents` de la frontière
+/// qui n'est pas déjà dans la liste y entre à ce niveau et forme la frontière suivante ; on s'arrête si elle est vide.
+/// PIÈGE corrigé : le premier parent d'une notion seule est au niveau 1, pas 2.
+fn chain(memory: &Memory, part_node_id: NodeId, pmi_min: f32) -> Vec<(NodeId, usize)> {
+    todo!()
+}
+
+
+// fonction libre, hors de tout impl
+/// combinations — À quoi ça sert : le produit des chaînes : pour un composé à deux parties dont les chaînes font 3 et 2, les 6 façons
 /// de choisir un niveau par partie.
 ///
 /// Exemple : les longueurs 3 et 2 donnent [0,0], [0,1], [1,0], [1,1], [2,0], [2,1].
@@ -649,9 +862,13 @@ fn combinations(chain_lengths: &[usize]) -> Vec<Vec<usize>> {
 }
 
 // fonction libre, hors de tout impl
-/// À quoi ça sert : l'abstraction : de 12 phrases `manger{chat, souris}`, `manger{renard, mulot}`… déduire le schéma
+/// schemas — À quoi ça sert : l'abstraction : de phrases `manger{chat, souris}`, `manger{renard, mulot}`… déduire le schéma
 /// `manger{carnivore, rongeur}` (un composé comme un autre, avec une confiance = sa couverture) et le relier à ses
-/// instances en preuve (T8.15 : support 12, couverture 1,0, niveau 2, 8 instances ; aucun schéma sur le bruit).
+/// instances en preuve.
+///
+/// Exemple (T8.15) : 4 carnivores × 3 rongeurs, chaque phrase lue 2 fois, parmi 1 000 phrases de bruit : un schéma
+/// `manger{carnivore, rongeur}` de support 12, numérateur 24, couverture 1,0, niveau 2, relié à 8 instances ; aucun schéma de
+/// support ≥ 3 sur le bruit.
 ///
 /// Ce qu'elle fait : les têtes candidates sont les notions qui ont au moins une occurrence au rôle `kind` (des verbes
 /// ou des noms qui ont des composés). Pour chaque tête, en parallèle : une table `candidates` de squelette généralisé
@@ -674,8 +891,10 @@ pub fn schemas(memory: &Memory, ids: &IdSpace, support_min: usize, pmi_min: f32)
 }
 
 // fonction libre, hors de tout impl
-/// À quoi ça sert : « les oiseaux volent » (schéma, couverture ≥ 0,5) + « le pingouin ne vole pas » (un nié) →
-/// `pingouin →exception→ S` : `fill` coupera la montée pour le pingouin.
+/// exceptions — À quoi ça sert : repérer les cas particuliers qui contredisent un schéma, pour que `fill` coupe la montée.
+///
+/// Exemple (T8.16) : le schéma S = `voler{agent: oiseau}` (couverture ≥ 0,5) et le nié `voler{agent: pingouin, polarité: non}`
+/// lu 5 fois : le calque rendu contient `pingouin →exception→ S`, compte 5.
 ///
 /// Ce qu'elle fait : les composés niés sont ceux qui ont la partie (polarité, non). Pour chaque schéma dont la
 /// couverture atteint le seuil : son squelette (dans le calque des schémas, sinon dans la base), sa tête, ses parties.
@@ -689,7 +908,10 @@ pub fn exceptions(memory: &Memory, schemas: &Layer, stats: &[SchemaStats], cover
 }
 
 // fonction libre, hors de tout impl
-/// À quoi ça sert : parmi les composés trouvés, la partie au rôle masqué qui revient le plus, pondérée par les comptes.
+/// best_vote — À quoi ça sert : parmi les composés trouvés, la partie au rôle masqué qui revient le plus, pondérée par les
+/// comptes.
+///
+/// Exemple : `manger{chat, souris}` ×3 et `manger{chat, mulot}` ×1 trouvés, rôle masqué patient : souris (3 voix contre 1).
 ///
 /// Ce qu'elle fait : pour chaque composé trouvé, sa partie au rôle masqué reçoit le compte du composé dans une table de
 /// votes ; rend la partie la plus votée, ou rien.
@@ -698,7 +920,7 @@ fn best_vote(memory: &Memory, hits: &[NodeId], masked_role_node_id: NodeId) -> O
 }
 
 // fonction libre, hors de tout impl
-/// À quoi ça sert : mesurer la fiabilité de chaque façon de raisonner (les motifs de `fill`) par prédiction masquée :
+/// motifs — À quoi ça sert : mesurer la fiabilité de chaque façon de raisonner (les motifs de `fill`) par prédiction masquée :
 /// cacher une partie d'une phrase connue, la re-deviner, compter les réussites. La confiance obtenue pondère ensuite
 /// les chemins de `fill`.
 ///
@@ -717,8 +939,12 @@ pub fn motifs(memory: &Memory, sample: usize) -> Vec<((Vec<NodeId>, NodeId), f32
     todo!()
 }
 
-/// À quoi ça sert : la nuit entière, dans l'ordre, et son rapport (`NightReport { aliases, similar_edges, schemas,
-/// exceptions, motifs }`). Ce qu'elle fait, dans l'ordre : un rapport vide. Si la table d'alias du jour est vide, la
+/// night — À quoi ça sert : la nuit entière, dans l'ordre, et son rapport (`NightReport`). C'est une fonction de la façade :
+/// elle se place dans ton `impl Takalaya` de `lib.rs`.
+///
+/// Exemple (T8.16) : sur la base des oiseaux et du pingouin, `night()` rend un rapport où `schemas ≥ 1` et `exceptions ≥ 1`.
+///
+/// Ce qu'elle fait, dans l'ordre : un rapport vide. Si la table d'alias du jour est vide, la
 /// calcule au seuil 0,9. S'il y a des alias : `merge_aliases` sur la base, la base remplacée par le résultat,
 /// `Symbols::redirect` avec la table étendue aux composés, le nombre d'alias dans le rapport, la table du jour vidée.
 /// Puis `global_pmi_update`. Puis le calque des similaires (50 par notion, sur les PMI) ; le nombre d'arêtes de ses
@@ -761,7 +987,10 @@ vole pas » → `pingouin →exception→ S` ; puis `night()` entière : `schema
   Le pointeur vit tant que la map vit : ils sont dans la même struct.
 ```rust
 // dans impl ArchivedView
-/// À quoi ça sert : ouvrir.
+/// open — À quoi ça sert : ouvrir une base sauvée sans la charger.
+///
+/// Exemple (T8.12) : un fichier de 100 000 événements s'ouvre en moins de 1 ms ; un fichier absent rend `Err(Io(…))` ; un
+/// fichier de 23 octets de texte rend `Err(Corrupt(…))`, pas une panique (T8.13).
 ///
 /// Ce qu'elle fait : ouvre le fichier ; le mappe en mémoire (`Mmap::map`, un bloc `unsafe` : le fichier ne doit pas
 /// être modifié pendant qu'on le lit). Deux gardes, sinon `Corrupt` : la map doit être au moins aussi longue que la
@@ -775,7 +1004,9 @@ pub fn open(path: &Path) -> Result<ArchivedView, TakalayaError> {
 }
 
 // dans impl ArchivedView
-/// À quoi ça sert : la validation complète, à la demande : une fois après un `save`, pas à chaque ouverture.
+/// check — À quoi ça sert : la validation complète, à la demande : une fois après un `save`, pas à chaque ouverture.
+///
+/// Exemple : `ArchivedView::check(&chemin)` rend `Ok(())` sur un fichier écrit par `save` ; sur un fichier tronqué, `Err(Corrupt)`.
 ///
 /// Ce qu'elle fait : lit tout le fichier dans un tampon aligné, appelle `rkyv::access` (la vérification complète des
 /// octets), rend rien de plus.
@@ -783,41 +1014,136 @@ pub fn check(path: &Path) -> Result<(), TakalayaError> {
     todo!()
 }
 ```
-- `root(&self) -> &ArchivedTakalaya` (privée) — déréférence le pointeur brut (`unsafe`) ; `memory()` rend le champ `memory` de la racine.
-- `families(&self) -> Families` (privée, D58) — *À quoi ça sert* : les familles de la base archivée, lues dans le fichier. *Exemple* : une base sauvée avec
-  `stats: 1` rend `stats: 1`. *Ce qu'elle fait* : lit `self.memory().layout.families` et recopie ses quatre champs dans un `Families` : un `u8` archivé est
-  un `u8`, il n'y a rien à convertir.
-- `node_out(&self, node_id) -> Option<&ArchivedAdj<Edge>>` (privée) — *Ce qu'elle fait* : rien pour l'id 0 ; dans un magasin archivé dense, la case à cet index ; dans un creux, l'entrée de
-  la table archivée (la clé doit être convertie en `u32_le`, l'entier archivé) ; rend la table sortante du nœud.
-- `get(&self, node_id, key: Key) -> Option<Count>` (privée) — *Ce qu'elle fait* : dans un `Small` archivé, une recherche binaire qui compare, pour chaque entrée, la paire
-  (`famrole`, `node`) reconvertie en natif avec la clé cherchée ; le compte de l'entrée trouvée, reconverti ; dans un `Large` archivé, un parcours (l'arbre archivé n'a pas de
-  recherche). rkyv archive un tuple en `ArchivedTuple2` : ses champs sont `.0` et `.1`, on ne peut pas le déstructurer par un motif.
-- `iter(&self, adjacency: &ArchivedAdj<Edge>) -> Box<dyn Iterator<Item = (Key, Count)>>` (privée) — *Ce qu'elle fait* : chaque entrée archivée reconvertie en une `Key` native et un compte natif.
-- `weight` — `get` avec la clé (`self.families().stats`, rôle, cible). `weight_all` — parcourt la table sortante, somme les arêtes de la famille comptée vers
-  cette cible, rien s'il n'y en a aucune. `links_all` — les sommes par cible, dans la famille comptée. `compound_count` — le compte de l'entrée
-  (`families.structure`, kind). Chaque fois, la famille est lue une fois, avant le parcours.
+Les lectures, toutes dans `impl ArchivedView`. Elles lisent les octets du fichier en place : chaque entier archivé se relit par
+`to_native`, et un tuple archivé est un `ArchivedTuple2`, dont on lit les champs `.0` et `.1` (on ne peut pas le déstructurer par un
+motif). L'exemple : une base sauvée où guitare →assoc→ corde vaut 12 400 et eat{cat, mouse} (90) a été lu 2 fois.
+
 ```rust
 // dans impl ArchivedView
-/// À quoi ça sert : les lectures par nom dans l'archive, sans reconstruire `Symbols` (T8.12 : identiques à la base
-/// vivante).
-///
-/// Ce qu'elle fait : `name` lit le numéro de la langue des textes dans le champ `lang` de la racine archivée
-/// (reconverti par `to_native`) ; prend la liste `of_notion` archivée de la notion (rien si elle manque) ; y cherche la
-/// première paire dont la langue (`.0`, reconvertie) est ce numéro, sinon prend la première paire (un rôle n'a qu'une
-/// étiquette, dans le vocabulaire) ; rend le texte de l'étiquette `.1` dans la langue `.0` archivée. `id` prend la
-/// langue archivée à l'index `lang` (rien si elle manque), cherche la chaîne dans son `by_string` archivé par
-/// `get_with` (une table archivée ne se consulte pas avec `get` : il faut lui donner la clé et une fonction de
-/// comparaison entre la clé cherchée et une clé archivée), puis rend la première notion de la liste `denotes` de cette
-/// étiquette.
+/// root — À quoi ça sert : la racine archivée, d'où partent toutes les lectures.
+/// Exemple : `self.root().lang` est le numéro archivé de la langue des textes.
+/// Ce qu'elle fait : rend `unsafe { &*self.root_ptr }` : le pointeur vit tant que la map vit, et ils sont dans la même struct.
+fn root(&self) -> &ArchivedTakalaya {
+    todo!()
+}
+
+// dans impl ArchivedView
+/// memory — À quoi ça sert : la mémoire archivée. Exemple : `self.memory().nodes`. Ce qu'elle fait : rend `&self.root().memory`.
+fn memory(&self) -> &ArchivedMemory {
+    todo!()
+}
+
+// dans impl ArchivedView
+/// families — À quoi ça sert : les familles de la base archivée, lues dans le fichier (D58).
+/// Exemple : une base sauvée avec `stats: 1` rend `stats: 1`.
+/// Ce qu'elle fait : lit `self.memory().layout.families` et recopie ses quatre champs dans un `Families` : un `u8` archivé est
+/// un `u8`, il n'y a rien à convertir.
+fn families(&self) -> Families {
+    todo!()
+}
+
+// dans impl ArchivedView
+/// node_out — À quoi ça sert : la table sortante archivée d'un nœud.
+/// Exemple : `node_out(guitare)` rend sa table ; `node_out(0)` rend rien.
+/// Ce qu'elle fait : rien pour l'id 0 ; dans un magasin archivé dense, la case à cet index ; dans un creux, l'entrée de la table
+/// archivée (la clé convertie en `u32_le`, l'entier archivé, par `u32_le::from_native`).
+fn node_out(&self, node_id: NodeId) -> Option<&ArchivedAdj<Edge>> {
+    todo!()
+}
+
+// dans impl ArchivedView
+/// get — À quoi ça sert : une lecture ponctuelle : le compte d'une clé dans la table d'un nœud.
+/// Exemple : `get(guitare, Key::new(1, assoc, corde))` rend `Some(12 400)`.
+/// Ce qu'elle fait : dans un `Small` archivé, une recherche binaire qui compare la paire (`famrole`, `node`) de chaque entrée,
+/// reconvertie en natif, à celle de la clé ; le compte de l'entrée trouvée, reconverti ; dans un `Large` archivé, un parcours
+/// (l'arbre archivé n'a pas de recherche par clé native).
+fn get(&self, node_id: NodeId, key: Key) -> Option<Count> {
+    todo!()
+}
+
+// dans impl ArchivedView
+/// iter — À quoi ça sert : parcourir une table archivée en valeurs natives.
+/// Exemple : sur la table de guitare, `(Key { famrole: 1‖assoc, node: corde }, 12 400)`.
+/// Ce qu'elle fait : chaque entrée archivée reconvertie en une `Key` native et un compte natif, dans une boîte d'itérateur
+/// (les deux variantes donnent deux types d'itérateurs).
+fn iter<'a>(&'a self, adjacency: &'a ArchivedAdj<Edge>) -> Box<dyn Iterator<Item = (Key, Count)> + 'a> {
+    todo!()
+}
+
+// dans impl ArchivedView
+/// weight — À quoi ça sert : le compte d'un lien, lu dans l'archive.
+/// Exemple : `weight(guitare, assoc, corde)` rend `Some(12 400)`, comme la base vivante (T8.12).
+/// Ce qu'elle fait : rend `self.get(source_node_id, Key::new(self.families().stats, role_node_id, target_node_id))`.
+pub fn weight(&self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId) -> Option<Count> {
+    todo!()
+}
+
+// dans impl ArchivedView
+/// weight_all — À quoi ça sert : le compte d'un lien, tous rôles additionnés, lu dans l'archive.
+/// Exemple : `weight_all(guitare, corde)` rend `Some(12 400)` ; vers une cible sans lien, rien.
+/// Ce qu'elle fait : `let stats_family = self.families().stats;` ; parcourt `iter` de la table sortante ; somme les comptes des
+/// clés de cette famille dont la cible est demandée ; rien s'il n'y en a aucune.
+pub fn weight_all(&self, source_node_id: NodeId, target_node_id: NodeId) -> Option<Count> {
+    todo!()
+}
+
+// dans impl ArchivedView
+/// links_all — À quoi ça sert : les cibles d'un nœud, tous rôles additionnés, lues dans l'archive.
+/// Exemple : `links_all(guitare)` contient `(corde, 12 400)`.
+/// Ce qu'elle fait : `let stats_family = self.families().stats;` ; une table de cible vers somme, remplie par les clés de cette
+/// famille ; rendue en liste (non triée : l'appelant trie).
+pub fn links_all(&self, source_node_id: NodeId) -> Vec<(NodeId, Count)> {
+    todo!()
+}
+
+// dans impl ArchivedView
+/// compound_count — À quoi ça sert : combien de fois un composé a été lu, dans l'archive.
+/// Exemple : `compound_count(90)` rend `Some(2)`.
+/// Ce qu'elle fait : `let kind_famrole = Key::famrole(self.families().structure, KIND);` ; le compte de la première entrée de
+/// `iter` dont le `famrole` vaut celui-ci.
+pub fn compound_count(&self, compound_node_id: NodeId) -> Option<Count> {
+    todo!()
+}
+```
+
+```rust
+// dans impl ArchivedView
+/// name — À quoi ça sert : le nom d'une notion, lu dans l'archive, sans reconstruire `Symbols` (T8.12 : identique à la base
+/// vivante, D55).
+/// Exemple : `name(corde)` rend « corde » ; `name(agent)` rend « agent » (sa seule étiquette, dans le vocabulaire).
+/// Ce qu'elle fait : lit le numéro de la langue des textes dans le champ `lang` de la racine archivée (reconverti par
+/// `to_native`) ; prend la liste `of_notion` archivée de la notion (rien si elle manque) ; y cherche la première paire dont la
+/// langue (`.0`, reconvertie) est ce numéro, sinon prend la première paire ; rend le texte de l'étiquette `.1` dans la langue `.0`
+/// archivée.
 pub fn name(&self, node_id: NodeId) -> Option<&str> {
     todo!()
 }
+
+// dans impl ArchivedView
+/// id — À quoi ça sert : l'id d'un mot de la langue des textes, lu dans l'archive.
+/// Exemple : `id("corde")` rend l'id de corde ; `id("inconnu")` rend rien.
+/// Ce qu'elle fait : prend la langue archivée à l'index `lang` (rien si elle manque) ; cherche la chaîne dans son `by_string`
+/// archivé par `get_with` (une table archivée ne se consulte pas avec `get` : il faut lui donner la clé et une fonction de
+/// comparaison entre la clé cherchée et une clé archivée) ; rend la première notion de la liste `denotes` de cette étiquette.
 pub fn id(&self, text: &str) -> Option<NodeId> {
     todo!()
 }
 ```
 - Il n'y a pas de `weight_by_name` (D56) : on résout par `id`, puis on lit par ids, `weight_all(view.id("a")?, view.id("b")?)`.
-- `open_or_rebuild` — *Ce qu'elle fait* : essaie `ArchivedView::open` ; si ça échoue, charge le canonique par `load`, le réécrit par `save`, et rouvre.
+Une fonction de la façade, dans `archive.rs`, dans un `impl Takalaya` à part (le fichier ajoute une fonction à la struct) :
+
+```rust
+impl Takalaya {
+    /// open_or_rebuild — À quoi ça sert : ouvrir le cache archivé, ou, s'il est absent ou illisible, le refaire depuis le canonique.
+    /// Exemple : un fichier écrit par une version précédente que `open` refuse : il est rechargé par `load`, réécrit par `save`, et
+    /// rouvert.
+    /// Ce qu'elle fait : si `ArchivedView::open(path)` réussit, le rend ; sinon `Takalaya::load(path)?`, puis `save(path)?`, puis rend
+    /// `ArchivedView::open(path)`.
+    pub fn open_or_rebuild(path: &Path) -> Result<ArchivedView, TakalayaError> {
+        todo!()
+    }
+}
+```
 
 **Vert quand :** `t8_12` (ouverture < 10 ms — référence < 1 ms ; lectures par id **et par
 nom** identiques à la base vivante ; `compound_count` ; `id("inconnu") == None`), `t8_13`

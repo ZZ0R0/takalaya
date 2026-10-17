@@ -32,17 +32,54 @@ parle en **noms** : un composé est rendu par `render(id)`.
 
 ## Pas 1 — `export.rs` : le voisinage et son JSON
 
-`neighborhood(&self, start_node_id: NodeId, hops: usize, max_nodes: usize) -> Subgraph { nodes: Vec<(NodeId, String)>, edges:
-Vec<(NodeId, String, NodeId, Count)> }` — *sert à* : « ce qu'il y a autour de cette notion », à `hops` sauts, pour un visualiseur (Gephi, d3).
-*Exemple* : `neighborhood_s("n42", 2, 500)` sur 5 000 notions × 20 liens → au plus 500 nœuds, chaque arête relie deux nœuds présents ; `neighborhood_s("n42", 0, 500)` → un nœud, zéro arête.
-*Ce qu'elle fait* : un parcours en largeur, depuis un id (D56 : l'appelant a résolu le nom). Un id inexistant donne un sous-graphe vide (`memory.exists`). Un ensemble `visited` des nœuds déjà pris, une frontière qui contient le
-nœud de départ, et le nœud de départ dans la liste des nœuds avec son rendu. Puis `hops` fois : pour chaque nœud de la frontière, pour chaque (rôle, cible, compte) de ses liens
-de profil : si la cible n'a pas encore été prise et que la liste des nœuds n'a pas atteint `max_nodes`, la prendre (dans `visited`, dans la liste des nœuds avec son rendu, dans
-la frontière suivante) ; si la cible est prise (maintenant ou avant), ajouter l'arête (source, nom du rôle, cible, compte). Dès que la liste des nœuds atteint `max_nodes`, on
-s'arrête, au milieu d'un nœud s'il le faut : sans cet arrêt strict, un hub ferait exploser l'export.
-`json_string(text: &str) -> String` (privée) — *Ce qu'elle fait* : met le texte entre guillemets, après avoir échappé la barre oblique inverse, le guillemet et le saut de ligne.
-`to_json(&self, subgraph: &Subgraph) -> String` — *sert à* : le sous-graphe en JSON, sans dépendance (pas de `serde` : `format!` à la main) —
-`{"nodes":[{"id":…,"name":"…"}],"edges":[{"source":…,"role":"…","target":…,"count":…}]}`.
+Un nouveau fichier `src/export.rs` (`pub mod export;` dans `lib.rs`). Il ajoute des fonctions à `Takalaya` dans son propre `impl Takalaya`.
+Le type du sous-graphe, en tête du fichier :
+
+```rust
+/// Un sous-graphe exporté : les nœuds avec leur rendu, les arêtes avec le nom de leur rôle.
+pub struct Subgraph { pub nodes: Vec<(NodeId, String)>, pub edges: Vec<(NodeId, String, NodeId, Count)> }
+```
+
+L'exemple : la base de T9.1, 5 000 notions `n0` à `n4999`, chacune avec 20 liens `assoc` vers d'autres.
+
+```rust
+// fonction libre, privée
+/// json_string — À quoi ça sert : une chaîne JSON valide, sans dépendance (pas de `serde`).
+/// Exemple : `json_string("dit \"oui\"")` rend `"dit \"oui\""`, guillemets compris ; `json_string("a\nb")` rend `"a\nb"` avec
+/// la barre oblique écrite.
+/// Ce qu'elle fait : remplace, dans cet ordre, la barre oblique inverse par deux, le guillemet par `\"`, le saut de ligne par
+/// `\n` ; puis met le tout entre guillemets (`format!`).
+fn json_string(text: &str) -> String {
+    todo!()
+}
+
+impl Takalaya {
+    /// neighborhood — À quoi ça sert : « ce qu'il y a autour de cette notion », à `hops` sauts, pour un visualiseur (Gephi, d3).
+    /// Exemple : `neighborhood(n42, 2, 500)` rend au plus 500 nœuds, et chaque arête relie deux nœuds présents ;
+    /// `neighborhood(n42, 0, 500)` rend un nœud et aucune arête ; un id qui n'existe pas rend un sous-graphe vide.
+    /// Ce qu'elle fait : un parcours en largeur, depuis un id (D56 : l'appelant a résolu le nom).
+    ///   1. si `self.memory.exists(start_node_id)` est faux, rend un sous-graphe vide ;
+    ///   2. un ensemble `visited`, une frontière `[départ]`, et le départ dans la liste des nœuds avec son `render` ;
+    ///   3. `hops` fois : pour chaque nœud de la frontière, pour chaque (rôle, cible, compte) de
+    ///      `self.memory.links_typed(nœud, self.families().stats)` : si la cible n'est pas visitée et que la liste n'a pas atteint
+    ///      `max_nodes`, la prendre (dans `visited`, dans la liste avec son rendu, dans la frontière suivante) ; si la cible est
+    ///      visitée (maintenant ou avant), ajouter l'arête (source, `render(rôle)`, cible, compte) ;
+    ///   4. dès que la liste atteint `max_nodes`, s'arrêter, au milieu d'un nœud s'il le faut : sans cet arrêt strict, un hub ferait
+    ///      exploser l'export ; rend `Subgraph { nodes, edges }`.
+    pub fn neighborhood(&self, start_node_id: NodeId, hops: usize, max_nodes: usize) -> Subgraph {
+        todo!()
+    }
+
+    /// to_json — À quoi ça sert : le sous-graphe en JSON, écrit à la main par `format!`.
+    /// Exemple : un nœud et une arête rendent `{"nodes":[{"id":42,"name":"n42"}],"edges":[{"source":42,"role":"assoc","target":7,"count":1}]}`.
+    /// Ce qu'elle fait : une chaîne `{"id":…,"name":…}` par nœud (le nom par `json_string`), une chaîne
+    /// `{"source":…,"role":…,"target":…,"count":…}` par arête ; les deux listes jointes par des virgules dans
+    /// `{"nodes":[…],"edges":[…]}`.
+    pub fn to_json(&self, subgraph: &Subgraph) -> String {
+        todo!()
+    }
+}
+```
 
 **Vert quand :** `t9_01` (5 000 notions × 20 liens : `neighborhood_s("n42", 2, 500)` ≤ 500
 nœuds, chaque arête relie deux nœuds présents, accolades équilibrées), `t9_02` (`hops = 0` → un
@@ -52,11 +89,24 @@ nœud, aucune arête ; notion inconnue → vide).
 
 ## Pas 2 — `export.rs` : la trace
 
-`trace_to_json(&self, frontier: &Frontier, node_id: NodeId) -> String` — *sert à* : sortir un **raisonnement** (le chemin, ses rôles, son motif, son score), pas un sous-graphe.
-*Exemple* : le déroulé lynx → `{"steps":[{"order":1,"id":…,"name":"lynx"},{"order":2,…,"cat"},{"order":3,…,"hunt"}],"edges":[…],"motif":["≈","agent"],"score":2.3}`.
-*Ce qu'elle fait* : prend la trace avec les rôles (`trace_roles`), la trace simple (`trace`), et le partiel de ce nœud dans la frontière, s'il y en a un. Puis fabrique trois listes :
-`steps`, un objet par nœud de la trace, avec son ordre (à partir de 1), son id et son rendu ; `edges`, un objet par pas, avec le nœud de départ, le nom du rôle et le nœud d'arrivée ;
-`motif`, les rôles du partiel rendus en noms. Le `score` est celui du partiel, 0 s'il n'y en a pas.
+L'exemple : la base de T9.3, lynx (fur 4, claw 2), cat (fur 5, claw 3), et `hunt{agent: cat, patient: mouse}` lu 6 fois ; la frontière de
+`Closest(2)` puis `Follow(Some(agent))` depuis lynx.
+
+```rust
+impl Takalaya {
+    /// trace_to_json — À quoi ça sert : sortir un raisonnement (le chemin, ses rôles, son motif, son score), pas un sous-graphe.
+    /// Exemple : `trace_to_json(&frontier, hunt)` rend `{"steps":[{"order":1,"id":…,"name":"lynx"},{"order":2,…,"name":"cat"},
+    /// {"order":3,…,"name":"hunt"}],"edges":[{"from":…,"role":"≈","to":…},{"from":…,"role":"agent","to":…}],"motif":["≈","agent"],
+    /// "score":2.18…}` : 2,18 = `series(3.42, 6)`.
+    /// Ce qu'elle fait : 1. prend `walk::trace_roles(&self.memory, frontier, node_id)`, `walk::trace(frontier, node_id)`, et le
+    ///    partiel de ce nœud dans `frontier.partials`, s'il y en a un ; 2. `steps` : un objet par nœud de la trace, avec son ordre (à
+    ///    partir de 1), son id et son rendu ; 3. `edges` : un objet par pas, avec le départ, le rendu du rôle et l'arrivée ;
+    ///    4. `motif` : les rôles du partiel, rendus ; 5. le `score` du partiel, 0 s'il n'y en a pas ; rend l'objet JSON.
+    pub fn trace_to_json(&self, frontier: &Frontier, node_id: NodeId) -> String {
+        todo!()
+    }
+}
+```
 
 **Vert quand :** `t9_03` (le déroulé lynx : `order 1` lynx, cat, hunt ; `"motif":["≈","agent"]` ;
 `"score"` présent).
@@ -84,29 +134,60 @@ pub struct Snapshot {
 
 Tout **trié** ; ni `pmi`, ni `confidence`, ni miroirs.
 
-- `snapshot(&self) -> Snapshot` — *sert à* : la base **à plat et triée**, sans rien de dérivé (ni `pmi`, ni `confidence`, ni miroirs, ni ids d'allocation) : deux bases de même
-  contenu donnent les mêmes octets, même produites par deux processus (le `HashMap` de `by_string` a un ordre aléatoire par processus ; ici tout est trié). C'est ce qu'on `diff` d'une nuit à l'autre.
-  *Ce qu'elle fait* : les étiquettes : pour chaque langue (avec son index) et chaque étiquette de la langue, un triplet (index de la langue, la chaîne copiée, la liste `denotes`
-  copiée) ; la liste triée. Les tables du graphe, avec `let families = self.families();` lu une fois : pour chaque nœud, pour chaque arête de sa table
-  sortante : si sa famille est `families.structure` et son rôle `KIND`, un triplet dans `heads` (composé, tête, compte) ; si c'est une autre arête de
-  `families.structure`, un triplet dans `parts` (composé, rôle, partie) ; toute autre arête (comptée, nature, dérivée, ou d'une famille libre), un
-  quintuplet dans `edges` (famille, source, rôle, cible, compte) ; les tables entrantes ne sont jamais lues (ce sont des miroirs). Les trois listes triées. `numbers` : chaque nœud qui a une valeur numérique, avec elle, trié par id.
-  `langs` : les noms des langues, dans l'ordre (« vocabulaire » d'abord). `text_lang` : `text_lang()`, le nom de la langue des textes. `families` :
-  `self.families()`, les quatre numéros de la base (D58).
-- `export_snapshot(&self, path: &Path) -> Result<(), TakalayaError>` — *À quoi ça sert* : écrire la Snapshot. *Ce qu'elle fait* : sérialise `snapshot()` avec rkyv et écrit les octets.
-- `import_snapshot(path: &Path) -> Result<Takalaya, TakalayaError>` — *sert à* : reconstruire une base **par l'API** depuis une Snapshot : les ids sont recréés (pas conservés),
-  toutes les vérifications des couches rejouent. *Exemple* : `import_snapshot(export_snapshot(base))` répond comme `base` (`weight_all`, `weight`, compte des composés, `mean_quantity`, `notion_count`) avec d'autres ids.
-  *Ce qu'elle fait* : lit le fichier et désérialise une `Snapshot` (dans un tampon aligné, comme `load`). Part d'un `Takalaya::new(&snapshot.text_lang, snapshot.families)` — la même langue des textes (D55) et les mêmes familles (D58) que la base exportée —, et d'une table `id_map` d'ancien id vers nouvel id,
-  où les 55 réservés sont déjà associés à eux-mêmes. Puis rejoue, dans cet ordre :
-  1. Les étiquettes, dans l'ordre trié. Pour chaque étiquette et chaque notion qu'elle désigne : si l'ancien id a déjà un nouvel id (une notion vue sous une autre étiquette), on ne crée
-     rien : l'étiquette existe dans cette langue → `denote` avec le nouvel id et le compte ; sinon `bind`. Si l'ancien id est nouveau : si la chaîne existe déjà dans cette langue, le
-     nouvel id est celui qu'elle désigne ; sinon le tampon crée une notion (un id neuf, `touch`, `bind`, `declare` notion) ; dans les deux cas, l'association est inscrite dans `id_map`.
-  2. Les valeurs numériques, recopiées sur les nouveaux ids.
-  3. Les composés, par ancien id croissant (les parties ont été créées avant leurs contenants) : les parties du composé prises dans `parts`, traduites par `id_map` ; `compound` (par ids) avec
-     la tête traduite et le compte ; le nouvel id inscrit dans `id_map`.
-  4. Les autres arêtes, traduites. Une arête de la famille `snapshot.families.nature` : `declare`, si la nature n'est pas déjà posée. Toute autre
-     (comptée, dérivée, libre) : on n'ajoute que la différence entre le compte de la Snapshot et le compte présent, lu par `self.memory.weight` dans
-     sa famille — la projection des composés a déjà écrit une partie des comptes de la famille comptée.
+```rust
+impl Takalaya {
+    /// snapshot — À quoi ça sert : la base à plat et triée, sans rien de dérivé (ni `pmi`, ni `confidence`, ni miroirs, ni ids
+    /// d'allocation) : deux bases de même contenu donnent les mêmes octets, même produites par deux processus (le `HashMap` de
+    /// `by_string` a un ordre aléatoire par processus ; ici tout est trié). C'est ce qu'on `diff` d'une nuit à l'autre.
+    /// Exemple : deux appels sur la même base rendent des Snapshots égales ; T9.4 compare les octets avec un fichier écrit par un
+    /// autre processus.
+    /// Ce qu'elle fait :
+    ///   1. les étiquettes : pour chaque langue (avec son index) et chaque étiquette, un triplet (index, chaîne copiée, `denotes`
+    ///      copié) ; la liste triée ;
+    ///   2. `let families = self.families();` puis, pour chaque nœud et chaque arête de sa table sortante : famille
+    ///      `families.structure` et rôle `KIND` → un triplet dans `heads` (composé, tête, compte) ; autre arête de
+    ///      `families.structure` → un triplet dans `parts` (composé, rôle, partie) ; toute autre arête (comptée, nature, dérivée,
+    ///      ou d'une famille libre) → un quintuplet dans `edges` (famille, source, rôle, cible, compte) ; les tables entrantes ne
+    ///      sont jamais lues (ce sont des miroirs) ; les trois listes triées ;
+    ///   3. `numbers` : chaque nœud qui a une valeur numérique, avec elle, trié par id ;
+    ///   4. `langs` : les noms des langues, dans l'ordre (« vocabulaire » d'abord) ; `text_lang` : `self.text_lang()` ;
+    ///      `families` : celles de la base (D58) ; rend la `Snapshot`.
+    pub fn snapshot(&self) -> Snapshot {
+        todo!()
+    }
+
+    /// export_snapshot — À quoi ça sert : écrire la Snapshot dans un fichier.
+    /// Exemple : `export_snapshot(&chemin)` puis `import_snapshot(&chemin)` reconstruit la base (T9.5).
+    /// Ce qu'elle fait : sérialise `self.snapshot()` par `rkyv::to_bytes` (erreur → `Corrupt`) et écrit les octets par
+    /// `std::fs::write` (erreur → `Io`).
+    pub fn export_snapshot(&self, path: &Path) -> Result<(), TakalayaError> {
+        todo!()
+    }
+
+    /// import_snapshot — À quoi ça sert : reconstruire une base par l'API depuis une Snapshot : les ids sont recréés (pas
+    /// conservés), toutes les vérifications des couches rejouent.
+    /// Exemple : `import_snapshot(export_snapshot(base))` répond comme `base` (`weight_all`, `weight`, compte des composés,
+    /// `mean_quantity`, `notion_count`, `families`) avec d'autres ids.
+    /// Ce qu'elle fait : lit le fichier et désérialise une `Snapshot` (dans un tampon aligné, comme `load`). Part de
+    /// `Takalaya::new(&snapshot.text_lang, snapshot.families)` (la même langue des textes, D55, et les mêmes familles, D58), et
+    /// d'une table `id_map` d'ancien id vers nouvel id, où les 55 réservés sont associés à eux-mêmes. Puis rejoue, dans cet ordre :
+    ///   1. les étiquettes, dans l'ordre trié. Pour chaque étiquette et chaque notion qu'elle désigne : si l'ancien id a déjà un
+    ///      nouvel id (une notion vue sous une autre étiquette), on ne crée rien : l'étiquette existe dans cette langue → `denote`
+    ///      avec le nouvel id et le compte ; sinon `bind`. Si l'ancien id est nouveau : si la chaîne existe déjà dans cette langue,
+    ///      le nouvel id est celui qu'elle désigne ; sinon le tampon crée une notion (un id neuf, `touch`, `bind`, `declare`
+    ///      notion) ; dans les deux cas, l'association est inscrite dans `id_map` ;
+    ///   2. les valeurs numériques, recopiées sur les nouveaux ids ;
+    ///   3. les composés, par ancien id croissant (les parties ont été créées avant leurs contenants) : les parties prises dans
+    ///      `parts`, traduites par `id_map` ; `compound` avec la tête traduite et le compte ; le nouvel id inscrit dans `id_map` ;
+    ///   4. les autres arêtes, traduites. Une arête de la famille `snapshot.families.nature` : `declare`, si la nature n'est pas
+    ///      déjà posée. Toute autre (comptée, dérivée, libre) : on n'ajoute que la différence entre le compte de la Snapshot et le
+    ///      compte présent, lu par `self.memory.weight` dans sa famille — la projection des composés a déjà écrit une partie des
+    ///      comptes de la famille comptée ; rend la base.
+    pub fn import_snapshot(path: &Path) -> Result<Takalaya, TakalayaError> {
+        todo!()
+    }
+}
+```
 
 **PIÈGE :** avec `nodes: Vec<Node>` (D52.1) et des tranches triées, `save` **est déjà**
 déterministe dans un processus ; la Snapshot ajoute le déterminisme **entre** processus
