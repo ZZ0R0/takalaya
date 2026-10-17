@@ -54,7 +54,8 @@ pendant que l'argument relit `self`. On lit donc d'abord la famille, `let stats_
   commentaire dit ce qu'il faut : `self.memory.weight(source_node_id, self.families().stats, role_node_id, target_node_id)`.
 - **`links_all`** : l'accolade fermante manque après son `todo!()` ; c'est l'erreur « unclosed delimiter » de `cargo build`.
 - **Les fonctions de l'étape 1** sous `links_all` (`links` par chaînes, `closests` par chaînes, l'ancien `notion_count`,
-  `global_links_count`, `to_text`) : le §3.4.5 te fait les supprimer et les remplacer.
+  `global_links_count`, `to_text`) : le §3.4.5 te fait les supprimer et les remplacer. `to_text` ne compile plus
+  (elle appelle `self.memory.links(id)`, qui prend maintenant une famille et un rôle) : son nouveau bloc est le dernier du §3.4.5.
 - **Une remarque, que je n'ai pas corrigée** : ton `accumulate` et ton `replace` n'appellent pas `self.check_value(role_node_id,
   target_node_id)?`, l'étape 1 de leur commentaire. Sans lui, `accumulate(army, POLARITE, nn, 1)` avec « nn » un mot du texte serait
   accepté ; le test `t2_08` de `code/tests/roles.rs` (ligne 147) le vérifie.

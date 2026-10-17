@@ -1946,7 +1946,11 @@ impl Takalaya {
 prenaient des chaînes et cachaient le rôle `assoc`. Elles mesuraient des choses différentes sous des noms jumeaux : après « army agent build »
 vu 3 fois et « army patient build » vu 2 fois, `weight("army", "build")` rendait 5 (tous rôles), `pmi("army", "build")` rendait rien (le rôle
 `assoc` seul, jamais écrit). **Supprime-les toutes de ton `lib.rs`**, avec `accumulate_role`, `replace_role`, `weight_role`, `pmi_role`,
-`links_role` : elles sont remplacées par les fonctions ci-dessous. `to_text`, `save`, `load` restent.
+`links_role` : elles sont remplacées par les fonctions ci-dessous. Supprime aussi ton ancien `notion_count` et ton ancien
+`global_links_count` : le bloc les redonne, et deux fonctions du même nom dans un `impl` ne compilent pas. `save` et `load` restent telles
+quelles. `to_text` reste par chaînes, mais son corps change : l'ancien appelle `self.memory.links(id)`, et cette fonction de `Memory` prend
+depuis le pas 3.2 une famille et un rôle (`links(source, family, role)`) ; `cargo build` s'arrête dessus. Son nouveau corps est dans le bloc
+ci-dessous, en dernier.
 
 **`accumulate` garde son nom, pas sa signature.** L'ancienne écrivait dans le rôle `assoc` sans le dire, et `accumulate_role` était la vraie
 fonction. Il n'en reste qu'une : `accumulate(source, rôle, cible, n)`, par ids, le rôle en argument. La co-occurrence de l'étape 1 s'écrit
@@ -2108,6 +2112,32 @@ impl Takalaya {
     pub fn memory(&self) -> &Memory {
         todo!()
     }
+
+    /// to_text — À quoi ça sert : la forme lisible de la base, pour un humain qui la relit et pour T1.12 : chaque notion
+    /// nommée, triée par nom, et sous elle ses liens du profil, les plus forts d'abord. Elle reste par chaînes : c'est une
+    /// sortie, Cortex ne la lit pas.
+    /// Exemple : après `assoc_s("math", "science", 2)`, `assoc_s("math", "calcul", 3)`, `accumulate_s("army", "agent", "build", 3)`
+    /// et `accumulate_s("army", "patient", "build", 2)`, elle rend ces 12 lignes (mesuré à ce pas) :
+    /// `agent` / `army` / `  --agent--> build 3` / `  --patient--> build 2` / `assoc` / `build` / `calcul` / `math` /
+    /// `  calcul 3` / `  science 2` / `patient` / `science`.
+    /// Une notion sans lien sortant a sa ligne seule (build, calcul). « assoc » a la sienne à ce pas, parce que `assoc_s`
+    /// l'a créé comme un rôle neuf ; au pas 4, c'est le réservé n° 2 et `to_text` le saute.
+    /// Ce qu'elle fait :
+    ///   1. `let mut names: Vec<(NodeId, &str)> = self.symbols.notions().filter_map(|(node_id, _)| self.name(node_id).map(|name| (node_id, name))).collect();`
+    ///      — `notions()` donne chaque nœud nommé ; `self.name` prend son nom dans la langue des textes s'il en a un ;
+    ///   2. trie `names` par nom : `names.sort_by_key(|&(_, name)| name);` ;
+    ///   3. pour chaque `(node_id, name)` : écrit `name` puis `'\n'` ; prend ses arêtes du profil,
+    ///      `self.memory.out(node_id).unwrap().family(self.families().stats)` (le `unwrap` est sûr : `notion_in` a fait `touch`,
+    ///      donc tout nœud nommé a sa table sortante), et en fait des triplets `Vec<(&str, &str, Count)>` :
+    ///      `(self.role_name(key.role()), self.name(key.node).unwrap_or("?"), edge.count)` ;
+    ///   4. trie les triplets par compte décroissant, puis par nom de cible croissant (le même `sort_by` que `sorted_by_count`,
+    ///      sur `.2` puis `.1`) ;
+    ///   5. écrit chaque triplet sur une ligne : `format!("  {cible} {compte}\n")` si le nom du rôle est "assoc" (le format de
+    ///      l'étape 1, que T1.12 cherche : « calcul 3 »), `format!("  --{rôle}--> {cible} {compte}\n")` sinon ;
+    ///   6. rend le texte.
+    pub fn to_text(&self) -> String {
+        todo!()
+    }
 }
 
 /// sorted_by_count — À quoi ça sert : le tri D19, écrit une fois pour `links` et `links_all`. Fonction libre, après l'`impl`.
@@ -2121,7 +2151,8 @@ fn sorted_by_count(mut results: Vec<(NodeId, Count)>) -> Vec<(NodeId, Count)> {
 }
 ```
 
-**`to_text`** reste par chaînes, parce que c'est une sortie : la liste vient de `notions()` de `Symbols`, chaque nom affiché passe par `name`.
+**`to_text` change encore deux fois.** Au pas 4, elle saute les 55 réservés ; au pas 7, elle affiche les composés. Chacun de ces pas porte
+sa retouche.
 
 **Les tests jouent le rôle de Cortex.** Les tests écrivent avec des chaînes (« army », « agent ») pour rester lisibles ; une aide les résout en
 ids, puis appelle l'API par ids. Ces aides sont dans `code/tests/common/`, un fichier par étape, et chaque fichier de test n'inclut que ceux de son
@@ -2152,7 +2183,8 @@ impl Takalaya {
     fn notion_in(…)                                                           // pas 1.4 (la ligne declare(NOTION) : pas 4)
     pub fn intern / id / role / vocabulary_id / name / text_lang ; fn role_name / check_value     // pas 3.4.4 (la déclaration `rôle` : pas 4)
     pub fn families / accumulate / replace / weight / weight_all / pmi / links / links_all / closests / notion_count / global_links_count / allocated / memory / sleep   // pas 3.4.5
-    pub fn to_text / save / load                                              // étape 1, to_text adapté au pas 1.4
+    pub fn to_text                                                            // pas 3.4.5 (les réservés sautés : pas 4 ; les composés : pas 7)
+    pub fn save / load                                                        // étape 1
     fn declare / has_nature ; pub fn is / members / role_count               // pas 4
     pub fn compound / event / group / find / compound_count / is_compound / skeleton_of / head / parts / occurrences / is_top_level / render   // pas 7
     pub fn matching                                                           // pas 8
@@ -2193,7 +2225,7 @@ dans `in`), et :
 1. tu ajoutes le tableau `RESERVED` (les 55 noms du vocabulaire) ;
 2. tu écris deux fonctions privées, `declare` (écrire une nature) et `has_nature` (la lire) ;
 3. tu complètes `new` : elle crée les 55 réservés et leur donne leurs natures ;
-4. tu ajoutes une ligne à `notion_in` et une à `role` ;
+4. tu ajoutes une ligne à `notion_in`, une à `role`, et un filtre à `to_text` ;
 5. tu écris trois fonctions publiques : `is`, `members`, `role_count`.
 
 Rien ne change dans `memory/` : une nature s'écrit avec le `link` que tu as déjà (pas 3.1), et se lit avec `has` et `sources` (pas 3.2).
@@ -2373,6 +2405,10 @@ pub fn notion_count(&self) -> usize {
 - Dans `role`, après le `notion_in(VOCABULARY, name)`, ajoute
   `if !self.has_nature(node_id, ROLE) { self.declare(node_id, ROLE)?; }` puis rends `Ok(node_id)`.
   Exemple : `role("agent")` crée 59 et le déclare rôle ; le rappeler rend 59 sans redéclarer ; `role("kind")` rend 1, déjà rôle.
+- Dans `to_text`, à l'étape 1 (la liste des noms), ajoute `.filter(|&(node_id, _)| node_id > RESERVED_COUNT)` entre `notions()` et le
+  `filter_map` : les 55 réservés sont nommés, mais ce sont des mots du vocabulaire, pas du contenu de la base.
+  Exemple : sur l'exemple du bloc `to_text` du §3.4.5, la ligne `assoc` disparaît (réservé n° 2) ; `agent` et `patient` restent, créés
+  par `role` après les 55. Il reste 11 lignes (mesuré).
 
 **Vert quand :** `cargo test --test roles` → **10/10**, et `cargo test --test takalaya` → **20/20** (T1.10 passe : « assoc » est réservé). Ce que chaque
 test de `roles` vérifie :
@@ -2982,10 +3018,28 @@ fn has_nature(&self, node_id: NodeId, nature_node_id: NodeId) -> bool {
 }
 ```
 
-**`to_text` liste les composés.** Après les notions (inchangées depuis le pas 3.4.5 : chaque notion nommée hors réservés, triée par nom, avec
-ses liens du profil — `  cible n` pour le rôle `assoc`, `  --rôle--> cible n` pour les autres), ajoute une ligne par composé, par id croissant :
-`#61 = build{agent: army, patient: dam} 1` (l'id, le `render`, le compte). Pour les trouver : les ids de 1 à `self.ids.allocated() - 1` pour
-lesquels `self.memory.is_compound(id)` est vrai.
+**`to_text` affiche les composés.** Deux changements : une cible peut maintenant être un composé, qui n'a pas de nom (`render` l'écrit) ;
+et chaque composé reçoit sa ligne, après les notions. Remplace ton `to_text` par :
+
+```rust
+// dans impl Takalaya
+/// to_text — À quoi ça sert : la forme lisible de la base : les notions nommées hors réservés, triées par nom, chacune avec
+/// ses liens du profil ; puis les composés, par id croissant.
+/// Exemple : sur la base du pas 4 (build 56, army 57, dam 58, agent 59, patient 60), après
+/// `event(56, &[(59, 57), (60, 58)])` qui rend 61, elle rend ces 8 lignes (mesuré) :
+/// `agent` / `army` / `  --agent--> build 1` / `build` / `dam` / `  --patient--> build 1` / `patient` /
+/// `#61 = build{agent: army, patient: dam} 1`. Les deux liens `--agent-->` et `--patient-->` sont écrits par la projection.
+/// Ce qu'elle fait :
+///   1. à 4. comme au §3.4.5, avec le filtre du pas 4, sauf le nom de la cible : `self.render(key.node)` au lieu de `self.name(key.node).unwrap_or("?")`.
+///      `render` rend un `String` : les triplets deviennent `Vec<(&str, String, Count)>` ;
+///   5. inchangée (`  cible n` pour "assoc", `  --rôle--> cible n` sinon) ;
+///   6. les composés : les ids de 1 à `self.ids.allocated() - 1` pour lesquels `self.memory.is_compound(id)` est vrai, par
+///      id croissant ; pour chacun, `format!("#{id} = {} {}\n", self.render(id), self.memory.compound_count(id).unwrap_or(0))` ;
+///   7. rend le texte.
+pub fn to_text(&self) -> String {
+    todo!()
+}
+```
 
 **`compounds.rs` appelle aussi `matching`, qui n'arrive qu'au pas 8.** Pour que le fichier compile dès maintenant, ajoute sa signature avec un
 corps provisoire ; tu le remplaceras au pas 8 :
