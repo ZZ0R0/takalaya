@@ -2294,7 +2294,11 @@ Chaque réservé reçoit ensuite deux natures possibles : tous sont `réservé` 
 `is_reserved_role`) sont aussi `rôle` (28). **Piège** : `réservé` lui-même ne peut pas être déclaré `réservé`, car ce serait l'arête
 `21 → 21`, refusée par `Memory` (`Reflexive`). On le saute.
 
-À recopier tel quel (ce sont des données, pas du code à inventer) :
+À recopier tel quel (ce sont des données, pas du code à inventer), **dans `lib.rs`, au niveau du fichier**, juste après
+`pub const ALPHA`, hors de l'`impl Takalaya`. **`reserved.rs` ne change pas à ce pas** : ses constantes (`KIND = 1`… `AXE = 55`) et
+`RESERVED_COUNT` y sont depuis le pas 2.1 ; le tableau ne fait que créer, dans cet ordre, les nœuds que ces constantes désignent déjà.
+Avant ce pas, `KIND` valait 1 mais aucun nœud 1 n'existait ; après, le nœud 1 existe et s'appelle « kind ».
+
 
 ```rust
 /// Les 55 noms réservés, dans l'ordre de leurs ids : le premier reçoit l'id 1, le dernier l'id 55.
@@ -2316,6 +2320,12 @@ pub const RESERVED: [&str; 55] = [
 ```
 
 ### 4.3 — Les fonctions
+
+**Où les mettre.** Toutes vont dans ton `impl Takalaya` existant, pas dans un second `impl` :
+- `new` **remplace** ta fonction `new` du pas 3.4 (les deux boucles s'ajoutent à la fin, avant de rendre la struct) ;
+- `declare`, `has_nature`, `is`, `members`, `role_count` sont **nouvelles** : place-les ensemble, par exemple dans une section
+  `// ════ les natures ════` juste après `families` ;
+- `notion_count` **remplace** le corps écrit au §3.4.5.
 
 ```rust
 /// À quoi ça sert : écrire « ce nœud est un … ». C'est la seule façon de poser une nature. Rien ne la retire :
