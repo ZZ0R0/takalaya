@@ -2033,7 +2033,11 @@ impl Takalaya {
 
     // ════ lire : par ids ════
 
-    /// weight — À quoi ça sert : le compte d'un lien pour UN rôle précis.
+    /// weight — À quoi ça sert : le compte d'un lien du profil pour UN rôle précis : combien de fois `accumulate` a écrit
+    /// `source →rôle→ cible`.
+    /// La famille n'est pas un argument : `weight` lit là où `accumulate` écrit, dans la famille comptée. Son numéro est rangé
+    /// dans la base (D58) et se relit par `self.families().stats`. Avec les familles des tests (`stats: 1`), `Memory::weight`
+    /// reçoit (56, 1, 58, 57) : il cherche l'arête (famille 1, rôle agent, cible build) dans la table sortante d'army.
     /// Exemple : `weight(56, 58, 57)` (army agent build) rend `Some(3)` ; `weight(56, 58, 60)` (army agent dam) rend `None`.
     /// Ce qu'elle fait : rend `self.memory.weight(source_node_id, self.families().stats, role_node_id, target_node_id)`.
     pub fn weight(&self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId) -> Option<Count> {
@@ -2041,6 +2045,7 @@ impl Takalaya {
     }
 
     /// weight_all — À quoi ça sert : le compte d'un lien, TOUS rôles additionnés ; le nom le dit.
+    /// La famille n'est pas un argument, comme pour `weight` : c'est la famille comptée, `self.families().stats`.
     /// Exemple : `weight_all(56, 57)` (army → build) rend `Some(5)` : 3 en agent + 2 en patient ; `weight_all(56, 60)` rend `None`.
     /// Ce qu'elle fait : rend `self.memory.weight_all(source_node_id, self.families().stats, target_node_id)`.
     pub fn weight_all(&self, source_node_id: NodeId, target_node_id: NodeId) -> Option<Count> {
@@ -2058,6 +2063,7 @@ impl Takalaya {
     }
 
     /// links — À quoi ça sert : les cibles d'un rôle, avec leurs comptes, les plus fortes d'abord.
+    /// La famille n'est pas un argument, comme pour `weight` : c'est la famille comptée, `self.families().stats`.
     /// Exemple : `links(56, 58)` (army, agent) rend `[(57, 3)]` ; `links(56, lieu)` rend `[]`.
     /// Ce qu'elle fait : rend `sorted_by_count(self.memory.links(source_node_id, self.families().stats, role_node_id))`.
     pub fn links(&self, source_node_id: NodeId, role_node_id: NodeId) -> Vec<(NodeId, Count)> {
@@ -2065,6 +2071,7 @@ impl Takalaya {
     }
 
     /// links_all — À quoi ça sert : les cibles, tous rôles additionnés, les plus fortes d'abord.
+    /// La famille n'est pas un argument, comme pour `weight` : c'est la famille comptée, `self.families().stats`.
     /// Exemple : `links_all(56)` rend `[(57, 5)]`.
     /// Ce qu'elle fait : rend `sorted_by_count(self.memory.links_all(source_node_id, self.families().stats))`.
     pub fn links_all(&self, source_node_id: NodeId) -> Vec<(NodeId, Count)> {
@@ -2092,6 +2099,7 @@ impl Takalaya {
     }
 
     /// global_links_count — À quoi ça sert : le nombre d'arêtes du profil, dans toute la base.
+    /// La famille n'est pas un argument, comme pour `weight` : c'est la famille comptée, `self.families().stats`.
     /// Exemple : après l'exemple, 2 : army →agent→ build et army →patient→ build sont deux arêtes.
     /// Ce qu'elle fait : rend `self.memory.global_links_count(self.families().stats)`.
     pub fn global_links_count(&self) -> usize {
