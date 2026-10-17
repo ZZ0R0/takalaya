@@ -2113,7 +2113,8 @@ impl Takalaya {
     /// allocated — À quoi ça sert : le prochain id libre, pour les tests (« une partie invalide n'a pas consommé d'id »).
     /// Exemple, à ce pas : une base neuve rend 1 ; après l'exemple, 6. Au pas 4, une base neuve rend 56 (les 55 réservés ont
     /// pris 1 à 55) et l'exemple mène à 61.
-    /// Ce qu'elle fait : rend `self.ids.allocated()`.
+    /// Ce qu'elle fait : rend `self.ids.allocated()`. C'est un relais d'une ligne : le compteur d'ids est `IdSpace`, dans
+    /// `ids.rs`, et son `allocated` est déjà écrit depuis le pas 1.1. `Symbols` ne connaît pas ce compteur : il range des noms.
     pub fn allocated(&self) -> u32 {
         todo!()
     }
