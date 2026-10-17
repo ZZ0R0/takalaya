@@ -2038,6 +2038,8 @@ impl Takalaya {
     /// La famille n'est pas un argument : `weight` lit là où `accumulate` écrit, dans la famille comptée. Son numéro est rangé
     /// dans la base (D58) et se relit par `self.families().stats`. Avec les familles des tests (`stats: 1`), `Memory::weight`
     /// reçoit (56, 1, 58, 57) : il cherche l'arête (famille 1, rôle agent, cible build) dans la table sortante d'army.
+    /// Le rôle, lui, est un argument : c'est la question de l'appelant (agent ? patient ?). L'appelant l'a résolu avant, par
+    /// `role("agent")` ou `vocabulary_id("agent")` (§3.4.4), et `weight` le passe tel quel à `Memory::weight`.
     /// Exemple : `weight(56, 58, 57)` (army agent build) rend `Some(3)` ; `weight(56, 58, 60)` (army agent dam) rend `None`.
     /// Ce qu'elle fait : rend `self.memory.weight(source_node_id, self.families().stats, role_node_id, target_node_id)`.
     pub fn weight(&self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId) -> Option<Count> {
@@ -2064,6 +2066,8 @@ impl Takalaya {
 
     /// links — À quoi ça sert : les cibles d'un rôle, avec leurs comptes, les plus fortes d'abord.
     /// La famille n'est pas un argument, comme pour `weight` : c'est la famille comptée, `self.families().stats`.
+    /// Le rôle est un argument, comme pour `weight` : l'appelant l'a résolu par `role` ou `vocabulary_id`, et `links` le passe
+    /// tel quel à `Memory::links`.
     /// Exemple : `links(56, 58)` (army, agent) rend `[(57, 3)]` ; `links(56, lieu)` rend `[]`.
     /// Ce qu'elle fait : rend `sorted_by_count(self.memory.links(source_node_id, self.families().stats, role_node_id))`.
     pub fn links(&self, source_node_id: NodeId, role_node_id: NodeId) -> Vec<(NodeId, Count)> {
