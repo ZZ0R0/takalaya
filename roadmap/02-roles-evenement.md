@@ -2457,7 +2457,7 @@ test de `roles` vérifie :
 2. dans le même fichier, un `impl Memory` avec les lectures d'un composé : `kind_famrole`, `head`, `is_compound`, `compound_count`, `parts`,
    `skeleton_of`, `occurrences`, `is_top_level`, `skeleton_matches`, `find` ;
 3. dans `memory/mod.rs`, dé-commente `mod compound;` et `pub use compound::Skeleton;` ; dans `lib.rs`, remets `Skeleton` dans
-   `use memory::{Memory, MemoryError, Skeleton};`.
+   `use memory::{Layout, Memory, MemoryError, Skeleton};`.
 
 Rien n'écrit encore de composé : c'est le pas 6. Ici tu écris seulement de quoi **lire** un composé et de quoi le **retrouver**.
 
