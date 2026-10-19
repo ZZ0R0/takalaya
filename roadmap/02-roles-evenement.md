@@ -2890,7 +2890,7 @@ un trou dans la numérotation (T3.5 à l'étape 3 le vérifie avec `allocated()`
 **Où les mettre.** Toutes les fonctions du pas 7 sont des méthodes de la façade : elles vont dans ton `impl Takalaya`
 existant de `lib.rs`, pas dans `memory/`. Ce sont elles que Cortex appelle ; elles délèguent à `Memory` (`find`, `insert_compound`, `bump`,
 écrits aux pas 5 et 6). Place-les ensemble, dans une section `// ════ les composés (pas 7) ════`, par exemple après les natures.
-Deux noms existent déjà dans `Memory` (`find`, `head`, `parts`…) : ce n'est pas un conflit, ce sont deux types différents —
+Plusieurs de ces noms existent aussi dans `Memory` (`find`, `head`, `parts`, `is_compound`…) : ce n'est pas un conflit, ce sont deux types différents —
 `t.find(56, &parts)` appelle celle de `Takalaya`, qui construit le squelette puis appelle `self.memory.find(&squelette)`.
 
 ```rust
