@@ -2887,7 +2887,14 @@ un trou dans la numérotation (T3.5 à l'étape 3 le vérifie avec `allocated()`
 
 ### 7.2 — Les fonctions
 
+**Où les mettre.** Toutes les fonctions du pas 7 sont des méthodes de la façade : elles vont dans ton `impl Takalaya`
+existant de `lib.rs`, pas dans `memory/`. Ce sont elles que Cortex appelle ; elles délèguent à `Memory` (`find`, `insert_compound`, `bump`,
+écrits aux pas 5 et 6). Place-les ensemble, dans une section `// ════ les composés (pas 7) ════`, par exemple après les natures.
+Deux noms existent déjà dans `Memory` (`find`, `head`, `parts`…) : ce n'est pas un conflit, ce sont deux types différents —
+`t.find(56, &parts)` appelle celle de `Takalaya`, qui construit le squelette puis appelle `self.memory.find(&squelette)`.
+
 ```rust
+// dans impl Takalaya
 /// À quoi ça sert : créer ou retrouver le composé `tête{rôle: partie, …}`. Rend (l'id, vrai s'il vient d'être créé).
 ///
 /// Exemple : `compound(56, &[(59, 57), (60, 58)], 1)` rend `(61, true)` ; `compound(56, &[(60, 58), (59, 57)], 1)`
@@ -2970,9 +2977,11 @@ pub fn render(&self, node_id: NodeId) -> String {
 }
 ```
 
-Sept lectures que la façade passe telles quelles à `Memory` (même nom, mêmes arguments ; `Memory` lit lui-même son `Layout`) :
+Sept lectures que la façade passe telles quelles à `Memory` (même nom, mêmes arguments ; `Memory` lit lui-même son `Layout`), elles aussi
+dans `impl Takalaya` :
 
 ```rust
+// dans impl Takalaya
 /// À quoi ça sert : combien de fois ce composé a été lu. Exemple : 61 rend `Some(1)`, puis `Some(2)` ; 57, `None`.
 /// Ce qu'elle fait : rend `self.memory.compound_count(compound_node_id)`.
 pub fn compound_count(&self, compound_node_id: NodeId) -> Option<Count> {
@@ -3021,6 +3030,7 @@ pub fn occurrences(&self, node_id: NodeId, role_node_id: NodeId) -> Vec<NodeId> 
 **`has_nature` gagne la déduction par la tête** (le tableau du pas 4, §4.1). Remplace son corps par :
 
 ```rust
+// dans impl Takalaya
 /// À quoi ça sert : « ce nœud est-il un … ? », pour une notion (par son arête) comme pour un composé (par sa tête).
 ///
 /// Exemple : `has_nature(56, VERBE)` vrai (l'arête existe) ; `has_nature(61, EVENEMENT)` vrai : 61 n'a aucune arête de
