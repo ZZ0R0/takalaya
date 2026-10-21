@@ -706,7 +706,7 @@ gain marginal, 766 → 650 ns par nom).
 > technique est `REALISATION-FINALE.md` (§ cités). Les **⚠️** inversent une décision
 > antérieure : à contester explicitement si désaccord.
 
-## D42 — Le composé : squelette + empreinte (hash-consing) `✅`
+## D42 — Le composé : squelette + empreinte (hash-consing) `✅` · codé (étape 2, 21 octobre 2026)
 
 Un composé (événement, groupe nominal, quantité, schéma, forme lexicale) est un nœud
 ordinaire avec `head: Option<NodeId>` et `parts: Box<[(RoleId, NodeId)]>` trié. Son
@@ -728,7 +728,7 @@ contient (`parts`), la partie est contenue (`occurrences`). `RoleId = NodeId`
 Open(FxHashSet) | Frozen(Box<[NodeId]> trié)` — le gel (D40) trie, l'intersection lit.
 (REALISATION §1.2)
 
-## D44 — Le profil se projette sur la chaîne des têtes `✅`
+## D44 — Le profil se projette sur la chaîne des têtes `✅` · codé (étape 2, 21 octobre 2026)
 
 À chaque occurrence d'un composé, chaque partie `(r, p)` incrémente `x →r→ head` pour
 tout `x` de la chaîne des têtes de `p` (le groupe, puis son nom ; l'événement, puis son
@@ -754,14 +754,14 @@ la moyenne devient une lecture. D2 respecté dans l'esprit. (REALISATION §1.5�
 composé avec une partie `contexte: <document | tour>`. L'ingestion de corpus n'ancre pas ;
 la mémoire de dialogue ancre. Un mécanisme, deux régimes. (REALISATION §1.7)
 
-## D47 — La subsomption : `matching(head, parts, forbidden)` `✅`
+## D47 — La subsomption : `matching(head, parts, forbidden)` `✅` · codé (étape 2, 21 octobre 2026)
 
 Intersection des `occurrences[r]` des parties demandées (et de leurs groupes de tête,
 2 niveaux), plus petit ensemble d'abord, filtrée par tête et par parties **interdites**
 (`(polarité, non)` par défaut à l'étape 5). C'est la lecture « un chat court-il après une
 souris ? » sur un événement à cinq parties. (REALISATION §2)
 
-## D48 — Les symboles : dédup par la chaîne, `IdSpace` unique, rôles = notions `✅`
+## D48 — Les symboles : dédup par la chaîne, `IdSpace` unique, rôles = notions `✅` · codé (étape 2, 21 octobre 2026)
 
 > **Précisée le 6 septembre** : **`Symbols` n'attribue jamais de numéro** — elle `bind` une
 > chaîne à un id que le **tampon d'unification** (`Takalaya::notion_in` + `IdSpace`) a créé et
@@ -815,7 +815,7 @@ jetables, tracés par leurs instances ; un schéma de niveau 0 et une phrase gé
 sont le même nœud. Mesures M1 (règle plantée), M2 (100 schémas lus ≥ 80 %), M3 (masquage).
 (REALISATION §4, §5)
 
-## D51 — Une arête, deux tables, des tranches `✅` (5 septembre 2026, validé point par point)
+## D51 — Une arête, deux tables, des tranches `✅` (5 septembre 2026, validé point par point) · codé (étape 2, 21 octobre 2026)
 
 **⚠️ Remplace D43 (trois tables typées) et amende D42/D48.** Tout ce qu'on sait d'un nœud
 est **une arête** `(famille, rôle, cible) → Edge { count, pmi }`. Un nœud, c'est **deux
@@ -869,7 +869,7 @@ groupe, quantité, nombre, rôle, individu, schéma, motif, langue, verbe, nom, 
 dans cet ordre par `Takalaya::new()` ; `réservé` ne se déclare pas lui-même (réflexif). Détail : `REALISATION-FINALE.md` §1.2 ; résumé validé :
 `resume-in-out-bounds.md`.
 
-## D52 — La disposition physique du nœud `✅` (5 septembre 2026, validé)
+## D52 — La disposition physique du nœud `✅` (5 septembre 2026, validé) · codé (étape 2, 21 octobre 2026)
 
 Six corrections trouvées en descendant D51 au niveau du pas 2 ; aucune ne change la
 forme (une arête, deux tables, des tranches), toutes changent des octets et des écritures.
@@ -940,7 +940,7 @@ qu'à poser `Edge.pmi` à l'écriture (`live_pmi`). Coût mesuré : aucun ralent
 
 ---
 
-## D54 — `memory/` est agnostique : les familles sont choisies au run `✅` (23 septembre 2026, validé)
+## D54 — `memory/` est agnostique : les familles sont choisies au run `✅` (23 septembre 2026, validé) · codé (étape 2, 21 octobre 2026)
 
 **⚠️ Amende D51 (les familles comme constantes du graphe), D52.3 (la déduction de nature dans `Memory`)
 et D53/D53.2 (une marge et un `z_alpha` pour la seule famille profil).** Sur exigence de l'utilisateur :
@@ -977,7 +977,7 @@ Ingestion : 179 ms pour 100 000 événements — identique — grâce à `pow_al
 racines au lieu d'un `powf` : avec `powf`, 336 ms). Nuit : 2,4 s. PMI vivant : 400 000 liens en 167 ms.
 (Roadmap 00, 02 pas 2–8, 03, 08 ; REALISATION §1.2 ; résumé ; `short-updates/02-MISE-A-JOUR-D54.md`.)
 
-## D55 — Deux tables : le vocabulaire, et la langue des textes fixée à la construction `✅` (5 octobre 2026, validé)
+## D55 — Deux tables : le vocabulaire, et la langue des textes fixée à la construction `✅` (5 octobre 2026, validé) · codé (étape 2, 21 octobre 2026)
 
 **⚠️ Amende D48 (« l'étape 1 = une langue par défaut », la langue 0 nommée « fr » par `Symbols::new`).**
 Question de l'utilisateur : « comment obtenir l'id sans préciser le langage ? ». `Symbols::id(text)` était
@@ -1029,7 +1029,7 @@ T2.9, T4.14 et deux tests unitaires de `symbols.rs` sont le contrat de D55. (Roa
 §3.4, pas 4, 7, 8, 9 ; 04, 05, 07, 08, 09, 10 ; REALISATION §3 ; `short-updates/02-MISE-A-JOUR-D55.md`.)
 
 
-## D56 — L'API pensée depuis Cortex : résoudre, puis écrire et lire par ids, le rôle toujours explicite `✅` (5 octobre 2026, validé)
+## D56 — L'API pensée depuis Cortex : résoudre, puis écrire et lire par ids, le rôle toujours explicite `✅` (5 octobre 2026, validé) · codé (étape 2, 21 octobre 2026)
 
 **⚠️ Amende l'API publique des étapes 1 à 10 (et D55 : la façade ne traduit plus de chaîne à chaque appel).**
 Remarque de l'utilisateur : « si la seule fonction d'accumulation se fait sur un seul rôle codé en dur, ça n'a pas de
@@ -1081,7 +1081,7 @@ chaînes puis appellent l'API par ids ; ce n'est pas une couche du moteur. Réf�
 verts, clippy 0 ; T2.8 (D55 par ids), T2.10 et T2.20 (D56) sont le contrat. (Roadmap 02 §3.4.4 et suivants, 03–10 ; SPEC
 Cortex 5.10.3 et 5.10.5 ; `short-updates/02-MISE-A-JOUR-D56.md`.)
 
-## D57 — La famille statistique est déclarée dans le `Layout` ; le miroir ne porte que le compte `✅` (15 octobre 2026, validé)
+## D57 — La famille statistique est déclarée dans le `Layout` ; le miroir ne porte que le compte `✅` (15 octobre 2026, validé) · codé (étape 2, 21 octobre 2026)
 
 **⚠️ Amende D54 (« toute propriété par famille existe pour toutes ») et D38 (`Edge { count, pmi }` dans les deux tables).**
 Remarque de l'utilisateur : « si seul le profil bénéficie de ces propriétés, pourquoi les avoir définies pour toutes les
@@ -1127,7 +1127,7 @@ bruit près). `margin_and_z_alpha_follow_the_stats_family_only` (memory/tests.rs
 bouge ni la marge ni `z_alpha`. (Roadmap 02 pas 2, 3 et §3.4.4 ; 08 ; 10 ; REALISATION §1.2 ; MODELE §4 ;
 `cours/10-z-alpha-entretenu.md`.)
 
-## D58 — Les familles appartiennent à la base : celui qui la remplit les choisit à sa création, takalaya les relit `✅` (17 octobre 2026, validé)
+## D58 — Les familles appartiennent à la base : celui qui la remplit les choisit à sa création, takalaya les relit `✅` (17 octobre 2026, validé) · codé (étape 2, 21 octobre 2026)
 
 **⚠️ Amende D54 (« Le vocabulaire » : les numéros de famille et `LAYOUT` dans `reserved.rs`, écrits en dur par la façade)
 et D57 volet 1 (`projection` et `stats`, deux champs pour une seule famille).** Demande de l'utilisateur : « que les familles
