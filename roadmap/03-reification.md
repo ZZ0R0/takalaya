@@ -113,7 +113,7 @@ pub fn part(&self, compound_node_id: NodeId, role_node_id: NodeId) -> Option<Nod
 
 `is_top_level` existe depuis l'étape 2 (`in[compound_node_id].family(self.layout.families.structure)` vide).
 
-**Vert quand :** `cargo test --lib` → 15 (14 + le mini-test ci-dessous, dans `memory/tests.rs`) :
+**Vert quand :** `cargo test --lib` → 18 (les 17 de l'étape 2 + le mini-test ci-dessous, dans `memory/tests.rs`) :
 
 ```rust
     #[test]
