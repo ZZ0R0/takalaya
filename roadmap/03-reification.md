@@ -106,6 +106,8 @@ pub fn has_part(&self, compound_node_id: NodeId, role_node_id: NodeId, part_node
 /// Exemple : (71, agent) donne cat ; (71, lieu) donne rien.
 ///
 /// Ce qu'elle fait : prend la table sortante ; prend la tranche (`families.structure`, rôle) ; rend le nœud de sa première arête.
+/// Idiome : la tranche se désigne par son `famrole`, `Key::famrole(self.layout.families.structure, role_node_id)` (adj.rs, étape 2) —
+/// le même calcul que `kind_famrole` (pas 5), avec un autre rôle.
 pub fn part(&self, compound_node_id: NodeId, role_node_id: NodeId) -> Option<NodeId> {
     todo!()
 }
