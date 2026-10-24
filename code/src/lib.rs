@@ -119,6 +119,8 @@ pub enum TakalayaError {
     Corrupt(String),
     #[error("absent du vocabulaire : {0}")]
     NotInVocabulary(String),
+    #[error("valeur non numérique : {0}")]
+    NotANumber(String),
 }
 
 #[derive(Archive, Serialize, Deserialize)]
@@ -867,6 +869,147 @@ impl Takalaya {
     /// Ce qu'elle fait : rend `self.memory.detours(compound_node_id, &QUALIFIERS)`.
     pub fn detours(&self, compound_node_id: NodeId) -> Vec<(NodeId, NodeId)> {
         self.memory.detours(compound_node_id, &QUALIFIERS)
+    }
+
+    /// is_negated — À quoi ça sert : « cette phrase dit-elle le contraire ? ». `fill` (étape 5) exclut les niés de la lecture
+    /// et les compte comme des « non ».
+    /// Exemple : `is_negated(e)` rend vrai ; sur `fly{agent: bird}`, faux.
+    /// Ce qu'elle fait : rend `self.memory.has_part(compound_node_id, POLARITE, NON)`.
+    pub fn is_negated(&self, compound_node_id: NodeId) -> bool {
+        self.memory.has_part(compound_node_id, POLARITE, NON)
+    }
+
+    /// modality — À quoi ça sert : « possible, obligatoire, souhaitable, ou rien ».
+    /// Exemple : `modality(e)` rend `Some(POSSIBLE)` (37) ; sur `fly{agent: bird}`, rien.
+    /// Ce qu'elle fait : rend `self.memory.part(compound_node_id, MODALITE)` (rien s'il n'y a pas de partie à ce rôle).
+    pub fn modality(&self, compound_node_id: NodeId) -> Option<NodeId> {
+        self.memory.part(compound_node_id, MODALITE)
+    }
+
+    /// tense — À quoi ça sert : le temps de la phrase : passé, futur, ou rien pour le présent.
+    /// Exemple : `tense(e)` rend rien : le présent est l'absence de partie ; sur `fly{agent: bird, temps: passé}`, `Some(PASSE)` (40).
+    /// Ce qu'elle fait : rend `self.memory.part(compound_node_id, TEMPS)`.
+    pub fn tense(&self, compound_node_id: NodeId) -> Option<NodeId> {
+        self.memory.part(compound_node_id, TEMPS)
+    }
+
+    /// aspect — À quoi ça sert : l'aspect de la phrase : en cours, ou rien.
+    /// Exemple : sur `warm{agent: earth, aspect: en_cours}`, `Some(EN_COURS)` (42) ; `aspect(e)` rend rien.
+    /// Ce qu'elle fait : rend `self.memory.part(compound_node_id, ASPECT)`.
+    pub fn aspect(&self, compound_node_id: NodeId) -> Option<NodeId> {
+        self.memory.part(compound_node_id, ASPECT)
+    }
+
+    /// quantifier — À quoi ça sert : « tous, certains, aucun ». Il est porté par le groupe, pas par l'événement (D2).
+    /// Exemple : `quantifier(g)` rend `Some(AUCUN)` (45) ; `quantifier(e)` rend rien : l'événement n'a pas de partie `quant`.
+    /// Ce qu'elle fait : rend `self.memory.part(group_node_id, QUANT)`.
+    pub fn quantifier(&self, group_node_id: NodeId) -> Option<NodeId> {
+        self.memory.part(group_node_id, QUANT)
+    }
+
+    /// number — À quoi ça sert : interner un nombre comme une notion, son étiquette étant sa chaîne (« 20 », « 20.5 »), et poser
+    /// sa valeur. C'est une fonction de la couche « résoudre » (D56) : elle prend une chaîne.
+    /// Exemple : `number("20")` rend 71 et `numeric(71)` vaut 20.0 ; un second `number("20")` rend 71 sans rien changer ;
+    /// `number("abc")` rend `Err(NotANumber("abc"))`, et rien n'est interné.
+    /// Ce qu'elle fait : 1. convertit `text.trim()` en `f64` par `parse` ; en cas d'échec, rend `NotANumber(text.to_string())`
+    ///    AVANT d'interner quoi que ce soit ; 2. `let node_id = self.intern(text)?;` ; 3. si `self.memory.numeric(node_id)` est
+    ///    rien : `self.memory.set_numeric(node_id, value)` et `self.declare(node_id, NOMBRE)?` ; 4. rend `Ok(node_id)`.
+    pub fn number(&mut self, text: &str) -> Result<NodeId, TakalayaError> {
+        let value = text.trim().parse().map_err(|_| TakalayaError::NotANumber(text.to_string()))?;
+        let node_id = self.intern(text)?;
+        if self.memory.numeric(node_id).is_none() {
+            self.memory.set_numeric(node_id, value);
+            self.declare(node_id, NOMBRE);
+        }
+        Ok(node_id)
+    }
+
+    /// quantity — À quoi ça sert : « 20 kg », « plus d'une heure » : le composé `unité{valeur: n, cmp: c}`. Sa tête est l'unité,
+    /// donc sa nature `quantité` se déduit (D52.3).
+    /// Exemple : `quantity(kg, n20, None)` rend 72, `kg{valeur: 20}` ; le même appel rend 72 encore (hash-consing) ;
+    /// `quantity(heure, n1, Some(SUP))` rend un autre id, `heure{valeur: 1, cmp: >}` ; `quantity(heure, n1, Some(un mot du
+    /// texte))` est refusé par `NotInVocabulary` (02 §3.4.4).
+    /// Ce qu'elle fait : 1. `let mut parts = vec![(VALEUR, number_node_id)];` ; 2. si un comparateur est donné, ajoute
+    ///    `(CMP, comparateur)` ; 3. rend `self.head_of_nature(unit_node_id, UNITE, &parts)` (02 pas 7) : la tête est déclarée
+    ///    `unité`, et `compound` vérifie le comparateur avant de créer.
+    pub fn quantity(
+        &mut self,
+        unit_node_id: NodeId,
+        number_node_id: NodeId,
+        cmp_node_id_opt: Option<NodeId>,
+    ) -> Result<NodeId, TakalayaError> {
+        let mut parts = vec![(VALEUR, number_node_id)];
+        if let Some(cmp_node_id) = cmp_node_id_opt {
+            parts.push((CMP, cmp_node_id));
+        }
+        self.head_of_nature(unit_node_id, UNITE, &parts)
+    }
+
+    /// numeric — À quoi ça sert : la valeur d'une notion-nombre, pour Cortex.
+    /// Exemple : `numeric(71)` rend `Some(20.0)`.
+    /// Ce qu'elle fait : rend `self.memory.numeric(node_id)`.
+    pub fn numeric(&self, node_id: NodeId) -> Option<f64> {
+        self.memory.numeric(node_id)
+    }
+
+    /// quantities — À quoi ça sert : « qu'a-t-on lu comme poids du lynx ? » : chaque quantité atteinte par ce rôle, avec sa
+    /// valeur, son unité, son comparateur éventuel et le nombre de fois où on l'a lue.
+    /// Exemple : `quantities(lynx, weight)` rend `[(20.0, kg, None, 3), (25.0, kg, None, 1)]`.
+    /// Ce qu'elle fait : chaque cible du lien `lynx →weight→ …` est censée être une quantité, c'est-à-dire un composé
+    /// `unité{valeur: nombre, cmp: comparateur}` posé par `quantity` : 72 = `kg{valeur: 71}` où 71 est la notion « 20 ».
+    /// « Sa partie au rôle R » veut dire : le nœud rangé dans ce composé sous le rôle R, lu par `self.memory.part(composé, R)`
+    /// (03 pas 1, la tranche (structure, R) de sa table sortante). Pour 72 : la partie au rôle `VALEUR` est 71, la partie au
+    /// rôle `CMP` n'existe pas (`None`).
+    /// Pour chaque (cible, compte) de `self.memory.links(source_node_id, self.families().stats, role_node_id)` :
+    ///    1. l'unité est la tête de la cible, `self.memory.head(cible)` (kg pour 72) ;
+    ///    2. la valeur est le nombre rangé sous le rôle `VALEUR`, relu dans la colonne des nombres :
+    ///       `self.memory.numeric(self.memory.part(cible, VALEUR)?)?` (71 → 20.0) ;
+    ///    3. si l'un des deux manque, la cible n'est pas une quantité (un `weight` vers une notion ordinaire) : on la saute.
+    ///       Idiome : `filter_map(|(cible, compte)| { … ; Some((…)) })` — dans la fermeture, `?` rend `None`, et `filter_map`
+    ///       écarte ce `None` ; dans une boucle `for`, `?` ne compile pas (la fonction rend un `Vec`), il faudrait
+    ///       `let Some(unité) = … else { continue };` ;
+    ///    4. le comparateur est `self.memory.part(cible, CMP)`, un `Option` gardé tel quel ;
+    ///    5. rend (valeur, unité, comparateur, compte).
+    pub fn quantities(
+        &self,
+        source_node_id: NodeId,
+        role_node_id: NodeId,
+    ) -> Vec<(f64, NodeId, Option<NodeId>, Count)> {
+        self.memory
+            .links(source_node_id, self.families().stats, role_node_id)
+            .into_iter()
+            .filter_map(|(node_id, count)| {
+                let unit = self.memory.head(node_id)?;
+                let value = self.memory.numeric(self.memory.part(node_id, VALEUR)?)?;
+                let cmp = self.memory.part(node_id, CMP);
+                Some((value, unit, cmp, count))
+            })
+            .collect()
+    }
+
+    /// mean_quantity — À quoi ça sert : la moyenne pondérée par les comptes, sur la première unité rencontrée. D23 : c'est une
+    /// lecture, rien n'est stocké.
+    /// Exemple : `mean_quantity(lynx, weight)` rend `Some((21.25, kg))`, c'est-à-dire (20 × 3 + 25 × 1) / 4 ;
+    /// `mean_quantity(lynx, height)` rend rien.
+    /// Ce qu'elle fait : 1. prend `quantities` ; 2. l'unité de référence est celle de la première (rien s'il n'y en a aucune) ;
+    ///    3. sur les quantités de cette unité, cumule la somme des valeurs multipliées par leurs comptes, et la somme des comptes
+    ///    (un `fold` sur une paire) ; 4. si la somme des comptes est nulle, rien ; sinon `Some((somme / comptes, unité))`.
+    pub fn mean_quantity(
+        &self,
+        source_node_id: NodeId,
+        role_node_id: NodeId,
+    ) -> Option<(f64, NodeId)> {
+        let quantities = self.quantities(source_node_id, role_node_id);
+        let mut value_sum = 0.0;
+        let mut count_sum = 0.0;
+        for (value, unit, cmp, count) in quantities.iter() {
+            value_sum += value*count.into();
+            count_sum += count;
+        }
+        if count_sum != 0.0 {
+            return None   
+        }
+        Some((value_sum/count_sum, quantities[0].1))
     }
 }
 

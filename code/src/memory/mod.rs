@@ -17,6 +17,7 @@ pub mod nodes;
 mod compound;
 mod pmi;
 mod reads;
+mod columns;
 // mod columns;              ← pas 4 (étape 4)
 #[cfg(test)]
 mod tests;
@@ -86,6 +87,7 @@ pub struct Memory {
     z_alpha: f64,
     live_pmi: bool,
     // ── étape 4 : les colonnes de valeurs ; étape 5 : les motifs ; étape 8 : la confiance — à leur pas
+    numbers: FxHashMap<NodeId, f64>
 }
 
 impl Memory {
@@ -109,6 +111,7 @@ impl Memory {
             update_count: 0,
             z_alpha: 0.0,
             live_pmi: false,
+            numbers: FxHashMap::default(),
         }
     }
     pub fn layout(&self) -> Layout {
