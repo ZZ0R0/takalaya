@@ -185,8 +185,8 @@ Les **noms** de l'API sont fixés (D20) parce que les tests les appellent. La
 ÉTAPE 9   export                        voisinage k sauts ; trace ordonnée ; JSON                        ✅ (25 octobre 2026)
           (09-export.md)
    │
-ÉTAPE 10  intégration Cortex            PyO3 (✅ pas 3) ; PMI vivant, familles libres, bascule de         ← ON EST ICI
-          (10-integration-cortex.md)    graphe.npz vers .rkyv (pas 1, 2, 4)
+ÉTAPE 10  intégration Cortex            pas 1 PMI vivant ✅, pas 2 familles libres ✅, pas 3 PyO3 ✅ (25 octobre 2026) ;
+          (10-integration-cortex.md)    pas 4 : la bascule de graphe.npz vers .rkyv, côté Cortex (poc/)   ← RESTE (attend poc/data et spaCy)
 ```
 
 Chaque étape ne dépend que de ce qui est au-dessus. **On ne passe à la suivante que

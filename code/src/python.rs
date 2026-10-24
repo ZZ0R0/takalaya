@@ -3,8 +3,7 @@
 //! et lit par ids ; `name(id)` et `render(id)` à la demande, pour afficher. Chaque méthode traduit les types Python (un
 //! `list[tuple[int, int]]` devient un `Vec<(u32, u32)>` sans aide) et délègue à `self.0` : aucune logique ici.
 //!
-//! N'expose que ce qui existe aux étapes 1 à 5 et 7 à 9. Les fonctions du pas 2 de l'étape 10 (`accumulate_in_family`,
-//! `weight_in_family`, `links_in_family`) s'ajoutent ici à leur pas.
+//! Expose toute la façade : les étapes 1 à 5, 7, 8, 9 et 10 (PMI vivant, familles libres).
 use crate::memory::Skeleton;
 use crate::walk::{self, Cursors, Frontier, Operation, Ordering3, Tree, Verdict};
 use crate::{Families, Takalaya, TakalayaError};
@@ -267,6 +266,20 @@ impl PyTakalaya {
         Ok(self.0.link_derived(source, role, target, confidence)?)
     }
 
+    /// accumulate_in_family — Exemple : `m.accumulate_in_family(rapport, 4, cite, army, 2)` ; une famille déclarée lève `TakalayaError`.
+    /// Ce qu'elle fait : `Ok(self.0.accumulate_in_family(…)?)`. À quoi ça sert : la façade (étape 10, familles libres).
+    fn accumulate_in_family(&mut self, source: u32, family: u8, role: u32, target: u32, count: u32) -> PyResult<()> {
+        Ok(self.0.accumulate_in_family(source, family, role, target, count)?)
+    }
+    /// replace_in_family — Exemple : `m.replace_in_family(rapport, 4, cite, army, 1)`. Ce qu'elle fait : `Ok(self.0.replace_in_family(…)?)`.
+    /// À quoi ça sert : la façade (étape 10).
+    fn replace_in_family(&mut self, source: u32, family: u8, role: u32, target: u32, count: u32) -> PyResult<()> {
+        Ok(self.0.replace_in_family(source, family, role, target, count)?)
+    }
+    /// enable_live_pmi — Exemple : `m.sleep(); m.enable_live_pmi()`. Ce qu'elle fait : `self.0.enable_live_pmi()`. À quoi ça sert : la façade (étape 10).
+    fn enable_live_pmi(&mut self) {
+        self.0.enable_live_pmi()
+    }
     /// night — Exemple : `m.night()` rend « NightReport { aliases: 0, … } ». Ce qu'elle fait : `format!("{:?}", self.0.night())`.
     /// À quoi ça sert : la façade (étape 8).
     fn night(&mut self) -> String {
@@ -282,6 +295,25 @@ impl PyTakalaya {
     /// resolve — Exemple : `m.resolve(voiture)` rend auto le jour d'un alias. Ce qu'elle fait : `self.0.resolve(node_id)`. À quoi ça sert : la façade (étape 8).
     fn resolve(&self, node_id: u32) -> u32 {
         self.0.resolve(node_id)
+    }
+    /// weight_in_family — Exemple : `m.weight_in_family(rapport, 4, cite, army)` rend 2. Ce qu'elle fait : `self.0.weight_in_family(…)`.
+    /// À quoi ça sert : la façade (étape 10).
+    fn weight_in_family(&self, source: u32, family: u8, role: u32, target: u32) -> Option<u32> {
+        self.0.weight_in_family(source, family, role, target)
+    }
+    /// links_in_family — Exemple : `m.links_in_family(rapport, 4, cite)` rend `[(army, 2)]`. Ce qu'elle fait : `self.0.links_in_family(…)`.
+    /// À quoi ça sert : la façade (étape 10).
+    fn links_in_family(&self, source: u32, family: u8, role: u32) -> Vec<(u32, u32)> {
+        self.0.links_in_family(source, family, role)
+    }
+    /// sources_in_family — Exemple : `m.sources_in_family(army, 4, cite)` rend `[rapport]`. Ce qu'elle fait : `self.0.sources_in_family(…)`.
+    /// À quoi ça sert : la façade (étape 10).
+    fn sources_in_family(&self, target: u32, family: u8, role: u32) -> Vec<u32> {
+        self.0.sources_in_family(target, family, role)
+    }
+    /// z_alpha — Exemple : `m.z_alpha()` rend `(entretenu, recompté)`. Ce qu'elle fait : `self.0.z_alpha()`. À quoi ça sert : la façade (étape 10).
+    fn z_alpha(&self) -> (f64, f64) {
+        self.0.z_alpha()
     }
     /// weight — Exemple : `m.weight(math, assoc, science)` rend 5. Ce qu'elle fait : `self.0.weight(source, role, target)`. À quoi ça sert : la façade.
     fn weight(&self, source: u32, role: u32, target: u32) -> Option<u32> {

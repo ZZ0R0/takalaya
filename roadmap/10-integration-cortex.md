@@ -48,6 +48,10 @@ poc/penser.py           ──►  les quatre démonstrations, inchangées
 
 ## Pas 1 — `memory/mod.rs` : le PMI vivant (D38, D38.5), sur la famille statistique du `Layout` (D57)
 
+> **Codé le 25 octobre 2026.** La branche vivante de `after_stats_write` et `Memory::enable_live_pmi` existaient depuis l'étape 2 ; la
+> façade gagne `enable_live_pmi` et `z_alpha`. `cargo test --test pmi` 2/2 ; T10.9 en release : 400 000 liens avec PMI vivant en
+> 0,16 s (référence 0,46 s), 1 000 lectures `pmi` en 0,28 ms.
+
 Le cours complet : `../cours/09-pmi.md`. Depuis l'étape 2 (D53, D53.2, D57) : `pmi_value`, `update_pmi`, `global_pmi_update()` et `Edge.pmi`
 existent ; la marge de la famille statistique (`layout.families.stats`) est **stockée** dans le nœud (`Node.margin`) et `Memory.z_alpha` est entretenu
 par différence par `link` et `set` — qui appellent tous deux `after_stats_write` quand la famille écrite est `layout.families.stats`. Ce pas branche le
@@ -120,6 +124,10 @@ vivant : référence **0,46 s** ; 1 000 lectures `pmi` < 1 ms).
 ---
 
 ## Pas 2 — `lib.rs` : les familles libres (D58)
+
+> **Codé le 25 octobre 2026.** `TakalayaError::DeclaredFamily`, `check_free_family`, `accumulate_in_family`, `replace_in_family`,
+> `weight_in_family`, `links_in_family`, `sources_in_family` ; exposés au pont Python (T10.10 Python complet). `cargo test --test
+> families` 3/3.
 
 **Ce qu'est une famille libre.** Une base déclare quatre familles à sa création, une par fonction que takalaya sait servir : `structure`,
 `stats`, `nature`, `derived` (`Families`, roadmap 02 pas 2.4). Un octet de famille vaut de 0 à 255 : les 252 autres valeurs sont des
@@ -473,7 +481,13 @@ modifie, la sortie change »), `t10_06` (les rôles apparaissent dans la démons
 
 ## Fin d'étape — et fin de la roadmap
 
-- [ ] T10.1–T10.12 verts · `.npz` retiré · **commit + push des deux dépôts.**
+- [x] T10.1–T10.3, T10.7–T10.12 verts (Rust : `cargo test` complet 130/130 + 9 perfs ; Python 6/6) · **commit + push des deux
+      dépôts** — le 25 octobre 2026
+- [ ] **Pas 4, côté Cortex (T10.4–T10.6, `.npz` retiré) : à faire quand l'environnement existe.** Le 25 octobre 2026, le portable
+      n'a ni `poc/data/` (la base V0, `graphe.npz`, 289 441 notions) ni spaCy : T10.4 (la non-régression des quatre démonstrations
+      contre le `.npz`) ne peut pas être joué. C'est la phase 0 du plan Cortex (`../docs/PLAN-INTELLECT.md` §7 : environnement,
+      serveur) qui le rend possible ; `poc/cortex/graph.py` et `comptage.py` sont les deux fichiers à faire pointer sur le module
+      `takalaya` (le pont Python, pas 3).
 - [ ] Ce qui reste `⬜` est côté Cortex : la politique de consolidation (5.7.3), les valeurs
       initiales de la table des motifs (3.5.11.6), la réalisation de surface (3.6.2), les
       seuils de la nuit ajustés par M1–M3 (SPEC 8.1 #27).

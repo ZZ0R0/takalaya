@@ -189,9 +189,10 @@ La construction suit dix étapes (`takalaya/roadmap/00` à `10`), chacune avec u
 | 7 — les langues | plusieurs langues, formes fléchies, le son | `languages.rs` 6 | `✅` codée (25 octobre 2026) |
 | 8 — calques, nuit, échelle | mémoire courte en calques, consolidation nocturne, archive mmap | `layers.rs`, `night.rs`, `archived.rs` 17 | `✅` codée (25 octobre 2026) |
 | 9 — l'export | voisinage et trace en JSON, copie déterministe | `export.rs` 5 | `✅` codée (25 octobre 2026) |
-| 10 — l'intégration | PMI en direct, familles libres, pont Python, bascule de Cortex | `families.rs` 3, Python 6 | `⬜` sauf le pont Python, `✅` codé le 25 octobre 2026 (D59) |
+| 10 — l'intégration | PMI en direct, familles libres, pont Python, bascule de Cortex | `pmi.rs` 2, `families.rs` 3, Python 6 | `✅` codée le 25 octobre 2026 sauf le pas 4 (la bascule du POC, côté Cortex : attend `poc/data` et spaCy) |
 
-L'implémentation de référence passe 129 tests et 9 tests de performance.
+L'implémentation de référence passe 129 tests et 9 tests de performance. **Le code du dépôt, au 25 octobre 2026, passe 130 tests
+(`cargo test`), 9 tests de performance (`--release -- --ignored`) et 6 tests Python, avec `cargo clippy` sans avertissement.**
 
 ## 4.1 — La proximité (étape 1, D21)
 

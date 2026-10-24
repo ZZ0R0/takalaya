@@ -129,6 +129,8 @@ pub enum TakalayaError {
     NotInVocabulary(String),
     #[error("valeur non numérique : {0}")]
     NotANumber(String),
+    #[error("famille déclarée par la base, à écrire par sa fonction : {0}")]
+    DeclaredFamily(u8),
 }
 
 /// Ce que la nuit rapporte (étape 8) : le nombre d'alias fusionnés, d'arêtes ≈ écrites, de schémas, d'exceptions, de motifs posés.
@@ -1458,6 +1460,99 @@ impl Takalaya {
             }
         }
         report
+    }
+
+    // ════ étape 10, pas 1 : le PMI vivant (D38, D38.5) ════
+
+    /// enable_live_pmi — À quoi ça sert : allumer le PMI vivant depuis Cortex : désormais chaque écriture dans la famille comptée
+    /// pose le PMI de l'arête écrite, depuis les marges à jour et le `z_alpha` entretenu — trois logarithmes, pas de passe globale.
+    /// Exemple : `t.sleep(); t.enable_live_pmi();` puis chaque `accumulate` tient son PMI à jour ; les arêtes écrites AVANT que les
+    /// marges bougent gardent un PMI périmé jusqu'au prochain `sleep` (la dérive bornée de D38.5).
+    /// Ce qu'elle fait : appelle `self.memory.enable_live_pmi()`.
+    pub fn enable_live_pmi(&mut self) {
+        self.memory.enable_live_pmi()
+    }
+
+    /// z_alpha — À quoi ça sert : vérifier l'entretien par différence : la valeur entretenue et la valeur recomptée, côte à côte.
+    /// Exemple (T10.8) : après 200 liens et deux `replace`, `z_alpha()` rend deux nombres égaux à 1e-6 près.
+    /// Ce qu'elle fait : rend `(self.memory.z_alpha(), self.memory.z_alpha_recount())`.
+    pub fn z_alpha(&self) -> (f64, f64) {
+        (self.memory.z_alpha(), self.memory.z_alpha_recount())
+    }
+
+    // ════ étape 10, pas 2 : les familles LIBRES (D58) — celles que la base ne déclare pas ; rangées sans être interprétées ════
+
+    /// check_free_family — À quoi ça sert : le refus commun des deux écritures libres : une famille déclarée s'écrit par sa
+    /// fonction, qui porte sa règle (écrire la structure par cette porte casserait l'empreinte d'un composé ; écrire la famille
+    /// comptée contournerait `check_value`).
+    /// Exemple : avec `Families { structure: 0, stats: 1, nature: 2, derived: 3 }`, `check_free_family(4)` rend `Ok(())` ;
+    /// `check_free_family(1)` rend `Err(DeclaredFamily(1))`.
+    /// Ce qu'elle fait : si `self.families().declares(family)`, rend `Err(TakalayaError::DeclaredFamily(family))` ; sinon `Ok(())`.
+    fn check_free_family(&self, family: u8) -> Result<(), TakalayaError> {
+        if self.families().declares(family) {
+            return Err(TakalayaError::DeclaredFamily(family));
+        }
+        Ok(())
+    }
+
+    /// accumulate_in_family — À quoi ça sert : `source →rôle→ cible`, +count, dans une famille libre. Ni marge, ni PMI, ni règle de
+    /// valeur : le sens est celui que Cortex a choisi (« ce document cite ce mot », famille 4).
+    /// Exemple : `accumulate_in_family(rapport_2026, 4, cite, army, 2)` puis `(…, 1)` : `weight_in_family(rapport_2026, 4, cite, army)`
+    /// vaut 3 ; `z_alpha()` et `global_links_count()` n'ont pas bougé ; `accumulate_in_family(rapport_2026, 1, cite, army, 1)` rend
+    /// `Err(DeclaredFamily(1))`.
+    /// Ce qu'elle fait : 1. `self.check_free_family(family)?` ; 2. `self.memory.link(…)?` ; 3. rend `Ok(())`.
+    pub fn accumulate_in_family(
+        &mut self,
+        source_node_id: NodeId,
+        family: u8,
+        role_node_id: NodeId,
+        target_node_id: NodeId,
+        count: Count,
+    ) -> Result<(), TakalayaError> {
+        self.check_free_family(family)?;
+        self.memory.link(source_node_id, family, role_node_id, target_node_id, count)?;
+        Ok(())
+    }
+
+    /// replace_in_family — À quoi ça sert : poser un compte exact dans une famille libre (une correction).
+    /// Exemple : après la valeur 3 ci-dessus, `replace_in_family(rapport_2026, 4, cite, army, 1)` : `weight_in_family(…)` vaut 1.
+    /// Ce qu'elle fait : comme `accumulate_in_family`, avec `self.memory.set` au lieu de `self.memory.link`.
+    pub fn replace_in_family(
+        &mut self,
+        source_node_id: NodeId,
+        family: u8,
+        role_node_id: NodeId,
+        target_node_id: NodeId,
+        count: Count,
+    ) -> Result<(), TakalayaError> {
+        self.check_free_family(family)?;
+        self.memory.set(source_node_id, family, role_node_id, target_node_id, count)?;
+        Ok(())
+    }
+
+    /// weight_in_family — À quoi ça sert : le compte d'un lien dans une famille quelconque, libre ou déclarée (lire ne casse rien).
+    /// Exemple : `weight_in_family(rapport_2026, 4, cite, army)` rend `Some(1)` ; `weight_in_family(army, 1, agent, build)` rend le même
+    /// compte que `weight(army, agent, build)` dans une base dont la famille comptée est 1.
+    /// Ce qu'elle fait : rend `self.memory.weight(source_node_id, family, role_node_id, target_node_id)`.
+    pub fn weight_in_family(&self, source_node_id: NodeId, family: u8, role_node_id: NodeId, target_node_id: NodeId) -> Option<Count> {
+        self.memory.weight(source_node_id, family, role_node_id, target_node_id)
+    }
+
+    /// links_in_family — À quoi ça sert : les cibles d'un rôle dans une famille quelconque, les plus fortes d'abord (D19).
+    /// Exemple : `links_in_family(rapport_2026, 4, cite)` rend `[(army, 1)]`.
+    /// Ce qu'elle fait : rend `sorted_by_count(self.memory.links(source_node_id, family, role_node_id))`.
+    pub fn links_in_family(&self, source_node_id: NodeId, family: u8, role_node_id: NodeId) -> Vec<(NodeId, Count)> {
+        sorted_by_count(self.memory.links(source_node_id, family, role_node_id))
+    }
+
+    /// sources_in_family — À quoi ça sert : le sens inverse : qui pointe vers cette cible par ce rôle, dans cette famille. C'est la
+    /// lecture du miroir, gratuite.
+    /// Exemple : `sources_in_family(army, 4, cite)` rend `[rapport_2026]` : les documents qui citent army.
+    /// Ce qu'elle fait : prend `self.memory.sources(target_node_id, family, role_node_id)`, la trie par id, la rend.
+    pub fn sources_in_family(&self, target_node_id: NodeId, family: u8, role_node_id: NodeId) -> Vec<NodeId> {
+        let mut source_node_ids = self.memory.sources(target_node_id, family, role_node_id);
+        source_node_ids.sort_unstable();
+        source_node_ids
     }
 
 }
