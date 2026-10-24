@@ -1230,3 +1230,22 @@ médiane 4,1 ms avant et 3,9 ms après ; T1.18 1,59 s et 1,61 s ; nuit (T8.19) 2
 - **Rust** : `Adj::entry` promeut en trois temps (E0506) ; les tranches rendent
   `Box<dyn Iterator>` ; `Key` archivée doit dériver `Ord` ; `unsafe {…} as T` ne se parse pas ;
   rkyv archive un tuple en `ArchivedTuple2` (`.0`/`.1`) ; `is` est un mot-clé Python.
+
+## D59 — Le pont Python (étape 10, pas 3) se code après l'étape 5, avant les étapes 7, 8 et 9 `✅` (24 octobre 2026, validé)
+
+**Amende l'ordre de `roadmap/00-index.md` §3** (« chaque étape ne dépend que de ce qui est au-dessus »), pour un seul pas.
+
+**Pourquoi.** Le plan d'action de Cortex (`../docs/PLAN-INTELLECT.md` §7, validé le même jour) commence par mesurer, sans
+aucun modèle de langage, ce que takalaya contient après l'ingestion de Wikipédia : pour chaque question de 2WikiMultihopQA,
+ses triplets de preuve existent-ils dans la base ? Cette mesure demande d'écrire dans takalaya depuis le POC de Cortex, qui est
+en Python. Sans le pont, rien ne peut commencer ; et les étapes 7 (langues), 8 (calques, nuit) et 9 (export) ne sont pas
+nécessaires à cette mesure ni au premier banc d'essai.
+
+**La règle.**
+1. Après `cargo test --test walk` 16/16 (étape 5), l'utilisateur code `python.rs` avec la roadmap 10 pas 3, adaptée par
+   l'assistant : le pont n'expose que les fonctions qui existent alors (résoudre, écrire, lire, parcours) ; `night`,
+   `accumulate_in_family`, `weight_in_family`… s'y ajoutent à leur étape, et `test_takalaya.py` est découpé de même.
+2. Les étapes 7, 8 et 9 se codent ensuite, pendant les phases 6 et 7 du plan (entraînements sur le serveur).
+3. Les autres pas de l'étape 10 (1 : PMI vivant ; 2 : familles libres ; 4 : bascule du POC) ne bougent pas.
+
+**Vert quand :** `python test_takalaya.py` passe ses tests des étapes 1 à 5, avec un module construit par `maturin`.

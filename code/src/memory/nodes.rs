@@ -1,0 +1,74 @@
+//! Un nœud = deux tables et sa marge ; la base est dense, un calque est creux (D52.1, D54, D57).
+use super::adj::{Adj, Edge};
+use crate::{Count, NodeId};
+use rkyv::{Archive, Deserialize, Serialize};
+use rustc_hash::FxHashMap;
+
+#[derive(Default, Archive, Serialize, Deserialize)]
+pub struct Node {
+    /// La table sortante : (clé, compte + PMI).
+    pub(crate) out: Adj<Edge>,
+    /// La table entrante, le miroir : (clé, compte) — le PMI d'un miroir n'est lu par personne (D57).
+    pub(crate) r#in: Adj<Count>,
+    /// La marge : Σ des comptes sortants + entrants de la famille statistique (`families.stats` du `Layout`), entretenue par
+    /// `link` / `set` quand c'est cette famille qu'on écrit (D53, D57). C'est le `m(x)` du PMI.
+    pub(crate) margin: u64,
+}
+
+/// La base est DENSE (ids 1, 2, 3… → un Vec indexé par id) ; un calque (étape 8) est CREUX.
+#[derive(Archive, Serialize, Deserialize)]
+pub enum NodeStore {
+    Dense(Vec<Node>),
+    Sparse(FxHashMap<NodeId, Node>),
+}
+
+impl Default for NodeStore {
+    fn default() -> Self {
+        NodeStore::Dense(Vec::new())
+    }
+}
+
+impl NodeStore {
+    /// PIÈGE : l'id 0 n'existe pas — la case 0 du Vec est un trou, pas un nœud.
+    pub fn get(&self, node_id: NodeId) -> Option<&Node> {
+        if node_id == 0 {
+            return None;
+        }
+        match self {
+            NodeStore::Dense(nodes) => nodes.get(node_id as usize),
+            NodeStore::Sparse(nodes) => nodes.get(&node_id),
+        }
+    }
+    pub fn get_mut(&mut self, node_id: NodeId) -> Option<&mut Node> {
+        if node_id == 0 {
+            return None;
+        }
+        match self {
+            NodeStore::Dense(nodes) => nodes.get_mut(node_id as usize),
+            NodeStore::Sparse(nodes) => nodes.get_mut(&node_id),
+        }
+    }
+    pub fn contains(&self, node_id: NodeId) -> bool {
+        self.get(node_id).is_some()
+    }
+    /// Crée le nœud (vide) s'il n'existe pas.
+    pub fn touch(&mut self, node_id: NodeId) {
+        match self {
+            NodeStore::Dense(nodes) => {
+                if nodes.len() <= node_id as usize {
+                    nodes.resize_with(node_id as usize + 1, Node::default)
+                }
+            }
+            NodeStore::Sparse(nodes) => {
+                nodes.entry(node_id).or_default();
+            }
+        }
+    }
+    /// Les ids existants (Dense : 1..len ; l'id 0 n'existe jamais).
+    pub fn ids(&self) -> Box<dyn Iterator<Item = NodeId> + '_> {
+        match self {
+            NodeStore::Dense(nodes) => Box::new(1..nodes.len() as NodeId),
+            NodeStore::Sparse(nodes) => Box::new(nodes.keys().copied()),
+        }
+    }
+}

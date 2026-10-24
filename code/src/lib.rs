@@ -3,7 +3,7 @@
 //! Trois couches, du bas vers le haut :
 //! - `symbols` : la table chaîne ↔ entier (B1). FAIT.
 //! - `memory`  : le graphe, **en entiers uniquement**, gardien de SES invariants
-//!               (réflexif, poids négatif → `MemoryError`). À ÉCRIRE.
+//!   (réflexif, poids négatif → `MemoryError`). À ÉCRIRE.
 //! - `Takalaya` (ici, dans lib.rs) : la **fusion** des deux, MINCE — elle traduit
 //!   chaîne ↔ id, délègue, présente (tri lisible, forme texte, disque). Aucune
 //!   validation en propre : `TakalayaError` fusionne `SymbolError` et `MemoryError`
@@ -13,23 +13,96 @@
 //! pour le remplir, pas à pas, dans `../roadmap/01-noyau.md`.
 
 pub mod ids;
-pub mod symbols;
 pub mod memory;
+pub mod reserved;
+pub mod symbols;
 
-use rkyv::{Archive, Deserialize, Serialize, to_bytes, from_bytes};
+use rkyv::{Archive, Deserialize, Serialize, from_bytes, to_bytes};
 use std::fs::{read, write};
 use std::path::Path;
-
-use memory::{Memory, MemoryError};
-use symbols::{SymbolError, Symbols};
 use thiserror::Error;
+
+use ids::IdSpace;
+pub use memory::Families; // D58 : Cortex et les tests construisent leurs familles
+use memory::{Layout, Memory, MemoryError, Skeleton};
+pub use reserved::*;
+use symbols::{SymbolError, Symbols};
 
 pub type NodeId = u32;
 pub type Depth = u32;
 pub type Count = u32;
 pub type PMI = f32;
+pub type LangId = u16;
+pub type LabelId = u32;
 
 pub const ALPHA: f64 = 0.75;
+
+/// Les 55 noms réservés, dans l'ordre de leurs ids : le premier reçoit l'id 1, le dernier l'id 55.
+/// Chaque constante de `reserved.rs` vaut la position de son nom ici (KIND = 1 ↔ "kind", AXE = 55 ↔ "axe").
+pub const RESERVED: [&str; 55] = [
+    // rôles 1..=20
+    "kind",
+    "assoc",
+    "is_a",
+    "est",
+    "dénote",
+    "de",
+    "traduit",
+    "≈",
+    "instance",
+    "exception",
+    "polarité",
+    "modalité",
+    "temps",
+    "aspect",
+    "quant",
+    "valeur",
+    "cmp",
+    "contexte",
+    "tête",
+    "attribut",
+    // natures 21..=35
+    "réservé",
+    "notion",
+    "composé",
+    "événement",
+    "groupe",
+    "quantité",
+    "nombre",
+    "rôle",
+    "individu",
+    "schéma",
+    "motif",
+    "langue",
+    "verbe",
+    "nom",
+    "unité",
+    // valeurs de portée 36..=46 (étape 4)
+    "non",
+    "possible",
+    "obligatoire",
+    "souhaitable",
+    "passé",
+    "futur",
+    "en_cours",
+    "tous",
+    "certains",
+    "aucun",
+    "la_plupart",
+    // comparateurs 47..=52 (étape 4)
+    "=",
+    ">",
+    "<",
+    "~",
+    ">=",
+    "<=",
+    // rôles de comparaison 53..=55
+    "supérieur",
+    "inférieur",
+    "axe",
+];
+
+pub const QUALIFIERS: [NodeId; 5] = [ATTRIBUT, QUANT, VALEUR, CMP, CONTEXTE];
 
 // La struct `Takalaya { symbols, memory }`, l'enum `TakalayaError` (la fusion) et la
 // persistance s'écrivent ici — roadmap/01-noyau.md, pas 6 à 9.
@@ -44,120 +117,472 @@ pub enum TakalayaError {
     Io(String),
     #[error("fichier illisible : {0}")]
     Corrupt(String),
+    #[error("absent du vocabulaire : {0}")]
+    NotInVocabulary(String),
 }
 
-#[derive(Default, Archive, Serialize, Deserialize)]
+#[derive(Archive, Serialize, Deserialize)]
 pub struct Takalaya {
+    ids: IdSpace,
     symbols: Symbols,
     memory: Memory,
+    /// La langue des textes (D55) : la table où une chaîne nue est cherchée. Fixée par `new`, sauvée avec la base.
+    lang: LangId,
 }
 
 impl Takalaya {
-    pub fn new() -> Takalaya {
-        Takalaya::default()
-    }
-
-    pub fn accumulate(&mut self, source_symbol: &str, target_symbol: &str, count: Count) -> Result<(), TakalayaError> {
-        let source_node_id = self.symbols.intern(source_symbol)?;
-        let target_node_id = self.symbols.intern(target_symbol)?;
-        self.memory.accumulate(source_node_id, target_node_id, count)?;
-        Ok(())
-    }
-
-    pub fn replace(&mut self, source_symbol: &str, target_symbol: &str, count: Count) -> Result<(), TakalayaError> {
-        let source_node_id = self.symbols.intern(source_symbol)?;
-        let target_node_id = self.symbols.intern(target_symbol)?;
-        self.memory.set(source_node_id, target_node_id, count)?;
-        Ok(())
-    }
-
-    /// Le COMPTE du lien. Une lecture ne crée rien : `id()`, jamais `intern()` —
-    /// sinon weight("inconnu", …) fabriquerait des notions fantômes (T1.5, T1.10).
-    /// Et l'absence est une valeur (None), pas une panique : pas de unwrap.
-    pub fn weight(&self, source_symbol: &str, target_symbol: &str) -> Option<Count> {
-        self.memory
-            .weight(self.symbols.id(source_symbol)?, self.symbols.id(target_symbol)?)
-    }
-
-    /// Le PMI en cache du lien — la lecture dédiée, séparée de weight (deux objets).
-    pub fn pmi(&self, source_symbol: &str, target_symbol: &str) -> Option<PMI> {
-        self.memory
-            .pmi(self.symbols.id(source_symbol)?, self.symbols.id(target_symbol)?)
-    }
-
-    // --- Squelettes des pas 7 à 9 : le binaire de tests compile, chaque todo!()
-    // --- panique proprement jusqu'à ce que tu le remplaces.
-    pub fn links(&self, source_symbol: &str) -> Vec<(&str, Count)> {
-        let Some(source_node_id) = self.symbols.id(source_symbol) else {
-            return Vec::new();
+    /// Une base neuve dont les textes sont en `lang_name` (D55), et dont les arêtes sont rangées selon `families`
+    /// (D58) : les deux sont des choix de celui qui remplit la base, sauvés avec elle ; aucun n'a de valeur par défaut.
+    /// La table 0 « vocabulaire » (remplie au pas 4), puis la table 1, la langue des textes.
+    pub fn new(lang_name: &str, families: Families) -> Takalaya {
+        assert_ne!(
+            lang_name, VOCABULARY_NAME,
+            "« {VOCABULARY_NAME} » est la table du vocabulaire, pas une langue de textes"
+        );
+        assert!(
+            families.are_distinct(),
+            "deux fonctions de famille partagent un numéro : {families:?}"
+        );
+        let mut symbols = Symbols::new();
+        let vocabulary_lang_id = symbols.lang_id_or_create(VOCABULARY_NAME); // la PREMIÈRE table créée : 0
+        debug_assert_eq!(vocabulary_lang_id, VOCABULARY);
+        let lang = symbols.lang_id_or_create(lang_name); // 1
+        // la DISPOSITION : les familles reçues du remplisseur, et le rôle de tête du vocabulaire (D58)
+        let mut takalaya = Takalaya {
+            ids: IdSpace::new(),
+            symbols,
+            memory: Memory::new(Layout {
+                families,
+                kind: KIND,
+            }),
+            lang,
         };
-        let mut result: Vec<(&str, Count)> = self
-            .memory
-            .links(source_node_id)
-            .into_iter()
-            // name() rend Option — mais un id sorti de Memory vient toujours
-            // d'intern, donc a un nom : unwrap = l'invariant, pas un pari
-            .map(|(target_node_id, count)| (self.symbols.name(target_node_id).unwrap(), count))
-            .collect();
-        // le tri vit ici (D19) : compte décroissant, puis nom croissant —
-        // le départage par nom exige les noms, que Memory n'a pas
-        result.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
-        result
-    }
-
-    /// Tous les candidats, triés — la LIMITE appartient à l'appelant (décision du
-    /// 04/09, D20 amendée) : c'est le curseur `largeur` de l'étape 5 qui tronquera.
-    pub fn closests(&self, source_symbol: &str) -> Vec<(&str, f32)> {
-        let Some(source_node_id) = self.symbols.id(source_symbol) else {
-            return Vec::new();
-        };
-        let mut result: Vec<(&str, f32)> = self
-            .memory
-            .closests(source_node_id)
-            .into_iter()
-            .map(|(candidate_node_id, score)| (self.symbols.name(candidate_node_id).unwrap(), score))
-            .collect();
-        // f32 n'a pas d'Ord (NaN) → total_cmp, l'ordre total IEEE — c'est LA
-        // différence avec le tri des comptes de links (cmp)
-        result.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(b.0)));
-        result
-    }
-
-    pub fn notion_count(&self) -> usize {
-        self.symbols.len()
-    }
-    pub fn global_links_count(&self) -> usize {
-        self.memory.global_links_count()
-    }
-    /// La forme lisible (pas 8, T1.12) : TOUTES les notions (via symbols, pas via
-    /// memory — les notions sans lien comptent aussi), triées par nom ; dessous,
-    /// les liens triés par compte décroissant puis nom, un par ligne.
-    pub fn to_text(&self) -> String {
-        let mut names: Vec<&str> = (0..self.symbols.len() as u32)
-            .map(|id| self.symbols.name(id).unwrap())
-            .collect();
-        names.sort();
-        let mut result = String::new();
-        for name in names {
-            result.push_str(name);
-            result.push('\n');
-            let id = self.symbols.id(name).unwrap();
-            let mut links: Vec<(&str, Count)> = self
-                .memory
-                .links(id)
-                .into_iter()
-                .map(|(t, c)| (self.symbols.name(t).unwrap(), c))
-                .collect();
-            links.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
-            for (t, c) in links {
-                result.push_str(&format!("  {t} {c}\n"));
+        // les 55 réservés, ids 1..=55 dans l'ordre de RESERVED (pas notion_in : NOTION n'existe pas encore)
+        for reserved_name in RESERVED {
+            let node_id = takalaya.ids.next();
+            takalaya.memory.touch(node_id);
+            takalaya
+                .symbols
+                .bind(VOCABULARY, reserved_name, node_id)
+                .unwrap();
+        }
+        // leurs natures, une fois les 55 créés : une arête exige que sa cible existe
+        for node_id in 1..=RESERVED_COUNT {
+            // `réservé` ne peut pas se déclarer lui-même : ce serait l'arête 21 → 21 (Reflexive)
+            if node_id != RESERVE {
+                takalaya.declare(node_id, RESERVE).unwrap();
+            }
+            if is_reserved_role(node_id) {
+                takalaya.declare(node_id, ROLE).unwrap();
             }
         }
-        result
+        takalaya
+    }
+
+    // ══ 1. RÉSOUDRE : le SEUL endroit où une chaîne entre (D56) ══════════════════════════
+    /// Un MOT de la langue des textes → son id, créé s'il manque (le tampon).
+    pub fn intern(&mut self, text: &str) -> Result<NodeId, TakalayaError> {
+        self.notion_in(self.lang, text)
+    }
+
+    /// Un mot de la langue des textes → son id, sans rien créer.
+    pub fn id(&self, text: &str) -> Option<NodeId> {
+        self.symbols.id_in(self.lang, text)
+    }
+
+    /// Un NOM DE RÔLE → son id dans le vocabulaire, créé s'il manque (la déclaration `rôle` : pas 4).
+    pub fn role(&mut self, name: &str) -> Result<NodeId, TakalayaError> {
+        let node_id = self.notion_in(VOCABULARY, name)?;
+        if !self.has_nature(node_id, ROLE) {
+            self.declare(node_id, ROLE)?;
+        }
+        Ok(node_id)
+    }
+
+    /// Un nom du vocabulaire (rôle, nature, valeur de portée, comparateur) → son id, sans rien créer.
+    pub fn vocabulary_id(&self, name: &str) -> Option<NodeId> {
+        self.symbols.id_in(VOCABULARY, name)
+    }
+
+    /// Le nom affiché : l'étiquette dans la langue des textes, sinon la première étiquette.
+    pub fn name(&self, node_id: NodeId) -> Option<&str> {
+        self.symbols
+            .name_in(node_id, self.lang)
+            .or_else(|| self.symbols.name(node_id))
+    }
+
+    fn role_name(&self, role_node_id: NodeId) -> &str {
+        self.name(role_node_id).unwrap_or("?")
+    }
+
+    /// Le nom de la langue des textes.
+    pub fn text_lang(&self) -> &str {
+        self.symbols.lang_name(self.lang)
+    }
+
+    /// La valeur d'un rôle fermé (portée, comparateur) doit être un mot du vocabulaire (D55).
+    fn check_value(
+        &self,
+        role_node_id: NodeId,
+        value_node_id: NodeId,
+    ) -> Result<(), TakalayaError> {
+        if takes_vocabulary_value(role_node_id)
+            && self.symbols.lang_of(value_node_id) != Some(VOCABULARY)
+        {
+            let value_text = self
+                .name(value_node_id)
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("#{value_node_id}"));
+            return Err(TakalayaError::NotInVocabulary(value_text));
+        }
+        Ok(())
+    }
+
+    // ══ 2. ÉCRIRE et 3. LIRE, par ids : §3.4.5 — les fonctions de l'étape 1 ci-dessous sont à remplacer ══
+
+    // ════ la disposition de la base ════
+
+    /// families — À quoi ça sert : les numéros de famille de cette base, choisis par celui qui l'a remplie, à sa création (D58).
+    /// Toute fonction de la façade qui parle à `Memory` y lit sa famille : aucune n'en écrit le numéro.
+    /// Exemple : après `Takalaya::new("fr", Families { structure: 0, stats: 1, nature: 2, derived: 3 })`, `families().stats` vaut 1 ;
+    /// une base rechargée par `load` rend les mêmes quatre numéros, lus dans le fichier.
+    /// Ce qu'elle fait : rend `self.memory.layout().families` (`Families` est `Copy`).
+    pub fn families(&self) -> Families {
+        self.memory.layout().families
+    }
+
+    // ════ les natures (pas 4) : une arête (famille nature, EST, nature) ════
+
+    /// declare — À quoi ça sert : écrire « ce nœud est un … ». C'est la seule façon de poser une nature ; rien ne la retire.
+    /// Exemple : `declare(56, VERBE)` écrit (2, est, 33) dans la table sortante de build, et le miroir dans la table entrante
+    /// de verbe. `declare(21, RESERVE)` est refusé par `MemoryError::Reflexive`.
+    /// Ce qu'elle fait : lit la famille des natures avant l'emprunt mutable de `self.memory`, puis écrit l'arête de compte 1.
+    fn declare(&mut self, node_id: NodeId, nature_node_id: NodeId) -> Result<(), MemoryError> {
+        let nature_family = self.families().nature;
+        self.memory
+            .link(node_id, nature_family, EST, nature_node_id, 1)
+    }
+
+    // dans impl Takalaya
+    /// À quoi ça sert : « ce nœud est-il un … ? », pour une notion (par son arête) comme pour un composé (par sa tête).
+    ///
+    /// Exemple : `has_nature(56, VERBE)` vrai (l'arête existe) ; `has_nature(61, EVENEMENT)` vrai : 61 n'a aucune arête de
+    /// nature, mais sa tête 56 est un verbe ; `has_nature(61, COMPOSE)` vrai : 61 a une tête ; `has_nature(57, EVENEMENT)`
+    /// faux : army n'a pas de tête ; `has_nature(61, ROLE)` faux : rôle ne se déduit pas.
+    ///
+    /// Ce qu'elle fait :
+    ///   1. si `self.memory.has(node_id, self.families().nature, EST, nature_node_id)`, rend vrai ;
+    ///   2. traduit la nature demandée en la nature que la tête doit avoir : EVENEMENT → VERBE, GROUPE → NOM,
+    ///      QUANTITE → UNITE, COMPOSE → 0 (aucune condition) ; pour toute autre nature, rend faux ;
+    ///   3. si `self.memory.head(node_id)` ne rend rien, rend faux ;
+    ///   4. sinon, si la nature demandée est COMPOSE, rend vrai ; sinon rend `self.has_nature(tête, nature traduite)`
+    ///      (récursif : une tête peut être elle-même un composé).
+    ///
+    /// Idiome : l'étape 2 est un `match nature_node_id { EVENEMENT => VERBE, GROUPE => NOM, QUANTITE => UNITE, COMPOSE => 0,
+    /// _ => return false }` ; les constantes de `reserved.rs` sont des `const`, elles s'écrivent dans un motif.
+    fn has_nature(&self, node_id: NodeId, nature_node_id: NodeId) -> bool {
+        if self
+            .memory
+            .has(node_id, self.families().nature, EST, nature_node_id)
+        {
+            return true;
+        }
+        // la nature que la tête doit avoir ; 0 = aucune condition (composé : il suffit d'avoir une tête)
+        let head_nature_node_id = match nature_node_id {
+            EVENEMENT => VERBE,
+            GROUPE => NOM,
+            QUANTITE => UNITE,
+            COMPOSE => 0,
+            _ => return false,
+        };
+        let Some(head_node_id) = self.memory.head(node_id) else {
+            return false;
+        };
+        nature_node_id == COMPOSE || self.has_nature(head_node_id, head_nature_node_id)
+    }
+
+    /// is — À quoi ça sert : la même question que `has_nature`, pour Cortex.
+    /// Exemple : `is(57, NOTION)` est vrai (army a été créé par `intern`) ; `is(59, ROLE)` est vrai ; `is(57, ROLE)` est faux.
+    /// Ce qu'elle fait : rend `self.has_nature(node_id, nature_node_id)`.
+    pub fn is(&self, node_id: NodeId, nature_node_id: NodeId) -> bool {
+        self.has_nature(node_id, nature_node_id)
+    }
+
+    /// members — À quoi ça sert : tous les nœuds qui ont cette nature, triés par id.
+    /// Exemple : `members(ROLE)` donne les 23 rôles réservés, puis 59 et 60 (agent, patient) : 25 ids.
+    /// Ce qu'elle fait : la tranche (famille nature, EST) de la table entrante de la nature, triée.
+    pub fn members(&self, nature_node_id: NodeId) -> Vec<NodeId> {
+        let mut node_ids = self
+            .memory
+            .sources(nature_node_id, self.families().nature, EST);
+        node_ids.sort();
+        node_ids
+    }
+
+    /// role_count — À quoi ça sert : le nombre de rôles connus.
+    /// Exemple : une base neuve donne 23 ; après `role("agent")`, 24.
+    /// Ce qu'elle fait : compte la tranche entrante (famille nature, EST) de ROLE.
+    pub fn role_count(&self) -> usize {
+        self.memory.sources(ROLE, self.families().nature, EST).len()
+    }
+
+    // ════ écrire : par ids, le rôle toujours en argument ════
+
+    /// accumulate — À quoi ça sert : ajouter `count` au lien `source →rôle→ cible` du profil. C'est la seule écriture du
+    /// profil, et le rôle est toujours un argument.
+    /// Exemple : `accumulate(56, 58, 57, 3)` puis `accumulate(56, 58, 57, 1)` : le compte de army →agent→ build vaut 4.
+    /// `accumulate(56, POLARITE, nn, 1)`, avec « nn » un mot du texte, est refusé par `NotInVocabulary("nn")`.
+    /// `accumulate(56, 58, 56, 1)` (army agent army) est refusé par `Memory(Reflexive)`, l'erreur de `Memory`.
+    /// Ce qu'elle fait : 1. `self.check_value(role_node_id, target_node_id)?` ;
+    /// 2. `let stats_family = self.families().stats;` (avant l'appel : voir le piège d'emprunt) ;
+    /// 3. `self.memory.link(source_node_id, stats_family, role_node_id, target_node_id, count)?` — le `?` convertit le
+    ///    `MemoryError` en `TakalayaError` (le `#[from]` de l'enum) ; 4. rend `Ok(())`.
+    pub fn accumulate(
+        &mut self,
+        source_node_id: NodeId,
+        role_node_id: NodeId,
+        target_node_id: NodeId,
+        count: Count,
+    ) -> Result<(), TakalayaError> {
+        self.check_value(role_node_id, target_node_id)?;
+        let stats_family = self.families().stats;
+        self.memory.link(
+            source_node_id,
+            stats_family,
+            role_node_id,
+            target_node_id,
+            count,
+        )?;
+        Ok(())
+    }
+
+    /// replace — À quoi ça sert : remplacer le compte d'un lien au lieu de l'ajouter : une correction humaine.
+    /// Exemple : après les deux écritures, `replace(56, 58, 57, 10)` : `weight(56, 58, 57)` vaut 10 (pas 13), et
+    /// `weight_all(56, 57)` vaut 12 (10 en agent + 2 en patient).
+    /// Ce qu'elle fait : comme `accumulate`, avec `self.memory.set(…)` au lieu de `self.memory.link(…)`.
+    pub fn replace(
+        &mut self,
+        source_node_id: NodeId,
+        role_node_id: NodeId,
+        target_node_id: NodeId,
+        count: Count,
+    ) -> Result<(), TakalayaError> {
+        self.check_value(role_node_id, target_node_id)?;
+        let stats_family = self.families().stats;
+        self.memory.set(
+            source_node_id,
+            stats_family,
+            role_node_id,
+            target_node_id,
+            count,
+        )?;
+        Ok(())
+    }
+
+    /// sleep — À quoi ça sert : le « sommeil » (D38) : recalculer le PMI de toutes les arêtes du profil. Le PMI est rangé
+    /// dans chaque arête sortante (`Edge.pmi`) et n'est pas mis à jour à chaque écriture : `sleep` le remet à jour d'un coup.
+    /// Exemple : avant `sleep()`, `pmi(56, 58, 57)` rend `Some(0.0)` (jamais calculé) ; après, un nombre (T2.15 vérifie
+    /// les quatre valeurs du cours 09).
+    /// Ce qu'elle fait : `self.memory.global_pmi_update()` — sans argument : `memory/` lit la famille comptée dans le
+    /// `Layout` de la base (`layout.families.stats`, D57, D58).
+    pub fn sleep(&mut self) {
+        self.memory.global_pmi_update();
+    }
+
+    // ════ lire : par ids ════
+
+    /// weight — À quoi ça sert : le compte d'un lien du profil pour UN rôle précis : combien de fois `accumulate` a écrit
+    /// `source →rôle→ cible`.
+    /// La famille n'est pas un argument : `weight` lit là où `accumulate` écrit, dans la famille comptée. Son numéro est rangé
+    /// dans la base (D58) et se relit par `self.families().stats`. Avec les familles des tests (`stats: 1`), `Memory::weight`
+    /// reçoit (56, 1, 58, 57) : il cherche l'arête (famille 1, rôle agent, cible build) dans la table sortante d'army.
+    /// Le rôle, lui, est un argument : c'est la question de l'appelant (agent ? patient ?). L'appelant l'a résolu avant, par
+    /// `role("agent")` ou `vocabulary_id("agent")` (§3.4.4), et `weight` le passe tel quel à `Memory::weight`.
+    /// Exemple : `weight(56, 58, 57)` (army agent build) rend `Some(3)` ; `weight(56, 58, 60)` (army agent dam) rend `None`.
+    /// Ce qu'elle fait : rend `self.memory.weight(source_node_id, self.families().stats, role_node_id, target_node_id)`.
+    pub fn weight(
+        &self,
+        source_node_id: NodeId,
+        role_node_id: NodeId,
+        target_node_id: NodeId,
+    ) -> Option<Count> {
+        self.memory.weight(
+            source_node_id,
+            self.families().stats,
+            role_node_id,
+            target_node_id,
+        )
+    }
+
+    /// weight_all — À quoi ça sert : le compte d'un lien, TOUS rôles additionnés ; le nom le dit.
+    /// La famille n'est pas un argument, comme pour `weight` : c'est la famille comptée, `self.families().stats`.
+    /// Exemple : `weight_all(56, 57)` (army → build) rend `Some(5)` : 3 en agent + 2 en patient ; `weight_all(56, 60)` rend `None`.
+    /// Ce qu'elle fait : rend `self.memory.weight_all(source_node_id, self.families().stats, target_node_id)`.
+    pub fn weight_all(&self, source_node_id: NodeId, target_node_id: NodeId) -> Option<Count> {
+        self.memory
+            .weight_all(source_node_id, self.families().stats, target_node_id)
+    }
+
+    /// pmi — À quoi ça sert : le PMI rangé dans l'arête d'un rôle précis : à quel point ce lien est plus fréquent que le
+    /// hasard (le cours 09). Rempli par `sleep`, ou à chaque écriture à l'étape 10.
+    /// Exemple : `pmi(56, ASSOC, 57)` rend `None` : aucun lien `assoc` n'a été écrit ; après `sleep()`, `pmi(56, 58, 57)`
+    /// rend un nombre.
+    /// Ce qu'elle fait : rend `self.memory.pmi(source_node_id, role_node_id, target_node_id)` — pas de famille : le PMI
+    /// n'existe que dans la famille comptée, que `memory/` lit dans le `Layout` (D57, D58).
+    pub fn pmi(
+        &self,
+        source_node_id: NodeId,
+        role_node_id: NodeId,
+        target_node_id: NodeId,
+    ) -> Option<PMI> {
+        self.memory
+            .pmi(source_node_id, role_node_id, target_node_id)
+    }
+
+    /// links — À quoi ça sert : les cibles d'un rôle, avec leurs comptes, les plus fortes d'abord.
+    /// La famille n'est pas un argument, comme pour `weight` : c'est la famille comptée, `self.families().stats`.
+    /// Le rôle est un argument, comme pour `weight` : l'appelant l'a résolu par `role` ou `vocabulary_id`, et `links` le passe
+    /// tel quel à `Memory::links`.
+    /// Exemple : `links(56, 58)` (army, agent) rend `[(57, 3)]` ; `links(56, lieu)` rend `[]`.
+    /// Ce qu'elle fait : rend `sorted_by_count(self.memory.links(source_node_id, self.families().stats, role_node_id))`.
+    pub fn links(&self, source_node_id: NodeId, role_node_id: NodeId) -> Vec<(NodeId, Count)> {
+        sorted_by_count(
+            self.memory
+                .links(source_node_id, self.families().stats, role_node_id),
+        )
+    }
+
+    /// links_all — À quoi ça sert : les cibles, tous rôles additionnés, les plus fortes d'abord.
+    /// La famille n'est pas un argument, comme pour `weight` : c'est la famille comptée, `self.families().stats`.
+    /// Exemple : `links_all(56)` rend `[(57, 5)]`.
+    /// Ce qu'elle fait : rend `sorted_by_count(self.memory.links_all(source_node_id, self.families().stats))`.
+    pub fn links_all(&self, source_node_id: NodeId) -> Vec<(NodeId, Count)> {
+        sorted_by_count(self.memory.links_all(source_node_id, self.families().stats))
+    }
+
+    /// closests — À quoi ça sert : les nœuds dont le profil ressemble à celui de la source, avec leur score, les plus
+    /// proches d'abord. Rend tous les candidats : c'est l'appelant qui garde les k premiers (D20).
+    /// Exemple : avec math →assoc→ science 2, math →assoc→ calcul 3, physique →assoc→ science 4, physique →assoc→ calcul 1,
+    /// `closests(math)` rend `[(physique, 4/3 + 0,75)]` (le score se calcule dans `Memory::closests`, pas 3.3).
+    /// Ce qu'elle fait : 1. `let mut results = self.memory.closests(source_node_id);` (la famille vient du `Layout`, D57, D58) ;
+    /// 2. trie par score décroissant avec `total_cmp` (un `f32` n'a pas d'ordre total : `cmp` n'existe pas), puis par id
+    ///    croissant à score égal ; 3. rend `results`.
+    pub fn closests(&self, source_node_id: NodeId) -> Vec<(NodeId, f32)> {
+        let mut results = self.memory.closests(source_node_id);
+        results.sort_by(|left, right| {
+            right
+                .1
+                .total_cmp(&left.1)
+                .then_with(|| left.0.cmp(&right.0))
+        });
+        results
+    }
+
+    /// notion_count — À quoi ça sert : le nombre de nœuds nommés. Un rôle créé au run (« agent ») compte ; les 55 réservés,
+    /// à partir du pas 4, ne comptent pas.
+    /// Exemple : une base neuve rend 0 ; après l'exemple, 5 (army, build, dam, agent, patient).
+    /// Ce qu'elle fait, À CE PAS : rend `self.symbols.notion_count()`. Au pas 4, quand `new` crée les 55 réservés, elle
+    /// devient `self.symbols.notion_count() - RESERVED.len()` : le tableau `RESERVED` n'existe qu'à partir de ce pas.
+    pub fn notion_count(&self) -> usize {
+        self.symbols.notion_count() - RESERVED.len()
+    }
+
+    /// global_links_count — À quoi ça sert : le nombre d'arêtes du profil, dans toute la base.
+    /// La famille n'est pas un argument, comme pour `weight` : c'est la famille comptée, `self.families().stats`.
+    /// Exemple : après l'exemple, 2 : army →agent→ build et army →patient→ build sont deux arêtes.
+    /// Ce qu'elle fait : rend `self.memory.global_links_count(self.families().stats)`.
+    pub fn global_links_count(&self) -> usize {
+        self.memory.global_links_count(self.families().stats)
+    }
+
+    /// allocated — À quoi ça sert : le prochain id libre, pour les tests (« une partie invalide n'a pas consommé d'id »).
+    /// Exemple, à ce pas : une base neuve rend 1 ; après l'exemple, 6. Au pas 4, une base neuve rend 56 (les 55 réservés ont
+    /// pris 1 à 55) et l'exemple mène à 61.
+    /// Ce qu'elle fait : rend `self.ids.allocated()`. C'est un relais d'une ligne : le compteur d'ids est `IdSpace`, dans
+    /// `ids.rs`, et son `allocated` est déjà écrit depuis le pas 1.1. `Symbols` ne connaît pas ce compteur : il range des noms.
+    pub fn allocated(&self) -> u32 {
+        self.ids.allocated()
+    }
+
+    /// memory — À quoi ça sert : laisser les tests d'intégration lire la couche du dessous.
+    /// Exemple : `t.memory().links_all(56, t.families().stats)` rend les mêmes liens que `t.links_all(56)`, sans le tri.
+    /// Ce qu'elle fait : rend `&self.memory`.
+    pub fn memory(&self) -> &Memory {
+        &self.memory
+    }
+
+    /// to_text — À quoi ça sert : la forme lisible de la base, pour un humain qui la relit et pour T1.12 : chaque notion
+    /// nommée, triée par nom, et sous elle ses liens du profil, les plus forts d'abord. Elle reste par chaînes : c'est une
+    /// sortie, Cortex ne la lit pas.
+    /// Exemple : après `assoc_s("math", "science", 2)`, `assoc_s("math", "calcul", 3)`, `accumulate_s("army", "agent", "build", 3)`
+    /// et `accumulate_s("army", "patient", "build", 2)`, elle rend ces 12 lignes (mesuré à ce pas) :
+    /// `agent` / `army` / `  --agent--> build 3` / `  --patient--> build 2` / `assoc` / `build` / `calcul` / `math` /
+    /// `  calcul 3` / `  science 2` / `patient` / `science`.
+    /// Une notion sans lien sortant a sa ligne seule (build, calcul). « assoc » a la sienne à ce pas, parce que `assoc_s`
+    /// l'a créé comme un rôle neuf ; au pas 4, c'est le réservé n° 2 et `to_text` le saute.
+    /// Ce qu'elle fait :
+    ///   1. `let mut names: Vec<(NodeId, &str)> = self.symbols.notions().filter_map(|(node_id, _)| self.name(node_id).map(|name| (node_id, name))).collect();`
+    ///      — `notions()` donne chaque nœud nommé ; `self.name` prend son nom dans la langue des textes s'il en a un ;
+    ///   2. trie `names` par nom : `names.sort_by_key(|&(_, name)| name);` ;
+    ///   3. pour chaque `(node_id, name)` : écrit `name` puis `'\n'` ; prend ses arêtes du profil,
+    ///      `self.memory.out(node_id).unwrap().family(self.families().stats)` (le `unwrap` est sûr : `notion_in` a fait `touch`,
+    ///      donc tout nœud nommé a sa table sortante), et en fait des triplets `Vec<(&str, &str, Count)>` :
+    ///      `(self.role_name(key.role()), self.name(key.node).unwrap_or("?"), edge.count)` ;
+    ///   4. trie les triplets par compte décroissant, puis par nom de cible croissant (le même `sort_by` que `sorted_by_count`,
+    ///      sur `.2` puis `.1`) ;
+    ///   5. écrit chaque triplet sur une ligne : `format!("  {cible} {compte}\n")` si le nom du rôle est "assoc" (le format de
+    ///      l'étape 1, que T1.12 cherche : « calcul 3 »), `format!("  --{rôle}--> {cible} {compte}\n")` sinon ;
+    ///   6. rend le texte.
+    pub fn to_text(&self) -> String {
+        let mut names: Vec<(NodeId, &str)> = self
+            .symbols
+            .notions()
+            .filter(|&(node_id, _)| node_id > RESERVED_COUNT)
+            .filter_map(|(node_id, _)| self.name(node_id).map(|name| (node_id, name)))
+            .collect();
+        names.sort_by_key(|&(_, name)| name);
+        let mut text = String::new();
+        for (node_id, name) in names {
+            text.push_str(name);
+            text.push('\n');
+            let mut lines: Vec<(&str, String, Count)> = self
+                .memory
+                .out(node_id)
+                .unwrap()
+                .family(self.families().stats)
+                .map(|(key, edge)| {
+                    (
+                        self.role_name(key.role()),
+                        self.render(key.node),
+                        edge.count,
+                    )
+                })
+                .collect();
+            lines.sort_by(|left, right| right.2.cmp(&left.2).then_with(|| left.1.cmp(&right.1)));
+            for (role_name, target_name, count) in lines {
+                if role_name == "assoc" {
+                    text.push_str(&format!("  {target_name} {count}\n"));
+                } else {
+                    text.push_str(&format!("  --{role_name}--> {target_name} {count}\n"));
+                }
+            }
+        }
+        // les composés, par id croissant : l'id, le rendu, le compte
+        for compound_node_id in 1..self.ids.allocated() {
+            if self.memory.is_compound(compound_node_id) {
+                text.push_str(&format!(
+                    "#{compound_node_id} = {} {}\n",
+                    self.render(compound_node_id),
+                    self.memory.compound_count(compound_node_id).unwrap_or(0)
+                ));
+            }
+        }
+        text
     }
 
     pub fn save(&self, path: &Path) -> Result<(), TakalayaError> {
-        let octets = to_bytes::<rkyv::rancor::Error>(self).map_err(|e| TakalayaError::Corrupt(e.to_string()))?;
+        let octets = to_bytes::<rkyv::rancor::Error>(self)
+            .map_err(|e| TakalayaError::Corrupt(e.to_string()))?;
         write(path, &octets).map_err(|e| TakalayaError::Io(e.to_string()))?;
         Ok(())
     }
@@ -172,5 +597,286 @@ impl Takalaya {
             .map_err(|e| TakalayaError::Corrupt(e.to_string()))?;
         Ok(snap)
     }
+
+    fn notion_in(&mut self, lang_id: LangId, text: &str) -> Result<NodeId, TakalayaError> {
+        if text.is_empty() {
+            return Err(SymbolError::EmptyName.into());
+        }
+        if let Some(node_id) = self.symbols.id_in(lang_id, text) {
+            return Ok(node_id);
+        }
+        let node_id = self.ids.next();
+        self.memory.touch(node_id);
+        self.symbols.bind(lang_id, text, node_id)?;
+        self.declare(node_id, NOTION)?;
+        Ok(node_id)
+    }
+
+    // dans impl Takalaya
+    /// À quoi ça sert : créer ou retrouver le composé `tête{rôle: partie, …}`. Rend (l'id, vrai s'il vient d'être créé).
+    ///
+    /// Exemple : `compound(56, &[(59, 57), (60, 58)], 1)` rend `(61, true)` ; `compound(56, &[(60, 58), (59, 57)], 1)`
+    /// rend ensuite `(61, false)`, et `compound_count(61)` vaut 2. `compound(56, &[(59, 999)], 1)` est refusé par `NENode`
+    /// et `allocated()` n'a pas bougé. `compound(56, &[(POLARITE, 57)], 1)` est refusé par `NotInVocabulary("army")` :
+    /// la valeur d'une polarité doit être un mot du vocabulaire (pas 3.4.4).
+    ///
+    /// Ce qu'elle fait :
+    ///   1. pour chaque (rôle, partie) : `self.check_value(rôle, partie)?` ;
+    ///   2. `let skeleton = Skeleton::canonical(&self.memory.layout(), head_node_id, parts);` (la disposition de la base, D58) ;
+    ///   3. si `self.memory.find(&skeleton)` rend un id : `self.memory.bump(id, count)?` et rend `Ok((id, false))` ;
+    ///   4. sinon, AVANT d'allouer : pour chaque clé du squelette, si `key.node` ou `key.role()` n'existe pas
+    ///      (`self.memory.exists`), rend `Err(MemoryError::NENode.into())` ;
+    ///   5. `let id = self.ids.next();` ; `self.memory.touch(id);` ; `self.memory.insert_compound(id, skeleton, count)?;` ;
+    ///   6. rend `Ok((id, true))`.
+    pub fn compound(
+        &mut self,
+        head_node_id: NodeId,
+        parts: &[(NodeId, NodeId)],
+        count: Count,
+    ) -> Result<(NodeId, bool), TakalayaError> {
+        for part in parts {
+            self.check_value(part.0, part.1)?;
+        }
+        let skeleton = Skeleton::canonical(&self.memory.layout(), head_node_id, parts);
+        if let Some(id) = self.memory.find(&skeleton) {
+            self.memory.bump(id, count)?;
+            return Ok((id, false));
+        } else {
+            for key in &skeleton.0 {
+                // Ajout du & pour emprunter au lieu de consommer
+                if !(self.memory.exists(key.node) && self.memory.exists(key.role())) {
+                    return Err(MemoryError::NENode.into());
+                }
+            }
+        }
+        let id = self.ids.next();
+        self.memory.touch(id);
+        self.memory.insert_compound(id, skeleton, count)?;
+        Ok((id, true))
+    }
+
+    /// À quoi ça sert : le corps commun de `event`, `group` et (étape 4) `quantity` : déclarer la nature de la tête, puis
+    /// créer le composé avec un compte de 1.
+    ///
+    /// Exemple : `head_of_nature(56, VERBE, &[(59, 57), (60, 58)])` déclare build verbe (s'il ne l'était pas) et rend 61.
+    /// `head_of_nature(999, VERBE, …)` est refusé par `NENode` : la tête n'existe pas.
+    ///
+    /// Ce qu'elle fait :
+    ///   1. si `!self.memory.exists(head_node_id)`, rend `Err(MemoryError::NENode.into())` (sans ce test, `declare`
+    ///      refuserait aussi, mais l'erreur viendrait d'une écriture de nature, ce qui est moins clair) ;
+    ///   2. si `!self.has_nature(head_node_id, nature_node_id)`, `self.declare(head_node_id, nature_node_id)?` ;
+    ///   3. rend l'id de `self.compound(head_node_id, parts, 1)?` (le booléen « créé » est jeté).
+    fn head_of_nature(
+        &mut self,
+        head_node_id: NodeId,
+        nature_node_id: NodeId,
+        parts: &[(NodeId, NodeId)],
+    ) -> Result<NodeId, TakalayaError> {
+        if !self.memory.exists(head_node_id) {
+            return Err(MemoryError::NENode.into());
+        }
+        if !self.has_nature(head_node_id, nature_node_id) {
+            self.declare(head_node_id, nature_node_id)?;
+        }
+        Ok(self.compound(head_node_id, parts, 1)?.0)
+    }
+
+    /// À quoi ça sert : écrire une phrase : un composé dont la tête est un verbe.
+    ///
+    /// Exemple : `event(56, &[(59, 57), (60, 58)])` rend 61 ; ensuite `is(56, VERBE)` et `is(61, EVENEMENT)` sont vrais.
+    /// Une partie peut être un composé : « les scientifiques croient que [la Terre se réchauffe] » met l'id du composé
+    /// intérieur en patient (étape 3).
+    ///
+    /// Ce qu'elle fait : rend `self.head_of_nature(verb_node_id, VERBE, parts)`.
+    pub fn event(
+        &mut self,
+        verb_node_id: NodeId,
+        parts: &[(NodeId, NodeId)],
+    ) -> Result<NodeId, TakalayaError> {
+        self.head_of_nature(verb_node_id, VERBE, parts)
+    }
+
+    /// À quoi ça sert : écrire un groupe nominal : un composé dont la tête est un nom.
+    ///
+    /// Exemple : avec `united_states` = 62, `group(57, &[(ATTRIBUT, 62)])` rend 63 = `army{attribut: united_states}` ;
+    /// ensuite `is(57, NOM)` et `is(63, GROUPE)` sont vrais, et 63 peut être agent d'un `event`.
+    ///
+    /// Ce qu'elle fait : rend `self.head_of_nature(noun_node_id, NOM, parts)`.
+    pub fn group(
+        &mut self,
+        noun_node_id: NodeId,
+        parts: &[(NodeId, NodeId)],
+    ) -> Result<NodeId, TakalayaError> {
+        self.head_of_nature(noun_node_id, NOM, parts)
+    }
+
+    /// À quoi ça sert : chercher un composé sans le créer.
+    ///
+    /// Exemple : `find(56, &[(60, 58), (59, 57)])` rend `Some(61)` ; `find(56, &[(59, 57)])` rend `None` : une partie de
+    /// moins, ce n'est pas la même structure (pour « contient au moins », c'est `matching`, au pas 8).
+    ///
+    /// Ce qu'elle fait : rend `self.memory.find(&Skeleton::canonical(&self.memory.layout(), head_node_id, parts))`.
+    pub fn find(&self, head_node_id: NodeId, parts: &[(NodeId, NodeId)]) -> Option<NodeId> {
+        self.memory.find(&Skeleton::canonical(
+            &self.memory.layout(),
+            head_node_id,
+            parts,
+        ))
+    }
+
+    /// matching — À quoi ça sert : chercher les composés qui contiennent au moins les parties demandées (la subsomption, pas 8).
+    /// Exemple : `matching(Some(56), &[(60, 58)], &[], &[])` rendra `[61, 64]` au pas 8 ; à ce pas, l'appeler arrête le test.
+    /// Ce qu'elle fait, À CE PAS : rien (`todo!()`) ; son corps s'écrit au pas 8, §8.2.
+    pub fn matching(
+        &self,
+        head_node_id: Option<NodeId>,
+        parts: &[(NodeId, NodeId)],
+        forbidden: &[(NodeId, NodeId)],
+        natures: &[NodeId],
+    ) -> Vec<NodeId> {
+        let families = self.families();
+        let mut constraints: Vec<(u8, NodeId, NodeId)> = Vec::new();
+        if let Some(head_node_id) = head_node_id {
+            constraints.push((families.structure, KIND, head_node_id));
+        }
+        for &(role_node_id, part_node_id) in parts {
+            constraints.push((families.structure, role_node_id, part_node_id));
+        }
+        for &nature_node_id in natures {
+            constraints.push((families.nature, EST, nature_node_id));
+        }
+        let mut results = self.memory.matching(&constraints, forbidden);
+        results.sort_by_key(|&compound_node_id| {
+            std::cmp::Reverse(self.memory.compound_count(compound_node_id).unwrap_or(0))
+        });
+        results
+    }
+
+    /// À quoi ça sert : la forme lisible d'un nœud, pour afficher et pour les tests : un nom, ou `tête{rôle: partie, …}`.
+    ///
+    /// Exemple : `render(61)` rend "build{agent: army, patient: dam}" ; `render(57)` rend "army" ; un composé dont une
+    /// partie est un groupe rend le groupe entre accolades : "build{agent: army{attribut: united_states}, patient: dam}".
+    /// Un id qui n'a ni nom ni tête rend "#" suivi de l'id.
+    ///
+    /// Ce qu'elle fait :
+    ///   1. si `self.name(node_id)` rend un nom, le rend (en `String`) ;
+    ///   2. sinon, si `self.memory.head(node_id)` ne rend rien, rend `format!("#{node_id}")` ;
+    ///   3. sinon, pour chaque (rôle, partie) de `self.memory.parts(node_id)`, fabrique la chaîne
+    ///      `format!("{}: {}", self.role_name(rôle), self.render(partie))` (un appel récursif : la partie peut être un composé) ;
+    ///   4. rend `format!("{}{{{}}}", self.render(tête), morceaux.join(", "))` (`{{` et `}}` écrivent une accolade).
+    pub fn render(&self, node_id: NodeId) -> String {
+        if let Some(name) = self.name(node_id) {
+            return name.to_string();
+        }
+        let Some(head_node_id) = self.memory.head(node_id) else {
+            return format!("#{node_id}");
+        };
+        let rendered_parts: Vec<String> = self
+            .memory
+            .parts(node_id)
+            .into_iter()
+            .map(|(role_node_id, part_node_id)| {
+                format!(
+                    "{}: {}",
+                    self.role_name(role_node_id),
+                    self.render(part_node_id)
+                )
+            })
+            .collect();
+        format!(
+            "{}{{{}}}",
+            self.render(head_node_id),
+            rendered_parts.join(", ")
+        )
+    }
+
+    // dans impl Takalaya
+    /// À quoi ça sert : combien de fois ce composé a été lu. Exemple : 61 rend `Some(1)`, puis `Some(2)` ; 57, `None`.
+    /// Ce qu'elle fait : rend `self.memory.compound_count(compound_node_id)`.
+    pub fn compound_count(&self, compound_node_id: NodeId) -> Option<Count> {
+        self.memory.compound_count(compound_node_id)
+    }
+
+    /// À quoi ça sert : distinguer un composé d'une notion. Exemple : 61 vrai ; 57 faux.
+    /// Ce qu'elle fait : rend `self.memory.is_compound(node_id)`.
+    pub fn is_compound(&self, node_id: NodeId) -> bool {
+        self.memory.is_compound(node_id)
+    }
+
+    /// À quoi ça sert : le squelette d'un composé, pour le comparer ou le reconstruire. Exemple : 61 rend celui du pas 5, §5.2.
+    /// Ce qu'elle fait : rend `self.memory.skeleton_of(compound_node_id)`.
+    pub fn skeleton_of(&self, compound_node_id: NodeId) -> Option<Skeleton> {
+        self.memory.skeleton_of(compound_node_id)
+    }
+
+    /// À quoi ça sert : « est-ce un fait de premier plan ? » (pas 5). Exemple : 61 vrai ; le groupe 63, agent d'un événement, faux.
+    /// Ce qu'elle fait : rend `self.memory.is_top_level(compound_node_id)`.
+    pub fn is_top_level(&self, compound_node_id: NodeId) -> bool {
+        self.memory.is_top_level(compound_node_id)
+    }
+
+    /// À quoi ça sert : la tête d'un composé. Exemple : 61 rend `Some(56)` ; 57, `None`.
+    /// Ce qu'elle fait : rend `self.memory.head(compound_node_id)`.
+    pub fn head(&self, compound_node_id: NodeId) -> Option<NodeId> {
+        self.memory.head(compound_node_id)
+    }
+
+    /// À quoi ça sert : les parties d'un composé, en (rôle, partie), sans la tête. Exemple : 61 rend `[(59, 57), (60, 58)]`.
+    /// Ce qu'elle fait : rend `self.memory.parts(compound_node_id)`.
+    pub fn parts(&self, compound_node_id: NodeId) -> Vec<(NodeId, NodeId)> {
+        self.memory.parts(compound_node_id)
+    }
+
+    /// À quoi ça sert : les composés où ce nœud tient ce rôle. Exemple : `occurrences(57, 59)` rend `[61]` ; `occurrences(58, 59)`, `[]`.
+    /// Ce qu'elle fait : rend `self.memory.occurrences(node_id, role_node_id)`.
+    pub fn occurrences(&self, node_id: NodeId, role_node_id: NodeId) -> Vec<NodeId> {
+        self.memory.occurrences(node_id, role_node_id)
+    }
+
+    /// top_level — À quoi ça sert : les phrases de premier plan dont ce verbe est la tête, les plus lues d'abord. C'est ce qui
+    /// sépare « des scientifiques croient que la terre se réchauffe » (un fait de premier plan) de « la terre se réchauffe »
+    /// (une proposition enchâssée, qui n'est pas affirmée).
+    /// Exemple : `top_level(believe)` rend `[b]` ; `top_level(warm)` rend `[]` : `w` existe, mais seulement comme partie de `b`.
+    /// Relire la phrase enchâssée fait monter le compte de `w`, pas son plan : `top_level(warm)` reste vide (T3.3).
+    /// Ce qu'elle fait : 1. prend `self.memory.occurrences(verb_node_id, KIND)` : tous les composés dont ce verbe est la tête ;
+    /// 2. ne garde que ceux pour lesquels `self.memory.is_top_level(id)` est vrai ; 3. les trie par compte décroissant
+    /// (`sort_by_key` avec `std::cmp::Reverse(self.memory.compound_count(id).unwrap_or(0))`) ; 4. rend la liste.
+    pub fn top_level(&self, verb_node_id: NodeId) -> Vec<NodeId> {
+        let mut compound_node_ids: Vec<NodeId> = self
+            .memory
+            .occurrences(verb_node_id, KIND)
+            .into_iter()
+            .filter(|&compound_node_id| self.memory.is_top_level(compound_node_id))
+            .collect();
+        compound_node_ids.sort_by_key(|&compound_node_id| {
+            std::cmp::Reverse(self.memory.compound_count(compound_node_id).unwrap_or(0))
+        });
+        compound_node_ids
+    }
+
+    /// depth — À quoi ça sert : la profondeur d'enchâssement d'un composé, pour Cortex (0 : premier plan).
+    /// Exemple : `depth(b)` rend `Some(0)` ; `depth(w)` rend `Some(1)` ; `depth(earth)` rend `None` (une notion, pas un composé).
+    /// Ce qu'elle fait : rend `self.memory.depth(compound_node_id)`.
+    pub fn depth(&self, compound_node_id: NodeId) -> Option<usize> {
+        self.memory.depth(compound_node_id)
+    }
+
+    /// detours — À quoi ça sert : les qualificatifs d'un composé (« bleue » dans « la souris bleue »), séparés de ses
+    /// participants. Par ids (D56) : l'affichage est à l'appelant, par `render`.
+    /// Exemple : `detours(g)` rend `[(ATTRIBUT, blue)]` ; `detours(b)` rend `[]` (agent et patient sont des participants).
+    /// Ce qu'elle fait : rend `self.memory.detours(compound_node_id, &QUALIFIERS)`.
+    pub fn detours(&self, compound_node_id: NodeId) -> Vec<(NodeId, NodeId)> {
+        self.memory.detours(compound_node_id, &QUALIFIERS)
+    }
 }
 
+/// sorted_by_count — À quoi ça sert : le tri D19, écrit une fois pour `links` et `links_all`. Fonction libre, après l'`impl`.
+/// À compte égal, on départage par id et non par nom : le tri par nom est de la présentation, il appartient à l'appelant.
+/// Exemple : `[(57, 2), (60, 5), (58, 2)]` rend `[(60, 5), (57, 2), (58, 2)]`.
+/// Ce qu'elle fait : 1. `results.sort_by(|left, right| right.1.cmp(&left.1).then_with(|| left.0.cmp(&right.0)));` —
+/// compte décroissant (`right` avant `left`), puis id croissant ; 2. rend `results`. Le paramètre est `mut` parce
+/// qu'on trie le `Vec` reçu sur place.
+fn sorted_by_count(mut results: Vec<(NodeId, Count)>) -> Vec<(NodeId, Count)> {
+    results.sort_by(|left, right| right.1.cmp(&left.1).then_with(|| left.0.cmp(&right.0)));
+    results
+}

@@ -155,17 +155,17 @@ Les **noms** de l'API sont fixés (D20) parce que les tests les appellent. La
 
 ```
 ÉTAPE 1   noyau lisible/éditable        memory.rs : accumulate, replace, weight, links,
-          (01-noyau.md)                 closest, counts, to_text, save/load      ← ON EST ICI
+          (01-noyau.md)                 closest, counts, to_text, save/load      ✅ (4 septembre 2026)
    │
 ÉTAPE 2   une arête, deux tables        (famille ‖ rôle, cible) → {count, pmi} ; out/in ; 4 familles =
           (02-roles-evenement.md)       4 tranches ; empreinte du squelette ; nature déclarée ; projection ;
-                                        matching ; Symbols refondu (D51)
+                                        matching ; Symbols refondu (D51)          ✅ (21 octobre 2026)
    │
 ÉTAPE 3   réification + détours         une partie est un composé ; premier plan = aucune
-          (03-reification.md)           occurrence ; cycles impossibles ; détour = partie du groupe
+          (03-reification.md)           occurrence ; cycles impossibles ; détour = partie du groupe   ✅ (24 octobre 2026)
    │
 ÉTAPE 4   portée + nombres + traces     polarité/modalité/temps/aspect/quant = PARTIES vers des
-          (04-portee-traces.md)         notions réservées ; nombres = nœuds + numeric ; traits,
+          (04-portee-traces.md)         notions réservées ; nombres = nœuds + numeric ; traits,      ← ON EST ICI
                                         seen, provenance, surface = colonnes par composé (et langue)
    │
 ÉTAPE 5   parcours (raisonneur)         chemins partiels, step (Follow/Closest/Diffuse/Compare),
@@ -189,6 +189,12 @@ Les **noms** de l'API sont fixés (D20) parce que les tests les appellent. La
 
 Chaque étape ne dépend que de ce qui est au-dessus. **On ne passe à la suivante que
 si les tests de la précédente sont verts.**
+
+**Une exception à l'ordre, décidée le 24 octobre 2026 (D59) :** le **pont Python** (étape 10, pas 3) se code **juste après
+l'étape 5**, avant les étapes 7, 8 et 9. Cortex est en Python, et la mesure de couverture de `../docs/PLAN-INTELLECT.md` §7
+(phases 3 et 4) a besoin d'écrire dans takalaya avant que les langues, les calques et l'export existent. À ce moment, le
+pont n'expose que les fonctions des étapes 1 à 5 ; `night`, `accumulate_in_family`… s'y ajoutent à leur étape. Les autres
+pas de l'étape 10 (PMI vivant, familles libres, bascule du POC) restent à leur place.
 
 **Ce qui revient, et quand :**
 

@@ -1,0 +1,221 @@
+//! Le graphe en entiers — une arête, deux tables, des tranches (D51, D52) — et RIEN d'autre (D54) :
+//! `memory/` ne connaît le sens d'aucune famille ni d'aucun rôle. Il reçoit des numéros, il compte,
+//! il indexe, il calcule des statistiques sur la famille que le `Layout` de la base lui DÉCLARE (D57, D58).
+//! Les numéros de famille sont choisis par celui qui remplit la base, à sa création, et sauvés avec elle ;
+//! le rôle `kind` et les 55 réservés sont le vocabulaire de la façade (`crate::reserved`).
+//!
+//! Découpé : `adj` (la forme de l'arête), `nodes` (le nœud, le magasin), `reads` (les lectures d'une
+//! famille), `pmi` (la marge, le PMI, `closests` — sur `layout.families.stats`), `compound` (le squelette, l'empreinte, la subsomption —
+//! paramétrés par `Layout`), `columns` (les valeurs, les motifs).
+use crate::{ALPHA, Count, NodeId, PMI};
+use rkyv::{Archive, Deserialize, Serialize};
+use rustc_hash::FxHashMap;
+use thiserror::Error;
+
+pub mod adj;
+pub mod nodes;
+mod compound;
+mod pmi;
+mod reads;
+// mod columns;              ← pas 4 (étape 4)
+#[cfg(test)]
+mod tests;
+
+pub use adj::{Adj, ArchivedAdj, Edge, Key, PROMOTE_AT};
+pub use compound::Skeleton;
+pub use nodes::{ArchivedNodeStore, Node, NodeStore};
+
+#[derive(Debug, Error, PartialEq)]
+pub enum MemoryError {
+    #[error("lien réflexif")]
+    Reflexive,
+    #[error("noeud inexistant")]
+    NENode,
+    #[error("composé déjà posé")]
+    AlreadyCompound,
+}
+
+/// Les familles d'une base (D58) : quatre numéros CHOISIS PAR CELUI QUI LA REMPLIT, à sa création, et sauvés
+/// avec elle. takalaya ne connaît aucune de leurs valeurs : il connaît quatre FONCTIONS, et lit ici quel numéro
+/// remplit chacune. Toute autre valeur de 0 à 255 est une famille LIBRE : rangée et lue, jamais interprétée.
+/// `structure` : la famille où un composé range sa tête et ses parties — son identité (le squelette) ;
+/// `stats` : la famille COMPTÉE : les occurrences (`accumulate`, et la projection de chaque composé sur ses
+///           parties) ; la seule dont `link` / `set` entretiennent la marge et le `z_alpha`, la seule qui a un PMI ;
+/// `nature` : la famille des « est un » (`declare`, `is`, `members`) — `memory/` ne la lit pas, la façade si ;
+/// `derived` : la famille où la nuit écrit ses déductions (≈, instance, exception) — `memory/` ne la lit pas.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Archive, Serialize, Deserialize)]
+pub struct Families {
+    pub structure: u8,
+    pub stats: u8,
+    pub nature: u8,
+    pub derived: u8,
+}
+
+impl Families {
+    /// Vrai si `family` remplit une des quatre fonctions ; faux pour une famille libre.
+    pub fn declares(&self, family: u8) -> bool {
+        family == self.structure || family == self.stats || family == self.nature || family == self.derived
+    }
+    /// Vrai si les quatre numéros sont différents : deux fonctions dans une même famille mêleraient leurs arêtes.
+    pub fn are_distinct(&self) -> bool {
+        let numbers = [self.structure, self.stats, self.nature, self.derived];
+        (0..4).all(|left| (left + 1..4).all(|right| numbers[left] != numbers[right]))
+    }
+}
+
+/// La disposition d'une base (D54, D58) : ses familles, et le rôle qui porte la tête d'un composé.
+/// `kind` n'est pas un choix de remplissage : c'est un nœud du vocabulaire (le réservé « kind »), que
+/// `Takalaya::new` crée avant tout remplissage ; la façade le fournit. Aucune valeur par défaut : une base
+/// reçoit sa disposition à sa création, comme sa langue (D55).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Archive, Serialize, Deserialize)]
+pub struct Layout {
+    pub families: Families,
+    pub kind: NodeId,
+}
+
+#[derive(Archive, Serialize, Deserialize)]
+pub struct Memory {
+    pub(crate) nodes: NodeStore,
+    pub(crate) layout: Layout,
+    skeletons: FxHashMap<u64, NodeId>,       // empreinte → id, VÉRIFIÉE
+    collisions: FxHashMap<u64, Vec<NodeId>>, // les rares empreintes partagées
+    total_count: Count,
+    update_count: Count,
+    // ── z_alpha de la famille statistique (D53.2, D57) : Σ marge^α sur tous les nœuds, entretenu PAR DIFFÉRENCE
+    //    à chaque écriture de cette famille, resynchronisé par global_pmi_update() ; live_pmi (étape 10) : Edge.pmi rempli à l'écriture
+    z_alpha: f64,
+    live_pmi: bool,
+    // ── étape 4 : les colonnes de valeurs ; étape 5 : les motifs ; étape 8 : la confiance — à leur pas
+}
+
+impl Memory {
+    /// Une base dense, avec la disposition que l'appelant décide.
+    pub fn new(layout: Layout) -> Memory {
+        Memory::with_nodes(layout, NodeStore::Dense(Vec::new()))
+    }
+    /// Une mémoire CREUSE — pour un calque (étape 8, D52.1) — de même disposition.
+    pub fn sparse(layout: Layout) -> Memory {
+        Memory::with_nodes(layout, NodeStore::Sparse(FxHashMap::default()))
+    }
+    /// Le constructeur commun : la disposition et le magasin donnés, tout le reste vide. Pas de `Default` (D58) :
+    /// un champ ajouté à `Memory` (étapes 4, 5, 8) s'ajoute ici aussi — le compilateur le réclame.
+    fn with_nodes(layout: Layout, nodes: NodeStore) -> Memory {
+        Memory {
+            nodes,
+            layout,
+            skeletons: FxHashMap::default(),
+            collisions: FxHashMap::default(),
+            total_count: 0,
+            update_count: 0,
+            z_alpha: 0.0,
+            live_pmi: false,
+        }
+    }
+    pub fn layout(&self) -> Layout {
+        self.layout
+    }
+    pub fn ids(&self) -> Vec<NodeId> {
+        self.nodes.ids().collect()
+    }
+    /// Le nombre d'arêtes SORTANTES, toutes familles (les miroirs ne comptent pas).
+    pub fn edge_count(&self) -> usize {
+        self.nodes.ids().filter_map(|node_id| self.out(node_id)).map(|adjacency| adjacency.len()).sum()
+    }
+    // clone_all, copy_columns_from : étape 8
+
+    // link_raw, set_raw : étape 8
+
+    /// Crée le nœud (vide). La façade l'appelle après chaque `ids.next()`.
+    pub fn touch(&mut self, node_id: NodeId) {
+        self.nodes.touch(node_id)
+    }
+    pub fn exists(&self, node_id: NodeId) -> bool {
+        self.nodes.contains(node_id)
+    }
+    pub fn out(&self, node_id: NodeId) -> Option<&Adj<Edge>> {
+        self.nodes.get(node_id).map(|node| &node.out)
+    }
+    pub fn r#in(&self, node_id: NodeId) -> Option<&Adj<Count>> {
+        self.nodes.get(node_id).map(|node| &node.r#in)
+    }
+
+    // ── les DEUX écritures ─────────────────────────────────────────────────────────
+    /// Ajouter `delta` : `out[source]` (compte + PMI) et `in[target]` (le miroir : le compte seul). Puis, si la famille
+    /// est la famille statistique déclarée (`layout.families.stats`, D57) : la marge des deux nœuds et le z_alpha.
+    /// Le rôle est un nœud : il doit exister.
+    pub fn link(&mut self, source_node_id: NodeId, family: u8, role_node_id: NodeId, target_node_id: NodeId, delta: Count) -> Result<(), MemoryError> {
+        self.validate_source_target(source_node_id, role_node_id, target_node_id)?;
+        self.nodes.get_mut(source_node_id).unwrap().out.entry(Key::new(family, role_node_id, target_node_id)).count += delta;
+        *self.nodes.get_mut(target_node_id).unwrap().r#in.entry(Key::new(family, role_node_id, source_node_id)) += delta; // un Count, pas un Edge
+        self.total_count += delta;
+        self.update_count += 1;
+        if family == self.layout.families.stats {
+            let (m_source_old, m_target_old) = (self.margin(source_node_id), self.margin(target_node_id));
+            self.nodes.get_mut(source_node_id).unwrap().margin += delta as u64;
+            self.nodes.get_mut(target_node_id).unwrap().margin += delta as u64;
+            self.after_stats_write(source_node_id, role_node_id, target_node_id, m_source_old, m_target_old);
+        }
+        Ok(())
+    }
+    /// Poser un compte exact (un `replace`) : des deux côtés ; dans la famille statistique, la marge bouge de la
+    /// différence (elle peut BAISSER).
+    pub fn set(&mut self, source_node_id: NodeId, family: u8, role_node_id: NodeId, target_node_id: NodeId, count: Count) -> Result<(), MemoryError> {
+        self.validate_source_target(source_node_id, role_node_id, target_node_id)?;
+        let previous_count = self.weight(source_node_id, family, role_node_id, target_node_id).unwrap_or(0);
+        self.nodes.get_mut(source_node_id).unwrap().out.entry(Key::new(family, role_node_id, target_node_id)).count = count;
+        *self.nodes.get_mut(target_node_id).unwrap().r#in.entry(Key::new(family, role_node_id, source_node_id)) = count;
+        self.update_count += 1;
+        if family == self.layout.families.stats {
+            let (m_source_old, m_target_old) = (self.margin(source_node_id), self.margin(target_node_id));
+            for node_id in [source_node_id, target_node_id] {
+                let node = self.nodes.get_mut(node_id).unwrap();
+                node.margin = node.margin + count as u64 - previous_count as u64; // l'addition AVANT la soustraction
+            }
+            self.after_stats_write(source_node_id, role_node_id, target_node_id, m_source_old, m_target_old);
+        }
+        Ok(())
+    }
+    /// Les rejets (D12, D13) : réflexif, ou un des TROIS nœuds inexistant. La famille est un octet de la clé :
+    /// toutes ses valeurs sont valides (D57).
+    fn validate_source_target(&self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId) -> Result<(), MemoryError> {
+        if source_node_id == target_node_id {
+            return Err(MemoryError::Reflexive);
+        }
+        if !self.exists(source_node_id) || !self.exists(target_node_id) || !self.exists(role_node_id) {
+            return Err(MemoryError::NENode);
+        }
+        Ok(())
+    }
+    /// Après chaque écriture dans la famille statistique : z_alpha ajusté PAR DIFFÉRENCE (m_new^α − m_old^α, deux
+    /// nœuds — D53.2), puis, si le PMI vivant est allumé (étape 10), le PMI de l'arête écrite — trois logarithmes.
+    fn after_stats_write(&mut self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId, m_source_old: u64, m_target_old: u64) {
+        let (m_source, m_target) = (self.margin(source_node_id), self.margin(target_node_id));
+        self.z_alpha += pow_alpha(m_source) - pow_alpha(m_source_old) + pow_alpha(m_target) - pow_alpha(m_target_old);
+        if self.live_pmi {
+            let z_alpha = self.z_alpha;
+            if let Some(edge) = self.nodes.get_mut(source_node_id).unwrap().out.get_mut(Key::new(self.layout.families.stats, role_node_id, target_node_id)) {
+                edge.pmi = Self::pmi_value(edge.count, m_source, m_target, z_alpha);
+            }
+        }
+    }
+    /// Activer le PMI vivant (étape 10) : le drapeau ; l'appelant fait un `global_pmi_update()` d'abord.
+    pub fn enable_live_pmi(&mut self) {
+        self.live_pmi = true;
+    }
+    pub fn z_alpha(&self) -> f64 {
+        self.z_alpha
+    }
+    /// Le z_alpha recompté depuis zéro — la valeur exacte, pour resynchroniser et vérifier.
+    pub fn z_alpha_recount(&self) -> f64 {
+        self.nodes.ids().map(|node_id| pow_alpha(self.margin(node_id))).sum()
+    }
+}
+
+/// m^α avec α = 0,75 : m^(1/2) · m^(1/4), deux racines carrées (une instruction chacune) au lieu d'un `powf`
+/// (~80 ns) — c'est sur le chemin de CHAQUE écriture. Vérifié à la compilation : ALPHA vaut bien 0,75.
+#[inline]
+pub(crate) fn pow_alpha(margin: u64) -> f64 {
+    const _: () = assert!(ALPHA == 0.75);
+    let square_root = (margin as f64).sqrt();
+    square_root * square_root.sqrt()
+}
