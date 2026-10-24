@@ -190,10 +190,21 @@ impl Takalaya {
     /// quantities — À quoi ça sert : « qu'a-t-on lu comme poids du lynx ? » : chaque quantité atteinte par ce rôle, avec sa
     /// valeur, son unité, son comparateur éventuel et le nombre de fois où on l'a lue.
     /// Exemple : `quantities(lynx, weight)` rend `[(20.0, kg, None, 3), (25.0, kg, None, 1)]`.
-    /// Ce qu'elle fait : pour chaque (cible, compte) de `self.memory.links(source_node_id, self.families().stats, role_node_id)` :
-    ///    1. l'unité est la tête de la cible (`self.memory.head`) ; 2. la valeur est `self.memory.numeric` de sa partie au rôle
-    ///    `VALEUR` (`self.memory.part`) ; 3. si l'un des deux manque, la cible n'est pas une quantité : on la saute (`filter_map`
-    ///    et `?`) ; 4. le comparateur est sa partie au rôle `CMP`, s'il y en a une ; 5. rend (valeur, unité, comparateur, compte).
+    /// Ce qu'elle fait : chaque cible du lien `lynx →weight→ …` est censée être une quantité, c'est-à-dire un composé
+    /// `unité{valeur: nombre, cmp: comparateur}` posé par `quantity` : 72 = `kg{valeur: 71}` où 71 est la notion « 20 ».
+    /// « Sa partie au rôle R » veut dire : le nœud rangé dans ce composé sous le rôle R, lu par `self.memory.part(composé, R)`
+    /// (03 pas 1, la tranche (structure, R) de sa table sortante). Pour 72 : la partie au rôle `VALEUR` est 71, la partie au
+    /// rôle `CMP` n'existe pas (`None`).
+    /// Pour chaque (cible, compte) de `self.memory.links(source_node_id, self.families().stats, role_node_id)` :
+    ///    1. l'unité est la tête de la cible, `self.memory.head(cible)` (kg pour 72) ;
+    ///    2. la valeur est le nombre rangé sous le rôle `VALEUR`, relu dans la colonne des nombres :
+    ///       `self.memory.numeric(self.memory.part(cible, VALEUR)?)?` (71 → 20.0) ;
+    ///    3. si l'un des deux manque, la cible n'est pas une quantité (un `weight` vers une notion ordinaire) : on la saute.
+    ///       Idiome : `filter_map(|(cible, compte)| { … ; Some((…)) })` — dans la fermeture, `?` rend `None`, et `filter_map`
+    ///       écarte ce `None` ; dans une boucle `for`, `?` ne compile pas (la fonction rend un `Vec`), il faudrait
+    ///       `let Some(unité) = … else { continue };` ;
+    ///    4. le comparateur est `self.memory.part(cible, CMP)`, un `Option` gardé tel quel ;
+    ///    5. rend (valeur, unité, comparateur, compte).
     pub fn quantities(&self, source_node_id: NodeId, role_node_id: NodeId) -> Vec<(f64, NodeId, Option<NodeId>, Count)> {
         todo!()
     }
