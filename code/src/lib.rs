@@ -13,6 +13,7 @@
 //! pour le remplir, pas à pas, dans `../roadmap/01-noyau.md`.
 
 pub mod archive;
+pub mod export;
 pub mod ids;
 pub mod layer;
 pub mod memory;

@@ -188,7 +188,7 @@ La construction suit dix étapes (`takalaya/roadmap/00` à `10`), chacune avec u
 | 6 | supprimée le 30 août 2026 | — | — |
 | 7 — les langues | plusieurs langues, formes fléchies, le son | `languages.rs` 6 | `✅` codée (25 octobre 2026) |
 | 8 — calques, nuit, échelle | mémoire courte en calques, consolidation nocturne, archive mmap | `layers.rs`, `night.rs`, `archived.rs` 17 | `✅` codée (25 octobre 2026) |
-| 9 — l'export | voisinage et trace en JSON, copie déterministe | `export.rs` 5 | `⬜` |
+| 9 — l'export | voisinage et trace en JSON, copie déterministe | `export.rs` 5 | `✅` codée (25 octobre 2026) |
 | 10 — l'intégration | PMI en direct, familles libres, pont Python, bascule de Cortex | `families.rs` 3, Python 6 | `⬜` sauf le pont Python, `✅` codé le 25 octobre 2026 (D59) |
 
 L'implémentation de référence passe 129 tests et 9 tests de performance.

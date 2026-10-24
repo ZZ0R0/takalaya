@@ -3,7 +3,7 @@
 //! et lit par ids ; `name(id)` et `render(id)` à la demande, pour afficher. Chaque méthode traduit les types Python (un
 //! `list[tuple[int, int]]` devient un `Vec<(u32, u32)>` sans aide) et délègue à `self.0` : aucune logique ici.
 //!
-//! N'expose que ce qui existe aux étapes 1 à 5, 7 et 8. Les fonctions du pas 2 de l'étape 10 (`accumulate_in_family`,
+//! N'expose que ce qui existe aux étapes 1 à 5 et 7 à 9. Les fonctions du pas 2 de l'étape 10 (`accumulate_in_family`,
 //! `weight_in_family`, `links_in_family`) s'ajoutent ici à leur pas.
 use crate::memory::Skeleton;
 use crate::walk::{self, Cursors, Frontier, Operation, Ordering3, Tree, Verdict};
@@ -447,6 +447,27 @@ impl PyTakalaya {
     /// save — Exemple : `m.save("/tmp/base.rkyv")`. Ce qu'elle fait : `Ok(self.0.save(Path::new(path))?)`. À quoi ça sert : la façade.
     fn save(&self, path: &str) -> PyResult<()> {
         Ok(self.0.save(Path::new(path))?)
+    }
+    /// neighborhood_json — Exemple : `m.neighborhood_json(n42, 2, 500)` rend `{"nodes":[…],"edges":[…]}`. Ce qu'elle fait :
+    /// `self.0.to_json(&self.0.neighborhood(start, hops, max_nodes))`. À quoi ça sert : la façade (étape 9).
+    fn neighborhood_json(&self, start: u32, hops: usize, max_nodes: usize) -> String {
+        self.0.to_json(&self.0.neighborhood(start, hops, max_nodes))
+    }
+    /// trace_json — Exemple : `m.trace_json(f, hunt)` rend `{"steps":[…],"edges":[…],"motif":[…],"score":…}`. Ce qu'elle fait :
+    /// `self.0.trace_to_json(&frontier.0, node)`. À quoi ça sert : la façade (étape 9).
+    fn trace_json(&self, frontier: &PyFrontier, node: u32) -> String {
+        self.0.trace_to_json(&frontier.0, node)
+    }
+    /// export_snapshot — Exemple : `m.export_snapshot("/tmp/snap.rkyv")`. Ce qu'elle fait : `Ok(self.0.export_snapshot(Path::new(path))?)`.
+    /// À quoi ça sert : la façade (étape 9).
+    fn export_snapshot(&self, path: &str) -> PyResult<()> {
+        Ok(self.0.export_snapshot(Path::new(path))?)
+    }
+    /// import_snapshot — Exemple : `Takalaya.import_snapshot("/tmp/snap.rkyv")` : une méthode de la classe. Ce qu'elle fait :
+    /// `Ok(PyTakalaya(Takalaya::import_snapshot(Path::new(path))?))`. À quoi ça sert : la façade (étape 9).
+    #[staticmethod]
+    fn import_snapshot(path: &str) -> PyResult<Self> {
+        Ok(PyTakalaya(Takalaya::import_snapshot(Path::new(path))?))
     }
     /// load — Exemple : `Takalaya.load("/tmp/base.rkyv")` : une méthode de la classe, pas d'un objet (`#[staticmethod]`). Ce qu'elle
     /// fait : `Ok(PyTakalaya(Takalaya::load(Path::new(path))?))`. À quoi ça sert : la façade.

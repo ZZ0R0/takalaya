@@ -182,11 +182,11 @@ Les **noms** de l'API sont fixés (D20) parce que les tests les appellent. La
 ÉTAPE 8   calques + échelle             Layer (adds+sets) / View / freeze (D40) ; consolidation
           (08-magasins-echelle.md)      à tous les étages + bascule ; forme archivée mmap (D17)         ✅ (25 octobre 2026)
    │
-ÉTAPE 9   export                        voisinage k sauts ; trace ordonnée ; JSON                        ← ON EST ICI
+ÉTAPE 9   export                        voisinage k sauts ; trace ordonnée ; JSON                        ✅ (25 octobre 2026)
           (09-export.md)
    │
-ÉTAPE 10  intégration Cortex            PyO3 ; bascule de graphe.npz vers .rkyv
-          (10-integration-cortex.md)
+ÉTAPE 10  intégration Cortex            PyO3 (✅ pas 3) ; PMI vivant, familles libres, bascule de         ← ON EST ICI
+          (10-integration-cortex.md)    graphe.npz vers .rkyv (pas 1, 2, 4)
 ```
 
 Chaque étape ne dépend que de ce qui est au-dessus. **On ne passe à la suivante que

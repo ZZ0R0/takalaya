@@ -14,6 +14,8 @@ octet à octet ; `import(export(base))` répond comme `base`.*
 
 **Le contrat, c'est les tests** : `code/tests/export.rs` (T9.1–T9.5). Prérequis : étape 5.
 
+> **Codée et verte le 25 octobre 2026** (`cargo test --test export` 5/5, `cargo clippy` 0).
+
 ---
 
 ## L'architecture — trois sorties, une entrée
@@ -202,4 +204,5 @@ de la tête, `mean_quantity`, `notion_count`). **L'étape 9 est finie.**
 
 ## Fin d'étape
 
-- [ ] `export` 5/5 · étapes précédentes vertes · **commit + push, deux dépôts.**
+- [x] `export` 5/5 (T9.4 relancé dans un second processus : mêmes octets) · étapes précédentes vertes · `cargo clippy` 0 · le pont
+      Python expose `neighborhood_json`, `trace_json`, `export_snapshot`, `import_snapshot` · **commit + push, deux dépôts** — le 25 octobre 2026.
