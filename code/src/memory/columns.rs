@@ -1,9 +1,11 @@
+//! Les colonnes de valeurs (étape 4) : des tables à côté du graphe, indexées par id, où l'on range ce qui n'est pas une
+//! arête — la valeur 20.0 de la notion « 20 », l'histogramme d'un trait, les jours de lecture, les documents, la phrase
+//! d'origine. Le défaut n'est jamais stocké : une notion sans valeur n'a pas d'entrée.
 use super::*;
 
-
-
 impl Memory {
-    // dans impl Memory
+    // ════ pas 2 : les nombres ════
+
     /// set_numeric — À quoi ça sert : ranger la valeur d'une notion-nombre, à côté du graphe.
     /// Exemple : `set_numeric(71, 20.0)`, où 71 est la notion « 20 » ; puis `numeric(71)` rend `Some(20.0)`.
     /// Ce qu'elle fait : `self.numbers.insert(node_id, value);` — une seconde valeur remplace la première.
@@ -11,11 +13,107 @@ impl Memory {
         self.numbers.insert(node_id, value);
     }
 
-    // dans impl Memory
     /// numeric — À quoi ça sert : relire la valeur d'une notion-nombre.
     /// Exemple : `numeric(71)` rend `Some(20.0)` ; sur l'id de « chat », rien.
     /// Ce qu'elle fait : rend `self.numbers.get(&node_id).copied()` (`copied` : un `f64` se copie, on ne rend pas de référence).
     pub fn numeric(&self, node_id: NodeId) -> Option<f64> {
         self.numbers.get(&node_id).copied()
+    }
+
+    // ════ pas 3 : les traits de surface, par langue (D4) ════
+
+    /// add_trait — À quoi ça sert : compter une observation de plus d'un trait, pour une notion, dans une langue.
+    /// Exemple : « chat » (56), langue 1, trait 3 : dix fois la catégorie 1 (pluriel), trois fois la catégorie 0 (singulier) ;
+    /// `traits(56, 1, 3)` rend alors `{1: 10, 0: 3}`.
+    /// Ce qu'elle fait : prend l'histogramme de la clé (notion, langue, trait), créé vide s'il manque (`entry(…).or_default()`) ;
+    /// y ajoute 1 à la catégorie, créée à 0 si elle manque (`entry(category).or_insert(0)`, puis `+= 1`).
+    pub fn add_trait(&mut self, node_id: NodeId, lang_id: u16, trait_id: u8, category: u8) {
+        let histogram = self.traits.entry((node_id, lang_id, trait_id)).or_default();
+        *histogram.entry(category).or_insert(0) += 1;
+    }
+
+    /// traits — À quoi ça sert : relire l'histogramme d'un trait.
+    /// Exemple : `traits(56, 1, 3)` rend `Some({1: 10, 0: 3})` ; `traits(56, 1, 4)` rend rien (jamais observé).
+    /// Ce qu'elle fait : rend `self.traits.get(&(node_id, lang_id, trait_id))`.
+    pub fn traits(&self, node_id: NodeId, lang_id: u16, trait_id: u8) -> Option<&FxHashMap<u8, Count>> {
+        self.traits.get(&(node_id, lang_id, trait_id))
+    }
+
+    // ════ pas 4 : le timecode et la provenance, par composé (D28, D29) ════
+
+    /// mark_seen — À quoi ça sert : noter qu'un composé a été lu ce jour-là. Le jour vient de l'appelant, jamais d'une horloge.
+    /// Exemple : `mark_seen(old, 1000)` puis `seen(old)` rend `Some((1000, 1000))` ; après `mark_seen(old, 1200)` puis
+    /// `mark_seen(old, 900)`, `Some((900, 1200))`.
+    /// Ce qu'elle fait : prend l'entrée du composé, créée à `(day, day)` si elle manque (`or_insert`) ; abaisse le premier jour
+    /// au minimum des deux (`min`), élève le dernier au maximum (`max`).
+    pub fn mark_seen(&mut self, compound_node_id: NodeId, day: u32) {
+        let (first_day, last_day) = self.seen.entry(compound_node_id).or_insert((day, day));
+        *first_day = (*first_day).min(day);
+        *last_day = (*last_day).max(day);
+    }
+
+    /// seen — À quoi ça sert : relire (premier jour, dernier jour).
+    /// Exemple : `seen(old)` rend `Some((1000, 1000))` ; un composé jamais marqué rend rien.
+    /// Ce qu'elle fait : rend `self.seen.get(&compound_node_id).copied()`.
+    pub fn seen(&self, compound_node_id: NodeId) -> Option<(u32, u32)> {
+        self.seen.get(&compound_node_id).copied()
+    }
+
+    /// add_provenance — À quoi ça sert : « dans quel document a-t-on lu ça ? », huit documents au plus par composé.
+    /// Exemple : vingt documents différents ajoutés à `old` : `provenance(old)` en garde les huit premiers ; ajouter deux fois le
+    /// même document ne l'inscrit qu'une fois.
+    /// Ce qu'elle fait : prend la liste du composé, créée vide si elle manque ; si elle a moins de huit entrées et ne contient pas
+    /// déjà ce document (`contains`), l'ajoute (`push`).
+    pub fn add_provenance(&mut self, compound_node_id: NodeId, doc_node_id: u32) {
+        const MAX_DOCUMENTS: usize = 8;
+        let documents = self.provenance.entry(compound_node_id).or_default();
+        if documents.len() < MAX_DOCUMENTS && !documents.contains(&doc_node_id) {
+            documents.push(doc_node_id);
+        }
+    }
+
+    /// provenance — À quoi ça sert : relire les documents d'un composé.
+    /// Exemple : `provenance(old)` rend les huit ids ; un composé sans document rend la tranche vide `&[]`.
+    /// Ce qu'elle fait : rend la liste en tranche (`as_slice`), ou `&[]` si le composé n'a pas d'entrée.
+    pub fn provenance(&self, compound_node_id: NodeId) -> &[u32] {
+        self.provenance
+            .get(&compound_node_id)
+            .map(|documents| documents.as_slice())
+            .unwrap_or(&[])
+    }
+
+    /// weight_recent — À quoi ça sert : un poids qui décroît avec le temps. Le compte reste entier ; ceci est un score calculé à la
+    /// lecture.
+    /// Exemple : au jour 9100, avec une demi-vie de 365 jours : `old` vaut 50 000 × 2^(−8100 / 365) ≈ 0,01 ; `neg` vaut
+    /// 200 × 2^(−100 / 365) ≈ 165. La négation récente gagne (T4.11).
+    /// Ce qu'elle fait : 1. le compte du composé, `self.compound_count(id)?`, converti en `f32` ; 2. son dernier jour, par
+    /// `self.seen(id)?` ; 3. rend `compte × 2^(−(now_day − dernier jour) / half_life_days)`, l'écart borné à 0 par
+    /// `saturating_sub` (un « maintenant » antérieur au dernier jour ne donne pas un poids plus grand que le compte).
+    pub fn weight_recent(&self, compound_node_id: NodeId, now_day: u32, half_life_days: u32) -> Option<f32> {
+        let count = self.compound_count(compound_node_id)? as f32;
+        let (_first_day, last_day) = self.seen(compound_node_id)?;
+        let elapsed_days = now_day.saturating_sub(last_day) as f32;
+        Some(count * 2f32.powf(-elapsed_days / half_life_days as f32))
+    }
+
+    // ════ pas 5 : la surface, par langue (D25) ════
+
+    /// set_surface — À quoi ça sert : garder le texte d'origine d'un composé, par langue.
+    /// Exemple : `set_surface(e, 1, "Rust is fast")` puis `set_surface(e, 1, "Rust is quick")` : `surface(e, 1)` rend « Rust is fast ».
+    /// Ce qu'elle fait : insère `Box::from(text)` sous la clé (composé, langue) seulement si elle est absente
+    /// (`entry(…).or_insert_with(…)`) : la première surface gagne.
+    pub fn set_surface(&mut self, compound_node_id: NodeId, lang_id: u16, text: &str) {
+        self.surface
+            .entry((compound_node_id, lang_id))
+            .or_insert_with(|| Box::from(text));
+    }
+
+    /// surface — À quoi ça sert : relire le texte d'origine.
+    /// Exemple : `surface(e, 1)` rend « Rust is fast » ; `surface(e, 2)` rend rien.
+    /// Ce qu'elle fait : rend le texte de la clé (composé, langue), en `&str` (`map(|text| &**text)`), ou rien.
+    pub fn surface(&self, compound_node_id: NodeId, lang_id: u16) -> Option<&str> {
+        self.surface
+            .get(&(compound_node_id, lang_id))
+            .map(|text| &**text)
     }
 }

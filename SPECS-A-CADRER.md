@@ -479,6 +479,13 @@ nombre, `to_text` montre `--weight--> kg 20`.
 **Décision : l'arête.** `🔸` Une valeur vue plusieurs fois → moyenne pondérée par le
 poids du lien (à confirmer contre un histogramme, roadmap B4.5).
 
+**Amendée le 25 octobre 2026 (étape 4 codée, D45, D56).** Ce qui est réellement sur le disque : une quantité est un **composé**
+`kg{valeur: 20}` dont la tête est l'unité `kg` et dont la partie `valeur` est la notion « 20 » ; la valeur 20.0 de cette notion
+est dans la colonne `numbers` (`Memory::numeric`). `lynx →weight→ kg{valeur: 20}` est un lien ordinaire, compté comme les autres.
+Exemple : trois lectures à 20 kg et une à 25 kg donnent deux liens, de comptes 3 et 1, vers deux composés distincts. La moyenne
+(20 × 3 + 25 × 1) / 4 = 21,25 kg est **une lecture**, `mean_quantity`, calculée à la demande sur la première unité rencontrée :
+rien n'est stocké. `quantities` rend la liste complète (valeur, unité, comparateur, compte) — c'est l'histogramme. Le `🔸` est levé.
+
 ## D24 — La table des motifs est stockée dans takalaya `✅`
 
 **Les deux mondes.** *Cortex* : la table `(≈, agent) → 0,80` vit dans un fichier Python à
@@ -495,6 +502,16 @@ demande explicite de Cortex.
 `surface_text: HashMap<u32, String>` — le texte ou le fragment de code qui accompagnait
 l'événement. Opaque pour takalaya (ni parsée, ni découpée). `🔸` Une seule surface par
 événement (la première) — la provenance garde les autres documents.
+
+**Amendée le 25 octobre 2026 (étape 4 codée).** La clé est **(composé, langue)** : `surface: FxHashMap<(NodeId, LangId), Box<str>>`.
+La façade prend la langue par son nom (`set_surface(e, "rust", "let f = File::open(path)?;")`) et la crée si elle manque ;
+`surface(e, "python")` sur une langue inconnue rend rien sans rien créer. La première surface gagne : un second `set_surface` sur la
+même clé est ignoré. Le `🔸` est confirmé. Dans le même pas, les deux colonnes de trace sont **par composé** et non par arête :
+`seen: (premier jour, dernier jour)` — le jour est un numéro fourni par Cortex, jamais une horloge, pour qu'une base rejouée donne
+les mêmes jours (REALISATION-FINALE l'appelle D28) ; `provenance: Vec<NodeId>`, huit documents au plus, sans doublon, un document
+étant une notion dont l'étiquette est son chemin (D29). `weight_recent(composé, jour, demi-vie)` = compte × 2^(−jours écoulés /
+demi-vie) est une lecture : 200 lectures au jour 9000 pèsent ≈ 165 au jour 9100 avec une demi-vie de 365, et 50 000 lectures au
+jour 1000 pèsent ≈ 0,01. La quantification (ex-D27) est tranchée par D45 : une partie `quant` du groupe, pas une colonne.
 
 ## D26 — L'étape 6 (hauteurs d'abstraction) est supprimée `✅`
 

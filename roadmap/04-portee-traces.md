@@ -15,7 +15,9 @@ miniature : *« No dog can fly » est stocké, et « les chiens volent-ils ? » 
 Puis les nombres (« plus d'une heure », « 20 kg »), les traits de surface, le texte
 d'origine, la date et la provenance.
 
-**Le contrat, c'est les tests** : `code/tests/scope.rs` (T4.1–T4.13). Étapes 1–3 vertes.
+**Le contrat, c'est les tests** : `code/tests/scope.rs` (T4.1–T4.14). Étapes 1–3 vertes.
+
+> **Codée et verte le 25 octobre 2026** (`cargo test --test scope` 14/14, `cargo clippy` 0).
 
 | Commande | Quoi |
 |---|---|
@@ -456,10 +458,10 @@ appliquent la même règle en lecture ; `("polarité", "nn")` est refusé). **L'
 
 ## Fin d'étape
 
-- [ ] `scope` 14/14 · étapes 1–3 vertes · `cargo clippy`
-- [ ] `SPECS-A-CADRER.md` : ex-D27 tranché (quantification = partie), D28/D29 « par composé »,
-      D23 « moyenne = lecture », D25 « par langue »
-- [ ] **commit + push, deux dépôts.**
+- [x] `scope` 14/14 · étapes 1–3 vertes · `cargo clippy` 0 — le 25 octobre 2026
+- [x] `SPECS-A-CADRER.md` : ex-D27 tranché (quantification = partie), D28/D29 « par composé »,
+      D23 « moyenne = lecture », D25 « par langue » — amendements datés du 25 octobre 2026 sous D23 et D25
+- [x] **commit + push, deux dépôts.**
 
 ---
 

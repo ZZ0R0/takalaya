@@ -165,10 +165,10 @@ Les **noms** de l'API sont fixés (D20) parce que les tests les appellent. La
           (03-reification.md)           occurrence ; cycles impossibles ; détour = partie du groupe   ✅ (24 octobre 2026)
    │
 ÉTAPE 4   portée + nombres + traces     polarité/modalité/temps/aspect/quant = PARTIES vers des
-          (04-portee-traces.md)         notions réservées ; nombres = nœuds + numeric ; traits,      ← ON EST ICI
-                                        seen, provenance, surface = colonnes par composé (et langue)
+          (04-portee-traces.md)         notions réservées ; nombres = nœuds + numeric ; traits,
+                                        seen, provenance, surface = colonnes par composé (et langue)   ✅ (25 octobre 2026)
    │
-ÉTAPE 5   parcours (raisonneur)         chemins partiels, step (Follow/Closest/Diffuse/Compare),
+ÉTAPE 5   parcours (raisonneur)         chemins partiels, step (Follow/Closest/Diffuse/Compare),      ← ON EST ICI
           (05-parcours.md)              trace, table des motifs, plan en arbre — primitives, pas politique
    │
 ÉTAPE 6   (supprimée le 30/08/2026)     les schémas sont lus, pas induits — SPEC 2.8

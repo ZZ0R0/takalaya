@@ -18,7 +18,6 @@ mod compound;
 mod pmi;
 mod reads;
 mod columns;
-// mod columns;              ← pas 4 (étape 4)
 #[cfg(test)]
 mod tests;
 
@@ -86,8 +85,13 @@ pub struct Memory {
     //    à chaque écriture de cette famille, resynchronisé par global_pmi_update() ; live_pmi (étape 10) : Edge.pmi rempli à l'écriture
     z_alpha: f64,
     live_pmi: bool,
-    // ── étape 4 : les colonnes de valeurs ; étape 5 : les motifs ; étape 8 : la confiance — à leur pas
-    numbers: FxHashMap<NodeId, f64>
+    // ── étape 4 : les colonnes de valeurs (à côté du graphe, indexées par id ; le défaut n'est jamais stocké) ;
+    //    étape 5 : les motifs ; étape 8 : la confiance — à leur pas
+    numbers: FxHashMap<NodeId, f64>,                              // notion-nombre → sa valeur (pas 2)
+    traits: FxHashMap<(NodeId, u16, u8), FxHashMap<u8, Count>>,  // (notion, langue, trait) → histogramme des catégories (pas 3)
+    seen: FxHashMap<NodeId, (u32, u32)>,                         // composé → (premier jour, dernier jour) (pas 4)
+    provenance: FxHashMap<NodeId, Vec<u32>>,                     // composé → ses documents, huit au plus (pas 4)
+    surface: FxHashMap<(NodeId, u16), Box<str>>,                 // (composé, langue) → la première phrase lue (pas 5)
 }
 
 impl Memory {
@@ -112,6 +116,10 @@ impl Memory {
             z_alpha: 0.0,
             live_pmi: false,
             numbers: FxHashMap::default(),
+            traits: FxHashMap::default(),
+            seen: FxHashMap::default(),
+            provenance: FxHashMap::default(),
+            surface: FxHashMap::default(),
         }
     }
     pub fn layout(&self) -> Layout {

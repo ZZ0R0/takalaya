@@ -18,6 +18,7 @@ pub mod reserved;
 pub mod symbols;
 
 use rkyv::{Archive, Deserialize, Serialize, from_bytes, to_bytes};
+use rustc_hash::FxHashMap;
 use std::fs::{read, write};
 use std::path::Path;
 use thiserror::Error;
@@ -919,7 +920,7 @@ impl Takalaya {
         let node_id = self.intern(text)?;
         if self.memory.numeric(node_id).is_none() {
             self.memory.set_numeric(node_id, value);
-            self.declare(node_id, NOMBRE);
+            self.declare(node_id, NOMBRE)?;
         }
         Ok(node_id)
     }
@@ -1000,16 +1001,99 @@ impl Takalaya {
         role_node_id: NodeId,
     ) -> Option<(f64, NodeId)> {
         let quantities = self.quantities(source_node_id, role_node_id);
-        let mut value_sum = 0.0;
-        let mut count_sum = 0.0;
-        for (value, unit, cmp, count) in quantities.iter() {
-            value_sum += value*count.into();
-            count_sum += count;
+        let reference_unit = quantities.first()?.1;
+        let (value_sum, count_sum) = quantities
+            .iter()
+            .filter(|(_value, unit, _cmp, _count)| *unit == reference_unit)
+            .fold((0.0, 0.0), |(value_sum, count_sum), (value, _unit, _cmp, count)| {
+                (value_sum + value * f64::from(*count), count_sum + f64::from(*count))
+            });
+        if count_sum == 0.0 {
+            return None;
         }
-        if count_sum != 0.0 {
-            return None   
-        }
-        Some((value_sum/count_sum, quantities[0].1))
+        Some((value_sum / count_sum, reference_unit))
+    }
+
+    // ════ pas 3 : les traits de surface, par langue (D4) ════
+
+    /// lang — À quoi ça sert : obtenir, ou créer, l'index d'une langue, pour les appels qui prennent un `LangId` (`add_trait`).
+    /// Exemple : dans une base `new("fr", FAMILIES)`, `lang("fr")` rend 1 et `lang("en")`, la première fois, 2 (la table 0 est le
+    /// vocabulaire, D55).
+    /// Ce qu'elle fait : rend `self.symbols.lang_id_or_create(lang_name)`.
+    pub fn lang(&mut self, lang_name: &str) -> LangId {
+        self.symbols.lang_id_or_create(lang_name)
+    }
+
+    /// add_trait — À quoi ça sert : compter une observation d'un trait de surface (un petit entier choisi par Cortex : 3 = « nombre »)
+    /// dans une catégorie (1 = pluriel), pour une notion, dans une langue.
+    /// Exemple : `add_trait(56, 1, 3, 1)` dix fois, puis `add_trait(56, 1, 3, 0)` trois fois.
+    /// Ce qu'elle fait : appelle `self.memory.add_trait(node_id, lang_id, trait_id, category)`.
+    pub fn add_trait(&mut self, node_id: NodeId, lang_id: LangId, trait_id: u8, category: u8) {
+        self.memory.add_trait(node_id, lang_id, trait_id, category)
+    }
+
+    /// traits — À quoi ça sert : l'histogramme des catégories d'un trait, pour Cortex.
+    /// Exemple : `traits(56, 1, 3)` rend `Some({1: 10, 0: 3})` ; un trait jamais observé rend rien.
+    /// Ce qu'elle fait : rend `self.memory.traits(node_id, lang_id, trait_id)`.
+    pub fn traits(&self, node_id: NodeId, lang_id: LangId, trait_id: u8) -> Option<&FxHashMap<u8, Count>> {
+        self.memory.traits(node_id, lang_id, trait_id)
+    }
+
+    // ════ pas 4 : le timecode et la provenance, par composé (D28, D29) ════
+
+    /// mark_seen — À quoi ça sert : Cortex note le jour de lecture d'un composé (un numéro de jour qu'il fournit, jamais une horloge).
+    /// Exemple : `mark_seen(old, 1000)`.
+    /// Ce qu'elle fait : appelle `self.memory.mark_seen(compound_node_id, day)`.
+    pub fn mark_seen(&mut self, compound_node_id: NodeId, day: u32) {
+        self.memory.mark_seen(compound_node_id, day)
+    }
+
+    /// seen — À quoi ça sert : (premier jour, dernier jour) de lecture d'un composé, pour Cortex.
+    /// Exemple : `seen(old)` rend `Some((1000, 1000))` ; un composé jamais marqué rend rien.
+    /// Ce qu'elle fait : rend `self.memory.seen(compound_node_id)`.
+    pub fn seen(&self, compound_node_id: NodeId) -> Option<(u32, u32)> {
+        self.memory.seen(compound_node_id)
+    }
+
+    /// weight_recent — À quoi ça sert : le compte d'un composé, décru avec le temps : compte × 2^(−jours écoulés / demi-vie).
+    /// Exemple : `weight_recent(neg, 9100, 365)` rend environ 165 pour un composé lu 200 fois au jour 9000.
+    /// Ce qu'elle fait : rend `self.memory.weight_recent(compound_node_id, now_day, half_life_days)`.
+    pub fn weight_recent(&self, compound_node_id: NodeId, now_day: u32, half_life_days: u32) -> Option<f32> {
+        self.memory.weight_recent(compound_node_id, now_day, half_life_days)
+    }
+
+    /// add_provenance — À quoi ça sert : rattacher un composé au document où Cortex l'a lu. Le document est une notion, résolue
+    /// par `intern(chemin)` (D56) ; huit documents au plus par composé.
+    /// Exemple : `add_provenance(old, intern("corpus/astro.txt")?)`.
+    /// Ce qu'elle fait : appelle `self.memory.add_provenance(compound_node_id, doc_node_id)`.
+    pub fn add_provenance(&mut self, compound_node_id: NodeId, doc_node_id: NodeId) {
+        self.memory.add_provenance(compound_node_id, doc_node_id)
+    }
+
+    /// provenance — À quoi ça sert : les documents d'un composé, par ids (l'affichage par `name` est à l'appelant).
+    /// Exemple : `provenance(old)` rend les huit ids ; un composé sans document rend la tranche vide.
+    /// Ce qu'elle fait : rend `self.memory.provenance(compound_node_id)`.
+    pub fn provenance(&self, compound_node_id: NodeId) -> &[NodeId] {
+        self.memory.provenance(compound_node_id)
+    }
+
+    // ════ pas 5 : la surface, par langue (D25) ════
+
+    /// set_surface — À quoi ça sert : Cortex range la phrase d'origine d'un composé, dans la langue qu'il nomme. La première
+    /// phrase est gardée, les suivantes sont ignorées.
+    /// Exemple : `set_surface(e, "rust", "Rust is fast")` crée la langue « rust » si elle manque.
+    /// Ce qu'elle fait : `let lang_id = self.symbols.lang_id_or_create(lang_name);` puis
+    /// `self.memory.set_surface(compound_node_id, lang_id, text)`.
+    pub fn set_surface(&mut self, compound_node_id: NodeId, lang_name: &str, text: &str) {
+        let lang_id = self.symbols.lang_id_or_create(lang_name);
+        self.memory.set_surface(compound_node_id, lang_id, text)
+    }
+
+    /// surface — À quoi ça sert : la phrase d'origine d'un composé, dans la langue nommée.
+    /// Exemple : `surface(e, "rust")` rend « Rust is fast » ; `surface(e, "python")` rend rien (langue inconnue : rien n'est créé).
+    /// Ce qu'elle fait : rend `self.memory.surface(compound_node_id, self.symbols.lang_id(lang_name)?)`.
+    pub fn surface(&self, compound_node_id: NodeId, lang_name: &str) -> Option<&str> {
+        self.memory.surface(compound_node_id, self.symbols.lang_id(lang_name)?)
     }
 }
 
