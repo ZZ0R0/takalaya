@@ -1280,3 +1280,8 @@ nécessaires à cette mesure ni au premier banc d'essai.
 3. Les autres pas de l'étape 10 (1 : PMI vivant ; 2 : familles libres ; 4 : bascule du POC) ne bougent pas.
 
 **Vert quand :** `python test_takalaya.py` passe ses tests des étapes 1 à 5, avec un module construit par `maturin`.
+
+**Fait le 25 octobre 2026.** Le pont est codé par l'assistant (décision du même jour : l'assistant finit takalaya), sans maturin : `cargo
+build --release --features python`, puis le `.so` copié en `tests/python/takalaya.so` ; `python3 tests/python/test_takalaya.py` 6/6
+(T10.1, T10.2, T10.3 sans `candidates`, T10.4 étape 4, T10.5 étape 5, T10.10 réduit à `families()`). Le point 1 est amendé : c'est
+l'assistant qui a codé `python.rs`, pas l'utilisateur.

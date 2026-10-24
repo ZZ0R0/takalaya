@@ -18,6 +18,8 @@ pub mod memory;
 pub mod reserved;
 pub mod symbols;
 pub mod walk;
+#[cfg(feature = "python")]
+pub mod python;
 
 use rkyv::{Archive, Deserialize, Serialize, from_bytes, to_bytes};
 use rustc_hash::FxHashMap;

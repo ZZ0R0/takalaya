@@ -211,6 +211,14 @@ disque, army →agent→ build est rangé sous l'octet 1 dans l'une, sous l'octe
 
 ## Pas 3 — `python.rs` : le pont PyO3
 
+> **Codé le 25 octobre 2026, après l'étape 5 (D59).** `src/python.rs` expose la façade des étapes 1 à 5 (résoudre, écrire, lire,
+> portée, quantités, traces, surface, motifs, dérivés) et les primitives du parcours (`Frontier.start`, `step`, `trace`,
+> `trace_roles`, `proximity`, `compare`, `plan`, `fill`, avec les classes `Frontier` et `Tree`). `intern_in` et `candidates`
+> (étape 7), `night` et `resolve` (étape 8), `accumulate_in_family`, `weight_in_family`, `links_in_family` (pas 2) s'ajoutent à
+> leur pas ; `test_takalaya.py` saute les tests qui les demandent tant qu'elles manquent (T10.3 partiel, T10.10) et contient deux
+> tests de plus, T10.4 (étape 4) et T10.5 (étape 5). Vert : `python3 tests/python/test_takalaya.py` 6/6, pyo3 0.29, Python 3.13,
+> sans maturin ; `cargo clippy --features python` 0.
+
 - `Cargo.toml` : `pyo3` **optionnel derrière une feature** (sinon `cargo test` ne lie plus —
   l'éditeur de liens cherche `libpython`) — **PIÈGE** : `cargo add pyo3 --optional` crée une
   feature `pyo3`, pas `python` : la renommer ; et `[lib] crate-type = ["cdylib", "rlib"]`.

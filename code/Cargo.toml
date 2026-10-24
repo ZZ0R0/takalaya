@@ -10,8 +10,16 @@ rkyv = "0.8"
 rustc-hash = "2"
 # Définition propre des erreurs (cours libraries/04-thiserror).
 thiserror = "2"
+# Le pont Python (étape 10 pas 3, avancé après l'étape 5 par D59) : OPTIONNEL, derrière la feature `python`,
+# sinon `cargo test` ne lie plus (l'éditeur de liens cherche libpython).
+pyo3 = { version = "0.29", features = ["extension-module"], optional = true }
+
+[features]
+python = ["dep:pyo3"]
+
+[lib]
+crate-type = ["cdylib", "rlib"]   # cdylib pour Python, rlib pour les tests Rust
 
 # Reviendront plus tard, chacun à son étape (roadmap/00-index.md) :
-#   pyo3     → étape 10 (pont Python)
 #   memmap2  → étape 8  (mmap, quand la base ne tient plus en RAM)
 #   bytemuck → étape 8  (lecture zéro-copie des tableaux plats)

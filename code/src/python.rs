@@ -1,0 +1,477 @@
+//! Le pont PyO3 (étape 10, pas 3 — avancé après l'étape 5 par D59) : une classe Python `Takalaya` qui enveloppe LA FAÇADE,
+//! jamais `Memory`. Tout traverse le pont par ids (D56) : Cortex résout ses mots (`intern`, `role`, `vocabulary_id`), puis écrit
+//! et lit par ids ; `name(id)` et `render(id)` à la demande, pour afficher. Chaque méthode traduit les types Python (un
+//! `list[tuple[int, int]]` devient un `Vec<(u32, u32)>` sans aide) et délègue à `self.0` : aucune logique ici.
+//!
+//! N'expose que ce qui existe aux étapes 1 à 5. Les fonctions des étapes 7 (`intern_in`, `candidates`), 8 (`night`, `resolve`)
+//! et 10 pas 2 (`accumulate_in_family`, `weight_in_family`, `links_in_family`) s'ajoutent ici à leur étape.
+use crate::memory::Skeleton;
+use crate::walk::{self, Cursors, Frontier, Operation, Ordering3, Tree, Verdict};
+use crate::{Families, Takalaya, TakalayaError};
+use pyo3::create_exception;
+use pyo3::exceptions::{PyException, PyValueError};
+use pyo3::prelude::*;
+use std::collections::HashMap;
+use std::path::Path;
+
+create_exception!(takalaya, TakalayaException, PyException); // PAS « MemoryError » : ce nom existe déjà en Python
+
+impl From<TakalayaError> for PyErr {
+    /// from — À quoi ça sert : faire du `?` sur une erreur de la façade une exception Python. Exemple : `intern("")` lève
+    /// `TakalayaError` avec le message « nom vide ». Ce qu'elle fait : rend `TakalayaException::new_err(error.to_string())`.
+    fn from(error: TakalayaError) -> PyErr {
+        TakalayaException::new_err(error.to_string())
+    }
+}
+
+/// Un chemin de preuve aplati pour Python : (arêtes (source, rôle, cible), score, polarité : vrai = « oui »).
+type PyPath = (Vec<(u32, u32, u32)>, f32, bool);
+/// La réponse de `fill` aplatie pour Python : (verdict « yes » / « no » / « unknown », masse des oui, masse des non, chemins).
+type PyAnswer = (&'static str, f32, f32, Vec<PyPath>);
+
+/// La classe Python : la façade, dans une struct-tuple.
+#[pyclass(name = "Takalaya")]
+pub struct PyTakalaya(Takalaya);
+
+/// Une frontière de recherche (étape 5), opaque côté Python : on la crée par `Frontier.start(node)`, on la fait avancer par
+/// `Takalaya.step`, on la lit par `partials()` et `parents()`.
+#[pyclass(name = "Frontier", skip_from_py_object)]
+#[derive(Clone)]
+pub struct PyFrontier(Frontier);
+
+/// Un plan en arbre (étape 5) : le nœud et ses sous-étapes.
+#[pyclass(name = "Tree", skip_from_py_object)]
+#[derive(Clone)]
+pub struct PyTree {
+    #[pyo3(get)]
+    pub node: u32,
+    #[pyo3(get)]
+    pub children: Vec<PyTree>,
+}
+
+impl PyTree {
+    /// from_tree — Ce qu'elle fait : copie récursivement un `walk::Tree` dans la forme Python.
+    fn from_tree(tree: &Tree) -> PyTree {
+        PyTree { node: tree.node, children: tree.children.iter().map(PyTree::from_tree).collect() }
+    }
+}
+
+/// ordering_name — Ce qu'elle fait : le nom Python d'un `Ordering3` : « greater », « less », « equal », « unknown ».
+fn ordering_name(ordering: Ordering3) -> &'static str {
+    match ordering {
+        Ordering3::Greater => "greater",
+        Ordering3::Less => "less",
+        Ordering3::Equal => "equal",
+        Ordering3::Unknown => "unknown",
+    }
+}
+
+/// verdict_name — Ce qu'elle fait : le nom Python d'un `Verdict` : « yes », « no », « unknown ».
+fn verdict_name(verdict: Verdict) -> &'static str {
+    match verdict {
+        Verdict::Yes => "yes",
+        Verdict::No => "no",
+        Verdict::Unknown => "unknown",
+    }
+}
+
+#[pymethods]
+impl PyFrontier {
+    /// start — Exemple : `Frontier.start(lynx)`. Ce qu'elle fait : `Frontier::start(node)`. À quoi ça sert : `walk::Frontier::start`.
+    #[staticmethod]
+    fn start(node: u32) -> PyFrontier {
+        PyFrontier(Frontier::start(node))
+    }
+    /// partials — Exemple : `[(cat, 1, 3.42, [8]), (wolf, 1, 3.14, [8])]`. Ce qu'elle fait : chaque partiel en (nœud, profondeur,
+    /// score, motif). À quoi ça sert : lire la frontière depuis Python.
+    fn partials(&self) -> Vec<(u32, u32, f32, Vec<u32>)> {
+        self.0.partials.iter().map(|partial| (partial.node, partial.depth, partial.score, partial.motif.clone())).collect()
+    }
+    /// parents — Exemple : `{cat: lynx, wolf: lynx}`. Ce qu'elle fait : copie la table `parent`. À quoi ça sert : la trace.
+    fn parents(&self) -> HashMap<u32, u32> {
+        self.0.parent.iter().map(|(&node, &parent)| (node, parent)).collect()
+    }
+    fn __len__(&self) -> usize {
+        self.0.partials.len()
+    }
+}
+
+#[pymethods]
+impl PyTakalaya {
+    /// new — À quoi ça sert : créer une base depuis Python, avec sa langue et ses familles, nommées (D55, D58).
+    /// Exemple : `Takalaya("fr", structure=0, stats=1, nature=2, derived=3)` ; `Takalaya("fr", 0, 1, 2, 3)` est refusé : le `*`
+    /// de la signature rend les quatre familles nommées et obligatoires, on ne peut pas les intervertir.
+    /// Ce qu'elle fait : rend `PyTakalaya(Takalaya::new(lang_name, Families { structure, stats, nature, derived }))`.
+    #[new]
+    #[pyo3(signature = (lang_name, *, structure, stats, nature, derived))]
+    fn new(lang_name: &str, structure: u8, stats: u8, nature: u8, derived: u8) -> Self {
+        PyTakalaya(Takalaya::new(lang_name, Families { structure, stats, nature, derived }))
+    }
+    /// families — À quoi ça sert : relire les familles de la base. Exemple : rend `{"structure": 0, "stats": 1, "nature": 2,
+    /// "derived": 3}`. Ce qu'elle fait : `let families = self.0.families();` puis les quatre paires (nom, numéro) collectées dans une
+    /// `HashMap`.
+    fn families(&self) -> HashMap<&'static str, u8> {
+        let families = self.0.families();
+        [("structure", families.structure), ("stats", families.stats), ("nature", families.nature), ("derived", families.derived)]
+            .into_iter()
+            .collect()
+    }
+    /// text_lang — Exemple : « fr ». Ce qu'elle fait : `self.0.text_lang().to_string()`. À quoi ça sert : la façade.
+    fn text_lang(&self) -> String {
+        self.0.text_lang().to_string()
+    }
+
+    // ── 1. résoudre : le seul endroit où une chaîne entre ──
+    /// intern — Exemple : `m.intern("math")` rend un entier. Ce qu'elle fait : `Ok(self.0.intern(text)?)` : le `?` convertit
+    /// l'erreur en exception. À quoi ça sert : la façade.
+    fn intern(&mut self, text: &str) -> PyResult<u32> {
+        Ok(self.0.intern(text)?)
+    }
+    /// id — Exemple : `m.id("inconnu")` rend `None`. Ce qu'elle fait : `self.0.id(text)`. À quoi ça sert : la façade.
+    fn id(&self, text: &str) -> Option<u32> {
+        self.0.id(text)
+    }
+    /// role — Exemple : `m.role("agent")`. Ce qu'elle fait : `Ok(self.0.role(name)?)`. À quoi ça sert : la façade.
+    fn role(&mut self, name: &str) -> PyResult<u32> {
+        Ok(self.0.role(name)?)
+    }
+    /// vocabulary_id — Exemple : `m.vocabulary_id("assoc")` rend 2. Ce qu'elle fait : `self.0.vocabulary_id(name)`. À quoi ça sert : la façade.
+    fn vocabulary_id(&self, name: &str) -> Option<u32> {
+        self.0.vocabulary_id(name)
+    }
+    /// number — Exemple : `m.number("20")` rend l'id de la notion « 20 » ; `m.number("abc")` lève `TakalayaError`. Ce qu'elle fait :
+    /// `Ok(self.0.number(text)?)`. À quoi ça sert : la façade (étape 4).
+    fn number(&mut self, text: &str) -> PyResult<u32> {
+        Ok(self.0.number(text)?)
+    }
+    /// lang — Exemple : `m.lang("fr")` rend 1. Ce qu'elle fait : `self.0.lang(lang_name)`. À quoi ça sert : la façade (étape 4).
+    fn lang(&mut self, lang_name: &str) -> u16 {
+        self.0.lang(lang_name)
+    }
+    /// name — Exemple : `m.name(science)` rend « science ». Ce qu'elle fait : `self.0.name(node_id).map(str::to_string)` : Python veut
+    /// une `String`. À quoi ça sert : la façade.
+    fn name(&self, node_id: u32) -> Option<String> {
+        self.0.name(node_id).map(str::to_string)
+    }
+    /// render — Exemple : `m.render(e)` rend « build{agent: army, patient: dam} ». Ce qu'elle fait : `self.0.render(node_id)`.
+    /// À quoi ça sert : la façade.
+    fn render(&self, node_id: u32) -> String {
+        self.0.render(node_id)
+    }
+
+    // ── 2. écrire, par ids ──
+    /// accumulate — Exemple : `m.accumulate(math, assoc, science, 2)`. Ce qu'elle fait : `Ok(self.0.accumulate(source, role, target,
+    /// count)?)`. À quoi ça sert : la façade.
+    fn accumulate(&mut self, source: u32, role: u32, target: u32, count: u32) -> PyResult<()> {
+        Ok(self.0.accumulate(source, role, target, count)?)
+    }
+    /// replace — Exemple : `m.replace(math, assoc, science, 10)`. Ce qu'elle fait : `Ok(self.0.replace(…)?)`. À quoi ça sert : la façade.
+    fn replace(&mut self, source: u32, role: u32, target: u32, count: u32) -> PyResult<()> {
+        Ok(self.0.replace(source, role, target, count)?)
+    }
+    /// compound — Exemple : `m.compound(build, [(agent, army)], 1)` rend `(e, True)` la première fois, `(e, False)` ensuite.
+    /// Ce qu'elle fait : `Ok(self.0.compound(head, &parts, count)?)`. À quoi ça sert : la façade.
+    fn compound(&mut self, head: u32, parts: Vec<(u32, u32)>, count: u32) -> PyResult<(u32, bool)> {
+        Ok(self.0.compound(head, &parts, count)?)
+    }
+    /// event — Exemple : `m.event(build, [(agent, army), (patient, dam)])`. Ce qu'elle fait : `Ok(self.0.event(verb, &parts)?)`.
+    /// À quoi ça sert : la façade.
+    fn event(&mut self, verb: u32, parts: Vec<(u32, u32)>) -> PyResult<u32> {
+        Ok(self.0.event(verb, &parts)?)
+    }
+    /// group — Exemple : `m.group(mouse, [(attribut, blue)])`. Ce qu'elle fait : `Ok(self.0.group(noun, &parts)?)`. À quoi ça sert : la façade.
+    fn group(&mut self, noun: u32, parts: Vec<(u32, u32)>) -> PyResult<u32> {
+        Ok(self.0.group(noun, &parts)?)
+    }
+    /// quantity — Exemple : `m.quantity(kg, m.number("20"), None)` rend `kg{valeur: 20}`. Ce qu'elle fait :
+    /// `Ok(self.0.quantity(unit, number, cmp)?)`. À quoi ça sert : la façade (étape 4).
+    #[pyo3(signature = (unit, number, cmp=None))]
+    fn quantity(&mut self, unit: u32, number: u32, cmp: Option<u32>) -> PyResult<u32> {
+        Ok(self.0.quantity(unit, number, cmp)?)
+    }
+    /// sleep — Exemple : `m.sleep()` recalcule les PMI. Ce qu'elle fait : `self.0.sleep()`. À quoi ça sert : la façade.
+    fn sleep(&mut self) {
+        self.0.sleep()
+    }
+    /// add_trait — Exemple : `m.add_trait(e, m.lang("fr"), 0, 1)`. Ce qu'elle fait : `self.0.add_trait(…)`. À quoi ça sert : la façade (étape 4).
+    fn add_trait(&mut self, node: u32, lang: u16, trait_id: u8, category: u8) {
+        self.0.add_trait(node, lang, trait_id, category)
+    }
+    /// mark_seen — Exemple : `m.mark_seen(e, 1000)`. Ce qu'elle fait : `self.0.mark_seen(compound, day)`. À quoi ça sert : la façade (étape 4).
+    fn mark_seen(&mut self, compound: u32, day: u32) {
+        self.0.mark_seen(compound, day)
+    }
+    /// add_provenance — Exemple : `m.add_provenance(e, m.intern("corpus/astro.txt"))`. Ce qu'elle fait : `self.0.add_provenance(…)`.
+    /// À quoi ça sert : la façade (étape 4).
+    fn add_provenance(&mut self, compound: u32, doc: u32) {
+        self.0.add_provenance(compound, doc)
+    }
+    /// set_surface — Exemple : `m.set_surface(e, "fr", "Le chat mange la souris.")`. Ce qu'elle fait : `self.0.set_surface(…)`.
+    /// À quoi ça sert : la façade (étape 4).
+    fn set_surface(&mut self, compound: u32, lang_name: &str, text: &str) {
+        self.0.set_surface(compound, lang_name, text)
+    }
+    /// set_motif — Exemple : `m.set_motif([similaire, agent], None, 0.8)`. Ce qu'elle fait : `self.0.set_motif(&roles, head, confidence)`.
+    /// À quoi ça sert : la façade (étape 5).
+    #[pyo3(signature = (roles, head, confidence))]
+    fn set_motif(&mut self, roles: Vec<u32>, head: Option<u32>, confidence: f32) {
+        self.0.set_motif(&roles, head, confidence)
+    }
+    /// link_derived — Exemple : `m.link_derived(renard, similaire, chat, 0.82)`. Ce qu'elle fait : `Ok(self.0.link_derived(…)?)`.
+    /// À quoi ça sert : la façade (étape 5).
+    fn link_derived(&mut self, source: u32, role: u32, target: u32, confidence: f32) -> PyResult<()> {
+        Ok(self.0.link_derived(source, role, target, confidence)?)
+    }
+
+    // ── 3. lire, par ids ──
+    /// weight — Exemple : `m.weight(math, assoc, science)` rend 5. Ce qu'elle fait : `self.0.weight(source, role, target)`. À quoi ça sert : la façade.
+    fn weight(&self, source: u32, role: u32, target: u32) -> Option<u32> {
+        self.0.weight(source, role, target)
+    }
+    /// weight_all — Exemple : `m.weight_all(math, calcul)` rend 3. Ce qu'elle fait : `self.0.weight_all(source, target)`. À quoi ça sert : la façade.
+    fn weight_all(&self, source: u32, target: u32) -> Option<u32> {
+        self.0.weight_all(source, target)
+    }
+    /// pmi — Exemple : `m.pmi(math, assoc, science)` après `sleep()`. Ce qu'elle fait : `self.0.pmi(source, role, target)`. À quoi ça sert : la façade.
+    fn pmi(&self, source: u32, role: u32, target: u32) -> Option<f32> {
+        self.0.pmi(source, role, target)
+    }
+    /// links — Exemple : `m.links(army, agent)` rend `[(build, 1)]`. Ce qu'elle fait : `self.0.links(source, role)`. À quoi ça sert : la façade.
+    fn links(&self, source: u32, role: u32) -> Vec<(u32, u32)> {
+        self.0.links(source, role)
+    }
+    /// links_all — Exemple : `m.links_all(math)` rend `[(science, 5)]`. Ce qu'elle fait : `self.0.links_all(source)`. À quoi ça sert : la façade.
+    fn links_all(&self, source: u32) -> Vec<(u32, u32)> {
+        self.0.links_all(source)
+    }
+    /// closests — Exemple : `m.closests(math)[0]` vaut `(physique, 4/3 + 0.75)`. Ce qu'elle fait : `self.0.closests(source)`.
+    /// À quoi ça sert : la façade.
+    fn closests(&self, source: u32) -> Vec<(u32, f32)> {
+        self.0.closests(source)
+    }
+    /// matching — Exemple : `m.matching(build, [(patient, dam)], [], [])` rend `[e]`. Ce qu'elle fait :
+    /// `self.0.matching(head, &parts, &forbidden, &natures)`. À quoi ça sert : la façade.
+    #[pyo3(signature = (head, parts, forbidden, natures))]
+    fn matching(&self, head: Option<u32>, parts: Vec<(u32, u32)>, forbidden: Vec<(u32, u32)>, natures: Vec<u32>) -> Vec<u32> {
+        self.0.matching(head, &parts, &forbidden, &natures)
+    }
+    /// find — Exemple : `m.find(build, [(agent, army), (patient, dam)])` rend `e` ou `None`. Ce qu'elle fait : `self.0.find(head, &parts)`.
+    /// À quoi ça sert : la façade.
+    fn find(&self, head: u32, parts: Vec<(u32, u32)>) -> Option<u32> {
+        self.0.find(head, &parts)
+    }
+    /// is — PIÈGE : `is` est un mot-clé Python : la méthode est exposée sous `has_nature`. Exemple : `m.has_nature(build, verbe)` est
+    /// vrai après un `event`. Ce qu'elle fait : `self.0.is(node_id, nature)`. À quoi ça sert : la façade.
+    #[pyo3(name = "has_nature")]
+    fn is(&self, node_id: u32, nature: u32) -> bool {
+        self.0.is(node_id, nature)
+    }
+    /// members — Exemple : `m.members(m.vocabulary_id("verbe"))`. Ce qu'elle fait : `self.0.members(nature)`. À quoi ça sert : la façade.
+    fn members(&self, nature: u32) -> Vec<u32> {
+        self.0.members(nature)
+    }
+    /// compound_count — Exemple : `m.compound_count(e)` rend 1. Ce qu'elle fait : `self.0.compound_count(compound)`. À quoi ça sert : la façade.
+    fn compound_count(&self, compound: u32) -> Option<u32> {
+        self.0.compound_count(compound)
+    }
+    /// is_compound — Exemple : vrai pour `e`, faux pour `army`. Ce qu'elle fait : `self.0.is_compound(node)`. À quoi ça sert : la façade.
+    fn is_compound(&self, node: u32) -> bool {
+        self.0.is_compound(node)
+    }
+    /// head — Exemple : `m.head(e)` rend `build`. Ce qu'elle fait : `self.0.head(compound)`. À quoi ça sert : la façade.
+    fn head(&self, compound: u32) -> Option<u32> {
+        self.0.head(compound)
+    }
+    /// parts — Exemple : `m.parts(e)` rend `[(agent, army), (patient, dam)]`. Ce qu'elle fait : `self.0.parts(compound)`. À quoi ça sert : la façade.
+    fn parts(&self, compound: u32) -> Vec<(u32, u32)> {
+        self.0.parts(compound)
+    }
+    /// occurrences — Exemple : `m.occurrences(army, agent)` rend `[e]`. Ce qu'elle fait : `self.0.occurrences(node, role)`. À quoi ça sert : la façade.
+    fn occurrences(&self, node: u32, role: u32) -> Vec<u32> {
+        self.0.occurrences(node, role)
+    }
+    /// top_level — Exemple : `m.top_level(build)` rend les événements de premier plan de ce verbe. Ce qu'elle fait : `self.0.top_level(verb)`.
+    /// À quoi ça sert : la façade.
+    fn top_level(&self, verb: u32) -> Vec<u32> {
+        self.0.top_level(verb)
+    }
+    /// depth — Exemple : 0 pour un fait de premier plan. Ce qu'elle fait : `self.0.depth(compound)`. À quoi ça sert : la façade.
+    fn depth(&self, compound: u32) -> Option<usize> {
+        self.0.depth(compound)
+    }
+    /// detours — Ce qu'elle fait : `self.0.detours(compound)`. À quoi ça sert : la façade (étape 3).
+    fn detours(&self, compound: u32) -> Vec<(u32, u32)> {
+        self.0.detours(compound)
+    }
+    /// is_negated / modality / tense / aspect / quantifier — les lecteurs de portée (étape 4). Ce qu'elles font : déléguer.
+    fn is_negated(&self, compound: u32) -> bool {
+        self.0.is_negated(compound)
+    }
+    fn modality(&self, compound: u32) -> Option<u32> {
+        self.0.modality(compound)
+    }
+    fn tense(&self, compound: u32) -> Option<u32> {
+        self.0.tense(compound)
+    }
+    fn aspect(&self, compound: u32) -> Option<u32> {
+        self.0.aspect(compound)
+    }
+    fn quantifier(&self, group: u32) -> Option<u32> {
+        self.0.quantifier(group)
+    }
+    /// numeric — Exemple : `m.numeric(m.number("20"))` rend 20.0. Ce qu'elle fait : `self.0.numeric(node)`. À quoi ça sert : la façade (étape 4).
+    fn numeric(&self, node: u32) -> Option<f64> {
+        self.0.numeric(node)
+    }
+    /// quantities — Exemple : `[(20.0, kg, None, 3), (25.0, kg, None, 1)]`. Ce qu'elle fait : `self.0.quantities(source, role)`.
+    /// À quoi ça sert : la façade (étape 4).
+    fn quantities(&self, source: u32, role: u32) -> Vec<(f64, u32, Option<u32>, u32)> {
+        self.0.quantities(source, role)
+    }
+    /// mean_quantity — Exemple : `(21.25, kg)`. Ce qu'elle fait : `self.0.mean_quantity(source, role)`. À quoi ça sert : la façade (étape 4).
+    fn mean_quantity(&self, source: u32, role: u32) -> Option<(f64, u32)> {
+        self.0.mean_quantity(source, role)
+    }
+    /// traits — Exemple : `{1: 10, 0: 3}`. Ce qu'elle fait : copie l'histogramme dans un dict. À quoi ça sert : la façade (étape 4).
+    fn traits(&self, node: u32, lang: u16, trait_id: u8) -> Option<HashMap<u8, u32>> {
+        self.0.traits(node, lang, trait_id).map(|histogram| histogram.iter().map(|(&category, &count)| (category, count)).collect())
+    }
+    /// seen — Exemple : `(1000, 1000)`. Ce qu'elle fait : `self.0.seen(compound)`. À quoi ça sert : la façade (étape 4).
+    fn seen(&self, compound: u32) -> Option<(u32, u32)> {
+        self.0.seen(compound)
+    }
+    /// weight_recent — Exemple : `m.weight_recent(e, 9100, 365)`. Ce qu'elle fait : `self.0.weight_recent(…)`. À quoi ça sert : la façade (étape 4).
+    fn weight_recent(&self, compound: u32, now_day: u32, half_life_days: u32) -> Option<f32> {
+        self.0.weight_recent(compound, now_day, half_life_days)
+    }
+    /// provenance — Exemple : les ids des documents. Ce qu'elle fait : `self.0.provenance(compound).to_vec()`. À quoi ça sert : la façade (étape 4).
+    fn provenance(&self, compound: u32) -> Vec<u32> {
+        self.0.provenance(compound).to_vec()
+    }
+    /// surface — Exemple : « Le chat mange la souris. ». Ce qu'elle fait : `self.0.surface(compound, lang_name).map(str::to_string)`.
+    /// À quoi ça sert : la façade (étape 4).
+    fn surface(&self, compound: u32, lang_name: &str) -> Option<String> {
+        self.0.surface(compound, lang_name).map(str::to_string)
+    }
+    /// motifs — Exemple : `[([8, 58], None, 0.8)]`. Ce qu'elle fait : `self.0.motifs()`. À quoi ça sert : la façade (étape 5).
+    fn motifs(&self) -> Vec<(Vec<u32>, Option<u32>, f32)> {
+        self.0.motifs()
+    }
+    /// derived — Exemple : `[(chat, 0.82)]`. Ce qu'elle fait : `self.0.derived(source, role)`. À quoi ça sert : la façade (étape 5).
+    fn derived(&self, source: u32, role: u32) -> Vec<(u32, f32)> {
+        self.0.derived(source, role)
+    }
+    /// confidence — Ce qu'elle fait : `self.0.confidence(node)`. À quoi ça sert : la façade (étape 5).
+    fn confidence(&self, node: u32) -> Option<f32> {
+        self.0.confidence(node)
+    }
+    /// notion_count — Exemple : 4 après les quatre mots de T10.3. Ce qu'elle fait : `self.0.notion_count()`. À quoi ça sert : la façade.
+    fn notion_count(&self) -> usize {
+        self.0.notion_count()
+    }
+    /// global_links_count — Exemple : 4 dans T10.3. Ce qu'elle fait : `self.0.global_links_count()`. À quoi ça sert : la façade.
+    fn global_links_count(&self) -> usize {
+        self.0.global_links_count()
+    }
+    /// role_count — Ce qu'elle fait : `self.0.role_count()`. À quoi ça sert : la façade.
+    fn role_count(&self) -> usize {
+        self.0.role_count()
+    }
+    /// allocated — Ce qu'elle fait : `self.0.allocated()`. À quoi ça sert : la façade.
+    fn allocated(&self) -> u32 {
+        self.0.allocated()
+    }
+    /// to_text — Exemple : contient « math\n ». Ce qu'elle fait : `self.0.to_text()`. À quoi ça sert : la façade.
+    fn to_text(&self) -> String {
+        self.0.to_text()
+    }
+    /// save — Exemple : `m.save("/tmp/base.rkyv")`. Ce qu'elle fait : `Ok(self.0.save(Path::new(path))?)`. À quoi ça sert : la façade.
+    fn save(&self, path: &str) -> PyResult<()> {
+        Ok(self.0.save(Path::new(path))?)
+    }
+    /// load — Exemple : `Takalaya.load("/tmp/base.rkyv")` : une méthode de la classe, pas d'un objet (`#[staticmethod]`). Ce qu'elle
+    /// fait : `Ok(PyTakalaya(Takalaya::load(Path::new(path))?))`. À quoi ça sert : la façade.
+    #[staticmethod]
+    fn load(path: &str) -> PyResult<Self> {
+        Ok(PyTakalaya(Takalaya::load(Path::new(path))?))
+    }
+
+    // ── 4. le parcours (étape 5) : les primitives de walk.rs, lues sur la base ; la politique reste en Python ──
+    /// step — Exemple : `m.step(Frontier.start(lynx), "closest", 2, width=10, max_depth=3, threshold=0.0)` ; puis
+    /// `m.step(f, "follow", agent, …)` ; `"follow"` sans argument suit tous les rôles ; `"diffuse"` n'en prend pas.
+    /// Ce qu'elle fait : traduit le nom de l'opération en `walk::Operation` (une opération inconnue lève `ValueError`), puis rend
+    /// `walk::step(self.0.memory(), &frontier.0, &operation, &cursors)`.
+    #[pyo3(signature = (frontier, operation, argument=None, *, width, max_depth, threshold))]
+    fn step(
+        &self,
+        frontier: &PyFrontier,
+        operation: &str,
+        argument: Option<u32>,
+        width: usize,
+        max_depth: u32,
+        threshold: f32,
+    ) -> PyResult<PyFrontier> {
+        let operation = match (operation, argument) {
+            ("follow", role) => Operation::Follow(role),
+            ("closest", Some(keep)) => Operation::Closest(keep as usize),
+            ("diffuse", None) => Operation::Diffuse,
+            ("compare", Some(axis)) => Operation::Compare(axis),
+            _ => return Err(PyValueError::new_err(format!("opération inconnue : {operation} {argument:?}"))),
+        };
+        let cursors = Cursors { width, max_depth, threshold };
+        Ok(PyFrontier(walk::step(self.0.memory(), &frontier.0, &operation, &cursors)))
+    }
+    /// trace — Exemple : `m.trace(f, hunt)` rend `[lynx, cat, hunt]`. Ce qu'elle fait : `walk::trace(&frontier.0, node)`.
+    fn trace(&self, frontier: &PyFrontier, node: u32) -> Vec<u32> {
+        walk::trace(&frontier.0, node)
+    }
+    /// trace_roles — Exemple : `[(lynx, similaire, cat), (cat, agent, hunt)]`. Ce qu'elle fait : `walk::trace_roles(…)`.
+    fn trace_roles(&self, frontier: &PyFrontier, node: u32) -> Vec<(u32, u32, u32)> {
+        walk::trace_roles(self.0.memory(), &frontier.0, node)
+    }
+    /// proximity — Exemple : `m.proximity(paris, [capital, france])` vaut 11. Ce qu'elle fait : `walk::proximity(…)`.
+    fn proximity(&self, node: u32, region: Vec<u32>) -> f32 {
+        walk::proximity(self.0.memory(), node, &region)
+    }
+    /// compare — Exemple : `m.compare(lynx, cheetah, weight, 3)` rend « less ». Ce qu'elle fait : le nom de `walk::compare(…)`.
+    fn compare(&self, left: u32, right: u32, axis: u32, max_depth: u32) -> &'static str {
+        ordering_name(walk::compare(self.0.memory(), left, right, axis, max_depth))
+    }
+    /// plan — Exemple : `m.plan(mean_col, [requires, sequence], 4).children[0].node` vaut `read_rows`. Ce qu'elle fait : copie
+    /// `walk::plan(…)` dans un `Tree` Python.
+    fn plan(&self, goal: u32, roles: Vec<u32>, max_depth: u32) -> PyTree {
+        PyTree::from_tree(&walk::plan(self.0.memory(), goal, &roles, max_depth))
+    }
+    /// fill — Exemple : `m.fill(manger, [(agent, renard), (patient, souris)], width=10, max_depth=3, threshold=0.0)` rend
+    /// `("yes", 1234.5, 0.0, [([(renard, 8, chat), (e, 1, manger)], 300.0, True), …])` : le verdict, la masse des oui, celle des non,
+    /// et les chemins (arêtes, score, polarité). Ce qu'elle fait : construit la question par `Skeleton::canonical` sur la disposition
+    /// de la base, appelle `walk::fill`, aplatit la réponse.
+    #[pyo3(signature = (head, parts, *, width, max_depth, threshold))]
+    fn fill(
+        &self,
+        head: u32,
+        parts: Vec<(u32, u32)>,
+        width: usize,
+        max_depth: u32,
+        threshold: f32,
+    ) -> PyAnswer {
+        let question = Skeleton::canonical(&self.0.memory().layout(), head, &parts);
+        let cursors = Cursors { width, max_depth, threshold };
+        let answer = walk::fill(self.0.memory(), &question, &cursors);
+        let paths = answer.paths.into_iter().map(|path| (path.edges, path.score, path.polarity)).collect();
+        (verdict_name(answer.verdict), answer.yes, answer.no, paths)
+    }
+}
+
+/// takalaya — À quoi ça sert : le point d'entrée du module Python. PIÈGE : le nom de cette fonction DOIT être le nom du module
+/// importé (= le nom de la crate). Exemple : `import takalaya` puis `takalaya.Takalaya(…)` et `takalaya.TakalayaError`.
+/// Ce qu'elle fait : enregistre les classes (`module.add_class::<…>()?`), puis ajoute, sous le nom `TakalayaError`, le type
+/// Python de l'exception (`module.py().get_type::<TakalayaException>()`) ; rend `Ok(())`.
+#[pymodule]
+fn takalaya(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_class::<PyTakalaya>()?;
+    module.add_class::<PyFrontier>()?;
+    module.add_class::<PyTree>()?;
+    module.add("TakalayaError", module.py().get_type::<TakalayaException>())?;
+    Ok(())
+}

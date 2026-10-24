@@ -1,1 +1,2 @@
 code/target/
+code/tests/python/takalaya.so   # le module compilé, copié là par la commande de la roadmap 10

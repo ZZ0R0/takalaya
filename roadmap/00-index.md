@@ -171,12 +171,12 @@ Les **noms** de l'API sont fixés (D20) parce que les tests les appellent. La
 ÉTAPE 5   parcours (raisonneur)         chemins partiels, step (Follow/Closest/Diffuse/Compare),
           (05-parcours.md)              trace, table des motifs, plan en arbre — primitives, pas politique   ✅ (25 octobre 2026)
    │
-   ├── PONT PYTHON (étape 10, pas 3 — avancé ici par D59)                                                  ← ON EST ICI
+   ├── PONT PYTHON (étape 10, pas 3 — avancé ici par D59)                                   ✅ (25 octobre 2026)
    │
 ÉTAPE 6   (supprimée le 30/08/2026)     les schémas sont lus, pas induits — SPEC 2.8
           (06-hauteur-abstraction.md)
    │
-ÉTAPE 7   calques d'aspect              colonne aspect ; calque phonétique
+ÉTAPE 7   calques d'aspect              colonne aspect ; calque phonétique                                 ← ON EST ICI
           (07-aspect-phonetique.md)
    │
 ÉTAPE 8   calques + échelle             Layer (adds+sets) / View / freeze (D40) ; consolidation
