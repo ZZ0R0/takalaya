@@ -183,13 +183,13 @@ La construction suit dix étapes (`takalaya/roadmap/00` à `10`), chacune avec u
 | 1 — le noyau | le profil `source →cible→ compte`, la proximité, la sauvegarde | `takalaya.rs` 20 | `✅` codée |
 | 2 — rôles et composés | familles, rôles, natures, réservés, composés, projection, `matching` | `roles.rs` 10, `compounds.rs` 12, unitaires 17 | `✅` codée (21 octobre 2026) |
 | 3 — la réification | une partie peut être un composé ; profondeur, premier plan | `reification.rs` 7 | `✅` codée (24 octobre 2026) |
-| 4 — la portée | négation, modalité, temps, quantités, date, provenance | `scope.rs` 14 | `⬜` à coder |
-| 5 — le parcours | les primitives du raisonneur | `walk.rs` 16 | `⬜` |
+| 4 — la portée | négation, modalité, temps, quantités, date, provenance | `scope.rs` 14 | `✅` codée (25 octobre 2026) |
+| 5 — le parcours | les primitives du raisonneur | `walk.rs` 16 | `✅` codée (25 octobre 2026) |
 | 6 | supprimée le 30 août 2026 | — | — |
-| 7 — les langues | plusieurs langues, formes fléchies, le son | `languages.rs` 6 | `⬜` |
+| 7 — les langues | plusieurs langues, formes fléchies, le son | `languages.rs` 6 | `✅` codée (25 octobre 2026) |
 | 8 — calques, nuit, échelle | mémoire courte en calques, consolidation nocturne, archive mmap | `layers.rs`, `night.rs`, `archived.rs` 17 | `⬜` |
 | 9 — l'export | voisinage et trace en JSON, copie déterministe | `export.rs` 5 | `⬜` |
-| 10 — l'intégration | PMI en direct, familles libres, pont Python, bascule de Cortex | `families.rs` 3, Python 4 | `⬜` |
+| 10 — l'intégration | PMI en direct, familles libres, pont Python, bascule de Cortex | `families.rs` 3, Python 6 | `⬜` sauf le pont Python, `✅` codé le 25 octobre 2026 (D59) |
 
 L'implémentation de référence passe 129 tests et 9 tests de performance.
 

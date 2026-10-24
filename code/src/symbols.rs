@@ -38,6 +38,33 @@ pub struct Symbols {
     of_notion: FxHashMap<NodeId, Vec<(LangId, LabelId)>>,
 }
 
+/// levenshtein — À quoi ça sert : la distance d'édition entre deux chaînes : le nombre minimal de lettres à insérer, supprimer ou
+/// remplacer.
+/// Exemple : `levenshtein("chattes", "chatte") == 1`, `levenshtein("chattes", "chats") == 2`, `levenshtein("chattes", "chien") == 4`.
+/// Ce qu'elle fait : la programmation dynamique classique, sur les caractères (pas les octets : « é » compte pour un), avec deux
+/// lignes seulement au lieu de toute la matrice. La ligne précédente commence à 0, 1, 2… jusqu'à la longueur de la seconde chaîne.
+/// Pour chaque caractère de la première chaîne, on construit la ligne courante : sa première case est l'index plus un ; chaque case
+/// suivante est le minimum de trois valeurs : la case en diagonale de la ligne précédente plus le coût de substitution (0 si les deux
+/// caractères sont égaux, 1 sinon), la case du dessus plus un, la case de gauche plus un. La ligne courante devient la précédente.
+/// Le résultat est la dernière case de la dernière ligne.
+pub fn levenshtein(left: &str, right: &str) -> usize {
+    let left_chars: Vec<char> = left.chars().collect();
+    let right_chars: Vec<char> = right.chars().collect();
+    let mut previous_row: Vec<usize> = (0..=right_chars.len()).collect();
+    for (left_index, left_char) in left_chars.iter().enumerate() {
+        let mut current_row = vec![left_index + 1];
+        for (right_index, right_char) in right_chars.iter().enumerate() {
+            let substitution_cost = if left_char == right_char { 0 } else { 1 };
+            let diagonal = previous_row[right_index] + substitution_cost;
+            let above = previous_row[right_index + 1] + 1;
+            let left_cell = current_row[right_index] + 1;
+            current_row.push(diagonal.min(above).min(left_cell));
+        }
+        previous_row = current_row;
+    }
+    previous_row[right_chars.len()]
+}
+
 impl Symbols {
     pub fn new() -> Self {
         Symbols::default()
@@ -189,6 +216,81 @@ impl Symbols {
 
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+
+    // ════ étape 7, pas 2 : les mots inconnus ════
+
+    /// nearest — À quoi ça sert : un mot inconnu ou mal orthographié → les étiquettes proches de la même langue (Cortex choisit
+    /// ensuite).
+    /// Exemple : `nearest(1, "chattes", 2)` (1 = « fr ») sur `chat, chats, chien, chatte, chapeau` → `[(id de "chatte", 1), (id de
+    /// "chats", 2)]` — `chien` (4) et `chapeau` (4) sont écartés, et seules les longueurs 5 à 9 ont été regardées.
+    /// Ce qu'elle fait : prend la langue (liste vide si l'index est inconnu) ; compte les caractères du texte ; pour chaque longueur
+    /// candidate entre cette longueur moins la distance maximale (bornée à 0) et cette longueur plus la distance maximale, prend dans
+    /// `by_len` les étiquettes de cette longueur, et pour chacune calcule `levenshtein` avec le texte ; garde celles dont la distance
+    /// ne dépasse pas le maximum, sous la forme (numéro d'étiquette, distance) ; trie par distance puis par numéro. L'index par
+    /// longueur évite de comparer le texte à toute la langue : une chaîne de longueur 12 ne peut pas être à distance 2 d'une chaîne
+    /// de longueur 7.
+    pub fn nearest(&self, lang_id: LangId, text: &str, max_distance: usize) -> Vec<(LabelId, usize)> {
+        let Some(language) = self.langs.get(lang_id as usize) else {
+            return Vec::new();
+        };
+        let text_len = text.chars().count();
+        let mut results = Vec::new();
+        for candidate_len in text_len.saturating_sub(max_distance)..=text_len + max_distance {
+            let Some(label_ids) = language.by_len.get(&candidate_len) else {
+                continue;
+            };
+            for &label_id in label_ids {
+                let distance = levenshtein(text, &language.labels[label_id as usize].text);
+                if distance <= max_distance {
+                    results.push((label_id, distance));
+                }
+            }
+        }
+        results.sort_by_key(|&(label_id, distance)| (distance, label_id));
+        results
+    }
+
+    // ════ étape 7, pas 3 : les formes fléchies ════
+
+    /// add_form — À quoi ça sert : enregistrer « `chats` est la forme de `chat` avec le trait (Number, plural) » — la morphologie, par
+    /// langue, dans `Symbols` et pas dans le graphe.
+    /// Exemple : `add_form(1, "chats", label de "chat", vec![(1, 1)])` ; `add_form(1, "court", label de "courir", …)` puis
+    /// `add_form(1, "court", label de "court", …)` : deux analyses pour une chaîne.
+    /// Ce qu'elle fait : dans la table `forms` de la langue, prend la liste des analyses de cette chaîne, créée vide si elle manque,
+    /// et y ajoute une `Form` avec ce lemme et ces traits.
+    pub fn add_form(&mut self, lang_id: LangId, text: &str, lemma_label_id: LabelId, traits: Vec<(u8, u8)>) {
+        self.langs[lang_id as usize]
+            .forms
+            .entry(Box::from(text))
+            .or_default()
+            .push(Form { lemma_label_id, traits });
+    }
+
+    /// lemma_of — À quoi ça sert : « de quel lemme cette forme vient-elle, avec quels traits ? » (la lecture).
+    /// Exemple : (1, « chats ») donne une `Form` dont le lemme est l'étiquette de « chat » et les traits (1, 1) ; (1, « court »)
+    /// donne deux `Form`.
+    /// Ce qu'elle fait : prend la langue (rien si l'index est inconnu), la liste des analyses de la chaîne dans `forms`, et la rend
+    /// en références ; une liste vide si la chaîne n'a pas de forme.
+    pub fn lemma_of(&self, lang_id: LangId, text: &str) -> Vec<&Form> {
+        self.langs
+            .get(lang_id as usize)
+            .and_then(|language| language.forms.get(text))
+            .map(|forms| forms.iter().collect())
+            .unwrap_or_default()
+    }
+
+    /// form_of — À quoi ça sert : l'inverse, la génération (SPEC 3.6.5) : « le lemme chat au pluriel ? » donne « chats ».
+    /// Exemple : (1, l'étiquette de « chat », [(1, 1)]) donne « chats » ; (1, l'étiquette de « chat », [(1, 2)]) donne rien.
+    /// Ce qu'elle fait : parcourt toutes les entrées de `forms` de la langue et rend la première chaîne dont une analyse a exactement
+    /// ce lemme et ces traits. Un parcours linéaire de toutes les formes de la langue : accepté, la génération est rare.
+    pub fn form_of(&self, lang_id: LangId, lemma_label_id: LabelId, traits: &[(u8, u8)]) -> Option<&str> {
+        self.langs
+            .get(lang_id as usize)?
+            .forms
+            .iter()
+            .find(|(_, forms)| forms.iter().any(|form| form.lemma_label_id == lemma_label_id && form.traits == traits))
+            .map(|(text, _)| &**text)
     }
 }
 

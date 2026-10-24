@@ -3,8 +3,8 @@
 //! et lit par ids ; `name(id)` et `render(id)` à la demande, pour afficher. Chaque méthode traduit les types Python (un
 //! `list[tuple[int, int]]` devient un `Vec<(u32, u32)>` sans aide) et délègue à `self.0` : aucune logique ici.
 //!
-//! N'expose que ce qui existe aux étapes 1 à 5. Les fonctions des étapes 7 (`intern_in`, `candidates`), 8 (`night`, `resolve`)
-//! et 10 pas 2 (`accumulate_in_family`, `weight_in_family`, `links_in_family`) s'ajoutent ici à leur étape.
+//! N'expose que ce qui existe aux étapes 1 à 5 et 7. Les fonctions de l'étape 8 (`night`, `resolve`) et du pas 2 de l'étape 10
+//! (`accumulate_in_family`, `weight_in_family`, `links_in_family`) s'ajoutent ici à leur étape.
 use crate::memory::Skeleton;
 use crate::walk::{self, Cursors, Frontier, Operation, Ordering3, Tree, Verdict};
 use crate::{Families, Takalaya, TakalayaError};
@@ -147,6 +147,50 @@ impl PyTakalaya {
     /// lang — Exemple : `m.lang("fr")` rend 1. Ce qu'elle fait : `self.0.lang(lang_name)`. À quoi ça sert : la façade (étape 4).
     fn lang(&mut self, lang_name: &str) -> u16 {
         self.0.lang(lang_name)
+    }
+    /// intern_in — Exemple : `m.intern_in("en", "cat")`. Ce qu'elle fait : `Ok(self.0.intern_in(lang_name, text)?)`. À quoi ça sert : la façade (étape 7).
+    fn intern_in(&mut self, lang_name: &str, text: &str) -> PyResult<u32> {
+        Ok(self.0.intern_in(lang_name, text)?)
+    }
+    /// candidates — Exemple : `m.candidates("fr", "army")` rend `[(army, 1)]`. Ce qu'elle fait : `self.0.candidates(…).to_vec()` :
+    /// Python veut une liste, pas une tranche empruntée. À quoi ça sert : la façade (étape 7).
+    fn candidates(&self, lang_name: &str, text: &str) -> Vec<(u32, u32)> {
+        self.0.candidates(lang_name, text).to_vec()
+    }
+    /// name_in — Exemple : `m.name_in(chat, "en")` rend « cat » après un `denote`. Ce qu'elle fait : `self.0.name_in(…).map(str::to_string)`.
+    /// À quoi ça sert : la façade (étape 7).
+    fn name_in(&self, node_id: u32, lang_name: &str) -> Option<String> {
+        self.0.name_in(node_id, lang_name).map(str::to_string)
+    }
+    /// denote — Exemple : `m.denote("en", "cat", chat, 10)`. Ce qu'elle fait : `Ok(self.0.denote(…)?)`. À quoi ça sert : la façade (étape 7).
+    fn denote(&mut self, lang_name: &str, text: &str, node_id: u32, count: u32) -> PyResult<()> {
+        Ok(self.0.denote(lang_name, text, node_id, count)?)
+    }
+    /// nearest — Exemple : `m.nearest("fr", "chattes", 2)` rend `[("chatte", 1), ("chats", 2)]`. Ce qu'elle fait : copie les textes.
+    /// À quoi ça sert : la façade (étape 7).
+    fn nearest(&self, lang_name: &str, text: &str, max_distance: usize) -> Vec<(String, usize)> {
+        self.0.nearest(lang_name, text, max_distance).into_iter().map(|(word, distance)| (word.to_string(), distance)).collect()
+    }
+    /// add_form — Exemple : `m.add_form("fr", "chats", "chat", [(0, 1)])`. Ce qu'elle fait : `Ok(self.0.add_form(…)?)`. À quoi ça sert : la façade (étape 7).
+    fn add_form(&mut self, lang_name: &str, text: &str, lemma_text: &str, traits: Vec<(u8, u8)>) -> PyResult<()> {
+        Ok(self.0.add_form(lang_name, text, lemma_text, &traits)?)
+    }
+    /// lemma_of — Exemple : `m.lemma_of("fr", "chats")` rend `[("chat", [(0, 1)])]`. Ce qu'elle fait : copie les textes. À quoi ça sert : la façade (étape 7).
+    fn lemma_of(&self, lang_name: &str, text: &str) -> Vec<(String, Vec<(u8, u8)>)> {
+        self.0.lemma_of(lang_name, text).into_iter().map(|(lemma, traits)| (lemma.to_string(), traits)).collect()
+    }
+    /// form_of — Exemple : `m.form_of("fr", "chat", [(0, 1)])` rend « chats ». Ce qu'elle fait : `self.0.form_of(…).map(str::to_string)`.
+    /// À quoi ça sert : la façade (étape 7).
+    fn form_of(&self, lang_name: &str, lemma_text: &str, traits: Vec<(u8, u8)>) -> Option<String> {
+        self.0.form_of(lang_name, lemma_text, &traits).map(str::to_string)
+    }
+    /// sounds_like — Exemple : `m.sounds_like(ver)` rend `[verre, vert]`. Ce qu'elle fait : `self.0.sounds_like(node)`. À quoi ça sert : la façade (étape 7).
+    fn sounds_like(&self, node_id: u32) -> Vec<u32> {
+        self.0.sounds_like(node_id)
+    }
+    /// to_text_in — Exemple : `m.to_text_in("en")`. Ce qu'elle fait : `self.0.to_text_in(lang_name)`. À quoi ça sert : la façade (étape 7).
+    fn to_text_in(&self, lang_name: &str) -> String {
+        self.0.to_text_in(lang_name)
     }
     /// name — Exemple : `m.name(science)` rend « science ». Ce qu'elle fait : `self.0.name(node_id).map(str::to_string)` : Python veut
     /// une `String`. À quoi ça sert : la façade.

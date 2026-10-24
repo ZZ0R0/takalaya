@@ -13,7 +13,9 @@
 miniature : *une phrase lue en anglais est interrogeable en français sans traduction pivot ;
 `ver`, `verre`, `vert` se retrouvent par leur son.*
 
-**Le contrat, c'est les tests** : `code/tests/languages.rs` (T7.1–T7.6). **Aucune structure
+**Le contrat, c'est les tests** : `code/tests/languages.rs` (T7.1–T7.6).
+
+> **Codée et verte le 25 octobre 2026** (`cargo test --test languages` 6/6, `cargo clippy` 0). **Aucune structure
 ne change** : `Symbols` est **une `Language` par langue** depuis l'étape 2 (`langs[lang_id]`,
 avec `by_len` et `forms` déjà déclarés) ; `traits` et `surface` par langue depuis l'étape 4.
 
@@ -303,9 +305,11 @@ rien à polluer). **L'étape 7 est finie.**
 
 ## Fin d'étape
 
-- [ ] `languages` 6/6 · étapes 1–5 vertes
-- [ ] `SPECS-A-CADRER.md` : ex-D30 rayé — le son est une langue de `Symbols` ; SPECS-GLOBALES §5 #9 tranché de même
-- [ ] **commit + push, deux dépôts.**
+- [x] `languages` 6/6 · étapes 1–5 vertes · `cargo clippy` 0 · le pont Python expose les dix fonctions de l'étape et
+      `test_takalaya.py` exécute `candidates` (T10.3 complet) — le 25 octobre 2026
+- [x] `SPECS-A-CADRER.md` : l'ex-D30 et le point §5 #9 de SPECS-GLOBALES n'existent plus dans les specs réécrites (le son est une
+      langue de `Symbols`, c'est l'architecture de cette page) ; le tableau d'état de SPECS-GLOBALES §4 marque l'étape codée
+- [x] **commit + push, deux dépôts.**
 
 ---
 

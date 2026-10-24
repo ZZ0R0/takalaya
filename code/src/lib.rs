@@ -1172,6 +1172,168 @@ impl Takalaya {
         self.memory.confidence(node_id)
     }
 
+    // ════ étape 7 : les langues (dont le son) — seule la résolution voit la langue (D56) ════
+
+    /// intern_in — À quoi ça sert : interner une chaîne dans une langue donnée : le tampon `notion_in`, langue choisie. Une étiquette
+    /// neuve fait une notion neuve : « cat » n'est pas « chat » tant que rien ne les a liés.
+    /// Exemple : `intern_in("en", "cat")` rend 57, différent de 56 ; le même appel rend 57 encore.
+    /// Ce qu'elle fait : `let lang_id = self.symbols.lang_id_or_create(lang_name);` puis rend `self.notion_in(lang_id, text)`.
+    pub fn intern_in(&mut self, lang_name: &str, text: &str) -> Result<NodeId, TakalayaError> {
+        let lang_id = self.symbols.lang_id_or_create(lang_name);
+        self.notion_in(lang_id, text)
+    }
+
+    /// name_in — À quoi ça sert : le nom d'une notion dans une langue.
+    /// Exemple : `name_in(56, "en")` rend rien avant le `denote`, « cat » après ; `name_in(56, "ja")` rend rien, sans créer « ja ».
+    /// Ce qu'elle fait : rend `self.symbols.name_in(node_id, self.symbols.lang_id(lang_name)?)` : la langue est traduite sans
+    /// création ; une langue inconnue rend rien.
+    pub fn name_in(&self, node_id: NodeId, lang_name: &str) -> Option<&str> {
+        self.symbols.name_in(node_id, self.symbols.lang_id(lang_name)?)
+    }
+
+    /// candidates — À quoi ça sert : « à quoi renvoie cette chaîne dans cette langue ? » (roadmap 02, §1.2), pour que Cortex
+    /// désambiguïse.
+    /// Exemple : après le `denote`, `candidates("en", "cat")` rend `[(56, 10), (57, 1)]` ; `candidates("ja", "x")` rend `[]`, sans
+    /// créer la langue « ja ».
+    /// Ce qu'elle fait : si `self.symbols.lang_id(lang_name)` trouve la langue, rend `self.symbols.candidates(lang_id, text)` ;
+    /// sinon la tranche vide `&[]`.
+    pub fn candidates(&self, lang_name: &str, text: &str) -> &[(NodeId, Count)] {
+        match self.symbols.lang_id(lang_name) {
+            Some(lang_id) => self.symbols.candidates(lang_id, text),
+            None => &[],
+        }
+    }
+
+    /// label_in — À quoi ça sert : l'étiquette d'un texte dans une langue, créée si elle manque (en internant le texte, ce qui crée
+    /// aussi une notion pour elle : c'est accepté). Le pas commun de `denote` et `add_form`.
+    /// Exemple : `label_in(2, "cat")` rend l'étiquette de « cat » en anglais, qu'elle existe déjà ou non.
+    /// Ce qu'elle fait : `self.symbols.label_of(lang_id, text)` ; si rien, `self.notion_in(lang_id, text)?` puis `label_of` encore
+    /// (qui existe alors forcément).
+    fn label_in(&mut self, lang_id: LangId, text: &str) -> Result<LabelId, TakalayaError> {
+        if let Some(label_id) = self.symbols.label_of(lang_id, text) {
+            return Ok(label_id);
+        }
+        self.notion_in(lang_id, text)?;
+        Ok(self.symbols.label_of(lang_id, text).expect("l'étiquette vient d'être créée par notion_in"))
+    }
+
+    /// denote — À quoi ça sert : « dans cette langue, cette chaîne désigne aussi cette notion » : l'écriture de l'alignement (une
+    /// traduction, un dictionnaire, la nuit). Après elle, « cat » et « chat » sont la même notion 56 vue depuis deux langues ;
+    /// 57 reste, moins comptée.
+    /// Exemple : `denote("en", "cat", 56, 10)` : `candidates("en", "cat")` passe de `[(57, 1)]` à `[(56, 10), (57, 1)]`, et
+    /// `name_in(56, "en")` rend « cat ».
+    /// Ce qu'elle fait : 1. `let lang_id = self.symbols.lang_id_or_create(lang_name);` ; 2. l'étiquette par `label_in` ;
+    ///    3. appelle `self.symbols.denote(lang_id, label_id, node_id, count)` ; 4. rend `Ok(())`.
+    pub fn denote(&mut self, lang_name: &str, text: &str, node_id: NodeId, count: Count) -> Result<(), TakalayaError> {
+        let lang_id = self.symbols.lang_id_or_create(lang_name);
+        let label_id = self.label_in(lang_id, text)?;
+        self.symbols.denote(lang_id, label_id, node_id, count);
+        Ok(())
+    }
+
+    /// to_text_in — À quoi ça sert : le texte de la base dans une langue ; une notion qui n'y a pas de nom est marquée
+    /// `[sans nom en L]` (SPEC 3.6.6).
+    /// Exemple : `to_text_in("en")` rend « cat\n[sans nom en en]\n » si 56 a son nom anglais et 58 n'en a pas ; `to_text_in("ja")`
+    /// rend une chaîne vide.
+    /// Ce qu'elle fait : 1. traduit la langue par `self.symbols.lang_id` (chaîne vide si elle est inconnue) ; 2. prend les ids des
+    ///    notions nommées (`notions()`), sans les réservés (id au-delà de `RESERVED_COUNT`), triés ; 3. pour chacune, une ligne : son
+    ///    nom dans cette langue, ou `[sans nom en {lang_name}]`, suivi d'un saut de ligne ; rend le tout.
+    pub fn to_text_in(&self, lang_name: &str) -> String {
+        let Some(lang_id) = self.symbols.lang_id(lang_name) else {
+            return String::new();
+        };
+        let mut node_ids: Vec<NodeId> = self.symbols.notions().map(|(node_id, _)| node_id).filter(|&node_id| node_id > RESERVED_COUNT).collect();
+        node_ids.sort_unstable();
+        let mut text = String::new();
+        for node_id in node_ids {
+            match self.symbols.name_in(node_id, lang_id) {
+                Some(name) => text.push_str(name),
+                None => text.push_str(&format!("[sans nom en {lang_name}]")),
+            }
+            text.push('\n');
+        }
+        text
+    }
+
+    /// nearest — À quoi ça sert : les mots proches d'un mot inconnu, pour Cortex, qui choisit.
+    /// Exemple : `nearest("fr", "chattes", 2)` rend `[("chatte", 1), ("chats", 2)]` ; `nearest("ja", "x", 2)` rend `[]`.
+    /// Ce qu'elle fait : 1. traduit la langue par `self.symbols.lang_id` (liste vide si elle est inconnue : `let … else`) ;
+    /// 2. prend `self.symbols.nearest(lang_id, text, max_distance)` ; 3. traduit chaque numéro d'étiquette en texte par
+    /// `self.symbols.label_text(lang_id, label_id)` et rend les paires (texte, distance).
+    pub fn nearest(&self, lang_name: &str, text: &str, max_distance: usize) -> Vec<(&str, usize)> {
+        let Some(lang_id) = self.symbols.lang_id(lang_name) else {
+            return Vec::new();
+        };
+        self.symbols
+            .nearest(lang_id, text, max_distance)
+            .into_iter()
+            .map(|(label_id, distance)| (self.symbols.label_text(lang_id, label_id), distance))
+            .collect()
+    }
+
+    /// add_form — À quoi ça sert : enregistrer une forme fléchie depuis Cortex, avec le lemme en texte.
+    /// Exemple : `add_form("fr", "chats", "chat", &[(1, 1)])` ; si « chat » n'existait pas encore en fr, il est interné.
+    /// Ce qu'elle fait : 1. `let lang_id = self.symbols.lang_id_or_create(lang_name);` ; 2. l'étiquette du lemme par `label_in` ;
+    ///    3. `self.symbols.add_form(lang_id, text, lemma_label_id, traits.to_vec())` ; 4. rend `Ok(())`.
+    pub fn add_form(&mut self, lang_name: &str, text: &str, lemma_text: &str, traits: &[(u8, u8)]) -> Result<(), TakalayaError> {
+        let lang_id = self.symbols.lang_id_or_create(lang_name);
+        let lemma_label_id = self.label_in(lang_id, lemma_text)?;
+        self.symbols.add_form(lang_id, text, lemma_label_id, traits.to_vec());
+        Ok(())
+    }
+
+    /// lemma_of — À quoi ça sert : les analyses d'une forme, avec le lemme en texte.
+    /// Exemple : `lemma_of("fr", "chats")` rend `[("chat", vec![(1, 1)])]` ; `lemma_of("fr", "court")` rend deux analyses ;
+    /// `lemma_of("ja", "x")` rend `[]`.
+    /// Ce qu'elle fait : traduit la langue par `self.symbols.lang_id` (liste vide si inconnue) ; pour chaque `Form` de
+    /// `self.symbols.lemma_of(lang_id, text)`, rend (le texte du lemme par `label_text`, les traits copiés par `clone`).
+    pub fn lemma_of(&self, lang_name: &str, text: &str) -> Vec<(&str, Vec<(u8, u8)>)> {
+        let Some(lang_id) = self.symbols.lang_id(lang_name) else {
+            return Vec::new();
+        };
+        self.symbols
+            .lemma_of(lang_id, text)
+            .into_iter()
+            .map(|form| (self.symbols.label_text(lang_id, form.lemma_label_id), form.traits.clone()))
+            .collect()
+    }
+
+    /// form_of — À quoi ça sert : la génération, depuis Cortex : « chat » au pluriel.
+    /// Exemple : `form_of("fr", "chat", &[(1, 1)])` rend `Some("chats")`.
+    /// Ce qu'elle fait : `let lang_id = self.symbols.lang_id(lang_name)?;` puis rend `self.symbols.form_of(lang_id,
+    /// self.symbols.label_of(lang_id, lemma_text)?, traits)`.
+    pub fn form_of(&self, lang_name: &str, lemma_text: &str, traits: &[(u8, u8)]) -> Option<&str> {
+        let lang_id = self.symbols.lang_id(lang_name)?;
+        self.symbols.form_of(lang_id, self.symbols.label_of(lang_id, lemma_text)?, traits)
+    }
+
+    /// sounds_like — À quoi ça sert : les mots qui se prononcent comme celui-ci. Le son est une langue, « phon » : les homophones
+    /// sont une étiquette `phon` qui dénote plusieurs notions ; rien n'est ajouté à `Memory`.
+    /// Exemple : après `denote("phon", "/vɛʁ/", ver, 3)`, puis verre (5) et vert (4), `sounds_like(ver)` rend `[verre, vert]` (triés
+    /// par id) ; un mot sans étiquette `phon` rend `[]`.
+    /// Ce qu'elle fait : 1. le numéro de la langue « phon » par `self.symbols.lang_id("phon")` (liste vide si elle n'existe pas) ;
+    /// 2. pour chaque (langue, étiquette) de `self.symbols.labels_of(node_id)` dont la langue est « phon » : chaque notion de
+    ///    `self.symbols.denotes_of(langue, étiquette)`, sauf `node_id` lui-même, GARDÉE SEULEMENT si elle a un nom dans la langue des
+    ///    textes (`self.symbols.name_in(notion, self.lang)` rend quelque chose) ; 3. trie par id, retire les doublons (`dedup`), rend.
+    /// PIÈGE (D55) : la notion que `denote` crée pour l'étiquette « /vɛʁ/ » elle-même n'a d'étiquette qu'en « phon » ; sans le
+    /// filtre du point 2, elle entrerait dans la liste.
+    pub fn sounds_like(&self, node_id: NodeId) -> Vec<NodeId> {
+        let Some(phon_lang_id) = self.symbols.lang_id("phon") else {
+            return Vec::new();
+        };
+        let mut homophones: Vec<NodeId> = self
+            .symbols
+            .labels_of(node_id)
+            .iter()
+            .filter(|&&(lang_id, _)| lang_id == phon_lang_id)
+            .flat_map(|&(lang_id, label_id)| self.symbols.denotes_of(lang_id, label_id).iter().map(|&(denoted_node_id, _)| denoted_node_id))
+            .filter(|&denoted_node_id| denoted_node_id != node_id && self.symbols.name_in(denoted_node_id, self.lang).is_some())
+            .collect();
+        homophones.sort_unstable();
+        homophones.dedup();
+        homophones
+    }
+
 }
 
 /// sorted_by_count — À quoi ça sert : le tri D19, écrit une fois pour `links` et `links_all`. Fonction libre, après l'`impl`.
