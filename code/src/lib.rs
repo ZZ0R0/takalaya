@@ -12,9 +12,11 @@
 //! Le contrat public est dans `tests/takalaya.rs` (T1.1 à T1.21) ; la marche à suivre
 //! pour le remplir, pas à pas, dans `../roadmap/01-noyau.md`.
 
+pub mod archive;
 pub mod ids;
 pub mod layer;
 pub mod memory;
+pub mod night;
 pub mod reserved;
 pub mod symbols;
 pub mod walk;
@@ -128,13 +130,25 @@ pub enum TakalayaError {
     NotANumber(String),
 }
 
+/// Ce que la nuit rapporte (étape 8) : le nombre d'alias fusionnés, d'arêtes ≈ écrites, de schémas, d'exceptions, de motifs posés.
+#[derive(Debug, Default)]
+pub struct NightReport {
+    pub aliases: usize,
+    pub similar_edges: usize,
+    pub schemas: usize,
+    pub exceptions: usize,
+    pub motifs: usize,
+}
+
 #[derive(Archive, Serialize, Deserialize)]
 pub struct Takalaya {
     ids: IdSpace,
-    symbols: Symbols,
-    memory: Memory,
+    pub(crate) symbols: Symbols,
+    pub(crate) memory: Memory,
     /// La langue des textes (D55) : la table où une chaîne nue est cherchée. Fixée par `new`, sauvée avec la base.
-    lang: LangId,
+    pub(crate) lang: LangId,
+    /// Les alias du jour (D49, étape 8) : « voiture → auto », résolus par `resolve`, fusionnés physiquement par `night`.
+    alias: FxHashMap<NodeId, NodeId>,
 }
 
 impl Takalaya {
@@ -163,6 +177,7 @@ impl Takalaya {
                 kind: KIND,
             }),
             lang,
+            alias: FxHashMap::default(),
         };
         // les 55 réservés, ids 1..=55 dans l'ordre de RESERVED (pas notion_in : NOTION n'existe pas encore)
         for reserved_name in RESERVED {
@@ -1332,6 +1347,116 @@ impl Takalaya {
         homophones.sort_unstable();
         homophones.dedup();
         homophones
+    }
+
+    // ════ étape 8 : la base pour une vue, le compteur partagé, les alias du jour, la nuit ════
+
+    /// into_memory — À quoi ça sert : rendre la base pour une vue, dans les tests : `View::new(Arc::new(t.into_memory()))`. Consomme
+    /// la façade (`self`, pas `&self`) : la base ne peut plus être écrite par elle.
+    /// Exemple : `let base = Arc::new(t.into_memory());` puis `View::new(base.clone())`.
+    /// Ce qu'elle fait : rend `self.memory`.
+    pub fn into_memory(self) -> Memory {
+        self.memory
+    }
+
+    /// ids_clone — À quoi ça sert : un compteur d'ids qui continue au même point, pour `View::compound` et `night::schemas` (ils
+    /// créent des composés hors de la façade).
+    /// Exemple : si `allocated()` vaut 90, `ids_clone().next()` rend 90.
+    /// Ce qu'elle fait : rend `IdSpace::starting_at(self.ids.allocated())`.
+    pub fn ids_clone(&self) -> IdSpace {
+        IdSpace::starting_at(self.ids.allocated())
+    }
+
+    /// resolve — À quoi ça sert : le jour, avant la fusion physique, une lecture demande « quel est le vrai id de celui-ci ? ».
+    /// Exemple : `resolve(voiture)` rend auto après `compute_aliases` ; `resolve(chat)` rend chat.
+    /// Ce qu'elle fait : suit la table `alias` de la façade (celle du jour) jusqu'au survivant, avec une garde à 64 pas.
+    pub fn resolve(&self, node_id: NodeId) -> NodeId {
+        let mut current_node_id = node_id;
+        let mut guard = 0;
+        while let Some(&next_node_id) = self.alias.get(&current_node_id) {
+            current_node_id = next_node_id;
+            guard += 1;
+            if guard > 64 {
+                break;
+            }
+        }
+        current_node_id
+    }
+
+    /// compute_aliases — À quoi ça sert : calculer la table et la garder pour la journée (la fusion attend la nuit) ; seule la
+    /// façade voit les étiquettes, donc c'est elle qui exige la même langue.
+    /// Exemple : `auto` et `voiture` à 12 voisins identiques : `compute_aliases(0.9)` rend 1, et `resolve(voiture)` rend auto.
+    /// Ce qu'elle fait : 1. une fermeture `allowed(a, b)` vraie si `self.symbols.lang_of(a)` existe et vaut `lang_of(b)` ;
+    /// 2. `night::alias(&self.memory, threshold, true, &allowed)` ; 3. verse le résultat dans `self.alias` (`extend`) ; 4. rend le
+    /// nombre d'alias trouvés.
+    pub fn compute_aliases(&mut self, threshold: f32) -> usize {
+        let symbols = &self.symbols;
+        let allowed = |first_node_id: NodeId, second_node_id: NodeId| -> bool {
+            symbols.lang_of(first_node_id).is_some() && symbols.lang_of(first_node_id) == symbols.lang_of(second_node_id)
+        };
+        let aliases = night::alias(&self.memory, threshold, true, &allowed);
+        let alias_count = aliases.len();
+        self.alias.extend(aliases);
+        alias_count
+    }
+
+    /// apply_layer — À quoi ça sert : verser un calque dérivé dans la base — la nuit écrit des calques comme le jour, puis les
+    /// consolide.
+    /// Exemple : le calque des similaires (50 ≈ par notion) est versé : `derived(chat, SIMILAIRE)` lu sur la base les contient.
+    /// Ce qu'elle fait : `layer::consolidate_into_base(&self.memory, &[layer::freeze(layer)])`, puis remplace `self.memory` par la
+    /// base rendue (la table d'alias rendue est ignorée : un calque dérivé ne crée pas de composé en double).
+    fn apply_layer(&mut self, layer: layer::Layer) {
+        let (merged_memory, _) = layer::consolidate_into_base(&self.memory, &[layer::freeze(layer)])
+            .expect("un calque dérivé se consolide toujours : ses nœuds existent");
+        self.memory = merged_memory;
+    }
+
+    /// night — À quoi ça sert : la nuit entière, dans l'ordre, et son rapport (`NightReport`).
+    /// Exemple (T8.16) : sur la base des oiseaux et du pingouin, `night()` rend un rapport où `schemas ≥ 1` et `exceptions ≥ 1`.
+    /// Ce qu'elle fait, dans l'ordre : un rapport vide. Si la table d'alias du jour est vide, la calcule au seuil 0,9. S'il y a des
+    /// alias : `merge_aliases` sur la base, la base remplacée par le résultat, `Symbols::redirect` avec la table étendue aux
+    /// composés, le nombre d'alias dans le rapport, la table du jour vidée. Puis `global_pmi_update`. Puis le calque des similaires
+    /// (50 par notion, sur les PMI) ; le nombre d'arêtes de ses `adds` dans le rapport (`edge_count` compte les sortantes : pas de
+    /// division par deux) ; versé dans la base. Puis les schémas (support minimal 3, seuil de PMI 1,0) : leur nombre dans le
+    /// rapport. Puis les exceptions (couverture minimale 0,5), calculées avant de verser les schémas (elles lisent le calque des
+    /// schémas) ; leur nombre dans le rapport ; puis les deux calques versés. Enfin les motifs sur 1 000 composés : chaque (motif,
+    /// tête) qui a eu au moins une tentative est posé dans la table des motifs avec sa confiance, et compté dans le rapport.
+    pub fn night(&mut self) -> NightReport {
+        const ALIAS_THRESHOLD: f32 = 0.9;
+        const SIMILAR_TOP: usize = 50;
+        const SCHEMA_SUPPORT_MIN: usize = 3;
+        const PMI_MIN: f32 = 1.0;
+        const EXCEPTION_COVERAGE_MIN: f32 = 0.5;
+        const MOTIF_SAMPLE: usize = 1000;
+        let mut report = NightReport::default();
+        if self.alias.is_empty() {
+            self.compute_aliases(ALIAS_THRESHOLD);
+        }
+        if !self.alias.is_empty() {
+            let (merged_memory, compound_alias) =
+                night::merge_aliases(&self.memory, &self.alias).expect("la fusion rejoue des arêtes existantes");
+            self.memory = merged_memory;
+            self.symbols.redirect(&compound_alias);
+            report.aliases = self.alias.len();
+            self.alias.clear();
+        }
+        self.memory.global_pmi_update();
+        let similar_layer = night::similaires(&self.memory, SIMILAR_TOP, true);
+        report.similar_edges = similar_layer.adds.edge_count();
+        self.apply_layer(similar_layer);
+        let (schema_layer, schema_stats) = night::schemas(&self.memory, &self.ids, SCHEMA_SUPPORT_MIN, PMI_MIN);
+        report.schemas = schema_stats.len();
+        let exception_layer = night::exceptions(&self.memory, &schema_layer, &schema_stats, EXCEPTION_COVERAGE_MIN, PMI_MIN);
+        report.exceptions = exception_layer.adds.edge_count();
+        self.apply_layer(schema_layer);
+        self.apply_layer(exception_layer);
+        for ((role_node_ids, head_node_id), confidence, attempts) in night::motifs(&self.memory, MOTIF_SAMPLE) {
+            if attempts > 0 {
+                self.memory.set_motif(role_node_ids, Some(head_node_id), confidence);
+                report.motifs += 1;
+            }
+        }
+        report
     }
 
 }

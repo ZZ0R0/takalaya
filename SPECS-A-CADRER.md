@@ -718,6 +718,12 @@ canonique ») ne tient plus au sens strict.
 - **(B)** revenir à la Snapshot canonique (déterministe, comptes purs) + ce fichier
   comme cache jetable — deux fichiers, comme D17/D18 le prévoyaient.
 
+**Codée le 25 octobre 2026 (étape 8, `code/src/layer.rs`).** Le point 8 (les conflits de `sets` entre calques frères) est tranché
+comme prévu : à la consolidation, **le dernier calque de la liste gagne**, et `set_conflicts(&calques)` rend la liste des arêtes
+remplacées par plus d'un calque, pour que l'appelant le sache. Exemple (T8.11) : le calque A pose `guitare →assoc→ luthier = 5`, le
+calque B pose `= 9` ; `consolidate(layout, &[A, B])` lit 9, et `set_conflicts` rend une entrée, `(guitare, Key{1‖assoc, luthier})`.
+Mesure : le pli à 3 étages lit en 3,5 ms ce que la base seule lit en 1,3 ms (20 000 lectures, release) ; la référence disait 2,6×.
+
 ## D41 — `FxHashMap` pour les clés entières de `Memory` `✅` (4 septembre 2026 — appliqué, contrat 24/24)
 
 Mesuré (cours rkyv §8) : std `HashMap` hache en SipHash-1-3 — 87 ns par `get` sur 2 M
@@ -834,6 +840,12 @@ la nuit suivante fusionne physiquement et **réempreinte** les composés touché
 Scission : une autre langue partitionne le profil en amas de `s ≤ 0,1` (SPEC 2.5 amendé).
 (REALISATION §3.4, §4.1)
 
+**Codée le 25 octobre 2026 (étape 8, `code/src/night.rs`).** Une **garde** s'ajoute à la règle : `ALIAS_MIN_PROFILE = 10` — deux
+notions ne sont candidates à la fusion que si chacune a **au moins 10 arêtes de profil**. Sans elle, le test T8.16 (quatre oiseaux à
+trois voisins identiques) fusionnait les quatre oiseaux en un seul : trois voisins communs ne distinguent rien. La scission n'est pas
+codée (aucun test ne la demande encore). La fusion physique (`merge_aliases`) rend aussi la table étendue aux composés réempreints,
+que `Symbols::redirect` applique : l'étiquette « voiture » dénote ensuite `auto`.
+
 ## D50 — ⚠️ La nuit : calques dérivés dans l'ordre, schémas automatiques `✅`
 
 `consolidation` (hash-consing compris : deux composés égaux nés dans deux calques →
@@ -845,6 +857,15 @@ num / min denom ; instances bornées à 8) → `exceptions` → `motifs` (confia
 jetables, tracés par leurs instances ; un schéma de niveau 0 et une phrase générique lue
 sont le même nœud. Mesures M1 (règle plantée), M2 (100 schémas lus ≥ 80 %), M3 (masquage).
 (REALISATION §4, §5)
+
+**Codée le 25 octobre 2026 (étape 8).** Deux précisions fixées par le code : **les parents** d'une notion sont ses `is_a` de PMI ≥ 1,0
+triés par PMI, 3 au plus ; si aucun n'atteint le seuil, **le plus fort reste** (sur une petite base, aucun PMI ne dépasse 1,0 et il
+faut quand même pouvoir monter) ; sans PMI posé, l'ordre est celui des comptes. **Le masquage est « à la classe près »** : une
+prédiction masquée réussit si le nœud deviné est le nœud caché OU un nœud qui partage avec lui un parent `is_a` — parce que deux
+composés qui partagent toutes leurs autres parties ET la partie masquée seraient le même composé, la prédiction exacte est impossible
+par construction. Mesures : M1 (T8.15) le schéma `manger{carnivore, rongeur}` ressort avec support 12, couverture 1,0, niveau 2, et
+aucun schéma de support ≥ 3 sur 1 000 phrases de bruit ; M3 (T8.17) précision ≥ 0,6 sur ≥ 12 tentatives pour `manger` ; la nuit
+entière sur 100 000 événements prend 1,8 s en release (T8.19).
 
 ## D51 — Une arête, deux tables, des tranches `✅` (5 septembre 2026, validé point par point) · codé (étape 2, 21 octobre 2026)
 

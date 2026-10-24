@@ -34,8 +34,8 @@ pub struct Language {
 /// Agnostique (D55) : `new` ne crée AUCUNE langue — la façade crée ses tables, dans l'ordre qu'elle choisit.
 #[derive(Archive, Serialize, Deserialize, Default)]
 pub struct Symbols {
-    langs: Vec<Language>,
-    of_notion: FxHashMap<NodeId, Vec<(LangId, LabelId)>>,
+    pub(crate) langs: Vec<Language>,                                 // LangId = l'index, dans l'ordre de création
+    pub(crate) of_notion: FxHashMap<NodeId, Vec<(LangId, LabelId)>>, // l'inverse : notion → ses étiquettes, toutes langues
 }
 
 /// levenshtein — À quoi ça sert : la distance d'édition entre deux chaînes : le nombre minimal de lettres à insérer, supprimer ou
@@ -291,6 +291,56 @@ impl Symbols {
             .iter()
             .find(|(_, forms)| forms.iter().any(|form| form.lemma_label_id == lemma_label_id && form.traits == traits))
             .map(|(text, _)| &**text)
+    }
+}
+
+impl Symbols {
+    // ════ étape 8 : la fusion des alias (D49) ════
+
+    /// redirect — À quoi ça sert : après la fusion, les étiquettes doivent pointer sur le survivant : `"voiture"` dénote maintenant
+    /// `auto` — les deux noms restent, une seule notion.
+    /// Exemple : `labels["voiture"].denotes == [(voiture, 5)]` → `[(auto, 5)]` ; `of_notion[auto]` contient les deux étiquettes.
+    /// Ce qu'elle fait : une fonction locale `resolve` suit la chaîne d'alias jusqu'au survivant (garde à 64 pas). Pour chaque
+    /// langue et chaque étiquette : sa liste `denotes` est reconstruite, chaque notion remplacée par son survivant, les comptes de
+    /// deux notions devenues la même additionnés, puis retriée. Puis `of_notion` est reconstruit : chaque liste passe sous le
+    /// survivant de sa notion ; quand deux notions fusionnent, leurs listes d'étiquettes sont réunies sans doublon.
+    pub fn redirect(&mut self, alias: &FxHashMap<NodeId, NodeId>) {
+        let resolve = |node_id: NodeId| -> NodeId {
+            let mut current_node_id = node_id;
+            let mut guard = 0;
+            while let Some(&next_node_id) = alias.get(&current_node_id) {
+                current_node_id = next_node_id;
+                guard += 1;
+                if guard > 64 {
+                    break;
+                }
+            }
+            current_node_id
+        };
+        for language in &mut self.langs {
+            for label in &mut language.labels {
+                let mut merged: Vec<(NodeId, Count)> = Vec::new();
+                for &(node_id, count) in &label.denotes {
+                    let resolved_node_id = resolve(node_id);
+                    match merged.iter_mut().find(|(merged_node_id, _)| *merged_node_id == resolved_node_id) {
+                        Some(entry) => entry.1 += count,
+                        None => merged.push((resolved_node_id, count)),
+                    }
+                }
+                merged.sort_by_key(|denote| std::cmp::Reverse(denote.1));
+                label.denotes = merged;
+            }
+        }
+        let mut of_notion: FxHashMap<NodeId, Vec<(LangId, LabelId)>> = FxHashMap::default();
+        for (&node_id, labels) in &self.of_notion {
+            let entry = of_notion.entry(resolve(node_id)).or_default();
+            for &label in labels {
+                if !entry.contains(&label) {
+                    entry.push(label);
+                }
+            }
+        }
+        self.of_notion = of_notion;
     }
 }
 

@@ -14,7 +14,10 @@ miniature : *on ouvre un calque, on l'édite, on le jette : la base n'a jamais b
 nuit, les schémas apparaissent, avec leurs preuves.*
 
 **Le contrat, c'est les tests** : `layers.rs` (T8.1–T8.11, T8.14), `night.rs` (T8.15–T8.19),
-`archived.rs` (T8.12–T8.13). **Le code de `Memory` ne bouge pas** : on l'enveloppe, on le
+`archived.rs` (T8.12–T8.13).
+
+> **Codée et verte le 25 octobre 2026** (`layers` 11/11 + T8.7, `night` 4/4 + T8.19, `archived` 2/2, `cargo clippy` 0). Le pont
+> Python expose `night`, `compute_aliases` et `resolve`. **Le code de `Memory` ne bouge pas** : on l'enveloppe, on le
 lit, on le gèle.
 
 | Commande | Quoi |
@@ -1154,10 +1157,11 @@ canonique valide → lisible). **L'étape 8 est finie.**
 
 ## Fin d'étape
 
-- [ ] `layers` 11/11 + T8.7 · `night` 4/4 + T8.19 · `archived` 2/2 · étapes 1–7 vertes
-- [ ] `SPECS-A-CADRER.md` : D40.8 tranchés (conflits : le dernier gagne, signalé) ; D49 (garde
-      des 10 voisins) ; D50 (masquage à la classe près, parents : le plus fort reste)
-- [ ] **commit + push, deux dépôts.**
+- [x] `layers` 11/11 + T8.7 (3,5 ms contre 1,3 ms) · `night` 4/4 + T8.19 (1,8 s) · `archived` 2/2 (ouverture 0,3 ms) · étapes 1–7
+      vertes · `cargo clippy` 0 · `cargo test --doc` 1/1 (le `compile_fail` de `freeze`) — le 25 octobre 2026
+- [x] `SPECS-A-CADRER.md` : D40.8 tranchés (conflits : le dernier gagne, signalé) ; D49 (garde des 10 voisins) ; D50 (masquage à la
+      classe près, parents : le plus fort reste) — amendements datés du 25 octobre 2026
+- [x] **commit + push, deux dépôts.**
 
 ---
 

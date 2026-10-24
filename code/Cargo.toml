@@ -8,6 +8,10 @@ edition = "2024"
 rkyv = "0.8"
 # D41 : hachage rapide (Fx) pour les clés entières de memory.rs — 3,5× en lecture.
 rustc-hash = "2"
+# Étape 8 : la nuit calcule par tête et par notion en parallèle.
+rayon = "1"
+# Étape 8 : la forme archivée, mappée en mémoire et lue en place (D17).
+memmap2 = "0.9"
 # Définition propre des erreurs (cours libraries/04-thiserror).
 thiserror = "2"
 # Le pont Python (étape 10 pas 3, avancé après l'étape 5 par D59) : OPTIONNEL, derrière la feature `python`,
@@ -21,5 +25,4 @@ python = ["dep:pyo3"]
 crate-type = ["cdylib", "rlib"]   # cdylib pour Python, rlib pour les tests Rust
 
 # Reviendront plus tard, chacun à son étape (roadmap/00-index.md) :
-#   memmap2  → étape 8  (mmap, quand la base ne tient plus en RAM)
 #   bytemuck → étape 8  (lecture zéro-copie des tableaux plats)

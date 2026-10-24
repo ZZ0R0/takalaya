@@ -3,8 +3,8 @@
 //! et lit par ids ; `name(id)` et `render(id)` à la demande, pour afficher. Chaque méthode traduit les types Python (un
 //! `list[tuple[int, int]]` devient un `Vec<(u32, u32)>` sans aide) et délègue à `self.0` : aucune logique ici.
 //!
-//! N'expose que ce qui existe aux étapes 1 à 5 et 7. Les fonctions de l'étape 8 (`night`, `resolve`) et du pas 2 de l'étape 10
-//! (`accumulate_in_family`, `weight_in_family`, `links_in_family`) s'ajoutent ici à leur étape.
+//! N'expose que ce qui existe aux étapes 1 à 5, 7 et 8. Les fonctions du pas 2 de l'étape 10 (`accumulate_in_family`,
+//! `weight_in_family`, `links_in_family`) s'ajoutent ici à leur pas.
 use crate::memory::Skeleton;
 use crate::walk::{self, Cursors, Frontier, Operation, Ordering3, Tree, Verdict};
 use crate::{Families, Takalaya, TakalayaError};
@@ -267,7 +267,22 @@ impl PyTakalaya {
         Ok(self.0.link_derived(source, role, target, confidence)?)
     }
 
+    /// night — Exemple : `m.night()` rend « NightReport { aliases: 0, … } ». Ce qu'elle fait : `format!("{:?}", self.0.night())`.
+    /// À quoi ça sert : la façade (étape 8).
+    fn night(&mut self) -> String {
+        format!("{:?}", self.0.night())
+    }
+    /// compute_aliases — Exemple : `m.compute_aliases(0.9)` rend le nombre d'alias trouvés. Ce qu'elle fait : `self.0.compute_aliases(threshold)`.
+    /// À quoi ça sert : la façade (étape 8).
+    fn compute_aliases(&mut self, threshold: f32) -> usize {
+        self.0.compute_aliases(threshold)
+    }
+
     // ── 3. lire, par ids ──
+    /// resolve — Exemple : `m.resolve(voiture)` rend auto le jour d'un alias. Ce qu'elle fait : `self.0.resolve(node_id)`. À quoi ça sert : la façade (étape 8).
+    fn resolve(&self, node_id: u32) -> u32 {
+        self.0.resolve(node_id)
+    }
     /// weight — Exemple : `m.weight(math, assoc, science)` rend 5. Ce qu'elle fait : `self.0.weight(source, role, target)`. À quoi ça sert : la façade.
     fn weight(&self, source: u32, role: u32, target: u32) -> Option<u32> {
         self.0.weight(source, role, target)

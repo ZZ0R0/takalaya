@@ -22,6 +22,14 @@ impl IdSpace {
         IdSpace::default()
     }
 
+    /// starting_at — À quoi ça sert : un compteur qui reprend au même point qu'un autre (une vue ou la nuit créent des
+    /// composés hors de la façade, étape 8).
+    /// Exemple : `IdSpace::starting_at(90).next()` rend 90, puis 91.
+    /// Ce qu'elle fait : rend `IdSpace { next: AtomicU32::new(next) }`.
+    pub fn starting_at(next: u32) -> Self {
+        IdSpace { next: AtomicU32::new(next) }
+    }
+
     pub fn next(&self) -> NodeId {
         self.next.fetch_add(1, Ordering::Relaxed)
     }

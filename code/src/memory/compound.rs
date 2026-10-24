@@ -517,3 +517,50 @@ impl Memory {
             .map(|(key, _)| key.node)
     }
 }
+
+impl Memory {
+    // ════ étape 8 : les composés sans projection (les têtes peuvent vivre ailleurs : dans la base sous un calque) ════
+
+    /// insert_compound_raw — À quoi ça sert : poser un composé sans projection.
+    /// Exemple : dans un calque, `insert_compound_raw(90, &squelette de eat{cat, mouse}, 1)` écrit la tête et les deux parties de
+    /// 90, mais pas `cat →agent→ eat` : la vue écrit elle-même la projection (`head_chains`), parce que la tête d'une partie peut
+    /// vivre dans la base.
+    /// Ce qu'elle fait : la tête du squelette (refus `NENode` s'il n'en a pas) ; refus `NENode` si le composé n'existe pas,
+    /// `AlreadyCompound` s'il a déjà une tête ; `link` de l'arête (`self.layout.families.structure`, kind, tête) avec le compte,
+    /// puis de chaque partie avec 1 ; l'empreinte dans `skeletons`, ou dans `collisions` si elle est déjà prise.
+    pub(crate) fn insert_compound_raw(&mut self, compound_node_id: NodeId, skeleton: &Skeleton, count: Count) -> Result<(), MemoryError> {
+        let head_node_id = skeleton.head(&self.layout).ok_or(MemoryError::NENode)?;
+        if !self.exists(compound_node_id) {
+            return Err(MemoryError::NENode);
+        }
+        if self.is_compound(compound_node_id) {
+            return Err(MemoryError::AlreadyCompound);
+        }
+        let structure_family = self.layout.families.structure;
+        self.link(compound_node_id, structure_family, self.layout.kind, head_node_id, count)?;
+        for key in &skeleton.0 {
+            if key.role() != self.layout.kind {
+                self.link(compound_node_id, structure_family, key.role(), key.node, 1)?;
+            }
+        }
+        let fingerprint = skeleton.fingerprint();
+        match self.skeletons.entry(fingerprint) {
+            std::collections::hash_map::Entry::Vacant(vacant) => {
+                vacant.insert(compound_node_id);
+            }
+            std::collections::hash_map::Entry::Occupied(_) => {
+                self.collisions.entry(fingerprint).or_default().push(compound_node_id);
+            }
+        }
+        Ok(())
+    }
+
+    /// bump_raw — À quoi ça sert : `+count` sur un composé, sans projection.
+    /// Exemple : `bump_raw(90, 1)` : `compound_count(90)` passe de 1 à 2 ; les profils de cat et mouse ne bougent pas.
+    /// Ce qu'elle fait : prend la tête (`head`, refus `NENode` si ce n'est pas un composé) ; `link` de
+    /// (`self.layout.families.structure`, `self.layout.kind`, tête) avec `count`, seul.
+    pub(crate) fn bump_raw(&mut self, compound_node_id: NodeId, count: Count) -> Result<(), MemoryError> {
+        let head_node_id = self.head(compound_node_id).ok_or(MemoryError::NENode)?;
+        self.link(compound_node_id, self.layout.families.structure, self.layout.kind, head_node_id, count)
+    }
+}

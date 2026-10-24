@@ -179,10 +179,10 @@ Les **noms** de l'API sont fixés (D20) parce que les tests les appellent. La
 ÉTAPE 7   les langues (dont le son)     intern_in, denote, candidates, nearest, formes, sounds_like      ✅ (25 octobre 2026)
           (07-aspect-phonetique.md)
    │
-ÉTAPE 8   calques + échelle             Layer (adds+sets) / View / freeze (D40) ; consolidation          ← ON EST ICI
-          (08-magasins-echelle.md)      à tous les étages + bascule ; forme archivée mmap (D17)
+ÉTAPE 8   calques + échelle             Layer (adds+sets) / View / freeze (D40) ; consolidation
+          (08-magasins-echelle.md)      à tous les étages + bascule ; forme archivée mmap (D17)         ✅ (25 octobre 2026)
    │
-ÉTAPE 9   export                        voisinage k sauts ; trace ordonnée ; JSON
+ÉTAPE 9   export                        voisinage k sauts ; trace ordonnée ; JSON                        ← ON EST ICI
           (09-export.md)
    │
 ÉTAPE 10  intégration Cortex            PyO3 ; bascule de graphe.npz vers .rkyv

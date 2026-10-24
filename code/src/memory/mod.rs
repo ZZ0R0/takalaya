@@ -137,9 +137,110 @@ impl Memory {
     pub fn edge_count(&self) -> usize {
         self.nodes.ids().filter_map(|node_id| self.out(node_id)).map(|adjacency| adjacency.len()).sum()
     }
-    // clone_all, copy_columns_from : étape 8
+    // ════ étape 8 : les écritures brutes (le rejeu des calques), la copie, les colonnes traduites ════
 
-    // link_raw, set_raw : étape 8
+    /// out_mut — À quoi ça sert : la table sortante d'un nœud, en écriture, pour retirer une arête à la consolidation.
+    /// Exemple : `out_mut(guitare)` ; `out_mut(0)` rend rien.
+    /// Ce qu'elle fait : rend `self.nodes.get_mut(node_id).map(|node| &mut node.out)`.
+    pub(crate) fn out_mut(&mut self, node_id: NodeId) -> Option<&mut Adj<Edge>> {
+        self.nodes.get_mut(node_id).map(|node| &mut node.out)
+    }
+    /// in_mut — À quoi ça sert : la table entrante d'un nœud, en écriture (le miroir d'une arête retirée).
+    /// Exemple : `in_mut(corde)`.
+    /// Ce qu'elle fait : rend `self.nodes.get_mut(node_id).map(|node| &mut node.r#in)`.
+    pub(crate) fn in_mut(&mut self, node_id: NodeId) -> Option<&mut Adj<Count>> {
+        self.nodes.get_mut(node_id).map(|node| &mut node.r#in)
+    }
+
+    /// link_raw — À quoi ça sert : rejouer une arête telle quelle, la famille étant dans la clé (le rejeu d'un calque ne sait
+    /// pas à quelle fonction appartient chaque famille, et n'a pas à le savoir).
+    /// Exemple : `link_raw(guitare, Key::new(1, assoc, corde), 3)` fait la même chose que `link(guitare, 1, assoc, corde, 3)`.
+    /// Ce qu'elle fait : rend `self.link(source_node_id, key.family(), key.role(), key.node, delta)`.
+    pub(crate) fn link_raw(&mut self, source_node_id: NodeId, key: Key, delta: Count) -> Result<(), MemoryError> {
+        self.link(source_node_id, key.family(), key.role(), key.node, delta)
+    }
+    /// set_raw — À quoi ça sert : la même chose pour un remplacement.
+    /// Exemple : `set_raw(guitare, Key::new(1, assoc, luthier), 0)` pose le compte 0.
+    /// Ce qu'elle fait : rend `self.set(source_node_id, key.family(), key.role(), key.node, count)`.
+    pub(crate) fn set_raw(&mut self, source_node_id: NodeId, key: Key, count: Count) -> Result<(), MemoryError> {
+        self.set(source_node_id, key.family(), key.role(), key.node, count)
+    }
+
+    /// clone_all — À quoi ça sert : la base neuve de la nuit part d'une copie ; les lecteurs continuent sur l'ancienne (T8.10).
+    /// Exemple : `let neuve = base.clone_all();` puis un `link` sur `neuve` : `base` n'a pas bougé ; avant ce `link`, les deux
+    /// rendent les mêmes `weight`, la même marge et le même `z_alpha`.
+    /// Ce qu'elle fait : une mémoire neuve de même forme (dense ou creuse) ; pour chaque nœud, le fait exister, puis recopie chaque
+    /// arête de sa table sortante et de sa table entrante (en faisant exister la cible avant, et en écrivant l'arête telle quelle
+    /// par `entry`, sans passer par `link` qui écrirait les miroirs deux fois) et sa marge ; puis `z_alpha`, les empreintes et
+    /// toutes les colonnes.
+    pub fn clone_all(&self) -> Memory {
+        let mut copy = match self.nodes {
+            NodeStore::Dense(_) => Memory::new(self.layout),
+            NodeStore::Sparse(_) => Memory::sparse(self.layout),
+        };
+        for node_id in self.nodes.ids() {
+            copy.touch(node_id);
+            for (key, edge) in self.out(node_id).unwrap().iter() {
+                copy.touch(key.node);
+                *copy.nodes.get_mut(node_id).unwrap().out.entry(*key) = *edge;
+            }
+            for (key, count) in self.r#in(node_id).unwrap().iter() {
+                copy.touch(key.node);
+                *copy.nodes.get_mut(node_id).unwrap().r#in.entry(*key) = *count;
+            }
+            copy.nodes.get_mut(node_id).unwrap().margin = self.nodes.get(node_id).unwrap().margin;
+        }
+        copy.total_count = self.total_count;
+        copy.update_count = self.update_count;
+        copy.z_alpha = self.z_alpha;
+        copy.live_pmi = self.live_pmi;
+        copy.skeletons = self.skeletons.clone();
+        copy.collisions = self.collisions.clone();
+        copy.numbers = self.numbers.clone();
+        copy.traits = self.traits.clone();
+        copy.seen = self.seen.clone();
+        copy.provenance = self.provenance.clone();
+        copy.surface = self.surface.clone();
+        copy.motifs = self.motifs.clone();
+        copy.confidence = self.confidence.clone();
+        copy
+    }
+
+    /// copy_columns_from — À quoi ça sert : après une fusion d'alias, les colonnes (nombres, dates, provenance…) doivent suivre
+    /// les ids survivants.
+    /// Exemple : 57 vu du jour 1000 au jour 1000, 56 du jour 2000 au jour 2000, 57 fusionné dans 56 : 56 vu du jour 1000 au
+    /// jour 2000.
+    /// Ce qu'elle fait : recopie chaque colonne en traduisant l'id : les nombres, insérés ; les dates, premier jour au minimum et
+    /// dernier au maximum ; la provenance, l'union bornée à huit ; la surface, la première gagne ; les traits, histogrammes
+    /// additionnés ; la confiance, insérée ; la table des motifs, clonée telle quelle.
+    pub(crate) fn copy_columns_from(&mut self, source: &Memory, translate: &dyn Fn(NodeId) -> NodeId) {
+        for (&node_id, &value) in &source.numbers {
+            self.numbers.insert(translate(node_id), value);
+        }
+        for (&node_id, &(first_day, last_day)) in &source.seen {
+            let (first, last) = self.seen.entry(translate(node_id)).or_insert((first_day, last_day));
+            *first = (*first).min(first_day);
+            *last = (*last).max(last_day);
+        }
+        for (&node_id, doc_node_ids) in &source.provenance {
+            for &doc_node_id in doc_node_ids {
+                self.add_provenance(translate(node_id), doc_node_id);
+            }
+        }
+        for (&(node_id, lang_id), text) in &source.surface {
+            self.surface.entry((translate(node_id), lang_id)).or_insert_with(|| text.clone());
+        }
+        for (&(node_id, lang_id, trait_id), histogram) in &source.traits {
+            let target_histogram = self.traits.entry((translate(node_id), lang_id, trait_id)).or_default();
+            for (&category, &count) in histogram {
+                *target_histogram.entry(category).or_insert(0) += count;
+            }
+        }
+        for (&node_id, &confidence) in &source.confidence {
+            self.confidence.insert(translate(node_id), confidence);
+        }
+        self.motifs = source.motifs.clone();
+    }
 
     /// Crée le nœud (vide). La façade l'appelle après chaque `ids.next()`.
     pub fn touch(&mut self, node_id: NodeId) {

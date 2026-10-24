@@ -1,11 +1,18 @@
 //! Ce que le raisonneur lit (étape 5), à travers un trait : `walk.rs` ne sait pas s'il lit la base (`Memory`) ou une vue à
-//! calques (`View`, étape 8). `step(&memory, …)` et `step(&view, …)` sont le même code. L'étape 8 ajoute ici `Layer`, `View`,
-//! `freeze` et `impl Read for View`, sans toucher à `walk.rs`.
-use crate::memory::{Layout, Memory};
+//! calques (`View`). `step(&memory, …)` et `step(&view, …)` sont le même code.
+//!
+//! Étape 8 : la mémoire courte comme PILES DE DELTAS sur une base gelée. Un `Layer` = deux mémoires creuses (`adds` s'additionne,
+//! `sets` masque le dessous) ; `freeze` consomme le calque (après, écrire ne compile plus) ; une `View` = la base partagée, des
+//! calques gelés, au plus un calque ouvert, et la lecture est un PLI (`fold_out`) : sommer les `adds` en descendant, s'arrêter au
+//! premier `sets`. La consolidation rejoue les calques dans une base neuve, hash-consing compris (D39, D40, D52).
+use crate::ids::IdSpace;
+use crate::memory::{Adj, Families, Key, Layout, Memory, MemoryError, Skeleton};
 use crate::{Count, NodeId};
+use rustc_hash::{FxHashMap, FxHashSet};
+use std::sync::Arc;
 
 /// Ce que le raisonneur lit — `Memory` et `View` l'implémentent ; `walk.rs` accepte les deux. Toutes les lectures portent sur la
-/// famille comptée de la base lue, que `layout()` désigne (D58). Quatre méthodes ont un corps par défaut : `View` n'aura pas à les écrire.
+/// famille comptée de la base lue, que `layout()` désigne (D58). Quatre méthodes ont un corps par défaut : `View` n'a pas à les écrire.
 pub trait Read {
     /// layout — À quoi ça sert : la disposition de la base lue, pour que le raisonneur trouve ses familles (D58).
     /// Exemple : `layout().families.structure` vaut 0 dans les bases de test. Ce qu'elle fait : à fournir par chaque implémentation.
@@ -132,4 +139,642 @@ impl Read for Memory {
     fn is_compound(&self, node_id: NodeId) -> bool {
         Memory::is_compound(self, node_id)
     }
+}
+
+// ═══════════════════════════════════════ étape 8 : les calques ═══════════════════════════════════════
+
+/// Un calque : deux mémoires CREUSES de deltas. `adds` s'additionne au dessous ; `sets` masque le dessous.
+pub struct Layer {
+    pub adds: Memory,
+    pub sets: Memory,
+}
+
+impl Layer {
+    /// new — À quoi ça sert : un calque vide : deux mémoires creuses (D52.1 : un tableau dense de 100 millions de cases pour 3
+    /// nœuds touchés coûterait 6 Go).
+    /// Exemple : `Layer::new(base.layout())` : `adds` et `sets` vides, de la disposition de la base (mêmes familles, D58).
+    /// Ce qu'elle fait : rend `Layer { adds: Memory::sparse(layout), sets: Memory::sparse(layout) }`.
+    pub fn new(layout: Layout) -> Layer {
+        Layer { adds: Memory::sparse(layout), sets: Memory::sparse(layout) }
+    }
+
+    /// layout — À quoi ça sert : la disposition du calque, celle de la base qu'il recouvre.
+    /// Exemple : `Layer::new(l).layout()` rend `l`.
+    /// Ce qu'elle fait : rend `self.adds.layout()`.
+    pub fn layout(&self) -> Layout {
+        self.adds.layout()
+    }
+
+    /// is_empty — À quoi ça sert : « ce calque a-t-il reçu une écriture ? » : `commit` ne gèle pas un calque vide.
+    /// Exemple : un calque neuf rend vrai ; après un `accumulate` sur la vue, faux.
+    /// Ce qu'elle fait : vrai si `self.adds.edge_count()` et `self.sets.edge_count()` valent 0.
+    pub fn is_empty(&self) -> bool {
+        self.adds.edge_count() == 0 && self.sets.edge_count() == 0
+    }
+}
+
+/// freeze — À quoi ça sert : geler. Après, personne ne peut écrire : c'est le type qui l'interdit, un `Arc<Layer>` ne donne jamais
+/// de référence mutable.
+/// Exemple : `let gelé = freeze(calque);` ; `calque` n'est plus utilisable (il a été déplacé) — T8.6 :
+/// ```compile_fail
+/// use takalaya::layer::{freeze, Layer};
+/// use takalaya::memory::{Families, Layout};
+/// let layout = Layout { families: Families { structure: 0, stats: 1, nature: 2, derived: 3 }, kind: 1 };
+/// let mut layer = Layer::new(layout);
+/// let frozen = freeze(layer);
+/// layer.adds.touch(5); // `layer` a été déplacé dans `freeze` : ne compile pas
+/// ```
+/// Ce qu'elle fait : rend `Arc::new(layer)`.
+pub fn freeze(layer: Layer) -> Arc<Layer> {
+    Arc::new(layer)
+}
+
+/// La vue d'un contexte : une base gelée et partagée, des calques gelés, au plus un calque ouvert (le seul `&mut`).
+pub struct View {
+    pub base: Arc<Memory>,
+    pub frozen: Vec<Arc<Layer>>,
+    pub open: Option<Layer>,
+}
+
+impl View {
+    /// families — À quoi ça sert : les numéros de famille de la base sous la vue (D58). Un calque a la disposition de la base
+    /// qu'il recouvre : toutes les lectures et écritures de la vue y prennent leur famille.
+    /// Exemple : une vue sur une base créée avec `Families { structure: 0, stats: 1, nature: 2, derived: 3 }` rend ces quatre
+    /// numéros ; `weight` lit alors la famille 1.
+    /// Ce qu'elle fait : rend `self.base.layout().families`.
+    fn families(&self) -> Families {
+        self.base.layout().families
+    }
+
+    /// new — À quoi ça sert : la vue d'un contexte : la base partagée, aucun calque gelé, un calque ouvert vide.
+    /// Exemple : `View::new(Arc::new(t.into_memory()))` : `frozen` vide, `open` = un calque vide de la disposition de la base.
+    /// Ce qu'elle fait : `let open = Some(Layer::new(base.layout()));` puis rend `View { base, frozen: Vec::new(), open }`.
+    pub fn new(base: Arc<Memory>) -> View {
+        let open = Some(Layer::new(base.layout()));
+        View { base, frozen: Vec::new(), open }
+    }
+
+    /// layers_top_down — À quoi ça sert : l'ordre de lecture, du plus récent au plus ancien.
+    /// Exemple : sur l'exemple de SPEC 5.11.3, `[v3, v2, v1]`.
+    /// Ce qu'elle fait : l'ouvert s'il existe, puis les gelés parcourus à l'envers.
+    fn layers_top_down(&self) -> Vec<&Layer> {
+        let mut layers: Vec<&Layer> = Vec::new();
+        if let Some(open_layer) = &self.open {
+            layers.push(open_layer);
+        }
+        for frozen_layer in self.frozen.iter().rev() {
+            layers.push(frozen_layer);
+        }
+        layers
+    }
+
+    /// fold_out — À quoi ça sert : le pli : la valeur d'une arête telle que ce contexte la voit, à travers toute la pile.
+    /// Exemple : pour (guitare, assoc, corde) : v3 n'a rien ; v2 n'a rien ; v1 ajoute 3 ; la base a 12 400 : résultat 12 403.
+    /// Pour luthier : v3 rien ; v2 remplace par 0 : on s'arrête là, résultat 0 ; le +2 de v1, en dessous, n'est jamais lu. Pour
+    /// micro : v3 ajoute 1 ; plus rien en dessous, ni dans la base ; résultat 1, parce qu'un calque a créé l'arête.
+    /// Ce qu'elle fait : un cumul `added` à 0 et un drapeau `found` à faux. Pour chaque calque du haut vers le bas : si son `adds`
+    /// a l'arête, ajouter son compte au cumul et lever le drapeau ; si son `sets` a l'arête, rendre son compte plus le cumul, tout
+    /// de suite. Après les calques, la base : si elle a l'arête, rendre son compte plus le cumul ; sinon rendre le cumul si le
+    /// drapeau est levé, et rien sinon.
+    fn fold_out(&self, source_node_id: NodeId, key: Key) -> Option<Count> {
+        let mut added: Count = 0;
+        let mut found = false;
+        for layer in self.layers_top_down() {
+            if let Some(edge) = layer.adds.out(source_node_id).and_then(|adjacency| adjacency.get(key)) {
+                added += edge.count;
+                found = true;
+            }
+            if let Some(edge) = layer.sets.out(source_node_id).and_then(|adjacency| adjacency.get(key)) {
+                return Some(edge.count + added);
+            }
+        }
+        match self.base.out(source_node_id).and_then(|adjacency| adjacency.get(key)) {
+            Some(edge) => Some(edge.count + added),
+            None if found => Some(added),
+            None => None,
+        }
+    }
+
+    /// keys_of — À quoi ça sert : « quelles arêtes existent pour ce nœud, quelque part dans la pile ? » : l'union des clés, avant
+    /// de les plier une à une.
+    /// Exemple : pour guitare, côté sortant : corde, luthier, micro (trié).
+    /// Ce qu'elle fait : un ensemble de clés, rempli avec la table (sortante ou entrante, selon la fonction `table` passée) du nœud
+    /// dans `adds` et `sets` de chaque calque, puis dans la base ; rendu trié. `keys_out` appelle `keys_of` avec la table sortante
+    /// (`V` = `Edge`) ; `keys_in` avec l'entrante (`V` = `Count`) : la fonction est générique sur la valeur, elle ne lit que les
+    /// clés (D57).
+    fn keys_of<V: Copy + Default>(&self, node_id: NodeId, table: &dyn Fn(&Memory, NodeId) -> Option<&Adj<V>>) -> Vec<Key> {
+        let mut keys: FxHashSet<Key> = FxHashSet::default();
+        for layer in self.layers_top_down() {
+            for delta_memory in [&layer.adds, &layer.sets] {
+                if let Some(adjacency) = table(delta_memory, node_id) {
+                    keys.extend(adjacency.iter().map(|(key, _)| *key));
+                }
+            }
+        }
+        if let Some(adjacency) = table(&self.base, node_id) {
+            keys.extend(adjacency.iter().map(|(key, _)| *key));
+        }
+        let mut sorted_keys: Vec<Key> = keys.into_iter().collect();
+        sorted_keys.sort();
+        sorted_keys
+    }
+
+    /// keys_out — À quoi ça sert : les clés sortantes d'un nœud, dans toute la pile.
+    /// Exemple : `keys_out(guitare)` rend les clés vers corde, luthier et micro.
+    /// Ce qu'elle fait : rend `self.keys_of(node_id, &|memory, node_id| memory.out(node_id))`.
+    fn keys_out(&self, node_id: NodeId) -> Vec<Key> {
+        self.keys_of(node_id, &|memory, node_id| memory.out(node_id))
+    }
+
+    /// keys_in — À quoi ça sert : les clés entrantes d'un nœud, dans toute la pile.
+    /// Exemple : `keys_in(corde)` rend la clé (1, assoc, guitare).
+    /// Ce qu'elle fait : rend `self.keys_of(node_id, &|memory, node_id| memory.r#in(node_id))`.
+    fn keys_in(&self, node_id: NodeId) -> Vec<Key> {
+        self.keys_of(node_id, &|memory, node_id| memory.r#in(node_id))
+    }
+
+    /// merged_out — À quoi ça sert : la table sortante telle que ce contexte la voit.
+    /// Exemple : guitare donne (corde, 12 403) et (micro, 1) ; luthier, à 0, est écarté.
+    /// Ce qu'elle fait : pour chaque clé de `keys_out`, le pli par `fold_out` ; garde la paire (clé, compte) si le compte est
+    /// positif, ou si la famille est celle des structures de la base (`self.families().structure`, lue une fois avant la boucle) :
+    /// une structure à 0 reste une structure ; un profil à 0 disparaît.
+    pub fn merged_out(&self, source_node_id: NodeId) -> Vec<(Key, Count)> {
+        let structure_family = self.families().structure;
+        self.keys_out(source_node_id)
+            .into_iter()
+            .filter_map(|key| {
+                let count = self.fold_out(source_node_id, key)?;
+                (count > 0 || key.family() == structure_family).then_some((key, count))
+            })
+            .collect()
+    }
+
+    /// merged_in — À quoi ça sert : la table entrante vue par le contexte, mais calculée côté source : le miroir `in` d'un calque
+    /// n'est jamais lu, la table sortante est la seule vérité.
+    /// Exemple : `merged_in(corde)` rend ((1, assoc, guitare), 12 403) : le compte vient du pli de l'arête guitare →assoc→ corde.
+    /// Ce qu'elle fait : pour chaque clé de `keys_in` (dont le nœud est une source), le pli de l'arête inverse : `fold_out` sur
+    /// cette source, avec la même famille et le même rôle, et le nœud demandé comme cible ; même règle de conservation que
+    /// `merged_out`.
+    pub fn merged_in(&self, target_node_id: NodeId) -> Vec<(Key, Count)> {
+        let structure_family = self.families().structure;
+        self.keys_in(target_node_id)
+            .into_iter()
+            .filter_map(|key| {
+                let count = self.fold_out(key.node, Key { famrole: key.famrole, node: target_node_id })?;
+                (count > 0 || key.family() == structure_family).then_some((key, count))
+            })
+            .collect()
+    }
+
+    /// weight — À quoi ça sert : le compte d'un lien, tel que ce contexte le voit (T8.1).
+    /// Exemple : `weight(guitare, assoc, corde)` rend `Some(12 403)` ; `weight(guitare, assoc, luthier)` rend `Some(0)`.
+    /// Ce qu'elle fait : rend `self.fold_out(source_node_id, Key::new(self.families().stats, role_node_id, target_node_id))`.
+    pub fn weight(&self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId) -> Option<Count> {
+        self.fold_out(source_node_id, Key::new(self.families().stats, role_node_id, target_node_id))
+    }
+
+    /// weight_all — À quoi ça sert : le compte d'un lien, tous rôles additionnés, tel que ce contexte le voit.
+    /// Exemple : `weight_all(guitare, corde)` rend `Some(12 403)` ; `weight_all(guitare, piano)` rend rien.
+    /// Ce qu'elle fait : `let stats_family = self.families().stats;` (lue une fois, hors de la fermeture du filtre) ; prend
+    /// `merged_out(source)`, garde les clés de cette famille dont la cible est demandée ; rien s'il n'y en a aucune, sinon la
+    /// somme des comptes.
+    pub fn weight_all(&self, source_node_id: NodeId, target_node_id: NodeId) -> Option<Count> {
+        let stats_family = self.families().stats;
+        let counts: Vec<Count> = self
+            .merged_out(source_node_id)
+            .into_iter()
+            .filter(|(key, _)| key.family() == stats_family && key.node == target_node_id)
+            .map(|(_, count)| count)
+            .collect();
+        if counts.is_empty() { None } else { Some(counts.iter().sum()) }
+    }
+
+    // ── écritures : dans l'ouvert seulement ──
+
+    /// open_mut — À quoi ça sert : l'ouvert, recréé s'il a été jeté.
+    /// Exemple : après `self.open = None`, `open_mut()` rend un calque neuf et le garde comme ouvert.
+    /// Ce qu'elle fait : `let layout = self.base.layout();` puis rend `self.open.get_or_insert_with(|| Layer::new(layout))`.
+    fn open_mut(&mut self) -> &mut Layer {
+        let layout = self.base.layout();
+        self.open.get_or_insert_with(|| Layer::new(layout))
+    }
+
+    /// touch_edge — À quoi ça sert : dans un calque creux, `link` refuse un nœud absent ; on fait exister les trois nœuds avant
+    /// d'écrire.
+    /// Exemple : `touch_edge(&mut ouvert.adds, guitare, assoc, micro)` : les trois existent dans `adds`, même si `adds` était vide.
+    /// Ce qu'elle fait : `touch` de la source, du rôle et de la cible.
+    fn touch_edge(delta_memory: &mut Memory, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId) {
+        delta_memory.touch(source_node_id);
+        delta_memory.touch(role_node_id);
+        delta_memory.touch(target_node_id);
+    }
+
+    /// accumulate — À quoi ça sert : écrire `+count` dans l'ouvert seulement ; la base et les gelés ne bougent jamais.
+    /// Exemple : après `accumulate(guitare, assoc, micro, 1)` sur la vue, la vue lit 1 pour micro, et la base ne connaît pas micro.
+    /// Ce qu'elle fait : 1. `let stats_family = self.families().stats;` (après `open_mut`, la vue est empruntée en mutable : on ne
+    /// peut plus la relire) ; 2. `let open_layer = self.open_mut();` ; 3. `touch_edge` dans `open_layer.adds` ; 4. rend
+    /// `open_layer.adds.link(source_node_id, stats_family, role_node_id, target_node_id, count)`.
+    pub fn accumulate(&mut self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId, count: Count) -> Result<(), MemoryError> {
+        let stats_family = self.families().stats;
+        let open_layer = self.open_mut();
+        Self::touch_edge(&mut open_layer.adds, source_node_id, role_node_id, target_node_id);
+        open_layer.adds.link(source_node_id, stats_family, role_node_id, target_node_id, count)
+    }
+
+    /// replace — À quoi ça sert : poser un compte exact dans l'ouvert ; il masque tout ce qui est en dessous.
+    /// Exemple : après `replace(guitare, assoc, luthier, 0)`, la vue lit 0, même si v1 ajoutait 2 et la base 0.
+    /// Ce qu'elle fait : comme `accumulate`, dans `open_layer.sets`, avec `set` au lieu de `link`.
+    pub fn replace(&mut self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId, count: Count) -> Result<(), MemoryError> {
+        let stats_family = self.families().stats;
+        let open_layer = self.open_mut();
+        Self::touch_edge(&mut open_layer.sets, source_node_id, role_node_id, target_node_id);
+        open_layer.sets.set(source_node_id, stats_family, role_node_id, target_node_id, count)
+    }
+
+    /// link_derived — À quoi ça sert : une arête dérivée dans l'ouvert (un ≈ calculé dans ce contexte).
+    /// Exemple : `link_derived(chat, SIMILAIRE, renard, 820)` : `derived(chat, SIMILAIRE)` lu sur la vue contient `(renard, 820)`.
+    /// Ce qu'elle fait : comme `accumulate`, dans `open_layer.adds`, avec la famille `self.families().derived` (lue avant).
+    pub fn link_derived(&mut self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId, count: Count) -> Result<(), MemoryError> {
+        let derived_family = self.families().derived;
+        let open_layer = self.open_mut();
+        Self::touch_edge(&mut open_layer.adds, source_node_id, role_node_id, target_node_id);
+        open_layer.adds.link(source_node_id, derived_family, role_node_id, target_node_id, count)
+    }
+
+    /// find — À quoi ça sert : le hash-consing à travers la pile : un composé né dans un calque est retrouvé.
+    /// Exemple : `eat{cat, mouse}` créé dans l'ouvert (id 90) : `find(&son squelette)` rend `Some(90)` ; un squelette inconnu, rien.
+    /// Ce qu'elle fait : `find` dans les `adds` de chaque calque, du haut vers le bas ; le premier trouvé gagne ; sinon
+    /// `self.base.find(skeleton)`.
+    pub fn find(&self, skeleton: &Skeleton) -> Option<NodeId> {
+        self.layers_top_down()
+            .into_iter()
+            .find_map(|layer| layer.adds.find(skeleton))
+            .or_else(|| self.base.find(skeleton))
+    }
+
+    /// head_chains — À quoi ça sert : la projection (D44) a besoin des têtes de chaque partie ; dans une vue, la tête peut vivre
+    /// dans la base et la partie dans un calque. On lit donc les chaînes dans toute la vue avant d'emprunter l'ouvert en mutable ;
+    /// sinon E0502.
+    /// Exemple : la partie (agent, `mouse{attribut: blue}`, id 70) donne (agent, 70) puis (agent, mouse).
+    /// Ce qu'elle fait : pour chaque (rôle, partie) : la partie elle-même, puis sa tête, puis la tête de sa tête, jusqu'à un nœud
+    /// sans tête ; chaque nœud avec le rôle.
+    fn head_chains(&self, parts: &[(NodeId, NodeId)]) -> Vec<(NodeId, NodeId)> {
+        let mut chains: Vec<(NodeId, NodeId)> = Vec::new();
+        for &(role_node_id, part_node_id) in parts {
+            let mut current_node_id = part_node_id;
+            loop {
+                chains.push((role_node_id, current_node_id));
+                match self.head(current_node_id) {
+                    Some(head_node_id) => current_node_id = head_node_id,
+                    None => break,
+                }
+            }
+        }
+        chains
+    }
+
+    /// project — À quoi ça sert : la projection d'un composé dans l'ouvert : chaque nœud des chaînes de têtes reçoit
+    /// `nœud →rôle→ tête` dans la famille comptée, sauf la tête elle-même (le pas commun au rappel et à la création).
+    /// Exemple : pour `eat{agent: cat, patient: mouse}` : `cat →agent→ eat` et `mouse →patient→ eat`, +count chacun.
+    /// Ce qu'elle fait : pour chaque (rôle, nœud) des chaînes : les trois nœuds existants dans `adds`, puis `link` si le nœud
+    /// n'est pas la tête.
+    fn project(open_layer: &mut Layer, stats_family: u8, chains: &[(NodeId, NodeId)], head_node_id: NodeId, count: Count) -> Result<(), MemoryError> {
+        for &(role_node_id, chain_node_id) in chains {
+            if chain_node_id == head_node_id {
+                continue;
+            }
+            Self::touch_edge(&mut open_layer.adds, chain_node_id, role_node_id, head_node_id);
+            open_layer.adds.link(chain_node_id, stats_family, role_node_id, head_node_id, count)?;
+        }
+        Ok(())
+    }
+
+    /// compound — À quoi ça sert : `event` et `group` dans une vue : le rappel ou la création, dans l'ouvert.
+    /// Exemple : deux vues créent `eat{cat, mouse}` chacune dans son calque : deux ids ; la consolidation les réunit.
+    /// Ce qu'elle fait, si `find` trouve le composé : calcule les chaînes de têtes de ses parties (toute la vue) ; prend l'ouvert ;
+    /// y fait exister le composé, `kind` et la tête ; y écrit `+count` sur l'arête (`families.structure`, kind, tête) ; puis la
+    /// projection (`project`). Rend (id, faux). S'il ne le trouve pas : demande un id à l'`IdSpace` ; calcule les chaînes depuis
+    /// les parties du squelette ; prend l'ouvert ; y fait exister le composé, chaque partie et chaque rôle ; `insert_compound_raw`
+    /// (la structure seule, sans projection) ; puis la même projection. Rend (id, vrai).
+    pub fn compound(&mut self, ids: &IdSpace, skeleton: Skeleton, count: Count) -> Result<(NodeId, bool), MemoryError> {
+        let layout = self.base.layout();
+        let (structure_family, stats_family, kind_node_id) = (layout.families.structure, layout.families.stats, layout.kind);
+        let head_node_id = skeleton.head(&layout).ok_or(MemoryError::NENode)?;
+        if let Some(compound_node_id) = self.find(&skeleton) {
+            // les chaînes de têtes se lisent dans TOUTE la vue, AVANT d'emprunter l'ouvert
+            let chains = self.head_chains(&self.parts(compound_node_id));
+            let open_layer = self.open_mut();
+            Self::touch_edge(&mut open_layer.adds, compound_node_id, kind_node_id, head_node_id);
+            open_layer.adds.link(compound_node_id, structure_family, kind_node_id, head_node_id, count)?;
+            Self::project(open_layer, stats_family, &chains, head_node_id, count)?;
+            return Ok((compound_node_id, false));
+        }
+        let compound_node_id = ids.next();
+        let parts = skeleton.parts(&layout);
+        let chains = self.head_chains(&parts);
+        let open_layer = self.open_mut();
+        open_layer.adds.touch(compound_node_id);
+        for key in &skeleton.0 {
+            open_layer.adds.touch(key.node);
+            open_layer.adds.touch(key.role());
+        }
+        open_layer.adds.insert_compound_raw(compound_node_id, &skeleton, count)?;
+        Self::project(open_layer, stats_family, &chains, head_node_id, count)?;
+        Ok((compound_node_id, true))
+    }
+
+    /// commit — À quoi ça sert : « nouvelle version » : l'ouvert devient un gelé, un ouvert neuf commence.
+    /// Exemple : après `accumulate(…)` puis `commit()`, `frozen` a un calque de plus et l'ouvert est vide ; `commit()` sur un ouvert
+    /// vide ne gèle rien.
+    /// Ce qu'elle fait : sort l'ouvert de la vue (`take`) ; s'il n'est pas vide, le gèle et le pousse dans `frozen` ; met un calque
+    /// neuf, `Layer::new(self.base.layout())`, comme ouvert.
+    pub fn commit(&mut self) {
+        if let Some(open_layer) = self.open.take()
+            && !open_layer.is_empty()
+        {
+            self.frozen.push(freeze(open_layer));
+        }
+        self.open = Some(Layer::new(self.base.layout()));
+    }
+
+    /// rewind — À quoi ça sert : « oublie ce que je viens de faire » : jeter l'ouvert (T8.2 : la base n'a pas bougé).
+    /// Exemple : `accumulate(guitare, assoc, micro, 1)` puis `rewind()` : la vue ne connaît plus micro.
+    /// Ce qu'elle fait : remplace l'ouvert par `Some(Layer::new(self.base.layout()))`.
+    pub fn rewind(&mut self) {
+        self.open = Some(Layer::new(self.base.layout()));
+    }
+}
+
+/// `walk.rs` lit une vue comme une base (le trait de l'étape 5). Tout passe par le pli. Chaque famille est lue une fois par
+/// `self.families()`, avant la fermeture qui filtre.
+impl Read for View {
+    /// layout — Ce qu'elle fait : rend `self.base.layout()` (D58 : le raisonneur y lit les familles).
+    fn layout(&self) -> Layout {
+        self.base.layout()
+    }
+    /// links_typed — Ce qu'elle fait : `merged_out(source)` filtré sur la famille comptée, rendu en (rôle, cible, compte).
+    /// Exemple : sur l'exemple, `(assoc, corde, 12 403)` et `(assoc, micro, 1)`.
+    fn links_typed(&self, source_node_id: NodeId) -> Vec<(NodeId, NodeId, Count)> {
+        let stats_family = self.families().stats;
+        self.merged_out(source_node_id)
+            .into_iter()
+            .filter(|(key, _)| key.family() == stats_family)
+            .map(|(key, count)| (key.role(), key.node, count))
+            .collect()
+    }
+    /// closests — Ce qu'elle fait : le même algorithme que `Memory::closests` (roadmap 02 §3.3), avec `merged_out` pour les arêtes
+    /// de la source et `merged_in` pour les candidats qui pointent vers la même cible avec le même rôle.
+    /// Exemple : T8.5 : un voisin apporté par un calque compte.
+    fn closests(&self, source_node_id: NodeId) -> Vec<(NodeId, f32)> {
+        let stats_family = self.families().stats;
+        let mut scores: FxHashMap<NodeId, f32> = FxHashMap::default();
+        for (key_sv, w_sv) in self.merged_out(source_node_id) {
+            if key_sv.family() != stats_family || w_sv == 0 {
+                continue;
+            }
+            for (key_cv, w_cv) in self.merged_in(key_sv.node) {
+                let candidate_node_id = key_cv.node;
+                if key_cv.famrole != key_sv.famrole || candidate_node_id == source_node_id || w_cv == 0 {
+                    continue;
+                }
+                *scores.entry(candidate_node_id).or_insert(0.0) += 1.0 / (1.0 / w_sv as f32 + 1.0 / w_cv as f32);
+            }
+        }
+        let mut results: Vec<(NodeId, f32)> = scores.into_iter().collect();
+        results.sort_by(|left, right| right.1.total_cmp(&left.1).then_with(|| left.0.cmp(&right.0)));
+        results
+    }
+    /// motif_confidence — Ce qu'elle fait : celle de la base, `self.base.motif_confidence(…)`.
+    fn motif_confidence(&self, role_node_ids: &[NodeId], head_node_id: Option<NodeId>) -> f32 {
+        self.base.motif_confidence(role_node_ids, head_node_id)
+    }
+    /// head — Ce qu'elle fait : la cible de la clé (`families.structure`, kind) dans `merged_out`. Exemple : `head(90)` rend eat.
+    fn head(&self, compound_node_id: NodeId) -> Option<NodeId> {
+        let layout = self.base.layout();
+        let kind_famrole = Key::famrole(layout.families.structure, layout.kind);
+        self.merged_out(compound_node_id).into_iter().find(|(key, _)| key.famrole == kind_famrole).map(|(key, _)| key.node)
+    }
+    /// parts — Ce qu'elle fait : les clés de `merged_out` dans `families.structure`, sauf `kind`, en (rôle, partie).
+    /// Exemple : `parts(90)` rend `[(agent, cat), (patient, mouse)]`.
+    fn parts(&self, compound_node_id: NodeId) -> Vec<(NodeId, NodeId)> {
+        let layout = self.base.layout();
+        self.merged_out(compound_node_id)
+            .into_iter()
+            .filter(|(key, _)| key.family() == layout.families.structure && key.role() != layout.kind)
+            .map(|(key, _)| (key.role(), key.node))
+            .collect()
+    }
+    /// compound_count — Ce qu'elle fait : le pli de (`families.structure`, kind, tête). Exemple : 1 après une création.
+    fn compound_count(&self, compound_node_id: NodeId) -> Option<Count> {
+        let layout = self.base.layout();
+        self.fold_out(compound_node_id, Key::new(layout.families.structure, layout.kind, self.head(compound_node_id)?))
+    }
+    /// numeric — Ce qu'elle fait : la valeur dans la base, sinon dans les `adds` du premier calque (du haut) qui l'a.
+    fn numeric(&self, node_id: NodeId) -> Option<f64> {
+        self.base.numeric(node_id).or_else(|| self.layers_top_down().iter().find_map(|layer| layer.adds.numeric(node_id)))
+    }
+    /// derived — Ce qu'elle fait : `merged_out` sur la tranche (`families.derived`, rôle), en (cible, compte).
+    fn derived(&self, source_node_id: NodeId, role_node_id: NodeId) -> Vec<(NodeId, Count)> {
+        let derived_famrole = Key::famrole(self.families().derived, role_node_id);
+        self.merged_out(source_node_id)
+            .into_iter()
+            .filter(|(key, _)| key.famrole == derived_famrole)
+            .map(|(key, count)| (key.node, count))
+            .collect()
+    }
+    /// occurrences — Ce qu'elle fait : `merged_in` de la partie, sur la tranche (`families.structure`, rôle), en ids.
+    /// Exemple : `occurrences(cat, agent)` rend `[90]`.
+    fn occurrences(&self, part_node_id: NodeId, role_node_id: NodeId) -> Vec<NodeId> {
+        let part_famrole = Key::famrole(self.families().structure, role_node_id);
+        self.merged_in(part_node_id)
+            .into_iter()
+            .filter(|(key, _)| key.famrole == part_famrole)
+            .map(|(key, _)| key.node)
+            .collect()
+    }
+    /// matching — Ce qu'elle fait : l'algorithme de l'étape 2 (roadmap 02 §8.2) réécrit sur `merged_in` ; les interdits par
+    /// `parts`. Exemple : `matching(&[(0, kind, eat)], &[])` rend `[90]`.
+    fn matching(&self, constraints: &[(u8, NodeId, NodeId)], forbidden: &[(NodeId, NodeId)]) -> Vec<NodeId> {
+        if constraints.is_empty() {
+            return Vec::new();
+        }
+        let layout = self.base.layout();
+        let mut candidate_sets: Vec<Vec<NodeId>> = constraints
+            .iter()
+            .map(|&(family, role_node_id, part_node_id)| {
+                let famrole = Key::famrole(family, role_node_id);
+                let sources_of = |node_id: NodeId| -> Vec<NodeId> {
+                    self.merged_in(node_id).into_iter().filter(|(key, _)| key.famrole == famrole).map(|(key, _)| key.node).collect()
+                };
+                let mut candidates = sources_of(part_node_id);
+                if family == layout.families.structure {
+                    for group_node_id in self.occurrences(part_node_id, layout.kind) {
+                        candidates.extend(sources_of(group_node_id));
+                    }
+                }
+                candidates.sort_unstable();
+                candidates.dedup();
+                candidates
+            })
+            .collect();
+        candidate_sets.sort_by_key(|candidates| candidates.len());
+        let (smallest_set, other_sets) = candidate_sets.split_first().unwrap();
+        smallest_set
+            .iter()
+            .copied()
+            .filter(|compound_node_id| other_sets.iter().all(|candidates| candidates.binary_search(compound_node_id).is_ok()))
+            .filter(|&compound_node_id| {
+                let parts = self.parts(compound_node_id);
+                !forbidden.iter().any(|forbidden_part| parts.contains(forbidden_part))
+            })
+            .collect()
+    }
+}
+
+// ═══════════════════════════════════════ la consolidation ═══════════════════════════════════════
+
+/// replay_into — À quoi ça sert : recopier toutes les arêtes d'une mémoire dans une autre, en remplacement ou en ajout.
+/// Exemple : `replay_into(&v1.adds, &mut résultat.adds, false)` ajoute corde +3 et luthier +2 aux ajouts du résultat.
+/// Ce qu'elle fait : pour chaque nœud source et chaque arête de sa table sortante : fait exister les trois nœuds dans la cible,
+/// puis `set_raw` ou `link_raw`.
+fn replay_into(source_memory: &Memory, target_memory: &mut Memory, as_set: bool) -> Result<(), MemoryError> {
+    for source_node_id in source_memory.ids() {
+        for (key, edge) in source_memory.out(source_node_id).unwrap().iter() {
+            target_memory.touch(source_node_id);
+            target_memory.touch(key.node);
+            target_memory.touch(key.role());
+            if as_set {
+                target_memory.set_raw(source_node_id, *key, edge.count)?;
+            } else {
+                target_memory.link_raw(source_node_id, *key, edge.count)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// consolidate — À quoi ça sert : plusieurs calques deviennent un seul calque équivalent (T8.8 : consolider donne la même lecture que
+/// la vue).
+/// Exemple : v1 puis v2 donnent un calque avec corde +3 en ajout et luthier = 0 en remplacement ; le luthier +2 a disparu.
+/// Ce qu'elle fait : un calque neuf, `Layer::new(layout)` ; pour chaque calque, du plus ancien au plus récent : rejoue ses `sets`
+/// dans les `sets` du résultat, ses `adds` dans les `adds` du résultat ; puis, pour chaque arête de ses `sets`, retire du `adds` du
+/// résultat cette arête et son miroir (un remplacement efface les ajouts du dessous).
+pub fn consolidate(layout: Layout, layers: &[Arc<Layer>]) -> Result<Layer, MemoryError> {
+    let mut merged_layer = Layer::new(layout);
+    for layer in layers {
+        replay_into(&layer.sets, &mut merged_layer.sets, true)?;
+        replay_into(&layer.adds, &mut merged_layer.adds, false)?;
+        for source_node_id in layer.sets.ids() {
+            for (key, _) in layer.sets.out(source_node_id).unwrap().iter() {
+                if let Some(adjacency) = merged_layer.adds.out_mut(source_node_id) {
+                    adjacency.remove(*key);
+                }
+                if let Some(adjacency) = merged_layer.adds.in_mut(key.node) {
+                    adjacency.remove(Key { famrole: key.famrole, node: source_node_id });
+                }
+            }
+        }
+    }
+    Ok(merged_layer)
+}
+
+/// consolidate_into_base — À quoi ça sert : la nuit côté données : les calques du jour versés dans une base neuve, avec le
+/// hash-consing. Rend aussi la table des ids fusionnés.
+/// Exemple (T8.14) : deux calques créent chacun `eat{cat, mouse}`, ids 90 et 91 : la base neuve n'a que 90, compte 2, les
+/// occurrences réunies, `cat →agent→ eat` à 2 ; la table rendue contient `91 → 90`.
+/// Ce qu'elle fait : une copie de la base par `clone_all` ; une table `alias` d'id fusionné vers id survivant ; une fonction
+/// `translate` qui rend l'alias d'un id, ou l'id. Puis, par calque, dans l'ordre :
+///   1. Ses composés, par id croissant (les parties avant les contenants). Pour chacun, son compte dans le calque. S'il est déjà un
+///      composé dans la base copiée, c'est un rappel : le calque ne porte qu'un delta sur `kind` ; `bump_raw`. Sinon, son squelette
+///      traduit (chaque partie passée par `translate`, puis retrié) ; si `find` le trouve dans la base copiée : l'inscrire dans
+///      `alias` vers l'existant (s'ils diffèrent) et `bump_raw` sur l'existant ; sinon faire exister le composé, ses parties et ses
+///      rôles, et `insert_compound_raw`.
+///   2. Ses autres arêtes d'ajout (tout sauf la famille des structures, lue une fois avant la boucle) : source et cible traduites,
+///      sautée si elles deviennent égales, les trois nœuds existants, `link_raw`.
+///   3. Ses arêtes de remplacement : pareil avec `set_raw`.
+pub fn consolidate_into_base(base: &Memory, layers: &[Arc<Layer>]) -> Result<(Memory, FxHashMap<NodeId, NodeId>), MemoryError> {
+    let mut merged_memory = base.clone_all();
+    let structure_family = base.layout().families.structure;
+    let mut alias: FxHashMap<NodeId, NodeId> = FxHashMap::default();
+    let translate = |alias: &FxHashMap<NodeId, NodeId>, node_id: NodeId| -> NodeId { *alias.get(&node_id).unwrap_or(&node_id) };
+    for layer in layers {
+        // 1. les composés du calque, par id croissant (les parties avant les contenants)
+        let mut compound_node_ids: Vec<NodeId> = layer.adds.ids().into_iter().filter(|&node_id| layer.adds.is_compound(node_id)).collect();
+        compound_node_ids.sort_unstable();
+        for compound_node_id in compound_node_ids {
+            let count = layer.adds.compound_count(compound_node_id).unwrap_or(0);
+            if merged_memory.is_compound(compound_node_id) {
+                // un rappel : le calque ne porte qu'un delta sur `kind`
+                merged_memory.bump_raw(compound_node_id, count)?;
+                continue;
+            }
+            let skeleton = layer.adds.skeleton_of(compound_node_id).expect("un composé du calque a son squelette");
+            let mut translated_skeleton =
+                Skeleton(skeleton.0.iter().map(|key| Key { famrole: key.famrole, node: translate(&alias, key.node) }).collect());
+            translated_skeleton.0.sort_unstable();
+            match merged_memory.find(&translated_skeleton) {
+                Some(existing_node_id) => {
+                    if existing_node_id != compound_node_id {
+                        alias.insert(compound_node_id, existing_node_id);
+                    }
+                    merged_memory.bump_raw(existing_node_id, count)?;
+                }
+                None => {
+                    merged_memory.touch(compound_node_id);
+                    for key in &translated_skeleton.0 {
+                        merged_memory.touch(key.node);
+                        merged_memory.touch(key.role());
+                    }
+                    merged_memory.insert_compound_raw(compound_node_id, &translated_skeleton, count)?;
+                }
+            }
+        }
+        // 2. les autres arêtes d'ajout (comptées, natures, dérivées, libres), ids traduits
+        for node_id in layer.adds.ids() {
+            for (key, edge) in layer.adds.out(node_id).unwrap().iter() {
+                if key.family() == structure_family {
+                    continue;
+                }
+                let (source_node_id, target_node_id) = (translate(&alias, node_id), translate(&alias, key.node));
+                if source_node_id == target_node_id {
+                    continue;
+                }
+                merged_memory.touch(source_node_id);
+                merged_memory.touch(target_node_id);
+                merged_memory.touch(key.role());
+                merged_memory.link_raw(source_node_id, Key { famrole: key.famrole, node: target_node_id }, edge.count)?;
+            }
+        }
+        // 3. les remplacements
+        for node_id in layer.sets.ids() {
+            for (key, edge) in layer.sets.out(node_id).unwrap().iter() {
+                let (source_node_id, target_node_id) = (translate(&alias, node_id), translate(&alias, key.node));
+                merged_memory.touch(source_node_id);
+                merged_memory.touch(target_node_id);
+                merged_memory.touch(key.role());
+                merged_memory.set_raw(source_node_id, Key { famrole: key.famrole, node: target_node_id }, edge.count)?;
+            }
+        }
+    }
+    Ok((merged_memory, alias))
+}
+
+/// set_conflicts — À quoi ça sert : signaler les arêtes que deux contextes ont remplacées chacun de leur côté (D40.8 : le dernier
+/// gagne, mais on le dit).
+/// Exemple : `v_a.sets { guitare → corde = 5 }` et `v_b.sets { guitare → corde = 9 }` → `[(guitare, Key{1‖assoc, corde})]`.
+/// Ce qu'elle fait : une table de (source, clé) vers un nombre d'écrivains, incrémenté pour chaque arête de chaque `sets` ; rend
+/// les entrées à plus d'un, triées.
+pub fn set_conflicts(layers: &[Arc<Layer>]) -> Vec<(NodeId, Key)> {
+    let mut writers: FxHashMap<(NodeId, Key), usize> = FxHashMap::default();
+    for layer in layers {
+        for source_node_id in layer.sets.ids() {
+            for (key, _) in layer.sets.out(source_node_id).unwrap().iter() {
+                *writers.entry((source_node_id, *key)).or_insert(0) += 1;
+            }
+        }
+    }
+    let mut conflicts: Vec<(NodeId, Key)> =
+        writers.into_iter().filter(|(_, writer_count)| *writer_count > 1).map(|(edge_address, _)| edge_address).collect();
+    conflicts.sort();
+    conflicts
 }
