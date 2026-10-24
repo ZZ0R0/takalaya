@@ -1,6 +1,7 @@
 //! Les colonnes de valeurs (étape 4) : des tables à côté du graphe, indexées par id, où l'on range ce qui n'est pas une
 //! arête — la valeur 20.0 de la notion « 20 », l'histogramme d'un trait, les jours de lecture, les documents, la phrase
-//! d'origine. Le défaut n'est jamais stocké : une notion sans valeur n'a pas d'entrée.
+//! d'origine ; puis (étape 5) la table des motifs et la confiance d'un schéma. Le défaut n'est jamais stocké : une notion
+//! sans valeur n'a pas d'entrée, un motif à 1,0 n'a pas d'entrée.
 use super::*;
 
 impl Memory {
@@ -115,5 +116,64 @@ impl Memory {
         self.surface
             .get(&(compound_node_id, lang_id))
             .map(|text| &**text)
+    }
+
+    // ════ étape 5, pas 3 : la table des motifs (D24, D50) ════
+
+    /// set_motif — À quoi ça sert : poser la confiance d'un motif (une suite de rôles : `[≈, agent]`), pour une tête ou pour toutes.
+    /// Exemple : `set_motif(vec![8, 58], None, 0.8)` ([≈, agent], toute tête) ; `set_motif(vec![8, 58], None, 1.0)` retire l'entrée.
+    /// Ce qu'elle fait : si la confiance vaut 1,0 à 1e-9 près, retire la clé (rôles, tête) de la table ; sinon l'insère ou la remplace.
+    pub fn set_motif(&mut self, role_node_ids: Vec<NodeId>, head_node_id: Option<NodeId>, confidence: f32) {
+        let key = (role_node_ids, head_node_id);
+        if (confidence - 1.0).abs() < 1e-9 {
+            self.motifs.remove(&key);
+        } else {
+            self.motifs.insert(key, confidence);
+        }
+    }
+
+    /// motif_confidence — À quoi ça sert : la confiance à appliquer à un pas du raisonneur.
+    /// Exemple : après l'exemple, `motif_confidence(&[8, 58], Some(hunt))` vaut 0,8 (pas d'entrée pour hunt, celle sans tête
+    /// s'applique) ; `motif_confidence(&[2], None)` vaut 1,0.
+    /// Ce qu'elle fait : 1. cherche la clé (rôles, tête) ; 2. si elle manque et qu'une tête était donnée, cherche (rôles, aucune tête) ;
+    /// 3. si rien, rend 1,0.
+    pub fn motif_confidence(&self, role_node_ids: &[NodeId], head_node_id: Option<NodeId>) -> f32 {
+        let with_head = (role_node_ids.to_vec(), head_node_id);
+        if let Some(&confidence) = self.motifs.get(&with_head) {
+            return confidence;
+        }
+        if head_node_id.is_some() {
+            let without_head = (role_node_ids.to_vec(), None);
+            if let Some(&confidence) = self.motifs.get(&without_head) {
+                return confidence;
+            }
+        }
+        1.0
+    }
+
+    /// motifs — À quoi ça sert : toute la table, pour l'afficher ou la sauver.
+    /// Exemple : après l'exemple, `[([8, 58], None, 0.8)]`.
+    /// Ce qu'elle fait : rend chaque entrée en (rôles copiés, tête, confiance), dans l'ordre de la table de hachage.
+    pub fn motifs(&self) -> Vec<(Vec<NodeId>, Option<NodeId>, f32)> {
+        self.motifs
+            .iter()
+            .map(|((role_node_ids, head_node_id), &confidence)| (role_node_ids.clone(), *head_node_id, confidence))
+            .collect()
+    }
+
+    // ════ étape 5, pas 5 : la confiance d'un schéma (remplie par la nuit, étape 8) ════
+
+    /// set_confidence — À quoi ça sert : poser la confiance d'un nœud dérivé (la couverture d'un schéma, étape 8).
+    /// Exemple : `set_confidence(schéma, 0.92)` ; puis `confidence(schéma)` rend `Some(0.92)`.
+    /// Ce qu'elle fait : `self.confidence.insert(node_id, confidence);`.
+    pub fn set_confidence(&mut self, node_id: NodeId, confidence: f32) {
+        self.confidence.insert(node_id, confidence);
+    }
+
+    /// confidence — À quoi ça sert : relire cette confiance.
+    /// Exemple : `confidence(schéma)` rend `Some(0.92)` ; sur une notion lue, rien.
+    /// Ce qu'elle fait : rend `self.confidence.get(&node_id).copied()`.
+    pub fn confidence(&self, node_id: NodeId) -> Option<f32> {
+        self.confidence.get(&node_id).copied()
     }
 }

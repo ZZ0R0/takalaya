@@ -13,9 +13,11 @@
 //! pour le remplir, pas à pas, dans `../roadmap/01-noyau.md`.
 
 pub mod ids;
+pub mod layer;
 pub mod memory;
 pub mod reserved;
 pub mod symbols;
+pub mod walk;
 
 use rkyv::{Archive, Deserialize, Serialize, from_bytes, to_bytes};
 use rustc_hash::FxHashMap;
@@ -580,6 +582,19 @@ impl Takalaya {
                 ));
             }
         }
+        // la table des motifs (étape 5), si elle n'est pas vide : les rôles, la tête entre crochets, la confiance
+        let motifs = self.motifs();
+        if !motifs.is_empty() {
+            text.push_str("motifs:\n");
+            for (role_node_ids, head_node_id, confidence) in motifs {
+                let role_names: Vec<&str> = role_node_ids.iter().map(|&role_node_id| self.role_name(role_node_id)).collect();
+                text.push_str(&format!("  {}", role_names.join(" ")));
+                if let Some(head_node_id) = head_node_id {
+                    text.push_str(&format!(" [{}]", self.render(head_node_id)));
+                }
+                text.push_str(&format!(" {confidence}\n"));
+            }
+        }
         text
     }
 
@@ -1095,6 +1110,66 @@ impl Takalaya {
     pub fn surface(&self, compound_node_id: NodeId, lang_name: &str) -> Option<&str> {
         self.memory.surface(compound_node_id, self.symbols.lang_id(lang_name)?)
     }
+    // ════ étape 5 : la table des motifs (D24), les arêtes dérivées, la confiance ════
+
+    /// set_motif — À quoi ça sert : poser la confiance d'un motif (une suite de rôles) depuis Cortex, pour une tête ou pour toutes.
+    /// Exemple : `set_motif(&[SIMILAIRE, agent], None, 0.8)` ; avec une tête, `set_motif(&[SIMILAIRE, agent], Some(manger), 0.5)` ;
+    /// `set_motif(…, 1.0)` retire l'entrée (1,0 est le défaut, jamais stocké).
+    /// Ce qu'elle fait : appelle `self.memory.set_motif(role_node_ids.to_vec(), head_node_id, confidence)`.
+    pub fn set_motif(&mut self, role_node_ids: &[NodeId], head_node_id: Option<NodeId>, confidence: f32) {
+        self.memory.set_motif(role_node_ids.to_vec(), head_node_id, confidence)
+    }
+
+    /// motifs — À quoi ça sert : la table des motifs, triée, pour Cortex et pour `to_text`.
+    /// Exemple : `[([8, 58], None, 0.8), ([3, 1], Some(manger), 0.9)]` est rendu trié par la liste des rôles : `[3, 1]` d'abord.
+    /// Ce qu'elle fait : prend `self.memory.motifs()`, la trie par la liste des rôles (`sort_by` sur `.0`), la rend.
+    pub fn motifs(&self) -> Vec<(Vec<NodeId>, Option<NodeId>, f32)> {
+        let mut motifs = self.memory.motifs();
+        motifs.sort_by(|left, right| left.0.cmp(&right.0).then_with(|| left.1.cmp(&right.1)));
+        motifs
+    }
+
+    /// link_derived — À quoi ça sert : écrire à la main une arête de la famille dérivée (ce que la nuit fera à l'étape 8) : « chat ≈
+    /// renard à 0,82 », ou « ce composé nié est une exception à ce schéma » (des composés : des ids comme les autres).
+    /// Exemple : `link_derived(renard, SIMILAIRE, chat, 0.82)` ; `derived(renard, SIMILAIRE)` rend ensuite `[(chat, 0.82)]`.
+    /// Ce qu'elle fait : 1. `let derived_family = self.families().derived;` ; 2. `self.memory.link(source_node_id, derived_family,
+    /// role_node_id, target_node_id, (confidence * 1000.0) as Count)?` — le compte stocké est la confiance fois 1000, tronquée ;
+    /// 3. rend `Ok(())`.
+    pub fn link_derived(
+        &mut self,
+        source_node_id: NodeId,
+        role_node_id: NodeId,
+        target_node_id: NodeId,
+        confidence: f32,
+    ) -> Result<(), TakalayaError> {
+        let derived_family = self.families().derived;
+        self.memory
+            .link(source_node_id, derived_family, role_node_id, target_node_id, (confidence * 1000.0) as Count)?;
+        Ok(())
+    }
+
+    /// derived — À quoi ça sert : les arêtes dérivées d'un rôle, avec leur confiance en flottant.
+    /// Exemple : `derived(renard, SIMILAIRE)` rend `[(chat, 0.82)]`.
+    /// Ce qu'elle fait : prend `self.memory.links(source_node_id, self.families().derived, role_node_id)` ; divise chaque compte par
+    /// 1000 ; trie par confiance décroissante (`total_cmp`), puis par id ; rend la liste.
+    pub fn derived(&self, source_node_id: NodeId, role_node_id: NodeId) -> Vec<(NodeId, f32)> {
+        let mut derived: Vec<(NodeId, f32)> = self
+            .memory
+            .links(source_node_id, self.families().derived, role_node_id)
+            .into_iter()
+            .map(|(target_node_id, count)| (target_node_id, count as f32 / 1000.0))
+            .collect();
+        derived.sort_by(|left, right| right.1.total_cmp(&left.1).then_with(|| left.0.cmp(&right.0)));
+        derived
+    }
+
+    /// confidence — À quoi ça sert : la confiance d'un schéma (un nœud dérivé), pour Cortex.
+    /// Exemple : `confidence(schéma)` rend `Some(0.92)` après la nuit (étape 8) ; sur une notion lue, rien.
+    /// Ce qu'elle fait : rend `self.memory.confidence(node_id)`.
+    pub fn confidence(&self, node_id: NodeId) -> Option<f32> {
+        self.memory.confidence(node_id)
+    }
+
 }
 
 /// sorted_by_count — À quoi ça sert : le tri D19, écrit une fois pour `links` et `links_all`. Fonction libre, après l'`impl`.

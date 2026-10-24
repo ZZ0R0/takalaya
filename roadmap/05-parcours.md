@@ -15,6 +15,8 @@ stocké sur `lynx` → `hunt`, par `Closest` puis `Follow`, avec une trace lisib
 
 **Le contrat, c'est les tests** : `code/tests/walk.rs` (T5.1–T5.16). Étapes 1–4 vertes.
 
+> **Codée et verte le 25 octobre 2026** (`cargo test --test walk` 15/15, T5.7 46 µs, `cargo clippy` 0).
+
 | Commande | Quoi |
 |---|---|
 | `cargo test --test walk` | les 16 tests |
@@ -567,9 +569,11 @@ profil partagé chat/renard — → `Yes` avec **≥ 2 chemins** (latéral et mo
 
 ## Fin d'étape
 
-- [ ] `walk` 15/15 + T5.7 · étapes 1–4 vertes · `walk.rs` ne touche aucun champ privé
-- [ ] `SPECS-A-CADRER.md` : D24 « codée » ; les seuils de `fill` (1,5 ; largeur) notés comme premières valeurs
-- [ ] **commit + push, deux dépôts.**
+- [x] `walk` 15/15 + T5.7 (46 µs en release, référence 20 µs, borne 5 ms) · étapes 1–4 vertes · `walk.rs` ne touche aucun champ
+      privé (il lit par le trait `Read`) · `cargo clippy` 0 — le 25 octobre 2026
+- [x] `SPECS-A-CADRER.md` : D24 « codée » ; les seuils de `fill` (1,5 ; largeur ; 3 niveaux ; 3 parents ; 256 combinaisons) notés
+      comme premières valeurs, sous D24
+- [x] **commit + push, deux dépôts.**
 
 ---
 

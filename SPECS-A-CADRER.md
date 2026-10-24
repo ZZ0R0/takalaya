@@ -497,6 +497,20 @@ demande explicite de Cortex.
 
 **Décision : takalaya.** Défaut 1,0, jamais stocké.
 
+**Codée le 25 octobre 2026 (étape 5, pas 3).** Sur le disque : `motifs: FxHashMap<(Vec<NodeId>, Option<NodeId>), f32>` dans `Memory`,
+sauvée dans le `.rkyv` avec le reste. La clé est la suite des rôles et une tête optionnelle : `([≈, agent], None) → 0,8` s'applique à
+toute tête ; `([is_a, kind], Some(manger)) → 0,9` s'applique à `manger` seulement, et `motif_confidence` retombe sur l'entrée sans tête
+si l'entrée avec tête manque. `set_motif(…, 1.0)` retire l'entrée. `step` multiplie le score de chaque pas par la confiance du motif
+**courant** (donc `[assoc]` et `[assoc, assoc]` valent 1,0 même si `[assoc, assoc, agent]` vaut 0,15 : seul le dernier pas est pénalisé).
+`to_text` finit par une section `motifs:` quand la table n'est pas vide : `  ≈ agent 0.8`, `  is_a kind [manger] 0.9`.
+
+**Les seuils de `fill` (étape 5, pas 5) sont des premières valeurs**, à calibrer à l'étape 8 par prédiction masquée : le verdict est
+`Yes` si la masse des « oui » vaut au moins 1,5 fois celle des « non », `No` dans l'autre sens, `Unknown` entre les deux ou si tout est
+nul ; le latéral garde `cursors.width` semblables par partie ; la montée suit au plus 3 niveaux d'`is_a`, les 3 parents les plus comptés
+à chaque niveau, et au plus 256 combinaisons de niveaux. Exemple (T5.16) : « le renard mange-t-il la souris ? » rend `Yes` par deux
+chemins — renard ≈ chat puis `manger{chat, souris}` ×340, et renard is_a canidé is_a carnivore, souris is_a rongeur, puis
+`manger{carnivore, rongeur}` ×25 — et bascule à `No` après 800 lectures de `manger{renard, souris, polarité: non}`.
+
 ## D25 — La surface d'un événement est une colonne creuse de chaînes `✅`
 
 `surface_text: HashMap<u32, String>` — le texte ou le fragment de code qui accompagnait

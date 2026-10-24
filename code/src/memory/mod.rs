@@ -6,7 +6,7 @@
 //!
 //! Découpé : `adj` (la forme de l'arête), `nodes` (le nœud, le magasin), `reads` (les lectures d'une
 //! famille), `pmi` (la marge, le PMI, `closests` — sur `layout.families.stats`), `compound` (le squelette, l'empreinte, la subsomption —
-//! paramétrés par `Layout`), `columns` (les valeurs, les motifs).
+//! paramétrés par `Layout`), `columns` (les valeurs, les motifs, la confiance).
 use crate::{ALPHA, Count, NodeId, PMI};
 use rkyv::{Archive, Deserialize, Serialize};
 use rustc_hash::FxHashMap;
@@ -92,6 +92,9 @@ pub struct Memory {
     seen: FxHashMap<NodeId, (u32, u32)>,                         // composé → (premier jour, dernier jour) (pas 4)
     provenance: FxHashMap<NodeId, Vec<u32>>,                     // composé → ses documents, huit au plus (pas 4)
     surface: FxHashMap<(NodeId, u16), Box<str>>,                 // (composé, langue) → la première phrase lue (pas 5)
+    // ── étape 5 : la table des motifs (D24) et la confiance d'un schéma (remplie par la nuit, étape 8)
+    motifs: FxHashMap<(Vec<NodeId>, Option<NodeId>), f32>,       // (suite de rôles, tête ou aucune) → confiance ; 1,0 jamais stocké
+    confidence: FxHashMap<NodeId, f32>,                          // nœud dérivé → confiance
 }
 
 impl Memory {
@@ -120,6 +123,8 @@ impl Memory {
             seen: FxHashMap::default(),
             provenance: FxHashMap::default(),
             surface: FxHashMap::default(),
+            motifs: FxHashMap::default(),
+            confidence: FxHashMap::default(),
         }
     }
     pub fn layout(&self) -> Layout {
