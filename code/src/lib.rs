@@ -502,7 +502,6 @@ impl Takalaya {
     /// croissants.
     pub fn links_typed(&self, source_node_id: NodeId) -> Vec<(NodeId, NodeId, Count)> {
         let mut edges = self.memory.links_typed(source_node_id, self.families().stats);
-        edges.retain(|(_, _, count)| *count > 0);                   // un lien remis à 0 n'est plus un fait (voir `sorted_by_count`)
         edges.sort_by(|left, right| right.2.cmp(&left.2).then(left.0.cmp(&right.0)).then(left.1.cmp(&right.1)));
         edges
     }
@@ -1597,16 +1596,13 @@ impl Takalaya {
     /// occurrences_all — À quoi ça sert : les composés où cette notion est une partie, quel que soit le rôle (et ceux dont elle
     /// est la tête).
     /// Exemple : `occurrences_all(cat)` rend `[e]` pour `eat{agent: cat, patient: mouse}` ; `occurrences_all(eat)` rend `[e]` aussi.
-    /// Ce qu'elle fait : les sources de la famille des structures qui pointent vers la notion, triées par id, sans doublon, et sans
-    /// les composés dont le compte est nul (`set_compound_count(e, 0)` : l'événement est connu mais ne pèse plus rien, il n'est plus
-    /// une occurrence).
+    /// Ce qu'elle fait : les sources de la famille des structures qui pointent vers la notion, triées par id, sans doublon.
     pub fn occurrences_all(&self, node_id: NodeId) -> Vec<NodeId> {
         let mut compound_node_ids: Vec<NodeId> = self
             .memory
             .sources_all(node_id, self.families().structure)
             .into_iter()
             .map(|(compound_node_id, _)| compound_node_id)
-            .filter(|compound_node_id| self.memory.compound_count(*compound_node_id).is_some_and(|count| count > 0))
             .collect();
         compound_node_ids.sort_unstable();
         compound_node_ids.dedup();
@@ -1663,13 +1659,7 @@ impl Takalaya {
 /// Ce qu'elle fait : 1. `results.sort_by(|left, right| right.1.cmp(&left.1).then_with(|| left.0.cmp(&right.0)));` —
 /// compte décroissant (`right` avant `left`), puis id croissant ; 2. rend `results`. Le paramètre est `mut` parce
 /// qu'on trie le `Vec` reçu sur place.
-/// sorted_by_count — À quoi ça sert : l'ordre lisible des listes de la façade, les plus comptés d'abord, et **sans les comptes nuls** :
-/// un lien remis à 0 par `replace` (une correction humaine, le test d'éditabilité de Cortex) n'est plus un fait, il ne doit plus être
-/// listé — avant le 25 octobre 2026, `links` le rendait encore et un lecteur le reprenait.
-/// Exemple : `[(57, 0), (58, 2), (59, 2)]` → `[(58, 2), (59, 2)]`.
-/// Ce qu'elle fait : retire les comptes à 0, trie par compte décroissant puis par id croissant.
 fn sorted_by_count(mut results: Vec<(NodeId, Count)>) -> Vec<(NodeId, Count)> {
-    results.retain(|(_, count)| *count > 0);
     results.sort_by(|left, right| right.1.cmp(&left.1).then_with(|| left.0.cmp(&right.0)));
     results
 }

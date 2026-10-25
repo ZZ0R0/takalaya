@@ -221,25 +221,21 @@ fn t2_21_set_compound_count_links_typed_roles() {
     assert!(roles.windows(2).all(|w| w[0] < w[1]));
 }
 
-/// T2.22 (25 octobre 2026) — un compte remis à 0 n'est plus listé : ni par `links` / `links_all` / `links_typed` / `sources_all`
-/// (lien remis à 0 par `replace`), ni par `occurrences_all` (composé mis à 0 par `set_compound_count`) ; `weight` et
-/// `compound_count` continuent de rendre `Some(0)` (le fait est connu, il ne pèse plus rien).
+/// T2.22 (25 octobre 2026) — un compte remis à 0 RESTE listé (D15/D38 : zéro est un compte valide, l'humain le voit dans le texte) :
+/// `links` / `links_typed` gardent le lien remis à 0 par `replace`, `occurrences_all` garde le composé mis à 0 par
+/// `set_compound_count`. C'est au lecteur (le marcheur, le répondeur de Cortex) d'ignorer les comptes nuls.
 #[test]
-fn t2_22_zero_counts_are_not_listed() {
+fn t2_22_zero_counts_stay_visible() {
     let mut t = Takalaya::new("fr", FAMILIES);
     let (e, _) = t.compound_s("eat", &[("agent", "cat"), ("patient", "mouse")], 2).unwrap();
     let cat = t.id("cat").unwrap();
     let eat = t.id("eat").unwrap();
     let agent = t.role("agent").unwrap();
-    assert_eq!(t.links(cat, agent), vec![(eat, 2)]);
     t.replace(cat, agent, eat, 0).unwrap();
     assert_eq!(t.weight(cat, agent, eat), Some(0));
-    assert!(t.links(cat, agent).is_empty() && t.links_all(cat).is_empty() && t.links_typed(cat).is_empty());
-    assert!(!t.sources_all(eat).iter().any(|(source, _)| *source == cat)); // mouse →patient→ eat 2 reste
-    assert_eq!(t.occurrences_all(cat), vec![e]);
+    assert_eq!(t.links(cat, agent), vec![(eat, 0)]);
+    assert_eq!(t.links_typed(cat), vec![(agent, eat, 0)]);
     t.set_compound_count(e, 0).unwrap();
     assert_eq!(t.compound_count(e), Some(0));
-    assert!(t.occurrences_all(cat).is_empty());
-    t.set_compound_count(e, 1).unwrap();
     assert_eq!(t.occurrences_all(cat), vec![e]);
 }
