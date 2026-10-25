@@ -1605,6 +1605,23 @@ impl Takalaya {
         results
     }
 
+    /// links_pmi — À quoi ça sert : les cibles d'une notion avec leur PMI (l'information mutuelle, le cache rempli par `sleep`), tous
+    /// rôles sommés : la matrice dont Cortex tire les plongements de notions (PLAN-INTELLECT §2.4).
+    /// Exemple : après `sleep()`, `links_pmi(water)` rend `[(oxygen, 3.1), (dissolve, 2.4), …]` ; une arête au PMI nul n'est pas rendue.
+    /// Ce qu'elle fait : pour chaque arête de la famille comptée de la table sortante, additionne le PMI par cible ; garde les sommes
+    /// positives ; trie par PMI décroissant puis id.
+    pub fn links_pmi(&self, source_node_id: NodeId) -> Vec<(NodeId, f32)> {
+        let mut sums: FxHashMap<NodeId, f32> = FxHashMap::default();
+        if let Some(adjacency) = self.memory.out(source_node_id) {
+            for (key, edge) in adjacency.family(self.families().stats) {
+                *sums.entry(key.node).or_insert(0.0) += edge.pmi;
+            }
+        }
+        let mut results: Vec<(NodeId, f32)> = sums.into_iter().filter(|&(_, pmi)| pmi > 0.0).collect();
+        results.sort_by(|left, right| right.1.total_cmp(&left.1).then_with(|| left.0.cmp(&right.0)));
+        results
+    }
+
 }
 
 /// sorted_by_count — À quoi ça sert : le tri D19, écrit une fois pour `links` et `links_all`. Fonction libre, après l'`impl`.

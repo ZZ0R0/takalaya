@@ -339,6 +339,11 @@ impl PyTakalaya {
     fn part(&self, compound: u32, role: u32) -> Option<u32> {
         self.0.part(compound, role)
     }
+    /// links_pmi — Exemple : `m.links_pmi(water)` rend `[(oxygen, 3.1), …]` après `sleep()`. Ce qu'elle fait : `self.0.links_pmi(source)`.
+    /// À quoi ça sert : la façade (les plongements de Cortex).
+    fn links_pmi(&self, source: u32) -> Vec<(u32, f32)> {
+        self.0.links_pmi(source)
+    }
     /// links_lmi — Exemple : `m.links_lmi(water)` rend `[(oxygen, 41.2), …]` après `sleep()`. Ce qu'elle fait : `self.0.links_lmi(source)`.
     /// À quoi ça sert : la façade.
     fn links_lmi(&self, source: u32) -> Vec<(u32, f32)> {
