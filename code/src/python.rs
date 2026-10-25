@@ -335,6 +335,15 @@ impl PyTakalaya {
     fn links_all(&self, source: u32) -> Vec<(u32, u32)> {
         self.0.links_all(source)
     }
+    /// part — Exemple : `m.part(e, agent)` rend `army`. Ce qu'elle fait : `self.0.part(compound, role)`. À quoi ça sert : la façade.
+    fn part(&self, compound: u32, role: u32) -> Option<u32> {
+        self.0.part(compound, role)
+    }
+    /// links_lmi — Exemple : `m.links_lmi(water)` rend `[(oxygen, 41.2), …]` après `sleep()`. Ce qu'elle fait : `self.0.links_lmi(source)`.
+    /// À quoi ça sert : la façade.
+    fn links_lmi(&self, source: u32) -> Vec<(u32, f32)> {
+        self.0.links_lmi(source)
+    }
     /// sources_all — Exemple : `m.sources_all(eat)` rend `[(cat, 6), (mouse, 6)]`. Ce qu'elle fait : `self.0.sources_all(target)`. À quoi ça sert : la façade.
     fn sources_all(&self, target: u32) -> Vec<(u32, u32)> {
         self.0.sources_all(target)

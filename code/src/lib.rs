@@ -1580,6 +1580,31 @@ impl Takalaya {
         compound_node_ids
     }
 
+    /// part — À quoi ça sert : la partie d'un composé à un rôle, pour Cortex (le répondeur lit « l'agent de ce composé »).
+    /// Exemple : `part(e, agent)` rend `Some(army)` pour `build{agent: army, patient: dam}` ; `part(e, lieu)` rend rien.
+    /// Ce qu'elle fait : rend `self.memory.part(compound_node_id, role_node_id)`.
+    pub fn part(&self, compound_node_id: NodeId, role_node_id: NodeId) -> Option<NodeId> {
+        self.memory.part(compound_node_id, role_node_id)
+    }
+
+    /// links_lmi — À quoi ça sert : les cibles d'une notion pondérées par l'information mutuelle locale (compte × PMI, la mesure
+    /// du POC), tous rôles sommés : ce que la marche du POC suit, au lieu des comptes bruts qui favorisent « have » et « make ».
+    /// Exemple : après `sleep()`, `links_lmi(water)` rend `[(oxygen, 41.2), (hydrogen, 38.0), …]` ; une arête au PMI nul pèse 0 et
+    /// n'est pas rendue.
+    /// Ce qu'elle fait : pour chaque arête de la famille comptée de la table sortante : `count × pmi` (le cache rempli par `sleep` ou
+    /// le PMI vivant), sommé par cible ; garde les sommes positives ; trie par poids décroissant puis id.
+    pub fn links_lmi(&self, source_node_id: NodeId) -> Vec<(NodeId, f32)> {
+        let mut sums: FxHashMap<NodeId, f32> = FxHashMap::default();
+        if let Some(adjacency) = self.memory.out(source_node_id) {
+            for (key, edge) in adjacency.family(self.families().stats) {
+                *sums.entry(key.node).or_insert(0.0) += edge.count as f32 * edge.pmi;
+            }
+        }
+        let mut results: Vec<(NodeId, f32)> = sums.into_iter().filter(|&(_, lmi)| lmi > 0.0).collect();
+        results.sort_by(|left, right| right.1.total_cmp(&left.1).then_with(|| left.0.cmp(&right.0)));
+        results
+    }
+
 }
 
 /// sorted_by_count — À quoi ça sert : le tri D19, écrit une fois pour `links` et `links_all`. Fonction libre, après l'`impl`.
