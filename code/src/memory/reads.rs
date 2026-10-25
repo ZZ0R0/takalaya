@@ -55,6 +55,18 @@ impl Memory {
             None => Vec::new(),
         }
     }
+    /// sources_all — À quoi ça sert : qui pointe vers ce nœud dans une famille, TOUS rôles confondus, avec la somme des comptes :
+    /// le miroir de `links_all`.
+    /// Exemple : `sources_all(eat, stats)` rend `[(cat, 6), (mouse, 6)]` si cat →agent→ eat 6 et mouse →patient→ eat 6.
+    /// Ce qu'elle fait : parcourt la famille de la table entrante, additionne les comptes par source.
+    pub fn sources_all(&self, target_node_id: NodeId, family: u8) -> Vec<(NodeId, Count)> {
+        let Some(adjacency) = self.r#in(target_node_id) else { return Vec::new() };
+        let mut sums: FxHashMap<NodeId, Count> = FxHashMap::default();
+        for (key, count) in adjacency.family(family) {
+            *sums.entry(key.node).or_insert(0) += *count;
+        }
+        sums.into_iter().collect()
+    }
     /// La tranche ENTRANTE (famille, rôle) : qui pointe vers ce nœud avec ce rôle.
     pub fn sources(&self, target_node_id: NodeId, family: u8, role_node_id: NodeId) -> Vec<NodeId> {
         match self.r#in(target_node_id) {

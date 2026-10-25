@@ -335,6 +335,14 @@ impl PyTakalaya {
     fn links_all(&self, source: u32) -> Vec<(u32, u32)> {
         self.0.links_all(source)
     }
+    /// sources_all — Exemple : `m.sources_all(eat)` rend `[(cat, 6), (mouse, 6)]`. Ce qu'elle fait : `self.0.sources_all(target)`. À quoi ça sert : la façade.
+    fn sources_all(&self, target: u32) -> Vec<(u32, u32)> {
+        self.0.sources_all(target)
+    }
+    /// occurrences_all — Exemple : `m.occurrences_all(cat)` rend `[e]`. Ce qu'elle fait : `self.0.occurrences_all(node)`. À quoi ça sert : la façade.
+    fn occurrences_all(&self, node: u32) -> Vec<u32> {
+        self.0.occurrences_all(node)
+    }
     /// closests — Exemple : `m.closests(math)[0]` vaut `(physique, 4/3 + 0.75)`. Ce qu'elle fait : `self.0.closests(source)`.
     /// À quoi ça sert : la façade.
     fn closests(&self, source: u32) -> Vec<(u32, f32)> {

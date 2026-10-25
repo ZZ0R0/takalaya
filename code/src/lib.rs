@@ -1555,6 +1555,31 @@ impl Takalaya {
         source_node_ids
     }
 
+    // ════ lectures inverses, tous rôles (phase 4 de Cortex : la couverture) ════
+
+    /// sources_all — À quoi ça sert : qui pointe vers cette notion dans le profil, tous rôles confondus : le miroir de `links_all`.
+    /// Exemple : `sources_all(eat)` rend `[(cat, 6), (mouse, 6)]`, triés par compte décroissant puis id (D19).
+    /// Ce qu'elle fait : rend `sorted_by_count(self.memory.sources_all(target_node_id, self.families().stats))`.
+    pub fn sources_all(&self, target_node_id: NodeId) -> Vec<(NodeId, Count)> {
+        sorted_by_count(self.memory.sources_all(target_node_id, self.families().stats))
+    }
+
+    /// occurrences_all — À quoi ça sert : les composés où cette notion est une partie, quel que soit le rôle (et ceux dont elle
+    /// est la tête).
+    /// Exemple : `occurrences_all(cat)` rend `[e]` pour `eat{agent: cat, patient: mouse}` ; `occurrences_all(eat)` rend `[e]` aussi.
+    /// Ce qu'elle fait : les sources de la famille des structures qui pointent vers la notion, triées par id, sans doublon.
+    pub fn occurrences_all(&self, node_id: NodeId) -> Vec<NodeId> {
+        let mut compound_node_ids: Vec<NodeId> = self
+            .memory
+            .sources_all(node_id, self.families().structure)
+            .into_iter()
+            .map(|(compound_node_id, _)| compound_node_id)
+            .collect();
+        compound_node_ids.sort_unstable();
+        compound_node_ids.dedup();
+        compound_node_ids
+    }
+
 }
 
 /// sorted_by_count — À quoi ça sert : le tri D19, écrit une fois pour `links` et `links_all`. Fonction libre, après l'`impl`.
