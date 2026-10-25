@@ -186,7 +186,8 @@ Les **noms** de l'API sont fixés (D20) parce que les tests les appellent. La
           (09-export.md)
    │
 ÉTAPE 10  intégration Cortex            pas 1 PMI vivant ✅, pas 2 familles libres ✅, pas 3 PyO3 ✅ (25 octobre 2026) ;
-          (10-integration-cortex.md)    pas 4 : la bascule de graphe.npz vers .rkyv, côté Cortex (poc/)   ← RESTE (attend poc/data et spaCy)
+          (10-integration-cortex.md)    pas 4 : la bascule du POC sur takalaya ✅ (25 octobre 2026, poc/penser.py sur .rkyv)
+                                        — LA ROADMAP TAKALAYA EST FINIE ; la suite est côté Cortex (PLAN-INTELLECT §7.4)
 ```
 
 Chaque étape ne dépend que de ce qui est au-dessus. **On ne passe à la suivante que

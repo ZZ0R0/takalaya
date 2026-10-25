@@ -462,6 +462,14 @@ et se lit ; écrire dans la famille 5, déclarée, lève `TakalayaError`).
 
 ## Pas 4 — `poc/` : la bascule (Cortex)
 
+> **Fait le 25 octobre 2026, côté Cortex** : `poc/cortex/graph_takalaya.py` offre l'interface du `Graphe` du POC (lire, liens, modifier,
+> vocab) au-dessus d'une base takalaya (`links_lmi` pour les poids, `replace` pour modifier), et `poc/penser.py` la choisit quand on lui
+> donne un `.rkyv` ; les quatre démonstrations tournent sur `simple.rkyv` (test `poc/tests/test_graph_takalaya.py`). L'ingestion écrit
+> directement dans takalaya (`poc/ingestion/vers_takalaya.py`) : `comptage.py` et le `.npz` ne sont plus utilisés par cette chaîne,
+> mais restent dans `poc/` pour l'ancien POC. T10.4 (mêmes sorties qu'avec le `.npz` sur la base V0) n'a pas pu être joué : la base V0
+> n'existe plus sur la machine ; les sorties sur takalaya sont vérifiées par le test ci-dessus. T10.5 (on modifie, la sortie change) et
+> T10.6 (les rôles dans la démonstration 3) passent par `penser.py --demo` et le rendu des événements.
+
 0. Cortex choisit les familles de sa base, une fois, dans sa configuration : `Takalaya("fr", structure=0, stats=1, nature=2, derived=3)`.
 1. `comptage.py::ecrire` écrit **aussi** un `.rkyv` (`save`) à côté du `.npz`.
 2. `graph.py::Graphe` devient une façade sur `Takalaya` : `lire` → `links`, `modifier` →
@@ -483,7 +491,8 @@ modifie, la sortie change »), `t10_06` (les rôles apparaissent dans la démons
 
 - [x] T10.1–T10.3, T10.7–T10.12 verts (Rust : `cargo test` complet 130/130 + 9 perfs ; Python 6/6) · **commit + push des deux
       dépôts** — le 25 octobre 2026
-- [ ] **Pas 4, côté Cortex (T10.4–T10.6, `.npz` retiré) : à faire quand l'environnement existe.** Le 25 octobre 2026, le portable
+- [x] **Pas 4, côté Cortex : fait le 25 octobre 2026** (voir la note sous « Pas 4 ») ; le `.npz` reste pour l'ancien POC, la chaîne
+      Cortex ne l'écrit plus. (Ancienne note :) Le 25 octobre 2026, le portable
       n'a ni `poc/data/` (la base V0, `graphe.npz`, 289 441 notions) ni spaCy : T10.4 (la non-régression des quatre démonstrations
       contre le `.npz`) ne peut pas être joué. C'est la phase 0 du plan Cortex (`../docs/PLAN-INTELLECT.md` §7 : environnement,
       serveur) qui le rend possible ; `poc/cortex/graph.py` et `comptage.py` sont les deux fichiers à faire pointer sur le module
