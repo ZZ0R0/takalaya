@@ -335,6 +335,15 @@ impl PyTakalaya {
     fn links_all(&self, source: u32) -> Vec<(u32, u32)> {
         self.0.links_all(source)
     }
+    /// links_typed — Exemple : `m.links_typed(army)` rend `[(agent, build, 3), (patient, destroy, 1)]`. Ce qu'elle fait :
+    /// `self.0.links_typed(source)`. À quoi ça sert : la façade (les actions du marcheur).
+    fn links_typed(&self, source: u32) -> Vec<(u32, u32, u32)> {
+        self.0.links_typed(source)
+    }
+    /// roles — Exemple : `m.roles()` rend les ids des rôles, croissants. Ce qu'elle fait : `self.0.roles()`. À quoi ça sert : la façade.
+    fn roles(&self) -> Vec<u32> {
+        self.0.roles()
+    }
     /// part — Exemple : `m.part(e, agent)` rend `army`. Ce qu'elle fait : `self.0.part(compound, role)`. À quoi ça sert : la façade.
     fn part(&self, compound: u32, role: u32) -> Option<u32> {
         self.0.part(compound, role)
@@ -386,6 +395,11 @@ impl PyTakalaya {
     /// compound_count — Exemple : `m.compound_count(e)` rend 1. Ce qu'elle fait : `self.0.compound_count(compound)`. À quoi ça sert : la façade.
     fn compound_count(&self, compound: u32) -> Option<u32> {
         self.0.compound_count(compound)
+    }
+    /// set_compound_count — Exemple : `m.set_compound_count(e, 0)` puis `m.compound_count(e)` rend 0. Ce qu'elle fait :
+    /// `Ok(self.0.set_compound_count(compound, count)?)`. À quoi ça sert : la façade (l'éditabilité).
+    fn set_compound_count(&mut self, compound: u32, count: u32) -> PyResult<()> {
+        Ok(self.0.set_compound_count(compound, count)?)
     }
     /// is_compound — Exemple : vrai pour `e`, faux pour `army`. Ce qu'elle fait : `self.0.is_compound(node)`. À quoi ça sert : la façade.
     fn is_compound(&self, node: u32) -> bool {

@@ -351,6 +351,16 @@ impl Takalaya {
         self.memory.sources(ROLE, self.families().nature, EST).len()
     }
 
+    /// roles — À quoi ça sert : la liste des rôles connus, par id croissant (le marcheur de Cortex énumère les sorties d'un nœud
+    /// rôle par rôle ; sans cette liste il lisait les rôles dans `to_text()`).
+    /// Exemple : une base neuve rend les 23 rôles du vocabulaire ; après `role("agent")`, 24, dont l'id d'agent.
+    /// Ce qu'elle fait : la tranche entrante (famille nature, EST) de ROLE, triée.
+    pub fn roles(&self) -> Vec<NodeId> {
+        let mut node_ids = self.memory.sources(ROLE, self.families().nature, EST);
+        node_ids.sort();
+        node_ids
+    }
+
     // ════ écrire : par ids, le rôle toujours en argument ════
 
     /// accumulate — À quoi ça sert : ajouter `count` au lien `source →rôle→ cible` du profil. C'est la seule écriture du
@@ -483,6 +493,17 @@ impl Takalaya {
     /// Ce qu'elle fait : rend `sorted_by_count(self.memory.links_all(source_node_id, self.families().stats))`.
     pub fn links_all(&self, source_node_id: NodeId) -> Vec<(NodeId, Count)> {
         sorted_by_count(self.memory.links_all(source_node_id, self.families().stats))
+    }
+
+    /// links_typed — À quoi ça sert : toutes les sorties du profil d'un nœud AVEC leur rôle, les plus fortes d'abord : ce que
+    /// `links_all` additionne par cible, ici détaillé par (rôle, cible). Le marcheur de Cortex en fait ses actions.
+    /// Exemple : avec army →agent→ build 3 et army →patient→ destroy 1, `links_typed(army)` rend `[(agent, build, 3), (patient, destroy, 1)]`.
+    /// Ce qu'elle fait : `self.memory.links_typed(source, self.families().stats)`, trié par compte décroissant puis par (rôle, cible)
+    /// croissants.
+    pub fn links_typed(&self, source_node_id: NodeId) -> Vec<(NodeId, NodeId, Count)> {
+        let mut edges = self.memory.links_typed(source_node_id, self.families().stats);
+        edges.sort_by(|left, right| right.2.cmp(&left.2).then(left.0.cmp(&right.0)).then(left.1.cmp(&right.1)));
+        edges
     }
 
     /// closests — À quoi ça sert : les nœuds dont le profil ressemble à celui de la source, avec leur score, les plus
@@ -833,6 +854,14 @@ impl Takalaya {
     /// Ce qu'elle fait : rend `self.memory.compound_count(compound_node_id)`.
     pub fn compound_count(&self, compound_node_id: NodeId) -> Option<Count> {
         self.memory.compound_count(compound_node_id)
+    }
+
+    /// set_compound_count — À quoi ça sert : fixer le compte d'un composé (une correction humaine) ; à 0, l'événement ne pèse plus
+    /// rien sans disparaître. Exemple : `set_compound_count(61, 0)` puis `compound_count(61)` rend `Some(0)` ; sur 57 (army, pas un
+    /// composé), refusé par `Memory(NENode)`. Ce qu'elle fait : `self.memory.set_count(compound_node_id, count)?`.
+    pub fn set_compound_count(&mut self, compound_node_id: NodeId, count: Count) -> Result<(), TakalayaError> {
+        self.memory.set_count(compound_node_id, count)?;
+        Ok(())
     }
 
     /// À quoi ça sert : distinguer un composé d'une notion. Exemple : 61 vrai ; 57 faux.

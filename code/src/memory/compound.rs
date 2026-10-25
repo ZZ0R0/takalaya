@@ -353,6 +353,21 @@ impl Memory {
         self.project(compound_node_id, count)
     }
 
+    /// set_count — À quoi ça sert : fixer le compte d'un composé (une correction humaine, comme `set` pour un lien) : à 0, le
+    /// composé reste connu (son squelette, ses parties) mais ne pèse plus rien ; c'est ce que le test d'éditabilité (Cortex, PLAN
+    /// §4.3) demande pour remplacer un événement par un autre.
+    ///
+    /// Exemple : après `bump(61, 2)` (compte 3), `set_count(61, 0)` : `compound_count(61)` rend `Some(0)` ; `set_count(57, 1)` est
+    /// refusé par `NENode` : army n'est pas un composé. Les projections déjà écrites dans le profil (army →agent→ build) ne
+    /// bougent pas : elles sont des comptes de lecture, pas une vue du composé.
+    ///
+    /// Ce qu'elle fait : prend la tête (`head`, refus `NENode`) ; `set` de l'arête (`self.layout.families.structure`,
+    /// `self.layout.kind`, tête) à `count`.
+    pub fn set_count(&mut self, compound_node_id: NodeId, count: Count) -> Result<(), MemoryError> {
+        let head_node_id = self.head(compound_node_id).ok_or(MemoryError::NENode)?;
+        self.set(compound_node_id, self.layout.families.structure, self.layout.kind, head_node_id, count)
+    }
+
     // dans impl Memory
     /// À quoi ça sert : écrire dans le profil ce que le composé apprend sur ses parties et sur leurs têtes (§6.2).
     ///

@@ -194,3 +194,29 @@ fn t2_19_perf_matching() {
     println!("T2.19 occurrences : {:?} → {}", d, o.len());
     assert!(d.as_micros() < 1_000);
 }
+
+/// T2.21 (25 octobre 2026, pour l'éditabilité et le marcheur de Cortex) — `set_compound_count` fixe le compte d'un composé sans le
+/// faire disparaître ; `links_typed` détaille les sorties par rôle ; `roles` liste les rôles connus.
+#[test]
+fn t2_21_set_compound_count_links_typed_roles() {
+    let mut t = Takalaya::new("fr", FAMILIES);
+    let (e, _) = t.compound_s("eat", &[("agent", "cat"), ("patient", "mouse")], 3).unwrap();
+    assert_eq!(t.compound_count(e), Some(3));
+    t.set_compound_count(e, 0).unwrap();
+    assert_eq!(t.compound_count(e), Some(0));           // l'événement reste connu, il ne pèse plus rien
+    assert_eq!(t.parts(e).len(), 2);
+    assert_eq!(t.weight_s("cat", "agent", "eat"), Some(3)); // la projection déjà écrite ne bouge pas
+    let cat = t.id("cat").unwrap();
+    assert!(matches!(t.set_compound_count(cat, 1), Err(TakalayaError::Memory(_)))); // pas un composé
+    // les sorties typées : cat →agent→ eat 3, puis un lien de profil ajouté
+    let eat = t.id("eat").unwrap();
+    let agent = t.role("agent").unwrap();
+    let patient = t.role("patient").unwrap();
+    let mouse = t.id("mouse").unwrap();
+    t.accumulate(cat, patient, mouse, 1).unwrap();
+    assert_eq!(t.links_typed(cat), vec![(agent, eat, 3), (patient, mouse, 1)]);
+    let roles = t.roles();
+    assert!(roles.contains(&agent) && roles.contains(&patient));
+    assert_eq!(roles.len(), t.role_count());
+    assert!(roles.windows(2).all(|w| w[0] < w[1]));
+}
