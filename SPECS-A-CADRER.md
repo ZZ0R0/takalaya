@@ -1306,3 +1306,35 @@ nécessaires à cette mesure ni au premier banc d'essai.
 build --release --features python`, puis le `.so` copié en `tests/python/takalaya.so` ; `python3 tests/python/test_takalaya.py` 6/6
 (T10.1, T10.2, T10.3 sans `candidates`, T10.4 étape 4, T10.5 étape 5, T10.10 réduit à `families()`). Le point 1 est amendé : c'est
 l'assistant qui a codé `python.rs`, pas l'utilisateur.
+
+## D60 — L'archive mmap porte toute la lecture ; plusieurs archives se présentent comme une base `✅` (26 octobre 2026, validé)
+
+**Le fait qui décide.** Wikipédia anglais (6,4 M d'articles) s'ingère en ~16 bases `.rkyv` de 2 à 7 Go (1 Go de mémoire par part de 12 500
+articles pendant l'ingestion). Une base chargée par `Takalaya::load` prend ~2× la taille de son fichier en mémoire (mesuré : 687 Mo → 2,8 s de
+chargement) : seize bases chargées ne tiennent pas dans les 62 Go du serveur, et Cortex doit poser ses questions sur TOUT Wikipédia à la fois.
+L'archive mmap de l'étape 8 (D17, `ArchivedView::open`) s'ouvre en 23 µs et ne rend résident que ce qu'on lit, mais elle n'offrait que six
+lectures et n'était pas exposée à Python.
+
+**La règle.**
+1. **`ArchivedView` porte toutes les lectures de la façade** (`code/src/archive.rs`, `code/src/memory/archived.rs`), aux mêmes noms, avec
+   les mêmes tris (D19) et les mêmes refus que `Takalaya`. Elle ne crée rien : `role(name)` rend l'id d'un rôle existant, ou rien. Elle
+   implémente le trait `Read` (`layer.rs`) : `walk.rs` (`step`, `fill`, `compare`, `plan`) lit une archive comme la base. Toute lecture
+   ajoutée à la façade s'ajoute à l'archive le même jour, avec sa ligne dans T8.20 (la comparaison exhaustive base chargée / archive).
+2. **Plusieurs archives se présentent comme une seule base en lecture** : `Archives::open(&[chemins])`. Un id est un `u64` = `base << 40 | id`
+   (`compose`, `decompose`) ; un id de la base 0 est le même nombre qu'en base seule. Chaque lecture s'adresse à la base de l'id ; un lien entre
+   deux bases n'existe pas (`weight` rend rien). Le vocabulaire (rôles, natures, valeurs de portée) est **accordé par le nom** : un rôle a l'id
+   de la première base qui le connaît, dans toutes les lectures ; un rôle qu'une seule base connaît garde son id composé. Les notions des textes
+   ne sont pas réunies : `id(text)` rend la première base, `ids(text)` toutes, `twins(id)` la même notion ailleurs.
+3. **Le pont Python** expose `Archive` (une base) et `Archives` (plusieurs), lecture seule ; `Takalaya.save` reste la seule écriture.
+4. Ce qui n'est PAS fait, et pourquoi : les lectures de bas niveau sont écrites deux fois (`Memory` en natif, `ArchivedMemory` en archivé),
+   parce que les types archivés n'ont pas les méthodes d'`Adj` ; les réunir sous un trait demanderait de réécrire les lectures natives sur des
+   itérateurs boîtés et de remesurer T5.7 et T8.7. La fusion des notions de même nom entre bases (un seul « paris ») n'est pas faite : elle
+   demanderait de réunir les listes de liens de seize bases à chaque lecture ; `twins` suffit au marcheur pour changer de base.
+
+**Mesures (T8.23, release).** 1 M d'événements, 103,5 Mo : ouverture 22 µs, +0,0 Mo résident ; 2 000 nœuds lus en 4,7 ms, +70 Mo (cache de
+pages : ~128 Ko par nœud visité, le noyau mappe 64 Kio autour de chaque défaut de page ; réclamable). 7 M d'événements, 687 Mo : ouverture
+23 µs, +0,0 Mo ; 2 000 nœuds en 13 ms, +257 Mo ; `load` : 2,83 s.
+
+**Vert quand :** T8.20, T8.21, T8.22 (`cargo test --test archived`), T8.23 (`--release -- --ignored`), `test_archive`
+(`tests/python/test_takalaya.py`). **Fait le 26 octobre 2026** : `archived` 5/5 + T8.23, `python` 7/7, `cargo test` 135 verts et 10 ignorés,
+`cargo clippy` 0 avec et sans `--features python`.

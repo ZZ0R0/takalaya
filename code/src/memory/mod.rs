@@ -6,7 +6,8 @@
 //!
 //! Découpé : `adj` (la forme de l'arête), `nodes` (le nœud, le magasin), `reads` (les lectures d'une
 //! famille), `pmi` (la marge, le PMI, `closests` — sur `layout.families.stats`), `compound` (le squelette, l'empreinte, la subsomption —
-//! paramétrés par `Layout`), `columns` (les valeurs, les motifs, la confiance).
+//! paramétrés par `Layout`), `columns` (les valeurs, les motifs, la confiance), `archived` (les mêmes lectures sur la forme
+//! archivée, mappée en mémoire — étape 8, D60).
 use crate::{ALPHA, Count, NodeId, PMI};
 use rkyv::{Archive, Deserialize, Serialize};
 use rustc_hash::FxHashMap;
@@ -18,12 +19,13 @@ mod compound;
 mod pmi;
 mod reads;
 mod columns;
+mod archived;
 #[cfg(test)]
 mod tests;
 
 pub use adj::{Adj, ArchivedAdj, Edge, Key, PROMOTE_AT};
 pub use compound::Skeleton;
-pub use nodes::{ArchivedNodeStore, Node, NodeStore};
+pub use nodes::{ArchivedNode, ArchivedNodeStore, Node, NodeStore};
 
 #[derive(Debug, Error, PartialEq)]
 pub enum MemoryError {

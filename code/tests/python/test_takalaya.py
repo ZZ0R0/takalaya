@@ -4,6 +4,7 @@ D58 : Cortex choisit les numéros de famille de sa base à sa création, par leu
 D59 : le pont est codé après l'étape 5 ; les tests qui demandent une fonction d'une étape plus tard (7 : candidates ;
 10 pas 2 : accumulate_in_family, weight_in_family, links_in_family) sont SAUTÉS tant que cette fonction n'est pas exposée,
 et passent d'eux-mêmes quand elle arrive. T10.5 vérifie en plus les primitives du parcours (étape 5) à travers le pont.
+D60 : `test_archive` lit une base sauvée sans la charger (`Archive`) et deux bases comme une seule (`Archives`, ids `base << 40 | id`).
 
 Construire le module :  cargo build --release --features python && cp target/release/libtakalaya.so tests/python/takalaya.so
 Lancer :                python3 tests/python/test_takalaya.py
@@ -130,4 +131,46 @@ def t10_10():
     try: m.accumulate_in_family(report, 5, cite, army, 1); raise AssertionError("aucune exception")
     except tk.TakalayaError as e: assert "famille déclarée" in str(e)
 
-for t in (t10_01, t10_02, t10_03, t10_04_scope, t10_05_walk, t10_10): t(); print(t.__name__, "ok")
+def test_archive():
+    """D60 : une base sauvée se lit sans être chargée (`Archive`), et plusieurs archives se lisent comme une seule base (`Archives`)."""
+    m = tk.Takalaya("fr", **FAMILIES)
+    build, army, dam, doc = m.intern("build"), m.intern("army"), m.intern("dam"), m.intern("doc/a.txt")
+    agent, patient = m.role("agent"), m.role("patient")
+    e = m.event(build, [(agent, army), (patient, dam)]); m.event(build, [(agent, army), (patient, dam)])
+    m.add_provenance(e, doc); m.accumulate(army, m.vocabulary_id("assoc"), dam, 4)
+    kg, weight = m.intern("kg"), m.role("weight"); m.accumulate(army, weight, m.quantity(kg, m.number("20")), 1)
+    m.sleep()
+    p = os.path.join(tempfile.gettempdir(), "takalaya_py_archive.rkyv"); m.save(p)
+    a = tk.Archive.open(p); tk.Archive.check(p)
+    assert a.id("army") == army and a.id("inconnu") is None and a.name(army) == "army" and a.render(e) == m.render(e)
+    assert a.vocabulary_id("agent") == agent and a.role("agent") == agent and a.role("verbe") is None     # lecture : rien n'est créé
+    assert a.roles() == m.roles() and a.allocated() == m.allocated() and a.notion_count() == m.notion_count()
+    assert a.links_typed(army) == m.links_typed(army) and a.links_all(army) == m.links_all(army) and a.links(army, agent) == m.links(army, agent)
+    assert a.sources_all(build) == m.sources_all(build) and a.occurrences_all(army) == [e] and a.parts(e) == [(agent, army), (patient, dam)]
+    assert a.part(e, agent) == army and a.head(e) == build and a.is_compound(e) and not a.is_compound(army) and a.compound_count(e) == 2
+    assert a.provenance(e) == [doc] and a.numeric(m.number("20")) == 20.0 and a.weight(army, agent, build) == 2
+    assert a.pmi(army, agent, build) == m.pmi(army, agent, build) and a.links_pmi(army) == m.links_pmi(army) and a.closests(army) == m.closests(army)
+    assert a.has_nature(build, m.vocabulary_id("verbe")) and a.quantities(army, weight) == m.quantities(army, weight)
+    assert a.matching(build, [(patient, dam)], [], []) == [e] and a.find(build, [(patient, dam), (agent, army)]) == e
+    f = a.step(tk.Frontier.start(army), "follow", agent, width=10, max_depth=3, threshold=0.0)        # le parcours lit l'archive
+    assert [n for n, *_ in f.partials()] == [build] and a.trace(f, build) == [army, build]
+    assert not hasattr(a, "accumulate") and not hasattr(a, "save") and not hasattr(a, "intern")      # lecture seule
+    # deux bases comme une seule : la seconde crée ses rôles dans un autre ordre
+    n = tk.Takalaya("fr", **FAMILIES)
+    pays, agent_n = n.role("pays"), n.role("agent")
+    assert agent_n != agent
+    paris, france, cat, eat = n.intern("paris"), n.intern("france"), n.intern("cat"), n.intern("eat")
+    n.accumulate(paris, pays, france, 7); e_n = n.event(eat, [(agent_n, cat)]); n.intern("army")
+    q = os.path.join(tempfile.gettempdir(), "takalaya_py_archive2.rkyv"); n.save(q)
+    both = tk.Archives.open([p, q])
+    g = lambda i: tk.Archives.compose(1, i)
+    assert both.base_count() == 2 and tk.Archives.decompose(g(cat)) == (1, cat) and g(cat) == 1 << 40 | cat
+    assert both.id("army") == army and both.ids("army") == [army, g(n.id("army"))] and both.twins(army) == [g(n.id("army"))]
+    assert both.vocabulary_id("agent") == agent and both.role("pays") == g(pays)                     # le vocabulaire par le nom
+    assert both.links_typed(g(cat)) == [(agent, g(eat), 1)] and both.part(g(e_n), agent) == g(cat) and both.parts(g(e_n)) == [(agent, g(cat))]
+    assert both.links(g(paris), g(pays)) == [(g(france), 7)] and both.links(army, g(pays)) == [] and both.weight(g(cat), agent, g(eat)) == 1
+    assert both.render(g(e_n)) == "eat{agent: cat}" and both.name(g(paris)) == "paris" and both.is_compound(g(e_n))
+    assert sorted(both.name(r) for r in both.roles()).count("agent") == 1 and both.notion_count() == m.notion_count() + n.notion_count()
+    os.remove(p); os.remove(q)
+
+for t in (t10_01, t10_02, t10_03, t10_04_scope, t10_05_walk, t10_10, test_archive): t(); print(t.__name__, "ok")

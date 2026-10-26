@@ -187,7 +187,7 @@ La construction suit dix étapes (`takalaya/roadmap/00` à `10`), chacune avec u
 | 5 — le parcours | les primitives du raisonneur | `walk.rs` 16 | `✅` codée (25 octobre 2026) |
 | 6 | supprimée le 30 août 2026 | — | — |
 | 7 — les langues | plusieurs langues, formes fléchies, le son | `languages.rs` 6 | `✅` codée (25 octobre 2026) |
-| 8 — calques, nuit, échelle | mémoire courte en calques, consolidation nocturne, archive mmap | `layers.rs`, `night.rs`, `archived.rs` 17 | `✅` codée (25 octobre 2026) |
+| 8 — calques, nuit, échelle | mémoire courte en calques, consolidation nocturne, archive mmap qui porte toute la lecture, plusieurs archives lues comme une base (D60) | `layers.rs`, `night.rs`, `archived.rs` 20 | `✅` codée (25 octobre 2026 ; D60 le 26) |
 | 9 — l'export | voisinage et trace en JSON, copie déterministe | `export.rs` 5 | `✅` codée (25 octobre 2026) |
 | 10 — l'intégration | PMI en direct, familles libres, pont Python, bascule de Cortex | `pmi.rs` 2, `families.rs` 3, Python 6 | `✅` codée le 25 octobre 2026 sauf le pas 4 (la bascule du POC, côté Cortex : attend `poc/data` et spaCy) |
 
@@ -229,7 +229,8 @@ question). Objectif : un pas en 20 µs.
 - **La nuit** calcule ce que la lecture ne calcule pas : les alias (« auto » et « voiture » ont 12 voisins identiques), les
   schémas avec leurs preuves (« carnivore mange rongeur »), les exceptions, les motifs de chemin. Ses résultats vont dans des
   calques jetables (famille `derived`).
-- **L'archive** : la base s'ouvre en moins de 10 ms et se lit sur place depuis le disque (rkyv + mmap).
+- **L'archive** : la base s'ouvre en moins de 10 ms (mesuré : 23 µs pour 687 Mo) et se lit sur place depuis le disque (rkyv + mmap) ; toute
+  la lecture de la façade y est (D60), et plusieurs archives se lisent comme une seule base (`Archives`, ids `base << 40 | id`).
 
 ---
 

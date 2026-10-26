@@ -38,3 +38,13 @@ impl IdSpace {
         self.next.load(Ordering::Relaxed)
     }
 }
+
+impl ArchivedIdSpace {
+    /// allocated — À quoi ça sert : le prochain id libre d'une base ARCHIVÉE, lu dans le fichier mappé (étape 8, D60) : la borne des
+    /// parcours « pour chaque id de 1 à allocated() » de Cortex, sans charger la base.
+    /// Exemple : une base sauvée après 5 mots rend 61 (les 55 réservés, puis 56 à 60).
+    /// Ce qu'elle fait : rend `self.next.to_native()` : le compteur atomique est archivé comme un simple `u32` (`AtomicLoad`).
+    pub fn allocated(&self) -> u32 {
+        self.next.to_native()
+    }
+}

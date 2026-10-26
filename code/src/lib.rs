@@ -1653,13 +1653,14 @@ impl Takalaya {
 
 }
 
-/// sorted_by_count — À quoi ça sert : le tri D19, écrit une fois pour `links` et `links_all`. Fonction libre, après l'`impl`.
+/// sorted_by_count — À quoi ça sert : le tri D19, écrit une fois pour `links` et `links_all` — et pour l'archive (`archive.rs`, D60).
+/// Fonction libre, après l'`impl`.
 /// À compte égal, on départage par id et non par nom : le tri par nom est de la présentation, il appartient à l'appelant.
 /// Exemple : `[(57, 2), (60, 5), (58, 2)]` rend `[(60, 5), (57, 2), (58, 2)]`.
 /// Ce qu'elle fait : 1. `results.sort_by(|left, right| right.1.cmp(&left.1).then_with(|| left.0.cmp(&right.0)));` —
 /// compte décroissant (`right` avant `left`), puis id croissant ; 2. rend `results`. Le paramètre est `mut` parce
 /// qu'on trie le `Vec` reçu sur place.
-fn sorted_by_count(mut results: Vec<(NodeId, Count)>) -> Vec<(NodeId, Count)> {
+pub(crate) fn sorted_by_count(mut results: Vec<(NodeId, Count)>) -> Vec<(NodeId, Count)> {
     results.sort_by(|left, right| right.1.cmp(&left.1).then_with(|| left.0.cmp(&right.0)));
     results
 }

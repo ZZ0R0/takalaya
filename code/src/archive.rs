@@ -1,8 +1,19 @@
-//! L'échelle (étape 8, D17) : la forme archivée de `Takalaya`, ouverte par mmap et lue EN PLACE. Rien n'est reconstruit : le
+//! L'échelle (étape 8, D17, D60) : la forme archivée de `Takalaya`, ouverte par mmap et lue EN PLACE. Rien n'est reconstruit : le
 //! fichier est mappé en mémoire, rkyv lit les octets tels quels. 100 000 événements : `load` = 40 ms et 60 Mo de RAM ;
 //! `ArchivedView::open` < 1 ms, la RAM est le cache du système.
-use crate::memory::{ArchivedAdj, ArchivedMemory, ArchivedNodeStore, Edge, Families, Key};
-use crate::{ArchivedTakalaya, Count, NodeId, Takalaya, TakalayaError};
+//!
+//! D60 : l'archive porte TOUTE la lecture de la façade (`ArchivedView`, les mêmes noms, les mêmes tris, les mêmes refus que
+//! `Takalaya`), et PLUSIEURS archives se présentent comme une seule base en lecture (`Archives`) : c'est ainsi que Cortex interroge
+//! Wikipédia anglais entier, ingéré en ~16 bases de 2 à 7 Go, sans en charger aucune.
+//!
+//! Les lectures de la mémoire (liens, composés, colonnes) sont dans `memory/archived.rs` (`impl ArchivedMemory`) ; ici : les noms
+//! (`Symbols` archivé), la présentation (les tris de la façade, `render`), les natures, et le trait `Read` de `layer.rs` — donc tout
+//! `walk.rs` (`step`, `fill`, `compare`, `plan`…) lit une archive comme il lit la base.
+use crate::layer::Read;
+use crate::memory::{ArchivedMemory, Families, Layout, Skeleton};
+use crate::reserved::*;
+use crate::symbols::ArchivedSymbols;
+use crate::{sorted_by_count, ArchivedTakalaya, Count, LangId, NodeId, Takalaya, TakalayaError, PMI, RESERVED};
 use rkyv::rend::u32_le;
 use rustc_hash::FxHashMap;
 use std::path::Path;
@@ -15,6 +26,10 @@ pub struct ArchivedView {
     _mapping: memmap2::Mmap,
     root_ptr: *const ArchivedTakalaya,
 }
+
+// Le pointeur brut vise dans la map que la struct possède : la vue se partage entre fils comme la map elle-même.
+unsafe impl Send for ArchivedView {}
+unsafe impl Sync for ArchivedView {}
 
 impl ArchivedView {
     /// open — À quoi ça sert : ouvrir une base sauvée sans la charger.
@@ -53,6 +68,12 @@ impl ArchivedView {
             .map_err(|error| TakalayaError::Corrupt(error.to_string()))
     }
 
+    /// file_len — À quoi ça sert : la taille du fichier mappé, pour comparer à la mémoire résidente (T8.23).
+    /// Exemple : 730 Mo pour une part de Wikipédia. Ce qu'elle fait : `self._mapping.len()`.
+    pub fn file_len(&self) -> usize {
+        self._mapping.len()
+    }
+
     /// root — À quoi ça sert : la racine archivée, d'où partent toutes les lectures.
     /// Exemple : `self.root().lang` est le numéro archivé de la langue des textes.
     /// Ce qu'elle fait : rend `unsafe { &*self.root_ptr }` : le pointeur vit tant que la map vit, et ils sont dans la même struct.
@@ -60,118 +81,54 @@ impl ArchivedView {
         unsafe { &*self.root_ptr }
     }
 
-    /// memory — Ce qu'elle fait : rend `&self.root().memory`, la mémoire archivée.
-    fn memory(&self) -> &ArchivedMemory {
+    /// memory — Ce qu'elle fait : rend `&self.root().memory`, la mémoire archivée (ses lectures : `memory/archived.rs`).
+    pub fn memory(&self) -> &ArchivedMemory {
         &self.root().memory
     }
 
+    /// symbols — Ce qu'elle fait : rend `&self.root().symbols`, la table des noms archivée.
+    fn symbols(&self) -> &ArchivedSymbols {
+        &self.root().symbols
+    }
+
+    /// text_lang_id — Ce qu'elle fait : le numéro archivé de la langue des textes (D55).
+    fn text_lang_id(&self) -> LangId {
+        self.root().lang.to_native()
+    }
+
+    /// layout — À quoi ça sert : la disposition de la base archivée (D58). Exemple : `layout().kind` vaut 1.
+    /// Ce qu'elle fait : `self.memory().layout()`.
+    pub fn layout(&self) -> Layout {
+        self.memory().layout()
+    }
+
     /// families — À quoi ça sert : les familles de la base archivée, lues dans le fichier (D58).
-    /// Exemple : une base sauvée avec `stats: 1` rend `stats: 1`.
-    /// Ce qu'elle fait : recopie les quatre champs de `layout.families` archivé dans un `Families` : un `u8` archivé est un `u8`.
-    fn families(&self) -> Families {
-        let archived = &self.memory().layout.families;
-        Families { structure: archived.structure, stats: archived.stats, nature: archived.nature, derived: archived.derived }
+    /// Exemple : une base sauvée avec `stats: 1` rend `stats: 1`. Ce qu'elle fait : `self.layout().families`.
+    pub fn families(&self) -> Families {
+        self.layout().families
     }
 
-    /// node_out — À quoi ça sert : la table sortante archivée d'un nœud.
-    /// Exemple : `node_out(guitare)` rend sa table ; `node_out(0)` rend rien.
-    /// Ce qu'elle fait : rien pour l'id 0 ; dans un magasin archivé dense, la case à cet index ; dans un creux, l'entrée de la table
-    /// archivée (la clé convertie en `u32_le`).
-    fn node_out(&self, node_id: NodeId) -> Option<&ArchivedAdj<Edge>> {
-        if node_id == 0 {
-            return None;
-        }
-        match &self.memory().nodes {
-            ArchivedNodeStore::Dense(nodes) => nodes.get(node_id as usize).map(|node| &node.out),
-            ArchivedNodeStore::Sparse(nodes) => nodes.get(&u32_le::from_native(node_id)).map(|node| &node.out),
-        }
+    // ════ les noms (le `Symbols` archivé) ════
+
+    /// lang_id — À quoi ça sert : le numéro d'une langue par son nom, sans rien créer (l'archive ne crée rien).
+    /// Exemple : `lang_id("fr")` rend 1 dans une base `new("fr", …)` ; `lang_id("ja")` rend rien.
+    /// Ce qu'elle fait : la position de la première langue archivée dont le nom est celui demandé.
+    fn lang_id(&self, lang_name: &str) -> Option<LangId> {
+        self.symbols().langs.iter().position(|language| &*language.name == lang_name).map(|index| index as LangId)
     }
 
-    /// get — À quoi ça sert : une lecture ponctuelle : le compte d'une clé dans la table d'un nœud.
-    /// Exemple : `get(guitare, Key::new(1, assoc, corde))` rend `Some(12 400)`.
-    /// Ce qu'elle fait : dans un `Small` archivé, une recherche binaire qui compare la paire (`famrole`, `node`) de chaque entrée,
-    /// reconvertie en natif, à celle de la clé (un tuple archivé est un `ArchivedTuple2` : champs `.0` et `.1`, pas de motif) ; dans
-    /// un `Large` archivé, un parcours (l'arbre archivé n'a pas de recherche par clé native).
-    fn get(&self, node_id: NodeId, key: Key) -> Option<Count> {
-        let adjacency = self.node_out(node_id)?;
-        match adjacency {
-            ArchivedAdj::Small(entries) => entries
-                .binary_search_by(|entry| (entry.0.famrole.to_native(), entry.0.node.to_native()).cmp(&(key.famrole, key.node)))
-                .ok()
-                .map(|index| entries[index].1.count.to_native()),
-            ArchivedAdj::Large(map) => map
-                .iter()
-                .find(|(archived_key, _)| archived_key.famrole.to_native() == key.famrole && archived_key.node.to_native() == key.node)
-                .map(|(_, edge)| edge.count.to_native()),
-        }
+    /// text_lang — Exemple : « fr ». Ce qu'elle fait : le nom de la langue archivée à l'index `lang`.
+    pub fn text_lang(&self) -> &str {
+        &self.symbols().langs[self.text_lang_id() as usize].name
     }
 
-    /// iter — À quoi ça sert : parcourir une table archivée en valeurs natives.
-    /// Exemple : sur la table de guitare, `(Key { famrole: 1‖assoc, node: corde }, 12 400)`.
-    /// Ce qu'elle fait : chaque entrée archivée reconvertie en une `Key` native et un compte natif, dans une boîte d'itérateur (les
-    /// deux variantes donnent deux types d'itérateurs).
-    fn iter<'a>(&'a self, adjacency: &'a ArchivedAdj<Edge>) -> Box<dyn Iterator<Item = (Key, Count)> + 'a> {
-        match adjacency {
-            ArchivedAdj::Small(entries) => Box::new(
-                entries.iter().map(|entry| (Key { famrole: entry.0.famrole.to_native(), node: entry.0.node.to_native() }, entry.1.count.to_native())),
-            ),
-            ArchivedAdj::Large(map) => Box::new(
-                map.iter()
-                    .map(|(archived_key, edge)| (Key { famrole: archived_key.famrole.to_native(), node: archived_key.node.to_native() }, edge.count.to_native())),
-            ),
-        }
-    }
-
-    /// weight — À quoi ça sert : le compte d'un lien, lu dans l'archive.
-    /// Exemple : `weight(guitare, assoc, corde)` rend `Some(12 400)`, comme la base vivante (T8.12).
-    /// Ce qu'elle fait : rend `self.get(source_node_id, Key::new(self.families().stats, role_node_id, target_node_id))`.
-    pub fn weight(&self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId) -> Option<Count> {
-        self.get(source_node_id, Key::new(self.families().stats, role_node_id, target_node_id))
-    }
-
-    /// weight_all — À quoi ça sert : le compte d'un lien, tous rôles additionnés, lu dans l'archive.
-    /// Exemple : `weight_all(guitare, corde)` rend `Some(12 400)` ; vers une cible sans lien, rien.
-    /// Ce qu'elle fait : parcourt `iter` de la table sortante ; somme les comptes des clés de la famille comptée dont la cible est
-    /// demandée ; rien s'il n'y en a aucune.
-    pub fn weight_all(&self, source_node_id: NodeId, target_node_id: NodeId) -> Option<Count> {
-        let adjacency = self.node_out(source_node_id)?;
-        let stats_family = self.families().stats;
-        let mut sum = 0;
-        let mut found = false;
-        for (key, count) in self.iter(adjacency) {
-            if key.family() == stats_family && key.node == target_node_id {
-                sum += count;
-                found = true;
-            }
-        }
-        found.then_some(sum)
-    }
-
-    /// links_all — À quoi ça sert : les cibles d'un nœud, tous rôles additionnés, lues dans l'archive.
-    /// Exemple : `links_all(guitare)` contient `(corde, 12 400)`.
-    /// Ce qu'elle fait : une table de cible vers somme, remplie par les clés de la famille comptée ; rendue en liste (non triée :
-    /// l'appelant trie).
-    pub fn links_all(&self, source_node_id: NodeId) -> Vec<(NodeId, Count)> {
-        let Some(adjacency) = self.node_out(source_node_id) else {
-            return Vec::new();
-        };
-        let stats_family = self.families().stats;
-        let mut sums: FxHashMap<NodeId, Count> = FxHashMap::default();
-        for (key, count) in self.iter(adjacency) {
-            if key.family() == stats_family {
-                *sums.entry(key.node).or_insert(0) += count;
-            }
-        }
-        sums.into_iter().collect()
-    }
-
-    /// compound_count — À quoi ça sert : combien de fois un composé a été lu, dans l'archive.
-    /// Exemple : `compound_count(90)` rend `Some(2)`.
-    /// Ce qu'elle fait : le compte de la première entrée de `iter` dont le `famrole` vaut (`families.structure`, kind archivé).
-    pub fn compound_count(&self, compound_node_id: NodeId) -> Option<Count> {
-        let adjacency = self.node_out(compound_node_id)?;
-        let kind_famrole = Key::famrole(self.families().structure, self.memory().layout.kind.to_native());
-        self.iter(adjacency).find(|(key, _)| key.famrole == kind_famrole).map(|(_, count)| count)
+    /// name_in_id — Ce qu'elle fait : l'étiquette d'une notion dans une langue (par numéro) : la première paire de `of_notion` archivé
+    /// dont la langue est celle demandée ; le texte de cette étiquette.
+    fn name_in_id(&self, node_id: NodeId, lang_id: LangId) -> Option<&str> {
+        let symbols = self.symbols();
+        let labels = symbols.of_notion.get(&u32_le::from_native(node_id))?;
+        let label_ref = labels.iter().find(|label_ref| label_ref.0.to_native() == lang_id)?;
+        Some(&symbols.langs[lang_id as usize].labels[label_ref.1.to_native() as usize].text)
     }
 
     /// name — À quoi ça sert : le nom d'une notion, lu dans l'archive, sans reconstruire `Symbols` (T8.12 : identique à la base
@@ -181,24 +138,439 @@ impl ArchivedView {
     /// `of_notion` archivée de la notion (rien si elle manque) ; y cherche la première paire dont la langue est ce numéro, sinon
     /// prend la première paire ; rend le texte de l'étiquette `.1` dans la langue `.0`.
     pub fn name(&self, node_id: NodeId) -> Option<&str> {
-        let root = self.root();
-        let text_lang_id = root.lang.to_native();
-        let labels = root.symbols.of_notion.get(&u32_le::from_native(node_id))?;
+        let symbols = self.symbols();
+        let text_lang_id = self.text_lang_id();
+        let labels = symbols.of_notion.get(&u32_le::from_native(node_id))?;
         let label_ref = labels.iter().find(|label_ref| label_ref.0.to_native() == text_lang_id).or_else(|| labels.first())?;
         let (lang_id, label_id) = (label_ref.0.to_native(), label_ref.1.to_native());
-        Some(&root.symbols.langs[lang_id as usize].labels[label_id as usize].text)
+        Some(&symbols.langs[lang_id as usize].labels[label_id as usize].text)
+    }
+
+    /// name_in — Exemple : `name_in(chat, "en")` rend « cat » après un `denote` ; `name_in(chat, "ja")` rend rien.
+    /// Ce qu'elle fait : la langue par `lang_id` (rien si inconnue), puis `name_in_id`.
+    pub fn name_in(&self, node_id: NodeId, lang_name: &str) -> Option<&str> {
+        self.name_in_id(node_id, self.lang_id(lang_name)?)
+    }
+
+    /// id_in — Ce qu'elle fait : l'id d'une chaîne dans une langue archivée : `by_string` par `get_with` (une table archivée se consulte
+    /// avec la clé cherchée et une fonction de comparaison avec une clé archivée), puis la première notion de `denotes`.
+    fn id_in(&self, lang_id: LangId, text: &str) -> Option<NodeId> {
+        let language = self.symbols().langs.get(lang_id as usize)?;
+        let label_id = language.by_string.get_with(text, |query, archived_key| &**archived_key == query)?;
+        language.labels[label_id.to_native() as usize].denotes.first().map(|entry| entry.0.to_native())
     }
 
     /// id — À quoi ça sert : l'id d'un mot de la langue des textes, lu dans l'archive.
-    /// Exemple : `id("corde")` rend l'id de corde ; `id("inconnu")` rend rien.
-    /// Ce qu'elle fait : prend la langue archivée à l'index `lang` (rien si elle manque) ; cherche la chaîne dans son `by_string`
-    /// archivé par `get_with` (une table archivée ne se consulte pas avec `get` : il faut lui donner la clé et une fonction de
-    /// comparaison entre la clé cherchée et une clé archivée) ; rend la première notion de la liste `denotes` de cette étiquette.
+    /// Exemple : `id("corde")` rend l'id de corde ; `id("inconnu")` rend rien. Ce qu'elle fait : `id_in(lang, text)`.
     pub fn id(&self, text: &str) -> Option<NodeId> {
-        let root = self.root();
-        let language = root.symbols.langs.get(root.lang.to_native() as usize)?;
-        let label_id = language.by_string.get_with(text, |query, archived_key| &**archived_key == query)?;
-        language.labels[label_id.to_native() as usize].denotes.first().map(|entry| entry.0.to_native())
+        self.id_in(self.text_lang_id(), text)
+    }
+
+    /// vocabulary_id — Exemple : `vocabulary_id("assoc")` rend 2 ; `vocabulary_id("agent")` rend l'id du rôle créé au run.
+    /// Ce qu'elle fait : `id_in(VOCABULARY, name)`.
+    pub fn vocabulary_id(&self, name: &str) -> Option<NodeId> {
+        self.id_in(VOCABULARY, name)
+    }
+
+    /// role — À quoi ça sert : l'id d'un rôle EXISTANT, par son nom ; l'archive ne crée rien (`Takalaya::role` crée, D56).
+    /// Exemple : `role("agent")` rend l'id d'agent ; `role("verbe")` rend rien : « verbe » est dans le vocabulaire mais n'est pas un rôle ;
+    /// `role("inconnu")` rend rien.
+    /// Ce qu'elle fait : `vocabulary_id(name)`, gardé si `is(id, ROLE)`.
+    pub fn role(&self, name: &str) -> Option<NodeId> {
+        self.vocabulary_id(name).filter(|&node_id| self.is(node_id, ROLE))
+    }
+
+    /// candidates — Exemple : `candidates("fr", "army")` rend `[(army, 1)]` ; une langue inconnue rend `[]`.
+    /// Ce qu'elle fait : la liste `denotes` de l'étiquette, en natif.
+    pub fn candidates(&self, lang_name: &str, text: &str) -> Vec<(NodeId, Count)> {
+        let Some(language) = self.lang_id(lang_name).and_then(|lang_id| self.symbols().langs.get(lang_id as usize)) else {
+            return Vec::new();
+        };
+        match language.by_string.get_with(text, |query, archived_key| &**archived_key == query) {
+            Some(label_id) => language.labels[label_id.to_native() as usize].denotes.iter().map(|entry| (entry.0.to_native(), entry.1.to_native())).collect(),
+            None => Vec::new(),
+        }
+    }
+
+    /// notion_count — Exemple : 5 après army, build, dam, agent, patient. Ce qu'elle fait : les entrées de `of_notion` moins les 55 réservés.
+    pub fn notion_count(&self) -> usize {
+        self.symbols().of_notion.len() - RESERVED.len()
+    }
+
+    /// allocated — Exemple : 61 après ces cinq mots. Ce qu'elle fait : `self.root().ids.allocated()` (le compteur archivé).
+    pub fn allocated(&self) -> u32 {
+        self.root().ids.allocated()
+    }
+
+    /// render — À quoi ça sert : la forme lisible d'un nœud, la règle de `Takalaya::render`.
+    /// Exemple : `render(61)` rend « build{agent: army, patient: dam} » ; `render(57)` rend « army » ; un id sans nom ni tête, « #id ».
+    /// Ce qu'elle fait : le nom s'il existe ; sinon la tête (sinon `#id`) et chaque (rôle, partie) rendue récursivement.
+    pub fn render(&self, node_id: NodeId) -> String {
+        if let Some(name) = self.name(node_id) {
+            return name.to_string();
+        }
+        let Some(head_node_id) = self.memory().head(node_id) else {
+            return format!("#{node_id}");
+        };
+        let rendered_parts: Vec<String> = self
+            .memory()
+            .parts(node_id)
+            .into_iter()
+            .map(|(role_node_id, part_node_id)| format!("{}: {}", self.name(role_node_id).unwrap_or("?"), self.render(part_node_id)))
+            .collect();
+        format!("{}{{{}}}", self.render(head_node_id), rendered_parts.join(", "))
+    }
+
+    // ════ les natures ════
+
+    /// is — À quoi ça sert : « ce nœud est-il un … ? », la règle de `Takalaya::has_nature` : par son arête, ou par la nature de sa tête.
+    /// Exemple : `is(build, VERBE)` vrai ; `is(61, EVENEMENT)` vrai (sa tête est un verbe) ; `is(61, COMPOSE)` vrai ; `is(army, ROLE)` faux.
+    /// Ce qu'elle fait : l'arête (nature, EST, nature demandée) ; sinon la nature que la tête doit avoir (EVENEMENT → VERBE, GROUPE → NOM,
+    /// QUANTITE → UNITE, COMPOSE → aucune) et la récursion sur la tête.
+    pub fn is(&self, node_id: NodeId, nature_node_id: NodeId) -> bool {
+        if self.memory().has(node_id, self.families().nature, EST, nature_node_id) {
+            return true;
+        }
+        let head_nature_node_id = match nature_node_id {
+            EVENEMENT => VERBE,
+            GROUPE => NOM,
+            QUANTITE => UNITE,
+            COMPOSE => 0,
+            _ => return false,
+        };
+        let Some(head_node_id) = self.memory().head(node_id) else {
+            return false;
+        };
+        nature_node_id == COMPOSE || self.is(head_node_id, head_nature_node_id)
+    }
+
+    /// members — Exemple : `members(ROLE)` rend les 23 rôles réservés puis ceux du run, par id. Ce qu'elle fait : les sources de la tranche
+    /// (nature, EST) de la nature, triées.
+    pub fn members(&self, nature_node_id: NodeId) -> Vec<NodeId> {
+        let mut node_ids = self.memory().sources(nature_node_id, self.families().nature, EST);
+        node_ids.sort_unstable();
+        node_ids
+    }
+
+    /// roles — Exemple : une base neuve rend les 23 rôles du vocabulaire ; après `role("agent")`, 24. Ce qu'elle fait : `members(ROLE)`.
+    pub fn roles(&self) -> Vec<NodeId> {
+        self.members(ROLE)
+    }
+
+    /// role_count — Ce qu'elle fait : `self.roles().len()`.
+    pub fn role_count(&self) -> usize {
+        self.roles().len()
+    }
+
+    // ════ le profil : les mêmes tris que la façade (D19 : compte décroissant, puis id) ════
+
+    /// weight — À quoi ça sert : le compte d'un lien, lu dans l'archive.
+    /// Exemple : `weight(guitare, assoc, corde)` rend `Some(12 400)`, comme la base vivante (T8.12).
+    /// Ce qu'elle fait : `self.memory().weight(source, families.stats, rôle, cible)`.
+    pub fn weight(&self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId) -> Option<Count> {
+        self.memory().weight(source_node_id, self.families().stats, role_node_id, target_node_id)
+    }
+
+    /// weight_all — À quoi ça sert : le compte d'un lien, tous rôles additionnés, lu dans l'archive.
+    /// Exemple : `weight_all(guitare, corde)` rend `Some(12 400)` ; vers une cible sans lien, rien.
+    /// Ce qu'elle fait : `self.memory().weight_all(source, families.stats, cible)`.
+    pub fn weight_all(&self, source_node_id: NodeId, target_node_id: NodeId) -> Option<Count> {
+        self.memory().weight_all(source_node_id, self.families().stats, target_node_id)
+    }
+
+    /// weight_in_family — Ce qu'elle fait : `self.memory().weight(source, famille, rôle, cible)` : une famille quelconque, libre ou déclarée.
+    pub fn weight_in_family(&self, source_node_id: NodeId, family: u8, role_node_id: NodeId, target_node_id: NodeId) -> Option<Count> {
+        self.memory().weight(source_node_id, family, role_node_id, target_node_id)
+    }
+
+    /// pmi — Exemple : après `sleep()` puis `save`, `pmi(army, agent, build)` rend le PMI calculé ; une arête absente, rien.
+    /// Ce qu'elle fait : `self.memory().pmi(source, rôle, cible)`.
+    pub fn pmi(&self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId) -> Option<PMI> {
+        self.memory().pmi(source_node_id, role_node_id, target_node_id)
+    }
+
+    /// links — Exemple : `links(army, agent)` rend `[(build, 3)]`, les plus comptés d'abord. Ce qu'elle fait :
+    /// `sorted_by_count(self.memory().links(source, families.stats, rôle))`.
+    pub fn links(&self, source_node_id: NodeId, role_node_id: NodeId) -> Vec<(NodeId, Count)> {
+        sorted_by_count(self.memory().links(source_node_id, self.families().stats, role_node_id))
+    }
+
+    /// links_in_family — Ce qu'elle fait : `sorted_by_count(self.memory().links(source, famille, rôle))`.
+    pub fn links_in_family(&self, source_node_id: NodeId, family: u8, role_node_id: NodeId) -> Vec<(NodeId, Count)> {
+        sorted_by_count(self.memory().links(source_node_id, family, role_node_id))
+    }
+
+    /// links_all — À quoi ça sert : les cibles d'un nœud, tous rôles additionnés, les plus comptées d'abord.
+    /// Exemple : `links_all(guitare)` rend `[(corde, 12 400), …]`. Ce qu'elle fait : `sorted_by_count(self.memory().links_all(…))`.
+    pub fn links_all(&self, source_node_id: NodeId) -> Vec<(NodeId, Count)> {
+        sorted_by_count(self.memory().links_all(source_node_id, self.families().stats))
+    }
+
+    /// links_typed — À quoi ça sert : les sorties du profil avec leur rôle : les actions du marcheur de Cortex.
+    /// Exemple : `links_typed(army)` rend `[(agent, build, 3), (patient, destroy, 1)]`. Ce qu'elle fait : la famille comptée, triée par
+    /// compte décroissant puis (rôle, cible) croissants — le tri de `Takalaya::links_typed`.
+    pub fn links_typed(&self, source_node_id: NodeId) -> Vec<(NodeId, NodeId, Count)> {
+        let mut edges = self.memory().links_typed(source_node_id, self.families().stats);
+        edges.sort_by(|left, right| right.2.cmp(&left.2).then(left.0.cmp(&right.0)).then(left.1.cmp(&right.1)));
+        edges
+    }
+
+    /// sources_all — Exemple : `sources_all(eat)` rend `[(cat, 6), (mouse, 6)]`, les plus comptées d'abord. Ce qu'elle fait :
+    /// `sorted_by_count(self.memory().sources_all(cible, families.stats))`.
+    pub fn sources_all(&self, target_node_id: NodeId) -> Vec<(NodeId, Count)> {
+        sorted_by_count(self.memory().sources_all(target_node_id, self.families().stats))
+    }
+
+    /// sources_in_family — Ce qu'elle fait : `self.memory().sources(cible, famille, rôle)`, triées par id.
+    pub fn sources_in_family(&self, target_node_id: NodeId, family: u8, role_node_id: NodeId) -> Vec<NodeId> {
+        let mut source_node_ids = self.memory().sources(target_node_id, family, role_node_id);
+        source_node_ids.sort_unstable();
+        source_node_ids
+    }
+
+    /// pmi_sums — Ce qu'elle fait : le corps commun de `links_pmi` et `links_lmi` : pour chaque arête comptée, la fonction donnée
+    /// (compte, PMI) → poids, additionnée par cible ; les sommes positives, triées par poids décroissant puis id.
+    fn pmi_sums(&self, source_node_id: NodeId, weight_of: impl Fn(Count, PMI) -> f32) -> Vec<(NodeId, f32)> {
+        let mut sums: FxHashMap<NodeId, f32> = FxHashMap::default();
+        for (key, count, pmi) in self.memory().edges_with_pmi(source_node_id, self.families().stats) {
+            *sums.entry(key.node).or_insert(0.0) += weight_of(count, pmi);
+        }
+        let mut results: Vec<(NodeId, f32)> = sums.into_iter().filter(|&(_, weight)| weight > 0.0).collect();
+        results.sort_by(|left, right| right.1.total_cmp(&left.1).then_with(|| left.0.cmp(&right.0)));
+        results
+    }
+
+    /// links_pmi — Exemple : `links_pmi(water)` rend `[(oxygen, 3.1), …]` si la base a été sauvée après `sleep()` ; une arête au PMI nul
+    /// n'est pas rendue. Ce qu'elle fait : `pmi_sums` avec le PMI seul.
+    pub fn links_pmi(&self, source_node_id: NodeId) -> Vec<(NodeId, f32)> {
+        self.pmi_sums(source_node_id, |_, pmi| pmi)
+    }
+
+    /// links_lmi — Exemple : `links_lmi(water)` rend `[(oxygen, 41.2), …]`. Ce qu'elle fait : `pmi_sums` avec compte × PMI.
+    pub fn links_lmi(&self, source_node_id: NodeId) -> Vec<(NodeId, f32)> {
+        self.pmi_sums(source_node_id, |count, pmi| count as f32 * pmi)
+    }
+
+    /// closests — Exemple : `closests(math)` rend `[(physique, 4/3 + 0,75)]`, les plus proches d'abord. Ce qu'elle fait :
+    /// `self.memory().closests(source)`, trié par score décroissant (`total_cmp`) puis id.
+    pub fn closests(&self, source_node_id: NodeId) -> Vec<(NodeId, f32)> {
+        let mut results = self.memory().closests(source_node_id);
+        results.sort_by(|left, right| right.1.total_cmp(&left.1).then_with(|| left.0.cmp(&right.0)));
+        results
+    }
+
+    /// derived — Exemple : `derived(renard, SIMILAIRE)` rend `[(chat, 0.82)]`. Ce qu'elle fait : la tranche (derived, rôle), chaque compte
+    /// divisé par 1000, triée par confiance décroissante puis id.
+    pub fn derived(&self, source_node_id: NodeId, role_node_id: NodeId) -> Vec<(NodeId, f32)> {
+        let mut derived: Vec<(NodeId, f32)> = self
+            .memory()
+            .links(source_node_id, self.families().derived, role_node_id)
+            .into_iter()
+            .map(|(target_node_id, count)| (target_node_id, count as f32 / 1000.0))
+            .collect();
+        derived.sort_by(|left, right| right.1.total_cmp(&left.1).then_with(|| left.0.cmp(&right.0)));
+        derived
+    }
+
+    // ════ les composés ════
+
+    /// compound_count — Exemple : `compound_count(61)` rend `Some(2)`. Ce qu'elle fait : `self.memory().compound_count(composé)`.
+    pub fn compound_count(&self, compound_node_id: NodeId) -> Option<Count> {
+        self.memory().compound_count(compound_node_id)
+    }
+
+    /// is_compound — Ce qu'elle fait : `self.memory().is_compound(nœud)`.
+    pub fn is_compound(&self, node_id: NodeId) -> bool {
+        self.memory().is_compound(node_id)
+    }
+
+    /// head — Ce qu'elle fait : `self.memory().head(composé)`.
+    pub fn head(&self, compound_node_id: NodeId) -> Option<NodeId> {
+        self.memory().head(compound_node_id)
+    }
+
+    /// parts — Ce qu'elle fait : `self.memory().parts(composé)`.
+    pub fn parts(&self, compound_node_id: NodeId) -> Vec<(NodeId, NodeId)> {
+        self.memory().parts(compound_node_id)
+    }
+
+    /// part — Ce qu'elle fait : `self.memory().part(composé, rôle)`.
+    pub fn part(&self, compound_node_id: NodeId, role_node_id: NodeId) -> Option<NodeId> {
+        self.memory().part(compound_node_id, role_node_id)
+    }
+
+    /// occurrences — Ce qu'elle fait : `self.memory().occurrences(nœud, rôle)`.
+    pub fn occurrences(&self, node_id: NodeId, role_node_id: NodeId) -> Vec<NodeId> {
+        self.memory().occurrences(node_id, role_node_id)
+    }
+
+    /// occurrences_all — Exemple : `occurrences_all(cat)` rend `[e]` ; `occurrences_all(eat)` aussi (la tête compte). Ce qu'elle fait : les
+    /// sources de la famille des structures, triées par id, sans doublon — la règle de `Takalaya::occurrences_all`.
+    pub fn occurrences_all(&self, node_id: NodeId) -> Vec<NodeId> {
+        let mut compound_node_ids: Vec<NodeId> =
+            self.memory().sources_all(node_id, self.families().structure).into_iter().map(|(compound_node_id, _)| compound_node_id).collect();
+        compound_node_ids.sort_unstable();
+        compound_node_ids.dedup();
+        compound_node_ids
+    }
+
+    /// find — Ce qu'elle fait : `self.memory().find(&Skeleton::canonical(&layout, tête, parties))`.
+    pub fn find(&self, head_node_id: NodeId, parts: &[(NodeId, NodeId)]) -> Option<NodeId> {
+        self.memory().find(&Skeleton::canonical(&self.layout(), head_node_id, parts))
+    }
+
+    /// matching — Ce qu'elle fait : la règle de `Takalaya::matching` : les contraintes (structure, kind, tête), (structure, rôle, partie)
+    /// et (nature, EST, nature), passées à `ArchivedMemory::matching`, les résultats triés par compte décroissant.
+    pub fn matching(&self, head_node_id: Option<NodeId>, parts: &[(NodeId, NodeId)], forbidden: &[(NodeId, NodeId)], natures: &[NodeId]) -> Vec<NodeId> {
+        let families = self.families();
+        let mut constraints: Vec<(u8, NodeId, NodeId)> = Vec::new();
+        if let Some(head_node_id) = head_node_id {
+            constraints.push((families.structure, KIND, head_node_id));
+        }
+        for &(role_node_id, part_node_id) in parts {
+            constraints.push((families.structure, role_node_id, part_node_id));
+        }
+        for &nature_node_id in natures {
+            constraints.push((families.nature, EST, nature_node_id));
+        }
+        let mut results = self.memory().matching(&constraints, forbidden);
+        results.sort_by_key(|&compound_node_id| std::cmp::Reverse(self.memory().compound_count(compound_node_id).unwrap_or(0)));
+        results
+    }
+
+    /// top_level — Ce qu'elle fait : la règle de `Takalaya::top_level` : les composés dont ce verbe est la tête et qui ne sont la partie
+    /// d'aucun autre, les plus lus d'abord.
+    pub fn top_level(&self, verb_node_id: NodeId) -> Vec<NodeId> {
+        let memory = self.memory();
+        let mut compound_node_ids: Vec<NodeId> =
+            memory.occurrences(verb_node_id, KIND).into_iter().filter(|&compound_node_id| memory.is_top_level(compound_node_id)).collect();
+        compound_node_ids.sort_by_key(|&compound_node_id| std::cmp::Reverse(memory.compound_count(compound_node_id).unwrap_or(0)));
+        compound_node_ids
+    }
+
+    /// depth — Ce qu'elle fait : `self.memory().depth(composé)`.
+    pub fn depth(&self, compound_node_id: NodeId) -> Option<usize> {
+        self.memory().depth(compound_node_id)
+    }
+
+    /// is_negated — Ce qu'elle fait : `has_part(composé, POLARITE, NON)`.
+    pub fn is_negated(&self, compound_node_id: NodeId) -> bool {
+        self.memory().has_part(compound_node_id, POLARITE, NON)
+    }
+
+    /// modality / tense / aspect / quantifier — Ce qu'elles font : `part` avec le rôle réservé (étape 4).
+    pub fn modality(&self, compound_node_id: NodeId) -> Option<NodeId> {
+        self.part(compound_node_id, MODALITE)
+    }
+    pub fn tense(&self, compound_node_id: NodeId) -> Option<NodeId> {
+        self.part(compound_node_id, TEMPS)
+    }
+    pub fn aspect(&self, compound_node_id: NodeId) -> Option<NodeId> {
+        self.part(compound_node_id, ASPECT)
+    }
+    pub fn quantifier(&self, group_node_id: NodeId) -> Option<NodeId> {
+        self.part(group_node_id, QUANT)
+    }
+
+    // ════ les colonnes ════
+
+    /// numeric — Exemple : `numeric(71)` rend `Some(20.0)`. Ce qu'elle fait : `self.memory().numeric(nœud)`.
+    pub fn numeric(&self, node_id: NodeId) -> Option<f64> {
+        self.memory().numeric(node_id)
+    }
+
+    /// quantities — Ce qu'elle fait : la règle de `Takalaya::quantities` : pour chaque cible du rôle, (valeur de sa partie `valeur`, sa
+    /// tête, sa partie `cmp`, le compte) ; une cible qui n'est pas une quantité est sautée.
+    pub fn quantities(&self, source_node_id: NodeId, role_node_id: NodeId) -> Vec<(f64, NodeId, Option<NodeId>, Count)> {
+        let memory = self.memory();
+        memory
+            .links(source_node_id, self.families().stats, role_node_id)
+            .into_iter()
+            .filter_map(|(node_id, count)| {
+                let unit = memory.head(node_id)?;
+                let value = memory.numeric(memory.part(node_id, VALEUR)?)?;
+                Some((value, unit, memory.part(node_id, CMP), count))
+            })
+            .collect()
+    }
+
+    /// provenance — Exemple : les ids des documents d'un composé ; sans document, une liste vide. Ce qu'elle fait : `self.memory().provenance(…)`.
+    pub fn provenance(&self, compound_node_id: NodeId) -> Vec<NodeId> {
+        self.memory().provenance(compound_node_id)
+    }
+
+    /// seen — Ce qu'elle fait : `self.memory().seen(composé)`.
+    pub fn seen(&self, compound_node_id: NodeId) -> Option<(u32, u32)> {
+        self.memory().seen(compound_node_id)
+    }
+
+    /// surface — Exemple : `surface(e, "en")` rend « No dog can fly » ; une langue inconnue rend rien. Ce qu'elle fait :
+    /// `self.memory().surface(composé, lang_id(langue)?)`.
+    pub fn surface(&self, compound_node_id: NodeId, lang_name: &str) -> Option<&str> {
+        self.memory().surface(compound_node_id, self.lang_id(lang_name)?)
+    }
+
+    /// confidence — Ce qu'elle fait : `self.memory().confidence(nœud)`.
+    pub fn confidence(&self, node_id: NodeId) -> Option<f32> {
+        self.memory().confidence(node_id)
+    }
+
+    /// motifs — Ce qu'elle fait : `self.memory().motifs()`, triés par la liste des rôles puis la tête (le tri de la façade).
+    pub fn motifs(&self) -> Vec<(Vec<NodeId>, Option<NodeId>, f32)> {
+        let mut motifs = self.memory().motifs();
+        motifs.sort_by(|left, right| left.0.cmp(&right.0).then_with(|| left.1.cmp(&right.1)));
+        motifs
+    }
+}
+
+/// `walk.rs` lit une archive comme il lit la base (le trait de l'étape 5) : `step(&view, …)`, `fill(&view, …)` sont le même code que
+/// sur `Memory`. Chaque méthode appelle la lecture de `ArchivedView` du même nom ; les tris en plus ne changent rien au raisonneur.
+impl Read for ArchivedView {
+    fn layout(&self) -> Layout {
+        ArchivedView::layout(self)
+    }
+    fn links_typed(&self, source_node_id: NodeId) -> Vec<(NodeId, NodeId, Count)> {
+        ArchivedView::links_typed(self, source_node_id)
+    }
+    fn links(&self, source_node_id: NodeId, role_node_id: NodeId) -> Vec<(NodeId, Count)> {
+        ArchivedView::links(self, source_node_id, role_node_id)
+    }
+    fn out_count(&self, source_node_id: NodeId) -> Count {
+        self.memory().out_count(source_node_id, self.families().stats)
+    }
+    fn closests(&self, source_node_id: NodeId) -> Vec<(NodeId, f32)> {
+        ArchivedView::closests(self, source_node_id)
+    }
+    fn motif_confidence(&self, role_node_ids: &[NodeId], head_node_id: Option<NodeId>) -> f32 {
+        self.memory().motif_confidence(role_node_ids, head_node_id)
+    }
+    fn head(&self, compound_node_id: NodeId) -> Option<NodeId> {
+        ArchivedView::head(self, compound_node_id)
+    }
+    fn parts(&self, compound_node_id: NodeId) -> Vec<(NodeId, NodeId)> {
+        ArchivedView::parts(self, compound_node_id)
+    }
+    fn part(&self, compound_node_id: NodeId, role_node_id: NodeId) -> Option<NodeId> {
+        ArchivedView::part(self, compound_node_id, role_node_id)
+    }
+    fn compound_count(&self, compound_node_id: NodeId) -> Option<Count> {
+        ArchivedView::compound_count(self, compound_node_id)
+    }
+    fn numeric(&self, node_id: NodeId) -> Option<f64> {
+        ArchivedView::numeric(self, node_id)
+    }
+    /// derived — Ce qu'elle fait : la tranche (derived, rôle) en comptes bruts (millièmes), ce que le raisonneur attend.
+    fn derived(&self, source_node_id: NodeId, role_node_id: NodeId) -> Vec<(NodeId, Count)> {
+        self.memory().links(source_node_id, self.families().derived, role_node_id)
+    }
+    fn occurrences(&self, part_node_id: NodeId, role_node_id: NodeId) -> Vec<NodeId> {
+        ArchivedView::occurrences(self, part_node_id, role_node_id)
+    }
+    fn matching(&self, constraints: &[(u8, NodeId, NodeId)], forbidden: &[(NodeId, NodeId)]) -> Vec<NodeId> {
+        self.memory().matching(constraints, forbidden)
+    }
+    fn is_compound(&self, node_id: NodeId) -> bool {
+        ArchivedView::is_compound(self, node_id)
     }
 }
 
@@ -217,5 +589,384 @@ impl Takalaya {
                 ArchivedView::open(path)
             }
         }
+    }
+}
+
+// ═══════════════════════════════════════ D60 : plusieurs archives, une seule base en lecture ═══════════════════════════════════════
+
+/// Un identifiant dans `Archives` : `base << 40 | id` (un `u64`). Les 40 bits bas portent l'id dans sa base (un `u32`, il tient) ;
+/// les 24 bits hauts, l'indice de la base (jusqu'à 16 millions de bases). Le choix du `u64` plutôt que d'une paire : Cortex range des
+/// ids dans des tableaux numpy et des dicts ; un entier y passe tel quel, une paire non. Un id d'une base seule (`ArchivedView`) et son
+/// id dans `Archives` à l'indice 0 sont le même nombre : la base 0 se lit sans traduction.
+pub type GlobalId = u64;
+
+/// Les bits de l'id dans sa base ; au-dessus, l'indice de la base.
+pub const BASE_SHIFT: u32 = 40;
+
+/// compose — Exemple : `compose(3, 57)` vaut `3 << 40 | 57`. Ce qu'elle fait : `(base as u64) << BASE_SHIFT | id as u64`.
+pub fn compose(base_index: usize, node_id: NodeId) -> GlobalId {
+    (base_index as u64) << BASE_SHIFT | node_id as u64
+}
+
+/// decompose — Exemple : `decompose(3 << 40 | 57)` vaut `(3, 57)`. Ce qu'elle fait : l'indice par décalage, l'id par masque.
+pub fn decompose(global_id: GlobalId) -> (usize, NodeId) {
+    ((global_id >> BASE_SHIFT) as usize, (global_id & ((1 << BASE_SHIFT) - 1)) as NodeId)
+}
+
+/// Plusieurs archives lues comme une seule base. Les ids sont des `GlobalId` ; chaque lecture s'adresse à la base de l'id.
+///
+/// Le VOCABULAIRE (les rôles, les natures, les valeurs de portée : la table 0 de chaque base) est partagé PAR LE NOM : le rôle « agent »
+/// a l'id 70 dans la base 0 et 65 dans la base 3 (les rôles se créent à l'ingestion, dans l'ordre rencontré) ; dans `Archives`, il a
+/// UN id, celui de la première base qui le connaît (70), et `links_typed` d'un nœud de la base 3 rend 70, pas `3 << 40 | 65`. Sans cette
+/// traduction, le marcheur de Cortex (qui apprend un trait par rôle) verrait seize rôles « agent ». Un rôle que seule la base 3 connaît
+/// garde son id composé `3 << 40 | id`. Les notions des textes (« paris ») ne sont pas réunies : « paris » de la base 0 et « paris » de
+/// la base 3 sont deux ids ; `ids(text)` et `twins(id)` les donnent tous.
+pub struct Archives {
+    views: Vec<ArchivedView>,
+    /// Par base : l'id local d'un nœud du vocabulaire → son id global (par le nom).
+    vocabulary_to_global: Vec<FxHashMap<NodeId, GlobalId>>,
+    /// Par base : un id global du vocabulaire → l'id local dans cette base ; absent si la base ne connaît pas ce nom.
+    vocabulary_to_local: Vec<FxHashMap<GlobalId, NodeId>>,
+}
+
+impl Archives {
+    /// open — À quoi ça sert : ouvrir plusieurs bases sauvées, sans en charger aucune, et accorder leurs vocabulaires par le nom.
+    /// Exemple : `Archives::open(&[p0, p1])` ; `vocabulary_id("agent")` rend l'id d'agent dans la base 0, et un `links_typed` d'un nœud de
+    /// la base 1 rend ce même id pour ses liens agent. Une liste vide est refusée (`Corrupt`).
+    /// Ce qu'elle fait : ouvre chaque chemin par `ArchivedView::open` ; puis, base par base, pour chaque étiquette de la table 0 (le
+    /// vocabulaire) et sa première notion : si le nom a déjà un id global (une base précédente), l'associe ; sinon l'id global est
+    /// `compose(base, id)` et le nom est inscrit. Les 55 réservés ont les mêmes ids partout : leur id global est leur id.
+    pub fn open<P: AsRef<Path>>(paths: &[P]) -> Result<Archives, TakalayaError> {
+        if paths.is_empty() {
+            return Err(TakalayaError::Corrupt("aucune archive".into()));
+        }
+        let views: Vec<ArchivedView> = paths.iter().map(|path| ArchivedView::open(path.as_ref())).collect::<Result<_, _>>()?;
+        let mut name_to_global: FxHashMap<String, GlobalId> = FxHashMap::default();
+        let mut vocabulary_to_global = Vec::with_capacity(views.len());
+        let mut vocabulary_to_local = Vec::with_capacity(views.len());
+        for (base_index, view) in views.iter().enumerate() {
+            let mut to_global: FxHashMap<NodeId, GlobalId> = FxHashMap::default();
+            let mut to_local: FxHashMap<GlobalId, NodeId> = FxHashMap::default();
+            if let Some(vocabulary) = view.symbols().langs.get(VOCABULARY as usize) {
+                for label in vocabulary.labels.iter() {
+                    let Some(entry) = label.denotes.first() else { continue };
+                    let local_id = entry.0.to_native();
+                    let global_id = *name_to_global.entry(label.text.to_string()).or_insert_with(|| compose(base_index, local_id));
+                    to_global.entry(local_id).or_insert(global_id);
+                    to_local.entry(global_id).or_insert(local_id);
+                }
+            }
+            vocabulary_to_global.push(to_global);
+            vocabulary_to_local.push(to_local);
+        }
+        Ok(Archives { views, vocabulary_to_global, vocabulary_to_local })
+    }
+
+    /// base_count — Exemple : 2 après `open(&[p0, p1])`. Ce qu'elle fait : `self.views.len()`.
+    pub fn base_count(&self) -> usize {
+        self.views.len()
+    }
+
+    /// view — Exemple : `view(1)` est l'archive du second chemin. Ce qu'elle fait : `self.views.get(base_index)`.
+    pub fn view(&self, base_index: usize) -> Option<&ArchivedView> {
+        self.views.get(base_index)
+    }
+
+    /// allocated_in — Exemple : `allocated_in(0)` rend 61 pour une base de cinq mots. Ce qu'elle fait : `view(base)?.allocated()`.
+    pub fn allocated_in(&self, base_index: usize) -> Option<u32> {
+        self.views.get(base_index).map(ArchivedView::allocated)
+    }
+
+    /// globalize — À quoi ça sert : l'id global d'un id local : par le nom s'il est du vocabulaire, sinon composé.
+    /// Exemple : dans la base 3, le rôle agent (65) rend 70 ; la notion paris (900) rend `3 << 40 | 900`.
+    /// Ce qu'elle fait : `vocabulary_to_global[base].get(&id)`, sinon `compose(base, id)`.
+    fn globalize(&self, base_index: usize, node_id: NodeId) -> GlobalId {
+        self.vocabulary_to_global[base_index].get(&node_id).copied().unwrap_or_else(|| compose(base_index, node_id))
+    }
+
+    /// localize — À quoi ça sert : l'id d'un id global DANS une base donnée : par le nom s'il est du vocabulaire, sinon seulement s'il
+    /// vient de cette base.
+    /// Exemple : `localize(3, 70)` rend 65 (agent) ; `localize(3, 3 << 40 | 900)` rend 900 ; `localize(3, 0 << 40 | 900)` rend rien :
+    /// un nœud de la base 0 n'existe pas dans la base 3.
+    /// Ce qu'elle fait : `vocabulary_to_local[base].get(&id)`, sinon `decompose` et la garde sur l'indice.
+    fn localize(&self, base_index: usize, global_id: GlobalId) -> Option<NodeId> {
+        if let Some(&local_id) = self.vocabulary_to_local[base_index].get(&global_id) {
+            return Some(local_id);
+        }
+        let (home_index, local_id) = decompose(global_id);
+        (home_index == base_index).then_some(local_id)
+    }
+
+    /// home — À quoi ça sert : la base d'un id global et son id local là-bas : là où chaque lecture s'adresse.
+    /// Exemple : `home(3 << 40 | 900)` rend (la vue 3, 900) ; un indice au-delà des bases rend rien.
+    /// Ce qu'elle fait : `decompose`, puis la vue à cet indice.
+    fn home(&self, global_id: GlobalId) -> Option<(usize, &ArchivedView, NodeId)> {
+        let (base_index, local_id) = decompose(global_id);
+        self.views.get(base_index).map(|view| (base_index, view, local_id))
+    }
+
+    /// pairs — Ce qu'elle fait : chaque (id local, compte) d'une base en (id global, compte) ; le tri de la base est conservé.
+    fn pairs(&self, base_index: usize, pairs: Vec<(NodeId, Count)>) -> Vec<(GlobalId, Count)> {
+        pairs.into_iter().map(|(node_id, count)| (self.globalize(base_index, node_id), count)).collect()
+    }
+
+    /// scored — Ce qu'elle fait : la même traduction pour des (id, score).
+    fn scored(&self, base_index: usize, pairs: Vec<(NodeId, f32)>) -> Vec<(GlobalId, f32)> {
+        pairs.into_iter().map(|(node_id, score)| (self.globalize(base_index, node_id), score)).collect()
+    }
+
+    /// ids_of — Ce qu'elle fait : des ids locaux d'une base en ids globaux.
+    fn ids_of(&self, base_index: usize, node_ids: Vec<NodeId>) -> Vec<GlobalId> {
+        node_ids.into_iter().map(|node_id| self.globalize(base_index, node_id)).collect()
+    }
+
+    /// local_parts — Ce qu'elle fait : des (rôle global, partie globale) en (rôle local, partie locale) dans une base ; rien si l'un des
+    /// deux n'existe pas dans cette base.
+    fn local_parts(&self, base_index: usize, parts: &[(GlobalId, GlobalId)]) -> Option<Vec<(NodeId, NodeId)>> {
+        parts.iter().map(|&(role_id, part_id)| Some((self.localize(base_index, role_id)?, self.localize(base_index, part_id)?))).collect()
+    }
+
+    // ════ résoudre ════
+
+    /// id — À quoi ça sert : l'id d'un mot de la langue des textes : la PREMIÈRE base qui le connaît.
+    /// Exemple : « paris » connu des bases 0 et 3 rend l'id de la base 0 ; un mot inconnu de toutes rend rien.
+    /// Ce qu'elle fait : `ids(text).first()`.
+    pub fn id(&self, text: &str) -> Option<GlobalId> {
+        self.views.iter().enumerate().find_map(|(base_index, view)| view.id(text).map(|node_id| compose(base_index, node_id)))
+    }
+
+    /// ids — Exemple : « paris » connu des bases 0 et 3 rend `[0 << 40 | 57, 3 << 40 | 900]`. Ce qu'elle fait : `id` dans chaque base, dans
+    /// l'ordre des bases.
+    pub fn ids(&self, text: &str) -> Vec<GlobalId> {
+        self.views.iter().enumerate().filter_map(|(base_index, view)| view.id(text).map(|node_id| compose(base_index, node_id))).collect()
+    }
+
+    /// twins — À quoi ça sert : la même notion (le même nom dans la langue des textes) dans les AUTRES bases : le pont du marcheur
+    /// d'une base à l'autre.
+    /// Exemple : `twins(0 << 40 | paris)` rend `[3 << 40 | 900]` si seule la base 3 connaît aussi « paris » ; un composé rend `[]`.
+    /// Ce qu'elle fait : le nom dans sa base (`name_in` dans la langue des textes), puis `ids(nom)` sans l'id lui-même.
+    pub fn twins(&self, global_id: GlobalId) -> Vec<GlobalId> {
+        let Some((_, view, local_id)) = self.home(global_id) else { return Vec::new() };
+        let Some(name) = view.name_in_id(local_id, view.text_lang_id()) else { return Vec::new() };
+        self.ids(name).into_iter().filter(|&twin_id| twin_id != global_id).collect()
+    }
+
+    /// vocabulary_id — Exemple : `vocabulary_id("agent")` rend l'id global d'agent (celui de la première base qui le connaît).
+    /// Ce qu'elle fait : dans chaque base, `vocabulary_id`, globalisé ; le premier trouvé.
+    pub fn vocabulary_id(&self, name: &str) -> Option<GlobalId> {
+        self.views.iter().enumerate().find_map(|(base_index, view)| view.vocabulary_id(name).map(|node_id| self.globalize(base_index, node_id)))
+    }
+
+    /// role — Exemple : `role("agent")` rend l'id global d'agent ; `role("verbe")` rend rien (pas un rôle). Ce qu'elle fait : `role` dans
+    /// chaque base, globalisé ; le premier trouvé.
+    pub fn role(&self, name: &str) -> Option<GlobalId> {
+        self.views.iter().enumerate().find_map(|(base_index, view)| view.role(name).map(|node_id| self.globalize(base_index, node_id)))
+    }
+
+    /// roles — Exemple : les 23 rôles réservés, puis chaque rôle du run une seule fois (par le nom), triés. Ce qu'elle fait : l'union des
+    /// `roles()` de chaque base, globalisés, triée, sans doublon.
+    pub fn roles(&self) -> Vec<GlobalId> {
+        self.members(ROLE as GlobalId)
+    }
+
+    /// members — Ce qu'elle fait : l'union des `members(nature)` de chaque base (la nature traduite dans chacune), globalisée, triée,
+    /// sans doublon.
+    pub fn members(&self, nature_id: GlobalId) -> Vec<GlobalId> {
+        let mut members: Vec<GlobalId> = self
+            .views
+            .iter()
+            .enumerate()
+            .filter_map(|(base_index, view)| Some(self.ids_of(base_index, view.members(self.localize(base_index, nature_id)?))))
+            .flatten()
+            .collect();
+        members.sort_unstable();
+        members.dedup();
+        members
+    }
+
+    /// name — Exemple : `name(3 << 40 | 900)` rend « paris ». Ce qu'elle fait : `name` dans la base de l'id.
+    pub fn name(&self, global_id: GlobalId) -> Option<&str> {
+        let (_, view, local_id) = self.home(global_id)?;
+        view.name(local_id)
+    }
+
+    /// name_in — Ce qu'elle fait : `name_in` dans la base de l'id.
+    pub fn name_in(&self, global_id: GlobalId, lang_name: &str) -> Option<&str> {
+        let (_, view, local_id) = self.home(global_id)?;
+        view.name_in(local_id, lang_name)
+    }
+
+    /// render — Ce qu'elle fait : `render` dans la base de l'id ; un id hors des bases rend « #id ».
+    pub fn render(&self, global_id: GlobalId) -> String {
+        match self.home(global_id) {
+            Some((_, view, local_id)) => view.render(local_id),
+            None => format!("#{global_id}"),
+        }
+    }
+
+    /// text_lang — Ce qu'elle fait : la langue des textes de la base 0.
+    pub fn text_lang(&self) -> &str {
+        self.views[0].text_lang()
+    }
+
+    /// families — Ce qu'elle fait : les familles de la base 0 (toutes les bases d'un même corpus en ont les mêmes).
+    pub fn families(&self) -> Families {
+        self.views[0].families()
+    }
+
+    /// notion_count — Ce qu'elle fait : la somme des `notion_count` des bases (une notion présente dans deux bases compte deux fois).
+    pub fn notion_count(&self) -> usize {
+        self.views.iter().map(ArchivedView::notion_count).sum()
+    }
+
+    // ════ lire : chaque lecture s'adresse à la base de l'id ════
+
+    /// is — Ce qu'elle fait : `is` dans la base de l'id, la nature traduite ; faux si la base ne connaît pas la nature.
+    pub fn is(&self, global_id: GlobalId, nature_id: GlobalId) -> bool {
+        let Some((base_index, view, local_id)) = self.home(global_id) else { return false };
+        self.localize(base_index, nature_id).is_some_and(|nature_node_id| view.is(local_id, nature_node_id))
+    }
+
+    /// is_compound — Ce qu'elle fait : `is_compound` dans la base de l'id.
+    pub fn is_compound(&self, global_id: GlobalId) -> bool {
+        self.home(global_id).is_some_and(|(_, view, local_id)| view.is_compound(local_id))
+    }
+
+    /// head — Ce qu'elle fait : `head` dans la base de l'id, globalisé.
+    pub fn head(&self, global_id: GlobalId) -> Option<GlobalId> {
+        let (base_index, view, local_id) = self.home(global_id)?;
+        view.head(local_id).map(|head_node_id| self.globalize(base_index, head_node_id))
+    }
+
+    /// parts — Exemple : `parts(3 << 40 | e)` rend `[(agent, 3 << 40 | army), (patient, 3 << 40 | dam)]` avec `agent` l'id global du rôle.
+    /// Ce qu'elle fait : `parts` dans la base de l'id, rôles et parties globalisés.
+    pub fn parts(&self, global_id: GlobalId) -> Vec<(GlobalId, GlobalId)> {
+        let Some((base_index, view, local_id)) = self.home(global_id) else { return Vec::new() };
+        view.parts(local_id).into_iter().map(|(role_node_id, part_node_id)| (self.globalize(base_index, role_node_id), self.globalize(base_index, part_node_id))).collect()
+    }
+
+    /// part — Ce qu'elle fait : `part` dans la base du composé, le rôle traduit, la partie globalisée.
+    pub fn part(&self, global_id: GlobalId, role_id: GlobalId) -> Option<GlobalId> {
+        let (base_index, view, local_id) = self.home(global_id)?;
+        view.part(local_id, self.localize(base_index, role_id)?).map(|part_node_id| self.globalize(base_index, part_node_id))
+    }
+
+    /// compound_count — Ce qu'elle fait : `compound_count` dans la base de l'id.
+    pub fn compound_count(&self, global_id: GlobalId) -> Option<Count> {
+        let (_, view, local_id) = self.home(global_id)?;
+        view.compound_count(local_id)
+    }
+
+    /// numeric — Ce qu'elle fait : `numeric` dans la base de l'id.
+    pub fn numeric(&self, global_id: GlobalId) -> Option<f64> {
+        let (_, view, local_id) = self.home(global_id)?;
+        view.numeric(local_id)
+    }
+
+    /// provenance — Ce qu'elle fait : `provenance` dans la base de l'id, globalisée (les documents sont des notions de cette base).
+    pub fn provenance(&self, global_id: GlobalId) -> Vec<GlobalId> {
+        let Some((base_index, view, local_id)) = self.home(global_id) else { return Vec::new() };
+        self.ids_of(base_index, view.provenance(local_id))
+    }
+
+    /// occurrences_all — Ce qu'elle fait : `occurrences_all` dans la base de l'id, globalisé.
+    pub fn occurrences_all(&self, global_id: GlobalId) -> Vec<GlobalId> {
+        let Some((base_index, view, local_id)) = self.home(global_id) else { return Vec::new() };
+        self.ids_of(base_index, view.occurrences_all(local_id))
+    }
+
+    /// occurrences — Ce qu'elle fait : `occurrences` dans la base de l'id, le rôle traduit.
+    pub fn occurrences(&self, global_id: GlobalId, role_id: GlobalId) -> Vec<GlobalId> {
+        let Some((base_index, view, local_id)) = self.home(global_id) else { return Vec::new() };
+        let Some(role_node_id) = self.localize(base_index, role_id) else { return Vec::new() };
+        self.ids_of(base_index, view.occurrences(local_id, role_node_id))
+    }
+
+    /// links_typed — Exemple : `links_typed(3 << 40 | army)` rend `[(agent, 3 << 40 | build, 3), …]`, `agent` étant l'id global du rôle.
+    /// Ce qu'elle fait : `links_typed` dans la base de l'id, rôles et cibles globalisés ; le tri de la base est conservé.
+    pub fn links_typed(&self, global_id: GlobalId) -> Vec<(GlobalId, GlobalId, Count)> {
+        let Some((base_index, view, local_id)) = self.home(global_id) else { return Vec::new() };
+        view.links_typed(local_id)
+            .into_iter()
+            .map(|(role_node_id, target_node_id, count)| (self.globalize(base_index, role_node_id), self.globalize(base_index, target_node_id), count))
+            .collect()
+    }
+
+    /// links — Ce qu'elle fait : `links` dans la base de l'id, le rôle traduit (rien si la base ne le connaît pas), cibles globalisées.
+    pub fn links(&self, global_id: GlobalId, role_id: GlobalId) -> Vec<(GlobalId, Count)> {
+        let Some((base_index, view, local_id)) = self.home(global_id) else { return Vec::new() };
+        let Some(role_node_id) = self.localize(base_index, role_id) else { return Vec::new() };
+        self.pairs(base_index, view.links(local_id, role_node_id))
+    }
+
+    /// links_all — Ce qu'elle fait : `links_all` dans la base de l'id, globalisé.
+    pub fn links_all(&self, global_id: GlobalId) -> Vec<(GlobalId, Count)> {
+        let Some((base_index, view, local_id)) = self.home(global_id) else { return Vec::new() };
+        self.pairs(base_index, view.links_all(local_id))
+    }
+
+    /// sources_all — Ce qu'elle fait : `sources_all` dans la base de l'id, globalisé.
+    pub fn sources_all(&self, global_id: GlobalId) -> Vec<(GlobalId, Count)> {
+        let Some((base_index, view, local_id)) = self.home(global_id) else { return Vec::new() };
+        self.pairs(base_index, view.sources_all(local_id))
+    }
+
+    /// links_pmi — Ce qu'elle fait : `links_pmi` dans la base de l'id, globalisé.
+    pub fn links_pmi(&self, global_id: GlobalId) -> Vec<(GlobalId, f32)> {
+        let Some((base_index, view, local_id)) = self.home(global_id) else { return Vec::new() };
+        self.scored(base_index, view.links_pmi(local_id))
+    }
+
+    /// links_lmi — Ce qu'elle fait : `links_lmi` dans la base de l'id, globalisé.
+    pub fn links_lmi(&self, global_id: GlobalId) -> Vec<(GlobalId, f32)> {
+        let Some((base_index, view, local_id)) = self.home(global_id) else { return Vec::new() };
+        self.scored(base_index, view.links_lmi(local_id))
+    }
+
+    /// closests — Ce qu'elle fait : `closests` dans la base de l'id, globalisé.
+    pub fn closests(&self, global_id: GlobalId) -> Vec<(GlobalId, f32)> {
+        let Some((base_index, view, local_id)) = self.home(global_id) else { return Vec::new() };
+        self.scored(base_index, view.closests(local_id))
+    }
+
+    /// weight — Ce qu'elle fait : dans la base de la source, le rôle et la cible traduits (rien si l'un des deux n'y existe pas), `weight`.
+    pub fn weight(&self, source_id: GlobalId, role_id: GlobalId, target_id: GlobalId) -> Option<Count> {
+        let (base_index, view, source_node_id) = self.home(source_id)?;
+        view.weight(source_node_id, self.localize(base_index, role_id)?, self.localize(base_index, target_id)?)
+    }
+
+    /// weight_all — Ce qu'elle fait : dans la base de la source, la cible traduite, `weight_all`.
+    pub fn weight_all(&self, source_id: GlobalId, target_id: GlobalId) -> Option<Count> {
+        let (base_index, view, source_node_id) = self.home(source_id)?;
+        view.weight_all(source_node_id, self.localize(base_index, target_id)?)
+    }
+
+    /// pmi — Ce qu'elle fait : dans la base de la source, le rôle et la cible traduits, `pmi`.
+    pub fn pmi(&self, source_id: GlobalId, role_id: GlobalId, target_id: GlobalId) -> Option<PMI> {
+        let (base_index, view, source_node_id) = self.home(source_id)?;
+        view.pmi(source_node_id, self.localize(base_index, role_id)?, self.localize(base_index, target_id)?)
+    }
+
+    /// matching — Ce qu'elle fait : la base est celle de la tête, sinon de la première partie (rien sans l'une ni l'autre) ; les rôles,
+    /// parties, interdits et natures traduits dans cette base (une partie étrangère à la base : liste vide) ; `matching`, globalisé.
+    pub fn matching(&self, head_id: Option<GlobalId>, parts: &[(GlobalId, GlobalId)], forbidden: &[(GlobalId, GlobalId)], natures: &[GlobalId]) -> Vec<GlobalId> {
+        let Some(anchor_id) = head_id.or_else(|| parts.first().map(|&(_, part_id)| part_id)) else { return Vec::new() };
+        let Some((base_index, view, _)) = self.home(anchor_id) else { return Vec::new() };
+        let head_node_id = match head_id {
+            None => None,
+            Some(head_id) => match self.localize(base_index, head_id) {
+                Some(head_node_id) => Some(head_node_id),
+                None => return Vec::new(),
+            },
+        };
+        let (Some(parts), Some(forbidden)) = (self.local_parts(base_index, parts), self.local_parts(base_index, forbidden)) else { return Vec::new() };
+        let Some(natures) = natures.iter().map(|&nature_id| self.localize(base_index, nature_id)).collect::<Option<Vec<NodeId>>>() else { return Vec::new() };
+        self.ids_of(base_index, view.matching(head_node_id, &parts, &forbidden, &natures))
+    }
+
+    /// find — Ce qu'elle fait : dans la base de la tête, les parties traduites, `find`, globalisé.
+    pub fn find(&self, head_id: GlobalId, parts: &[(GlobalId, GlobalId)]) -> Option<GlobalId> {
+        let (base_index, view, head_node_id) = self.home(head_id)?;
+        view.find(head_node_id, &self.local_parts(base_index, parts)?).map(|compound_node_id| self.globalize(base_index, compound_node_id))
     }
 }

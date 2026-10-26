@@ -4,6 +4,12 @@
 //! `list[tuple[int, int]]` devient un `Vec<(u32, u32)>` sans aide) et délègue à `self.0` : aucune logique ici.
 //!
 //! Expose toute la façade : les étapes 1 à 5, 7, 8, 9 et 10 (PMI vivant, familles libres).
+//!
+//! D60 : deux classes de LECTURE SEULE sur des bases sauvées, sans les charger : `Archive` (une base, `Archive.open(chemin)`, les
+//! mêmes noms de méthodes que `Takalaya`, des ids `int` 32 bits) et `Archives` (plusieurs bases lues comme une seule,
+//! `Archives.open([chemins])`, des ids `int` 64 bits `base << 40 | id`, le vocabulaire accordé par le nom). `Takalaya.save` reste la
+//! seule écriture sur le disque.
+use crate::archive::{ArchivedView, Archives};
 use crate::memory::Skeleton;
 use crate::walk::{self, Cursors, Frontier, Operation, Ordering3, Tree, Verdict};
 use crate::{Families, Takalaya, TakalayaError};
@@ -31,6 +37,14 @@ type PyAnswer = (&'static str, f32, f32, Vec<PyPath>);
 /// La classe Python : la façade, dans une struct-tuple.
 #[pyclass(name = "Takalaya")]
 pub struct PyTakalaya(Takalaya);
+
+/// Une base sauvée, mappée en mémoire, lue en place (D60) : `Archive.open(chemin)`. Lecture seule : aucune méthode n'écrit.
+#[pyclass(name = "Archive")]
+pub struct PyArchive(ArchivedView);
+
+/// Plusieurs bases sauvées lues comme une seule (D60) : `Archives.open([chemins])`. Les ids sont des `int` 64 bits `base << 40 | id`.
+#[pyclass(name = "Archives")]
+pub struct PyArchives(Archives);
 
 /// Une frontière de recherche (étape 5), opaque côté Python : on la crée par `Frontier.start(node)`, on la fait avancer par
 /// `Takalaya.step`, on la lit par `partials()` et `parents()`.
@@ -547,8 +561,8 @@ impl PyTakalaya {
     // ── 4. le parcours (étape 5) : les primitives de walk.rs, lues sur la base ; la politique reste en Python ──
     /// step — Exemple : `m.step(Frontier.start(lynx), "closest", 2, width=10, max_depth=3, threshold=0.0)` ; puis
     /// `m.step(f, "follow", agent, …)` ; `"follow"` sans argument suit tous les rôles ; `"diffuse"` n'en prend pas.
-    /// Ce qu'elle fait : traduit le nom de l'opération en `walk::Operation` (une opération inconnue lève `ValueError`), puis rend
-    /// `walk::step(self.0.memory(), &frontier.0, &operation, &cursors)`.
+    /// Ce qu'elle fait : traduit le nom de l'opération en `walk::Operation` par `parse_operation` (une opération inconnue lève
+    /// `ValueError`), puis rend `walk::step(self.0.memory(), &frontier.0, &operation, &cursors)`.
     #[pyo3(signature = (frontier, operation, argument=None, *, width, max_depth, threshold))]
     fn step(
         &self,
@@ -559,13 +573,7 @@ impl PyTakalaya {
         max_depth: u32,
         threshold: f32,
     ) -> PyResult<PyFrontier> {
-        let operation = match (operation, argument) {
-            ("follow", role) => Operation::Follow(role),
-            ("closest", Some(keep)) => Operation::Closest(keep as usize),
-            ("diffuse", None) => Operation::Diffuse,
-            ("compare", Some(axis)) => Operation::Compare(axis),
-            _ => return Err(PyValueError::new_err(format!("opération inconnue : {operation} {argument:?}"))),
-        };
+        let operation = parse_operation(operation, argument)?;
         let cursors = Cursors { width, max_depth, threshold };
         Ok(PyFrontier(walk::step(self.0.memory(), &frontier.0, &operation, &cursors)))
     }
@@ -592,8 +600,8 @@ impl PyTakalaya {
     }
     /// fill — Exemple : `m.fill(manger, [(agent, renard), (patient, souris)], width=10, max_depth=3, threshold=0.0)` rend
     /// `("yes", 1234.5, 0.0, [([(renard, 8, chat), (e, 1, manger)], 300.0, True), …])` : le verdict, la masse des oui, celle des non,
-    /// et les chemins (arêtes, score, polarité). Ce qu'elle fait : construit la question par `Skeleton::canonical` sur la disposition
-    /// de la base, appelle `walk::fill`, aplatit la réponse.
+    /// et les chemins (arêtes, score, polarité). Ce qu'elle fait : `fill_answer` sur la base : la question par `Skeleton::canonical` sur
+    /// la disposition de la base, `walk::fill`, la réponse aplatie.
     #[pyo3(signature = (head, parts, *, width, max_depth, threshold))]
     fn fill(
         &self,
@@ -603,11 +611,367 @@ impl PyTakalaya {
         max_depth: u32,
         threshold: f32,
     ) -> PyAnswer {
-        let question = Skeleton::canonical(&self.0.memory().layout(), head, &parts);
-        let cursors = Cursors { width, max_depth, threshold };
-        let answer = walk::fill(self.0.memory(), &question, &cursors);
-        let paths = answer.paths.into_iter().map(|path| (path.edges, path.score, path.polarity)).collect();
-        (verdict_name(answer.verdict), answer.yes, answer.no, paths)
+        fill_answer(self.0.memory(), head, &parts, Cursors { width, max_depth, threshold })
+    }
+}
+
+/// parse_operation — Ce qu'elle fait : traduit (nom, argument) en `walk::Operation` ; une opération inconnue lève `ValueError`.
+fn parse_operation(operation: &str, argument: Option<u32>) -> PyResult<Operation> {
+    Ok(match (operation, argument) {
+        ("follow", role) => Operation::Follow(role),
+        ("closest", Some(keep)) => Operation::Closest(keep as usize),
+        ("diffuse", None) => Operation::Diffuse,
+        ("compare", Some(axis)) => Operation::Compare(axis),
+        _ => return Err(PyValueError::new_err(format!("opération inconnue : {operation} {argument:?}"))),
+    })
+}
+
+/// fill_answer — Ce qu'elle fait : `walk::fill` sur n'importe quelle lecture (`Read`), la réponse aplatie pour Python.
+fn fill_answer<R: crate::layer::Read + ?Sized>(memory: &R, head: u32, parts: &[(u32, u32)], cursors: Cursors) -> PyAnswer {
+    let question = Skeleton::canonical(&memory.layout(), head, parts);
+    let answer = walk::fill(memory, &question, &cursors);
+    let paths = answer.paths.into_iter().map(|path| (path.edges, path.score, path.polarity)).collect();
+    (verdict_name(answer.verdict), answer.yes, answer.no, paths)
+}
+
+#[pymethods]
+impl PyArchive {
+    /// open — Exemple : `Archive.open("/data/wikipedia-p4.rkyv")` : une méthode de la classe ; un fichier absent ou illisible lève
+    /// `TakalayaError`. Ce qu'elle fait : `Ok(PyArchive(ArchivedView::open(Path::new(path))?))`.
+    #[staticmethod]
+    fn open(path: &str) -> PyResult<Self> {
+        Ok(PyArchive(ArchivedView::open(Path::new(path))?))
+    }
+    /// check — Exemple : `Archive.check(chemin)` valide tous les octets d'un fichier ; lève `TakalayaError` s'il est corrompu.
+    #[staticmethod]
+    fn check(path: &str) -> PyResult<()> {
+        Ok(ArchivedView::check(Path::new(path))?)
+    }
+    /// file_len — Exemple : 730 000 000 pour une part de Wikipédia. Ce qu'elle fait : `self.0.file_len()`.
+    fn file_len(&self) -> usize {
+        self.0.file_len()
+    }
+    fn families(&self) -> HashMap<&'static str, u8> {
+        let families = self.0.families();
+        [("structure", families.structure), ("stats", families.stats), ("nature", families.nature), ("derived", families.derived)].into_iter().collect()
+    }
+    fn text_lang(&self) -> String {
+        self.0.text_lang().to_string()
+    }
+    // ── résoudre, sans rien créer ──
+    fn id(&self, text: &str) -> Option<u32> {
+        self.0.id(text)
+    }
+    fn vocabulary_id(&self, name: &str) -> Option<u32> {
+        self.0.vocabulary_id(name)
+    }
+    /// role — Exemple : `a.role("agent")` rend l'id du rôle, ou `None` : l'archive ne crée rien (`Takalaya.role` crée).
+    fn role(&self, name: &str) -> Option<u32> {
+        self.0.role(name)
+    }
+    fn candidates(&self, lang_name: &str, text: &str) -> Vec<(u32, u32)> {
+        self.0.candidates(lang_name, text)
+    }
+    fn name(&self, node_id: u32) -> Option<String> {
+        self.0.name(node_id).map(str::to_string)
+    }
+    fn name_in(&self, node_id: u32, lang_name: &str) -> Option<String> {
+        self.0.name_in(node_id, lang_name).map(str::to_string)
+    }
+    fn render(&self, node_id: u32) -> String {
+        self.0.render(node_id)
+    }
+    // ── lire, par ids : les mêmes noms et les mêmes tris que `Takalaya` ──
+    fn weight(&self, source: u32, role: u32, target: u32) -> Option<u32> {
+        self.0.weight(source, role, target)
+    }
+    fn weight_all(&self, source: u32, target: u32) -> Option<u32> {
+        self.0.weight_all(source, target)
+    }
+    fn weight_in_family(&self, source: u32, family: u8, role: u32, target: u32) -> Option<u32> {
+        self.0.weight_in_family(source, family, role, target)
+    }
+    fn pmi(&self, source: u32, role: u32, target: u32) -> Option<f32> {
+        self.0.pmi(source, role, target)
+    }
+    fn links(&self, source: u32, role: u32) -> Vec<(u32, u32)> {
+        self.0.links(source, role)
+    }
+    fn links_in_family(&self, source: u32, family: u8, role: u32) -> Vec<(u32, u32)> {
+        self.0.links_in_family(source, family, role)
+    }
+    fn links_all(&self, source: u32) -> Vec<(u32, u32)> {
+        self.0.links_all(source)
+    }
+    fn links_typed(&self, source: u32) -> Vec<(u32, u32, u32)> {
+        self.0.links_typed(source)
+    }
+    fn links_pmi(&self, source: u32) -> Vec<(u32, f32)> {
+        self.0.links_pmi(source)
+    }
+    fn links_lmi(&self, source: u32) -> Vec<(u32, f32)> {
+        self.0.links_lmi(source)
+    }
+    fn sources_all(&self, target: u32) -> Vec<(u32, u32)> {
+        self.0.sources_all(target)
+    }
+    fn sources_in_family(&self, target: u32, family: u8, role: u32) -> Vec<u32> {
+        self.0.sources_in_family(target, family, role)
+    }
+    fn closests(&self, source: u32) -> Vec<(u32, f32)> {
+        self.0.closests(source)
+    }
+    fn derived(&self, source: u32, role: u32) -> Vec<(u32, f32)> {
+        self.0.derived(source, role)
+    }
+    fn roles(&self) -> Vec<u32> {
+        self.0.roles()
+    }
+    fn role_count(&self) -> usize {
+        self.0.role_count()
+    }
+    fn members(&self, nature: u32) -> Vec<u32> {
+        self.0.members(nature)
+    }
+    #[pyo3(name = "has_nature")]
+    fn is(&self, node_id: u32, nature: u32) -> bool {
+        self.0.is(node_id, nature)
+    }
+    fn is_compound(&self, node: u32) -> bool {
+        self.0.is_compound(node)
+    }
+    fn head(&self, compound: u32) -> Option<u32> {
+        self.0.head(compound)
+    }
+    fn parts(&self, compound: u32) -> Vec<(u32, u32)> {
+        self.0.parts(compound)
+    }
+    fn part(&self, compound: u32, role: u32) -> Option<u32> {
+        self.0.part(compound, role)
+    }
+    fn compound_count(&self, compound: u32) -> Option<u32> {
+        self.0.compound_count(compound)
+    }
+    fn occurrences(&self, node: u32, role: u32) -> Vec<u32> {
+        self.0.occurrences(node, role)
+    }
+    fn occurrences_all(&self, node: u32) -> Vec<u32> {
+        self.0.occurrences_all(node)
+    }
+    fn find(&self, head: u32, parts: Vec<(u32, u32)>) -> Option<u32> {
+        self.0.find(head, &parts)
+    }
+    #[pyo3(signature = (head, parts, forbidden, natures))]
+    fn matching(&self, head: Option<u32>, parts: Vec<(u32, u32)>, forbidden: Vec<(u32, u32)>, natures: Vec<u32>) -> Vec<u32> {
+        self.0.matching(head, &parts, &forbidden, &natures)
+    }
+    fn top_level(&self, verb: u32) -> Vec<u32> {
+        self.0.top_level(verb)
+    }
+    fn depth(&self, compound: u32) -> Option<usize> {
+        self.0.depth(compound)
+    }
+    fn is_negated(&self, compound: u32) -> bool {
+        self.0.is_negated(compound)
+    }
+    fn modality(&self, compound: u32) -> Option<u32> {
+        self.0.modality(compound)
+    }
+    fn tense(&self, compound: u32) -> Option<u32> {
+        self.0.tense(compound)
+    }
+    fn aspect(&self, compound: u32) -> Option<u32> {
+        self.0.aspect(compound)
+    }
+    fn quantifier(&self, group: u32) -> Option<u32> {
+        self.0.quantifier(group)
+    }
+    fn numeric(&self, node: u32) -> Option<f64> {
+        self.0.numeric(node)
+    }
+    fn quantities(&self, source: u32, role: u32) -> Vec<(f64, u32, Option<u32>, u32)> {
+        self.0.quantities(source, role)
+    }
+    fn provenance(&self, compound: u32) -> Vec<u32> {
+        self.0.provenance(compound)
+    }
+    fn seen(&self, compound: u32) -> Option<(u32, u32)> {
+        self.0.seen(compound)
+    }
+    fn surface(&self, compound: u32, lang_name: &str) -> Option<String> {
+        self.0.surface(compound, lang_name).map(str::to_string)
+    }
+    fn confidence(&self, node: u32) -> Option<f32> {
+        self.0.confidence(node)
+    }
+    fn motifs(&self) -> Vec<(Vec<u32>, Option<u32>, f32)> {
+        self.0.motifs()
+    }
+    fn notion_count(&self) -> usize {
+        self.0.notion_count()
+    }
+    fn allocated(&self) -> u32 {
+        self.0.allocated()
+    }
+    // ── le parcours (étape 5) sur l'archive : le même `walk.rs`, par le trait `Read` ──
+    #[pyo3(signature = (frontier, operation, argument=None, *, width, max_depth, threshold))]
+    fn step(&self, frontier: &PyFrontier, operation: &str, argument: Option<u32>, width: usize, max_depth: u32, threshold: f32) -> PyResult<PyFrontier> {
+        let operation = parse_operation(operation, argument)?;
+        Ok(PyFrontier(walk::step(&self.0, &frontier.0, &operation, &Cursors { width, max_depth, threshold })))
+    }
+    fn trace(&self, frontier: &PyFrontier, node: u32) -> Vec<u32> {
+        walk::trace(&frontier.0, node)
+    }
+    fn trace_roles(&self, frontier: &PyFrontier, node: u32) -> Vec<(u32, u32, u32)> {
+        walk::trace_roles(&self.0, &frontier.0, node)
+    }
+    fn proximity(&self, node: u32, region: Vec<u32>) -> f32 {
+        walk::proximity(&self.0, node, &region)
+    }
+    fn compare(&self, left: u32, right: u32, axis: u32, max_depth: u32) -> &'static str {
+        ordering_name(walk::compare(&self.0, left, right, axis, max_depth))
+    }
+    fn plan(&self, goal: u32, roles: Vec<u32>, max_depth: u32) -> PyTree {
+        PyTree::from_tree(&walk::plan(&self.0, goal, &roles, max_depth))
+    }
+    #[pyo3(signature = (head, parts, *, width, max_depth, threshold))]
+    fn fill(&self, head: u32, parts: Vec<(u32, u32)>, width: usize, max_depth: u32, threshold: f32) -> PyAnswer {
+        fill_answer(&self.0, head, &parts, Cursors { width, max_depth, threshold })
+    }
+}
+
+#[pymethods]
+impl PyArchives {
+    /// open — Exemple : `Archives.open(["p0.rkyv", "p1.rkyv"])` : une méthode de la classe ; une liste vide ou un fichier illisible lève
+    /// `TakalayaError`. Ce qu'elle fait : `Ok(PyArchives(Archives::open(&paths)?))`.
+    #[staticmethod]
+    fn open(paths: Vec<String>) -> PyResult<Self> {
+        Ok(PyArchives(Archives::open(&paths)?))
+    }
+    /// compose / decompose — Exemple : `Archives.compose(3, 57) == 3 << 40 | 57` ; `Archives.decompose(3 << 40 | 57) == (3, 57)`.
+    #[staticmethod]
+    fn compose(base: usize, node_id: u32) -> u64 {
+        crate::archive::compose(base, node_id)
+    }
+    #[staticmethod]
+    fn decompose(global_id: u64) -> (usize, u32) {
+        crate::archive::decompose(global_id)
+    }
+    fn base_count(&self) -> usize {
+        self.0.base_count()
+    }
+    fn allocated_in(&self, base: usize) -> Option<u32> {
+        self.0.allocated_in(base)
+    }
+    fn families(&self) -> HashMap<&'static str, u8> {
+        let families = self.0.families();
+        [("structure", families.structure), ("stats", families.stats), ("nature", families.nature), ("derived", families.derived)].into_iter().collect()
+    }
+    fn text_lang(&self) -> String {
+        self.0.text_lang().to_string()
+    }
+    // ── résoudre ──
+    fn id(&self, text: &str) -> Option<u64> {
+        self.0.id(text)
+    }
+    fn ids(&self, text: &str) -> Vec<u64> {
+        self.0.ids(text)
+    }
+    fn twins(&self, node_id: u64) -> Vec<u64> {
+        self.0.twins(node_id)
+    }
+    fn vocabulary_id(&self, name: &str) -> Option<u64> {
+        self.0.vocabulary_id(name)
+    }
+    fn role(&self, name: &str) -> Option<u64> {
+        self.0.role(name)
+    }
+    fn name(&self, node_id: u64) -> Option<String> {
+        self.0.name(node_id).map(str::to_string)
+    }
+    fn name_in(&self, node_id: u64, lang_name: &str) -> Option<String> {
+        self.0.name_in(node_id, lang_name).map(str::to_string)
+    }
+    fn render(&self, node_id: u64) -> String {
+        self.0.render(node_id)
+    }
+    // ── lire, par ids globaux ──
+    fn roles(&self) -> Vec<u64> {
+        self.0.roles()
+    }
+    fn members(&self, nature: u64) -> Vec<u64> {
+        self.0.members(nature)
+    }
+    #[pyo3(name = "has_nature")]
+    fn is(&self, node_id: u64, nature: u64) -> bool {
+        self.0.is(node_id, nature)
+    }
+    fn is_compound(&self, node: u64) -> bool {
+        self.0.is_compound(node)
+    }
+    fn head(&self, compound: u64) -> Option<u64> {
+        self.0.head(compound)
+    }
+    fn parts(&self, compound: u64) -> Vec<(u64, u64)> {
+        self.0.parts(compound)
+    }
+    fn part(&self, compound: u64, role: u64) -> Option<u64> {
+        self.0.part(compound, role)
+    }
+    fn compound_count(&self, compound: u64) -> Option<u32> {
+        self.0.compound_count(compound)
+    }
+    fn numeric(&self, node: u64) -> Option<f64> {
+        self.0.numeric(node)
+    }
+    fn provenance(&self, compound: u64) -> Vec<u64> {
+        self.0.provenance(compound)
+    }
+    fn occurrences(&self, node: u64, role: u64) -> Vec<u64> {
+        self.0.occurrences(node, role)
+    }
+    fn occurrences_all(&self, node: u64) -> Vec<u64> {
+        self.0.occurrences_all(node)
+    }
+    fn links_typed(&self, source: u64) -> Vec<(u64, u64, u32)> {
+        self.0.links_typed(source)
+    }
+    fn links(&self, source: u64, role: u64) -> Vec<(u64, u32)> {
+        self.0.links(source, role)
+    }
+    fn links_all(&self, source: u64) -> Vec<(u64, u32)> {
+        self.0.links_all(source)
+    }
+    fn sources_all(&self, target: u64) -> Vec<(u64, u32)> {
+        self.0.sources_all(target)
+    }
+    fn links_pmi(&self, source: u64) -> Vec<(u64, f32)> {
+        self.0.links_pmi(source)
+    }
+    fn links_lmi(&self, source: u64) -> Vec<(u64, f32)> {
+        self.0.links_lmi(source)
+    }
+    fn closests(&self, source: u64) -> Vec<(u64, f32)> {
+        self.0.closests(source)
+    }
+    fn weight(&self, source: u64, role: u64, target: u64) -> Option<u32> {
+        self.0.weight(source, role, target)
+    }
+    fn weight_all(&self, source: u64, target: u64) -> Option<u32> {
+        self.0.weight_all(source, target)
+    }
+    fn pmi(&self, source: u64, role: u64, target: u64) -> Option<f32> {
+        self.0.pmi(source, role, target)
+    }
+    #[pyo3(signature = (head, parts, forbidden, natures))]
+    fn matching(&self, head: Option<u64>, parts: Vec<(u64, u64)>, forbidden: Vec<(u64, u64)>, natures: Vec<u64>) -> Vec<u64> {
+        self.0.matching(head, &parts, &forbidden, &natures)
+    }
+    fn find(&self, head: u64, parts: Vec<(u64, u64)>) -> Option<u64> {
+        self.0.find(head, &parts)
+    }
+    fn notion_count(&self) -> usize {
+        self.0.notion_count()
     }
 }
 
@@ -618,6 +982,8 @@ impl PyTakalaya {
 #[pymodule]
 fn takalaya(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyTakalaya>()?;
+    module.add_class::<PyArchive>()?;
+    module.add_class::<PyArchives>()?;
     module.add_class::<PyFrontier>()?;
     module.add_class::<PyTree>()?;
     module.add("TakalayaError", module.py().get_type::<TakalayaException>())?;

@@ -5,7 +5,7 @@
 
 > **Vérifiée sur l'implémentation de référence le 5 septembre 2026** (`cours/reference/
 > layer.rs.txt`, `night.rs.txt`, `archive.rs.txt` ; `code/tests/layers.rs`
-> 11/11 + T8.7, `night.rs` 4/4 + T8.19, `archived.rs` 2/2). D39/D40, D49, D50, D52.
+> 11/11 + T8.7, `night.rs` 4/4 + T8.19, `archived.rs` 5/5 + T8.23). D39/D40, D49, D50, D52, D60.
 
 **Objectif :** la mémoire courte comme **piles de deltas** sur une base gelée (les calques) ;
 la **nuit** — consolidation, alias, PMI, similaires, schémas, exceptions, motifs — comme des
@@ -1155,10 +1155,77 @@ canonique valide → lisible). **L'étape 8 est finie.**
 
 ---
 
+## Pas 5 bis — `archive.rs` et `memory/archived.rs` : l'archive porte TOUTE la lecture ; plusieurs archives, une base (D60, 26 octobre 2026)
+
+**Le besoin.** Wikipédia anglais (6,4 M d'articles) est ingéré en ~16 bases `.rkyv` de 2 à 7 Go. Une base chargée par `Takalaya::load` prend
+~2× la taille du fichier en mémoire : seize bases chargées ne tiennent pas. Le marcheur de Cortex (`poc/intellect/marcheur.py`, classe `Graphe`,
+et `plongements.py`) ne lit que ; il doit lire les seize bases SANS les charger. Le pas 5 n'offrait que six lectures (`weight`, `weight_all`,
+`links_all`, `compound_count`, `name`, `id`) et l'archive n'était pas exposée au pont Python.
+
+**Ce qui est ajouté.**
+
+- **`memory/archived.rs`** — `impl ArchivedMemory` : les lectures de `reads.rs`, `compound.rs`, `pmi.rs` et `columns.rs`, réécrites sur les
+  octets du fichier mappé : `weight`, `weight_all`, `pmi`, `has`, `links`, `links_all`, `links_typed`, `edges_with_pmi`, `sources`,
+  `sources_all`, `out_count`, `head`, `is_compound`, `compound_count`, `parts`, `part`, `has_part`, `occurrences`, `skeleton_of`, `find`,
+  `is_top_level`, `depth`, `matching`, `closests`, `numeric`, `seen`, `provenance`, `surface`, `confidence`, `motif_confidence`, `motifs`,
+  `layout`, `exists`, `ids`, `margin`. Les trois accès de base : `famrole_range` (une tranche ou une famille : deux `partition_point` dans un
+  `Small` archivé ; dans un `Large`, le parcours trié de l'`ArchivedBTreeMap`, qui n'a pas de recherche par plage, sauté jusqu'à la borne basse et
+  arrêté après la borne haute), `get` (recherche binaire dans un `Small` ; `get_key_value_with` dans un `Large`), et les tables archivées
+  consultées par `get_with` (la clé native et une comparaison avec la clé archivée : `numbers`, `seen`, `provenance`, `surface`, `motifs`,
+  `skeletons`, `collisions`, `confidence`). Un trait `ArchivedValue` (`count()`, `pmi()`) unifie `ArchivedEdge` (table sortante) et `u32_le`
+  (table entrante, le miroir sans PMI).
+- **`archive.rs`** — `ArchivedView` porte toutes les lectures de la façade, aux mêmes noms, mêmes tris (D19 : compte décroissant puis id,
+  par `sorted_by_count` partagé avec `lib.rs`), mêmes refus (rien n'est créé : `role(name)` rend l'id d'un rôle EXISTANT, ou rien) :
+  `families`, `layout`, `text_lang`, `name`, `name_in`, `id`, `vocabulary_id`, `role`, `candidates`, `notion_count`, `allocated`, `render`,
+  `is`, `members`, `roles`, `role_count`, `weight`, `weight_all`, `weight_in_family`, `pmi`, `links`, `links_in_family`, `links_all`,
+  `links_typed`, `sources_all`, `sources_in_family`, `links_pmi`, `links_lmi`, `closests`, `derived`, `compound_count`, `is_compound`,
+  `head`, `parts`, `part`, `occurrences`, `occurrences_all`, `find`, `matching`, `top_level`, `depth`, `is_negated`, `modality`, `tense`,
+  `aspect`, `quantifier`, `numeric`, `quantities`, `provenance`, `seen`, `surface`, `confidence`, `motifs`, `file_len`.
+- **`impl Read for ArchivedView`** (le trait de `layer.rs`) : tout `walk.rs` lit une archive comme la base — `step(&view, …)`, `fill`,
+  `compare`, `plan`, `proximity`, `trace_roles` sont le même code (T8.21). C'est la factorisation : le raisonneur n'est écrit qu'une fois ;
+  les lectures de bas niveau, elles, sont écrites deux fois (natif / archivé), parce que les types archivés (`u32_le`, `ArchivedTuple2`,
+  `ArchivedBTreeMap` sans plage) n'ont pas les méthodes d'`Adj` ; un trait commun demanderait de réécrire les lectures natives sur des
+  itérateurs boîtés et de remesurer T5.7 et T8.7 — à faire plus tard si le besoin vient.
+- **`Archives`** : plusieurs archives lues comme une seule base. Un id est un `GlobalId = u64` : `base << 40 | id` (`compose`, `decompose`,
+  `BASE_SHIFT = 40`) ; un id de la base 0 est le même nombre dans `Archives` et dans son `ArchivedView`. Chaque lecture s'adresse à la base de
+  l'id. Le **vocabulaire est accordé par le nom** : « agent » a l'id 70 dans la base 0 et 65 dans la base 3 (les rôles se créent à l'ingestion
+  dans l'ordre rencontré) ; dans `Archives` il a UN id, celui de la première base qui le connaît, et `links_typed` d'un nœud de la base 3 rend
+  70 — sinon le marcheur, qui apprend un trait par rôle, verrait seize rôles « agent ». Un rôle que seule la base 3 connaît garde l'id composé
+  `3 << 40 | id`. Les notions des textes ne sont pas réunies : « paris » de la base 0 et de la base 3 sont deux ids ; `id(text)` rend le
+  premier, `ids(text)` tous, `twins(id)` les mêmes noms dans les autres bases (le pont d'une base à l'autre pour le marcheur). Lectures :
+  `open`, `base_count`, `view`, `allocated_in`, `id`, `ids`, `twins`, `vocabulary_id`, `role`, `roles`, `members`, `name`, `name_in`,
+  `render`, `text_lang`, `families`, `notion_count`, `is`, `is_compound`, `head`, `parts`, `part`, `compound_count`, `numeric`, `provenance`,
+  `occurrences`, `occurrences_all`, `links_typed`, `links`, `links_all`, `sources_all`, `links_pmi`, `links_lmi`, `closests`, `weight`,
+  `weight_all`, `pmi`, `matching`, `find`. Un lien entre deux bases n'existe pas : `weight(s, r, c)` avec `s` et `c` de bases différentes
+  rend rien.
+- **Le pont Python** (`python.rs`, feature `python`) : la classe `Archive` (`Archive.open(chemin)`, `Archive.check(chemin)`, toutes les
+  lectures ci-dessus aux noms de `Takalaya`, plus `step`, `trace`, `trace_roles`, `proximity`, `compare`, `plan`, `fill` sur l'archive) et la
+  classe `Archives` (`Archives.open([chemins])`, `Archives.compose`, `Archives.decompose`, les lectures par ids 64 bits). Aucune écriture :
+  `Takalaya.save` reste la seule. `ids.rs` : `ArchivedIdSpace::allocated`.
+
+**Mesures (T8.23, release, 26 octobre 2026, fichier écrit en pointeurs 64 bits).** 1 000 000 d'événements, fichier 103,5 Mo : ouverture 22 µs,
+mémoire résidente +0,0 Mo à l'ouverture (au-delà de 64 Mio, `open` ne valide ni ne lit rien) ; 2 000 nœuds lus au hasard (`links_typed`,
+`parts`, `name`, `provenance`) en 4,7 ms, +70 Mo résidents ; le `load` de la même base : 358 ms. 7 000 000 d'événements, fichier 687 Mo :
+ouverture 23 µs, +0,0 Mo ; 2 000 nœuds en 13 ms, +257 Mo résidents ; `load` : 2,83 s. Ce qui devient résident à la lecture est du CACHE DE
+PAGES, pas du tas : chaque nœud touche ~6 endroits du fichier (sa case, ses deux tables, `of_notion`, l'étiquette, la provenance) et le noyau
+mappe 64 Kio autour de chaque défaut de page, soit ~128 Ko par nœud visité ; ces pages sont réclamables et partagées entre processus. Seize
+bases de 687 Mo ouvertes coûtent 0 ; leurs pages lues tiennent dans les 62 Go du serveur.
+
+**Vert quand :** `t8_20` (une base de 297 ids avec composés, groupes, événements enchâssés, quantités, négations, provenance, surface,
+jours, motifs, dérivés, deux langues, PMI : CHAQUE lecture de l'archive égale la lecture de la base chargée, sur tous les ids), `t8_21`
+(`step`, `fill`, `compare`, `proximity` par le trait `Read` : mêmes partiels, même verdict), `t8_22` (deux bases aux rôles créés dans un ordre
+différent : ids composés, vocabulaire par le nom, `twins`, chaque lecture dans la base de l'id, un lien inter-bases rend rien), `t8_23`
+(ignoré, perf : ouverture < 50 ms, +0 résident à l'ouverture, fichier > 64 Mio), `test_archive` (Python : `Archive` et `Archives`, lecture seule :
+pas d'`accumulate`, de `save` ni d'`intern`). `archived.rs` 5/5 + T8.23 ; `python` 7/7.
+
+---
+
 ## Fin d'étape
 
 - [x] `layers` 11/11 + T8.7 (3,5 ms contre 1,3 ms) · `night` 4/4 + T8.19 (1,8 s) · `archived` 2/2 (ouverture 0,3 ms) · étapes 1–7
       vertes · `cargo clippy` 0 · `cargo test --doc` 1/1 (le `compile_fail` de `freeze`) — le 25 octobre 2026
+- [x] Pas 5 bis (D60) : `archived` 5/5 + T8.23 (ouverture 22 µs, +0 résident ; 687 Mo) · `test_takalaya.py` 7/7 · `cargo clippy` 0 avec et
+      sans `--features python` — le 26 octobre 2026
 - [x] `SPECS-A-CADRER.md` : D40.8 tranchés (conflits : le dernier gagne, signalé) ; D49 (garde des 10 voisins) ; D50 (masquage à la
       classe près, parents : le plus fort reste) — amendements datés du 25 octobre 2026
 - [x] **commit + push, deux dépôts.**
@@ -1169,7 +1236,7 @@ canonique valide → lisible). **L'étape 8 est finie.**
 
 | Magasin | Qui écrit | Qui lit | Mécanisme |
 |---|---|---|---|
-| base | personne | N fils | `Arc<Memory>` ou `ArchivedView` |
+| base | personne | N fils | `Arc<Memory>` ou `ArchivedView` (`Send + Sync` : le pointeur vise dans la map possédée) ; seize bases : `Archives` |
 | calque ouvert | son contexte | son raisonneur | possession `&mut` |
 | calques gelés | personne | toutes les vues | `Arc<Layer>` |
 | `Symbols` + `IdSpace` | tout contexte, sur mot neuf / id neuf | tous | `RwLock` append-only ; `AtomicU32` |
