@@ -5,7 +5,7 @@ edition = "2024"
 
 [dependencies]
 # Sérialisation de la mémoire sur disque (SPECS-GLOBALES §4.7, décision rkyv).
-rkyv = "0.8"
+rkyv = { version = "0.8", features = ["pointer_width_64"] }   # 64 bits : une base de plus de 2 Go se sauve (Wikipédia anglais, 20 parts ≈ 3,6 Go, échouait en 32 bits)
 # D41 : hachage rapide (Fx) pour les clés entières de memory.rs — 3,5× en lecture.
 rustc-hash = "2"
 # Étape 8 : la nuit calcule par tête et par notion en parallèle.
