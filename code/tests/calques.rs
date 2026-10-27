@@ -712,7 +712,7 @@ fn t11_16_conversation() {
     assert_eq!(t.weight(paule, is, mother), Some(1));                                // la projection a suivi
 }
 
-/// T11.17 — l'aller-retour exact (V3 F7) : chaque fichier de `code/src/` (et de `../Cortex/poc/`, s'il est là), découpé en un nœud par
+/// T11.17 — l'aller-retour exact (V3 F7) : chaque fichier de `code/src/` (et de `../poc/` (takalaya vit dans `Cortex/takalaya/`), s'il est là), découpé en un nœud par
 /// ligne, se rend octet pour octet ; remplacer une ligne ne change que cette ligne ; `fold_into` puis `render_source` rend le texte
 /// modifié, et l'étendue de la ligne suivante est décalée.
 #[test]
@@ -734,7 +734,7 @@ fn t11_17_exact_round_trip() {
     }
     collect(&manifest.join("src"), "rs", &mut files);
     let rust_count = files.len();
-    collect(&manifest.join("../../Cortex/poc"), "py", &mut files);
+    collect(&manifest.join("../../poc"), "py", &mut files);
     assert!(rust_count >= 10, "{rust_count} fichiers Rust");
     let mut t = Takalaya::new("en", FAMILIES);
     let (projet_type, fichier_type) = (t.intern("projet").unwrap(), t.intern("fichier").unwrap());
@@ -907,7 +907,7 @@ fn t11_19_archive_reads_calques() {
 
 // ═══════════════════════════════ après l'étape 11 — D74 l'occurrence, D75 la portée réglée par le schéma ═══════════════════════════════
 
-/// Le début de `est_annee`, recopié de `../Cortex/poc/ingestion/dates.py` (lignes 55 à 57) : `n` y est écrit une fois et lu deux fois.
+/// Le début de `est_annee`, recopié de `../poc/ingestion/dates.py` (lignes 55 à 57) : `n` y est écrit une fois et lu deux fois.
 const EST_ANNEE_PY: &str = "def est_annee(texte: str) -> bool:\n    n = _entier(texte)\n    return n is not None and 1000 <= n <= 2100\n";
 
 /// T11.20 — D74 : chaque occurrence lue dans le texte est un nœud, avec sa propre étendue ; la partie `octet` qui les sépare ne se
