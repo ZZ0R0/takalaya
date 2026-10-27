@@ -542,3 +542,240 @@ fn t11_12_two_vocabularies() {
     assert_eq!(s.t.adopt_in_schema(s.python, agent), Err(TakalayaError::AlreadyInCalque { node: agent, calque: s.prose }));
     assert_eq!(s.t.declare_type(s.est_date, "t"), Err(TakalayaError::NotASchema(s.est_date)));
 }
+
+// ═══════════════════════════════ pas 5 — F10 les versions posées, F7 les étendues et le rendu (D69, D70) ═══════════════════════════════
+
+use takalaya::layer::Read;
+use takalaya::reserved::ASSOC;
+
+/// T11.13 — l'exemple guitare de l'étape 8 (SPEC 5.11.3), à travers une version de la façade posée sur toute la base : 12 403 / 0 / 1 ;
+/// la base n'a pas bougé ; `rewind_version` jette l'ouvert ; `fold_into` verse la version.
+#[test]
+fn t11_13_guitar_through_a_version() {
+    let mut t = Takalaya::new("fr", FAMILIES);
+    let (g, c, l, m) = (t.intern("guitare").unwrap(), t.intern("corde").unwrap(), t.intern("luthier").unwrap(), t.intern("micro").unwrap());
+    t.accumulate(g, ASSOC, c, 12_400).unwrap();
+    let v = t.open_version(None).unwrap();
+    t.version_accumulate(v, g, ASSOC, c, 3).unwrap();
+    t.version_accumulate(v, g, ASSOC, l, 2).unwrap();
+    t.commit_version(v).unwrap();                                                    // v1
+    t.version_set(v, g, ASSOC, l, 0).unwrap();
+    t.commit_version(v).unwrap();                                                    // v2
+    t.version_accumulate(v, g, ASSOC, m, 1).unwrap();                                // v3, ouvert
+    assert_eq!(t.version_weight(v, g, ASSOC, c).unwrap(), Some(12_403));
+    assert_eq!(t.version_weight(v, g, ASSOC, l).unwrap(), Some(0));
+    assert_eq!(t.version_weight(v, g, ASSOC, m).unwrap(), Some(1));
+    assert_eq!((t.weight(g, ASSOC, c), t.weight(g, ASSOC, l), t.weight(g, ASSOC, m)), (Some(12_400), None, None));
+    t.rewind_version(v).unwrap();                                                    // v3 jeté
+    assert_eq!(t.version_weight(v, g, ASSOC, m).unwrap(), None);
+    assert_eq!(t.version_weight(v, g, ASSOC, c).unwrap(), Some(12_403));
+    let w = t.open_version(None).unwrap();                                           // une autre pile ne voit rien
+    assert_eq!(t.version_weight(w, g, ASSOC, c).unwrap(), Some(12_400));
+    assert_eq!(t.fold_into(v).unwrap(), 0);
+    assert_eq!((t.weight(g, ASSOC, c), t.weight(g, ASSOC, l)), (Some(12_403), Some(0)));
+    assert_eq!(t.version_weight(v, g, ASSOC, c), Err(TakalayaError::NoVersion(v)));
+    t.drop_version(w).unwrap();
+    assert_eq!(t.drop_version(w), Err(TakalayaError::NoVersion(w)));
+}
+
+/// Le texte de `dates.py` du test, et ses deux lignes.
+const DATES_PY: &str = "FORME_DATE = r\"d:\\d{4}-\\d{2}-\\d{2}\"\ndef est_date(base):\n    return FORME_DATE.match(base)\n";
+
+/// Le projet, avec le texte de `dates.py`, une ligne par nœud (avec son étendue) et le littéral du motif.
+struct Fichier {
+    p: Projet,
+    lines: Vec<NodeId>,
+    literal: NodeId,
+    literal_span: (u32, u32),
+}
+
+fn fichier() -> Fichier {
+    let mut p = projet();
+    p.t.set_source(p.dates, DATES_PY).unwrap();
+    let mut lines = Vec::new();
+    let mut offset = 0u32;
+    for (index, line) in DATES_PY.split_inclusive('\n').enumerate() {
+        let node_id = p.t.intern_in_calque(p.dates, &format!("ligne {}", index + 1), None).unwrap();
+        p.t.set_span(node_id, p.dates, offset, offset + line.len() as u32).unwrap();
+        lines.push(node_id);
+        offset += line.len() as u32;
+    }
+    let literal_text = "r\"d:\\d{4}-\\d{2}-\\d{2}\"";
+    let literal = p.t.intern(literal_text).unwrap();
+    let start = DATES_PY.find(literal_text).unwrap() as u32;
+    let literal_span = (start, start + literal_text.len() as u32);
+    p.t.set_span(literal, p.dates, literal_span.0, literal_span.1).unwrap();
+    Fichier { p, lines, literal, literal_span }
+}
+
+/// T11.14 — une version posée sur `dates.py` : remplacer le motif ne change que ses octets ; une version posée sur un autre fichier
+/// ne le voit pas ; `rewind_version` rend le fichier identique octet pour octet ; une écriture hors du sous-arbre est refusée ;
+/// `fold_into` réécrit le texte et décale les étendues.
+#[test]
+fn t11_14_version_on_a_file() {
+    let mut f = fichier();
+    let t = &mut f.p.t;
+    assert_eq!(f.literal_span, (13, 35));
+    assert_eq!(t.render_source(f.p.dates, None).unwrap(), DATES_PY);                  // l'aller-retour sans version
+    let new_literal = t.intern("r\"d:\\d{4}\"").unwrap();
+    let v = t.open_version(Some(f.p.dates)).unwrap();
+    let w = t.open_version(Some(f.p.vers)).unwrap();
+    t.version_replace(v, f.literal, new_literal).unwrap();
+    let expected = DATES_PY.replace("r\"d:\\d{4}-\\d{2}-\\d{2}\"", "r\"d:\\d{4}\"");
+    let rendered = t.render_source(f.p.dates, Some(v)).unwrap();
+    assert_eq!(rendered, expected);
+    assert_eq!(&rendered[..13], &DATES_PY[..13]);                                      // les octets d'avant
+    assert_eq!(&rendered[23..], &DATES_PY[35..]);                                      // et d'après : intacts (le motif : 22 → 10 octets)
+    assert_eq!(t.render_source(f.p.dates, Some(w)).unwrap(), DATES_PY);               // l'autre fichier ne voit rien
+    assert_eq!(t.render_source(f.p.dates, None).unwrap(), DATES_PY);                  // la base non plus
+    t.rewind_version(v).unwrap();
+    assert_eq!(t.render_source(f.p.dates, Some(v)).unwrap().as_bytes(), DATES_PY.as_bytes());
+    // hors du sous-arbre : refusé
+    let (appel, fonction) = (t.intern("appel").unwrap(), t.role("fonction").unwrap());
+    assert_eq!(t.version_compound_in(v, f.p.ecrire, appel, &[(fonction, f.p.est_date)], 1),
+        Err(TakalayaError::OutsideVersion { calque: f.p.dates, node: f.p.ecrire }));
+    assert_eq!(t.version_accumulate(v, f.p.ecrire, ASSOC, f.p.est_date, 1),
+        Err(TakalayaError::OutsideVersion { calque: f.p.dates, node: f.p.ecrire }));
+    assert_eq!(t.version_replace(w, f.literal, new_literal),
+        Err(TakalayaError::OutsideVersion { calque: f.p.vers, node: f.literal }));
+    // dans le sous-arbre : une ligne écrite dans est_date, invisible depuis l'autre version et la base
+    let (line, created) = t.version_compound_in(v, f.p.est_date, appel, &[(fonction, f.p.est_date)], 1).unwrap();
+    assert!(created);
+    assert_eq!(t.version_calque_members(v, f.p.est_date, None).unwrap(), vec![line]);
+    assert_eq!(t.version_calque_members(w, f.p.est_date, None).unwrap(), Vec::<NodeId>::new());
+    assert_eq!(t.calque_members(f.p.est_date, None), Vec::<NodeId>::new());
+    // consolider : le texte réécrit, les étendues décalées
+    t.version_replace(v, f.literal, new_literal).unwrap();
+    t.fold_into(v).unwrap();
+    assert_eq!(t.render_source(f.p.dates, None).unwrap(), expected);
+    assert_eq!(t.source(f.p.dates), Some(expected.as_str()));
+    assert_eq!(t.span(new_literal), Some((f.p.dates, 13, 23)));
+    assert_eq!(t.span(f.literal), None);
+    assert_eq!(t.span(f.lines[0]), Some((f.p.dates, 0, 24)));                          // la ligne englobante : sa fin (36 → 24)
+    let second = DATES_PY.split_inclusive('\n').nth(1).unwrap().len() as u32;
+    assert_eq!(t.span(f.lines[1]), Some((f.p.dates, 24, 24 + second)));                // la suivante : décalée de −12
+    assert_eq!(t.span_line(f.lines[2]), Some(3));
+    assert_eq!(t.calque_members(f.p.est_date, None), vec![line]);
+    // une étendue hors du texte est refusée
+    assert_eq!(t.set_span(f.literal, f.p.dates, 0, 999), Err(TakalayaError::BadSpan { node: f.literal, start: 0, end: 999 }));
+}
+
+/// T11.15 — un schéma modifié dans une version ne change ce qui est accepté que dans cette version.
+#[test]
+fn t11_15_schema_changed_in_a_version() {
+    let mut s = schemas();
+    let decorateur = s.t.role("décorateur_global").unwrap();                         // un rôle de la base, d'aucun schéma
+    let fonction_def = s.t.declare_type(s.python, "fonction_def").unwrap();
+    let refused = || -> Result<(NodeId, bool), TakalayaError> {
+        Err(TakalayaError::Schema(SchemaError::RoleNotAllowed { calque: s.est_date, role: decorateur, calque_type: s.py_fonction }))
+    };
+    assert_eq!(s.t.compound_in(s.est_date, fonction_def, &[(decorateur, s.x)], 1), refused());
+    let v = s.t.open_version(None).unwrap();
+    let w = s.t.open_version(None).unwrap();
+    s.t.version_fact(v, decorateur, DANS, s.python).unwrap();                         // la règle change dans v seulement
+    let (line, _) = s.t.version_compound_in(v, s.est_date, fonction_def, &[(decorateur, s.x)], 1).unwrap();
+    assert_eq!(s.t.version_compound_in(w, s.est_date, fonction_def, &[(decorateur, s.x)], 1), refused());
+    assert_eq!(s.t.compound_in(s.est_date, fonction_def, &[(decorateur, s.x)], 1), refused());
+    assert!(s.t.version_is(v, decorateur, takalaya::reserved::ROLE).unwrap());
+    assert_eq!(s.t.version_calque_members(v, s.est_date, None).unwrap().iter().filter(|&&id| id == line).count(), 1);
+}
+
+/// T11.16 — la conversation (V3 F10) : « Actually she was called Paule » écrit `mother{of: Jean-Pierre Jeunet, is: Paule Jeunet}` dans
+/// la version posée sur le calque de la conversation ; la version voit les deux mères, la base garde Paulette seule ; `fold_into` verse
+/// le fait.
+#[test]
+fn t11_16_conversation() {
+    let mut t = Takalaya::new("en", FAMILIES);
+    let (conversation_type, mother) = (t.intern("conversation").unwrap(), t.intern("mother").unwrap());
+    let (jeunet, paulette, paule) = (t.intern("Jean-Pierre Jeunet").unwrap(), t.intern("Paulette Jeunet").unwrap(), t.intern("Paule Jeunet").unwrap());
+    let (of, is) = (t.role("of").unwrap(), t.role("is").unwrap());
+    let (known, _) = t.compound(mother, &[(of, jeunet), (is, paulette)], 1).unwrap();
+    let conversations = t.create_calque(None, conversation_type, "conversations").unwrap();
+    let chat = t.create_calque(Some(conversations), conversation_type, "chat 2026-10-27").unwrap();
+    let other_chat = t.create_calque(Some(conversations), conversation_type, "chat 2026-10-26").unwrap();
+    let v = t.open_version(Some(chat)).unwrap();
+    let (said, created) = t.version_compound_in(v, chat, mother, &[(of, jeunet), (is, paule)], 1).unwrap();
+    assert!(created);
+    assert_eq!(t.version_matching(v, Some(mother), &[(of, jeunet)]).unwrap(), vec![known, said]);
+    assert_eq!(t.matching(Some(mother), &[(of, jeunet)], &[], &[]), vec![known]);    // la base garde Paulette seule
+    assert_eq!(t.version_compound_in(v, other_chat, mother, &[(of, jeunet), (is, paule)], 1),
+        Err(TakalayaError::OutsideVersion { calque: chat, node: other_chat }));
+    assert_eq!(t.version_accumulate(v, jeunet, of, paule, 1), Err(TakalayaError::OutsideVersion { calque: chat, node: jeunet }));
+    let reader = t.version_reader(v).unwrap();
+    assert_eq!(reader.part(said, is), Some(paule));
+    drop(reader);
+    t.fold_into(v).unwrap();
+    let mut both = t.matching(Some(mother), &[(of, jeunet)], &[], &[]);
+    both.sort();
+    assert_eq!(both, vec![known, said]);
+    assert_eq!(t.calque_members(chat, None), vec![said]);
+    assert_eq!(t.weight(paule, is, mother), Some(1));                                // la projection a suivi
+}
+
+/// T11.17 — l'aller-retour exact (V3 F7) : chaque fichier de `code/src/` (et de `../Cortex/poc/`, s'il est là), découpé en un nœud par
+/// ligne, se rend octet pour octet ; remplacer une ligne ne change que cette ligne ; `fold_into` puis `render_source` rend le texte
+/// modifié, et l'étendue de la ligne suivante est décalée.
+#[test]
+fn t11_17_exact_round_trip() {
+    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files: Vec<std::path::PathBuf> = Vec::new();
+    fn collect(dir: &std::path::Path, extension: &str, files: &mut Vec<std::path::PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        let mut paths: Vec<std::path::PathBuf> = entries.filter_map(|entry| entry.ok().map(|entry| entry.path())).collect();
+        paths.sort();
+        for path in paths {
+            let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("");
+            if path.is_dir() && !name.starts_with('.') && name != "data" && name != "__pycache__" && name != "target" {
+                collect(&path, extension, files);
+            } else if path.extension().and_then(|ext| ext.to_str()) == Some(extension) {
+                files.push(path);
+            }
+        }
+    }
+    collect(&manifest.join("src"), "rs", &mut files);
+    let rust_count = files.len();
+    collect(&manifest.join("../../Cortex/poc"), "py", &mut files);
+    assert!(rust_count >= 10, "{rust_count} fichiers Rust");
+    let mut t = Takalaya::new("en", FAMILIES);
+    let (projet_type, fichier_type) = (t.intern("projet").unwrap(), t.intern("fichier").unwrap());
+    let root = t.create_calque(None, projet_type, "arbre").unwrap();
+    let mut checked_lines = 0usize;
+    for (file_index, path) in files.iter().enumerate() {
+        let Ok(text) = std::fs::read_to_string(path) else { continue };
+        let file = t.create_calque(Some(root), fichier_type, &format!("{file_index}:{}", path.display())).unwrap();
+        t.set_source(file, &text).unwrap();
+        let mut lines: Vec<(NodeId, u32, u32)> = Vec::new();
+        let mut offset = 0u32;
+        for (index, line) in text.split_inclusive('\n').enumerate() {
+            let node_id = t.intern_in_calque(file, &format!("ligne {}", index + 1), None).unwrap();
+            t.set_span(node_id, file, offset, offset + line.len() as u32).unwrap();
+            lines.push((node_id, offset, offset + line.len() as u32));
+            offset += line.len() as u32;
+        }
+        checked_lines += lines.len();
+        assert_eq!(t.render_source(file, None).unwrap(), text, "{}", path.display());
+        if lines.len() < 3 {
+            continue;
+        }
+        // remplacer la ligne du milieu : seuls ses octets changent
+        let (middle, start, end) = lines[lines.len() / 2];
+        let replacement = t.intern(&format!("// ligne remplacée dans {file_index}\n")).unwrap();
+        let v = t.open_version(Some(file)).unwrap();
+        t.version_replace(v, middle, replacement).unwrap();
+        let expected = format!("{}// ligne remplacée dans {file_index}\n{}", &text[..start as usize], &text[end as usize..]);
+        assert_eq!(t.render_source(file, Some(v)).unwrap(), expected);
+        t.rewind_version(v).unwrap();
+        assert_eq!(t.render_source(file, Some(v)).unwrap(), text);
+        if file_index % 7 == 0 {
+            t.version_replace(v, middle, replacement).unwrap();
+            t.fold_into(v).unwrap();
+            assert_eq!(t.render_source(file, None).unwrap(), expected);
+            let (next, next_start, next_end) = lines[lines.len() / 2 + 1];
+            let delta = format!("// ligne remplacée dans {file_index}\n").len() as i64 - (end - start) as i64;
+            assert_eq!(t.span(next), Some((file, (next_start as i64 + delta) as u32, (next_end as i64 + delta) as u32)));
+        } else {
+            t.drop_version(v).unwrap();
+        }
+    }
+    println!("T11.17 {} fichiers ({} Rust), {} lignes", files.len(), rust_count, checked_lines);
+}

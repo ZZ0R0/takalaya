@@ -101,6 +101,10 @@ pub struct Memory {
     // ── étape 5 : la table des motifs (D24) et la confiance d'un schéma (remplie par la nuit, étape 8)
     motifs: FxHashMap<(Vec<NodeId>, Option<NodeId>), f32>,       // (suite de rôles, tête ou aucune) → confiance ; 1,0 jamais stocké
     confidence: FxHashMap<NodeId, f32>,                          // nœud dérivé → confiance
+    // ── étape 11 (D70, D72) : les étendues dans un texte source, les textes sources des calques fichiers, les comptes par sous-arbre
+    spans: FxHashMap<NodeId, (NodeId, u32, u32)>,                // nœud → (calque fichier, octet de début, octet de fin)
+    sources: FxHashMap<NodeId, Box<str>>,                        // calque fichier → son texte source
+    pub(crate) subtree_counts: FxHashMap<NodeId, Vec<(NodeId, Key, Count)>>, // calque racine → (source, clé, compte), trié (la nuit)
 }
 
 impl Memory {
@@ -131,6 +135,9 @@ impl Memory {
             surface: FxHashMap::default(),
             motifs: FxHashMap::default(),
             confidence: FxHashMap::default(),
+            spans: FxHashMap::default(),
+            sources: FxHashMap::default(),
+            subtree_counts: FxHashMap::default(),
         }
     }
     pub fn layout(&self) -> Layout {
@@ -209,6 +216,9 @@ impl Memory {
         copy.surface = self.surface.clone();
         copy.motifs = self.motifs.clone();
         copy.confidence = self.confidence.clone();
+        copy.spans = self.spans.clone();
+        copy.sources = self.sources.clone();
+        copy.subtree_counts = self.subtree_counts.clone();
         copy
     }
 
@@ -216,10 +226,20 @@ impl Memory {
     /// les ids survivants.
     /// Exemple : 57 vu du jour 1000 au jour 1000, 56 du jour 2000 au jour 2000, 57 fusionné dans 56 : 56 vu du jour 1000 au
     /// jour 2000.
-    /// Ce qu'elle fait : recopie chaque colonne en traduisant l'id : les nombres, insérés ; les dates, premier jour au minimum et
-    /// dernier au maximum ; la provenance, l'union bornée à huit ; la surface, la première gagne ; les traits, histogrammes
-    /// additionnés ; la confiance, insérée ; la table des motifs, clonée telle quelle.
+    /// Ce qu'elle fait : `absorb_columns` (chaque colonne recopiée en traduisant l'id), puis la table des motifs, clonée telle quelle.
     pub(crate) fn copy_columns_from(&mut self, source: &Memory, translate: &dyn Fn(NodeId) -> NodeId) {
+        self.absorb_columns(source, translate);
+        self.motifs = source.motifs.clone();
+    }
+
+    /// absorb_columns — À quoi ça sert (étape 11) : verser les colonnes d'une autre mémoire dans celle-ci, ids traduits, SANS toucher à
+    /// la table des motifs : c'est ce que fait la consolidation d'une version (`fold_into`) — les colonnes d'un calque (une valeur, une
+    /// étendue) entrent dans la base, la table des motifs de la base reste la sienne.
+    /// Exemple : un calque où `numeric(rang) = 2.0` et `span(L2) = (dates, 13, 24)` : après `absorb_columns`, la base les a.
+    /// Ce qu'elle fait : les nombres, insérés ; les dates, premier jour au minimum et dernier au maximum ; la provenance, l'union bornée
+    /// à huit ; la surface, la première gagne ; les traits, histogrammes additionnés ; la confiance, insérée ; les étendues (le nœud et
+    /// le calque fichier traduits) et les textes sources, insérés ; les comptes par sous-arbre, laissés (la nuit les refait).
+    pub(crate) fn absorb_columns(&mut self, source: &Memory, translate: &dyn Fn(NodeId) -> NodeId) {
         for (&node_id, &value) in &source.numbers {
             self.numbers.insert(translate(node_id), value);
         }
@@ -245,7 +265,12 @@ impl Memory {
         for (&node_id, &confidence) in &source.confidence {
             self.confidence.insert(translate(node_id), confidence);
         }
-        self.motifs = source.motifs.clone();
+        for (&node_id, &(file_node_id, start, end)) in &source.spans {
+            self.spans.insert(translate(node_id), (translate(file_node_id), start, end));
+        }
+        for (&file_node_id, text) in &source.sources {
+            self.sources.insert(translate(file_node_id), text.clone());
+        }
     }
 
     /// Crée le nœud (vide). La façade l'appelle après chaque `ids.next()`.

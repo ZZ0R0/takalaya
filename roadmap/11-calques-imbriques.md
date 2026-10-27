@@ -374,6 +374,13 @@ pub fn prose_schema(&mut self) -> Result<NodeId, TakalayaError>
 
 ## Pas 5 — F10 les versions posées, F7 les étendues et le rendu (`layer.rs`, `lib.rs`)
 
+> **Codé le 27 octobre 2026.** `layer.rs` : `Fold` (le pli sur une base empruntée, `impl Read`), `View` le délègue, `stack_compound` ;
+> `src/version.rs` : `Version`, `open_version`, `version_reader`, `version_accumulate`, `version_set`, `version_fact`,
+> `version_compound_in`, `version_replace`, `commit_version`, `rewind_version`, `drop_version`, `fold_into` (et `apply_replacement`),
+> `version_weight`, `version_matching`, `version_calque_members`, `version_is`, `set_source`, `source`, `set_span`, `span`,
+> `span_line`, `render_source` ; colonnes `spans`, `sources` de `Memory` ; `absorb_columns`. T11.13 à T11.17 verts (T11.17 : 195
+> fichiers, 62 567 lignes, aller-retour exact).
+
 **Une version (D69)** est une pile de `Layer` (le type de l'étape 8, inchangé) dans la façade, avec un point d'attache :
 
 ```rust

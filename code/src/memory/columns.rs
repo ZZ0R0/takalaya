@@ -176,4 +176,50 @@ impl Memory {
     pub fn confidence(&self, node_id: NodeId) -> Option<f32> {
         self.confidence.get(&node_id).copied()
     }
+
+    // ════ étape 11 (D70) : les étendues et les textes sources ════
+
+    /// set_span — À quoi ça sert : l'endroit d'un texte source d'où vient un nœud : pour citer (« ligne 14 ») et pour réécrire le
+    /// fichier sans toucher à ce qui n'a pas changé.
+    /// Exemple : `set_span(littéral, dates, 13, 35)` : le littéral occupe les octets 13 à 35 (fin exclue) du texte de `dates.py`.
+    /// Ce qu'elle fait : `self.spans.insert(node_id, (file_node_id, start, end))` — une seconde étendue remplace la première.
+    pub fn set_span(&mut self, node_id: NodeId, file_node_id: NodeId, start: u32, end: u32) {
+        self.spans.insert(node_id, (file_node_id, start, end));
+    }
+
+    /// span — Exemple : `span(littéral)` rend `Some((dates, 13, 35))` ; un nœud sans étendue, rien.
+    /// Ce qu'elle fait : rend `self.spans.get(&node_id).copied()`.
+    pub fn span(&self, node_id: NodeId) -> Option<(NodeId, u32, u32)> {
+        self.spans.get(&node_id).copied()
+    }
+
+    /// remove_span — Exemple : après `remove_span(littéral)`, `span(littéral)` rend rien. Ce qu'elle fait : retire l'entrée.
+    pub fn remove_span(&mut self, node_id: NodeId) {
+        self.spans.remove(&node_id);
+    }
+
+    /// spans_in — À quoi ça sert : toutes les étendues d'un fichier, pour les décaler après une réécriture (`fold_into`).
+    /// Exemple : `spans_in(dates)` rend `[(littéral, 13, 35), (ligne1, 0, 36), …]`, triées par (début, fin décroissante, nœud).
+    /// Ce qu'elle fait : parcourt la colonne, garde les étendues de ce fichier, les trie.
+    pub fn spans_in(&self, file_node_id: NodeId) -> Vec<(NodeId, u32, u32)> {
+        let mut spans: Vec<(NodeId, u32, u32)> = self
+            .spans
+            .iter()
+            .filter(|&(_, &(span_file_node_id, _, _))| span_file_node_id == file_node_id)
+            .map(|(&node_id, &(_, start, end))| (node_id, start, end))
+            .collect();
+        spans.sort_by(|left, right| left.1.cmp(&right.1).then(right.2.cmp(&left.2)).then(left.0.cmp(&right.0)));
+        spans
+    }
+
+    /// set_source — À quoi ça sert : le texte source d'un calque fichier, octet pour octet (commentaires et blancs compris).
+    /// Exemple : `set_source(dates, "FORME_DATE = r\"d:\\d{4}\"\n")`. Ce qu'elle fait : insère `Box::from(text)` (remplace l'ancien).
+    pub fn set_source(&mut self, file_node_id: NodeId, text: &str) {
+        self.sources.insert(file_node_id, Box::from(text));
+    }
+
+    /// source — Exemple : `source(dates)` rend le texte posé ; un calque sans texte, rien. Ce qu'elle fait : la table, en `&str`.
+    pub fn source(&self, file_node_id: NodeId) -> Option<&str> {
+        self.sources.get(&file_node_id).map(|text| &**text)
+    }
 }

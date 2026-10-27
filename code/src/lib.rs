@@ -22,6 +22,7 @@ pub mod night;
 pub mod reserved;
 pub mod schema;
 pub mod symbols;
+pub mod version;
 pub mod walk;
 #[cfg(feature = "python")]
 pub mod python;
@@ -160,6 +161,17 @@ pub enum TakalayaError {
     NotASchema(NodeId),
     #[error("#{0} n'est pas un rôle de règle (contient, accepte, vers, unique, ordonné)")]
     NotARule(NodeId),
+    // ── étape 11 : les versions, les étendues, le rendu (D69, D70) ──
+    #[error("aucune version ouverte sous le numéro {0}")]
+    NoVersion(u32),
+    #[error("#{node} est hors du sous-arbre du calque #{calque}, où la version est posée")]
+    OutsideVersion { calque: NodeId, node: NodeId },
+    #[error("le calque #{0} n'a pas de texte source")]
+    NoSource(NodeId),
+    #[error("#{0} n'a ni nom ni étendue : son texte est à écrire par Cortex")]
+    NoText(NodeId),
+    #[error("étendue #{node} [{start}, {end}) hors du texte, à l'envers, ou qui coupe un caractère")]
+    BadSpan { node: NodeId, start: u32, end: u32 },
 }
 
 /// Ce que la nuit rapporte (étape 8) : le nombre d'alias fusionnés, d'arêtes ≈ écrites, de schémas, d'exceptions, de motifs posés.
@@ -181,6 +193,13 @@ pub struct Takalaya {
     pub(crate) lang: LangId,
     /// Les alias du jour (D49, étape 8) : « voiture → auto », résolus par `resolve`, fusionnés physiquement par `night`.
     alias: FxHashMap<NodeId, NodeId>,
+    /// Les versions ouvertes (étape 11, D69) : des piles de deltas posées sur un calque, de la journée ; jamais sauvées (`Skip` :
+    /// une base rechargée n'a aucune version ouverte).
+    #[rkyv(with = rkyv::with::Skip)]
+    versions: FxHashMap<version::VersionId, version::Version>,
+    /// Le prochain numéro de version.
+    #[rkyv(with = rkyv::with::Skip)]
+    next_version_id: version::VersionId,
 }
 
 impl Takalaya {
@@ -211,6 +230,8 @@ impl Takalaya {
             }),
             lang,
             alias: FxHashMap::default(),
+            versions: FxHashMap::default(),
+            next_version_id: 0,
         };
         // les 66 réservés, ids 1..=66 dans l'ordre de RESERVED (pas notion_in : NOTION n'existe pas encore)
         for reserved_name in RESERVED {

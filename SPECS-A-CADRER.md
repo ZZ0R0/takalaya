@@ -1522,7 +1522,7 @@ l'arête de règle) ; les règles détectées à l'ingestion et écrites par le 
 **Exemple.** `appel →unique→ fonction`, `appel →ordonné→ argument` : `compound_in(f, appel, &[(fonction, g), (fonction, h)])` →
 `Schema(RoleRepeated { head_type: appel, role: fonction })`.
 
-## D69 — Les versions posées sur un calque, dans la façade `✅` (F10)
+## D69 — Les versions posées sur un calque, dans la façade `✅` (F10) · codé (pas 5, 27 octobre 2026)
 
 **La règle.** `open_version(Some(C))` rend un numéro de version ; la version est une pile de `Layer` (le type de l'étape 8,
 inchangé) gardée par la façade, avec son point d'attache `C` (ou rien : toute la base). Ses lectures sont le pli (`Fold`, partagé
@@ -1534,10 +1534,21 @@ dans `C` ou un descendant, un fait doit partir d'un nœud du sous-arbre (`Takala
 **Deux versions sont deux piles** : ce qu'écrit la version posée sur `dates.py` est invisible depuis la version posée sur
 `vers_takalaya.py`, et depuis la base.
 
+**Le pli partagé** (codé au pas 5) : `layer::Fold { base: &Memory, layers }` porte toutes les lectures d'une pile (le code qui était
+dans `View`) et implémente `Read` ; `View` le délègue (`View::fold()`), les versions de la façade aussi (`version_reader(v)`) ;
+`stack_compound` est l'écriture d'un composé dans une pile, commune aux deux. Un nœud est dans le sous-arbre d'une version s'il y est
+rangé, ou s'il a une étendue dans un fichier du sous-arbre (un littéral du texte de `dates.py`, qui est une notion de la base). Les
+versions ne sont pas sauvées (`#[rkyv(with = Skip)]`) : une base rechargée n'a aucune version ouverte.
+
+**L'aller-retour mesuré** (T11.17, 27 octobre 2026) : les 22 fichiers de `code/src/` et les 173 fichiers `.py` de `../Cortex/poc/`
+(62 567 lignes), un nœud par ligne avec son étendue : `render_source` rend chaque fichier octet pour octet ; remplacer la ligne du
+milieu ne change que ses octets ; `rewind_version` rend le fichier d'origine ; `fold_into` (un fichier sur sept) réécrit le texte et
+décale l'étendue de la ligne suivante. Le découpage fin (un nœud par idiome Python) est l'analyseur de Cortex (`ast` + `tokenize`).
+
 **Exemple.** L'exemple guitare de l'étape 8 à travers une version posée sur rien : `version_weight(v, guitare, assoc, corde) =
 12 403`, luthier 0, micro 1 ; `weight(guitare, assoc, corde)` (la base) reste 12 400.
 
-## D70 — Les étendues, le texte source, le rendu par épissure `✅` (F7)
+## D70 — Les étendues, le texte source, le rendu par épissure `✅` (F7) · codé (pas 5, 27 octobre 2026)
 
 **La règle.** Deux colonnes de `Memory` : `span : nœud → (calque fichier, début, fin)` (octets) et `source : calque fichier → texte`.
 Une version modifie un nœud par `version_replace(v, ancien, nouveau)` : un remplacement ancien → nouveau gardé avec le calque
@@ -1549,9 +1560,10 @@ Cortex. Les remplacements emboîtés : le plus englobant gagne.
 `fold_into` réécrit le texte source et décale les étendues : après la fin d'un remplacement, ± la différence de longueur ; une
 étendue qui l'englobe, sa fin seulement ; une étendue dedans est retirée ; le remplaçant reçoit l'étendue neuve.
 
-**Exemple.** `dates.py` = `FORME_DATE = r"d:\d{4}-\d{2}-\d{2}"\n` (36 octets), le littéral #120 a l'étendue (dates, 13, 35) ;
-`version_replace(v, 120, 121)` avec `name(121) = r"d:\d{4}"` : `render_source(dates, Some(v))` = `FORME_DATE = r"d:\d{4}"\n`
-(25 octets), les 13 premiers et le dernier inchangés.
+**Exemple** (T11.14). `dates.py` commence par `FORME_DATE = r"d:\d{4}-\d{2}-\d{2}"\n` (36 octets), le littéral #120 a l'étendue
+(dates, 13, 35) ; `version_replace(v, 120, 121)` avec `name(121) = r"d:\d{4}"` (10 octets) : `render_source(dates, Some(v))` commence
+par `FORME_DATE = r"d:\d{4}"\n` (24 octets), les 13 premiers octets et tout ce qui suit le motif inchangés. Après `fold_into` : le
+remplaçant a l'étendue (13, 23), la première ligne (0, 24), la deuxième ligne est décalée de −12.
 
 ## D71 — Les références entre calques : `callers` `✅` (F8) · codé (pas 2, 27 octobre 2026)
 
