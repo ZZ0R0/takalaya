@@ -153,6 +153,13 @@ pub enum TakalayaError {
     Cycle(NodeId),
     #[error("#{node} est déjà dans le calque #{calque}")]
     AlreadyInCalque { node: NodeId, calque: NodeId },
+    // ── étape 11 : les schémas (D67, D68) ──
+    #[error(transparent)]
+    Schema(#[from] schema::SchemaError),
+    #[error("#{0} n'est pas un schéma")]
+    NotASchema(NodeId),
+    #[error("#{0} n'est pas un rôle de règle (contient, accepte, vers, unique, ordonné)")]
+    NotARule(NodeId),
 }
 
 /// Ce que la nuit rapporte (étape 8) : le nombre d'alias fusionnés, d'arêtes ≈ écrites, de schémas, d'exceptions, de motifs posés.

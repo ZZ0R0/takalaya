@@ -394,3 +394,151 @@ fn t11_09_ranks() {
     assert_eq!(t.render(c1), "appel{fonction: f, argument#1: a, argument#2: b}");
     assert_eq!(t.ranked_role(999_999, 1), Err(TakalayaError::Memory(MemoryError::NENode)));
 }
+
+// ═══════════════════════════════ pas 4 — F3 les schémas, F4 les règles (D67, D68) ═══════════════════════════════
+
+use takalaya::schema::SchemaError;
+
+/// Deux schémas : `schéma:python` (types, rôles, règles) et `schéma:prose` (qui adopte les réservés de la langue naturelle), un
+/// fichier Python et un article de prose.
+struct Schemas {
+    t: Takalaya,
+    python: NodeId,
+    prose: NodeId,
+    py_fichier: NodeId,
+    py_fonction: NodeId,
+    variable: NodeId,
+    appel: NodeId,
+    article_type: NodeId,
+    parametre: NodeId,
+    fonction: NodeId,
+    argument: NodeId,
+    decorateur: NodeId,
+    fichier: NodeId,
+    est_date: NodeId,
+    article: NodeId,
+    x: NodeId,
+}
+
+fn schemas() -> Schemas {
+    let mut t = Takalaya::new("en", FAMILIES);
+    let python = t.declare_schema("schéma:python").unwrap();
+    let (py_fichier, py_fonction, variable, appel) = (
+        t.declare_type(python, "python_fichier").unwrap(),
+        t.declare_type(python, "python_fonction").unwrap(),
+        t.declare_type(python, "variable").unwrap(),
+        t.declare_type(python, "appel").unwrap(),
+    );
+    let (parametre, fonction, argument, decorateur) = (
+        t.declare_role(python, "paramètre").unwrap(),
+        t.declare_role(python, "fonction").unwrap(),
+        t.declare_role(python, "argument").unwrap(),
+        t.declare_role(python, "décorateur").unwrap(),
+    );
+    use takalaya::reserved::{CONTIENT, ORDONNE, UNIQUE, VERS};
+    t.add_rule(py_fichier, CONTIENT, py_fonction).unwrap();
+    t.add_rule(py_fichier, CONTIENT, variable).unwrap();
+    t.add_rule(appel, UNIQUE, fonction).unwrap();
+    t.add_rule(appel, ORDONNE, argument).unwrap();
+    t.add_rule(fonction, VERS, py_fonction).unwrap();
+    let prose = t.prose_schema().unwrap();
+    let article_type = t.declare_type(prose, "prose_article").unwrap();
+    let projet_type = t.intern("projet").unwrap();
+    let poc = t.create_calque(None, projet_type, "poc").unwrap();
+    let fichier = t.create_calque(Some(poc), py_fichier, "ingestion/dates.py").unwrap();
+    let est_date = t.create_calque(Some(fichier), py_fonction, "est_date").unwrap();
+    let x = t.intern_in_calque(est_date, "x", Some(variable)).unwrap();
+    let corpus_type = t.intern("corpus").unwrap();
+    let corpus = t.create_calque(None, corpus_type, "wikipedia").unwrap();
+    let article = t.create_calque(Some(corpus), article_type, "John Stafford").unwrap();
+    Schemas { t, python, prose, py_fichier, py_fonction, variable, appel, article_type, parametre, fonction, argument, decorateur, fichier, est_date, article, x }
+}
+
+/// T11.10 — V3 F3 : `schéma:python` déclare `paramètre` ; `fonction{paramètre: x}` passe dans un calque `python_fonction` ; le même
+/// rôle dans un calque `prose_article` est refusé, et rien n'est alloué.
+#[test]
+fn t11_10_schema_role_allowed_or_refused() {
+    let mut s = schemas();
+    assert_eq!(s.t.calque_schema(s.est_date), Some(s.python));
+    assert_eq!(s.t.calque_schema(s.article), Some(s.prose));
+    let fonction_type = s.t.declare_type(s.python, "fonction_def").unwrap();
+    let (line, created) = s.t.compound_in(s.est_date, fonction_type, &[(s.parametre, s.x)], 1).unwrap();
+    assert!(created && s.t.calque_parent(line) == Some(s.est_date));
+    let before = s.t.allocated();
+    assert_eq!(
+        s.t.compound_in(s.article, fonction_type, &[(s.parametre, s.x)], 1),
+        Err(TakalayaError::Schema(SchemaError::RoleNotAllowed { calque: s.article, role: s.parametre, calque_type: s.article_type }))
+    );
+    assert_eq!(s.t.allocated(), before);
+    // un calque sans schéma ne vérifie rien
+    let free_type = s.t.intern("libre").unwrap();
+    let free = s.t.create_calque(None, free_type, "brouillon").unwrap();
+    assert_eq!(s.t.calque_schema(free), None);
+    s.t.compound_in(free, fonction_type, &[(s.parametre, s.x)], 1).unwrap();
+    // le message de l'erreur nomme la règle
+    let error = s.t.compound_in(s.article, fonction_type, &[(s.parametre, s.x)], 1).unwrap_err();
+    assert!(error.to_string().contains("refusé dans le calque"), "{error}");
+}
+
+/// T11.11 — les règles comme données (D68) : unique, ordonné, accepte, vers, contient.
+#[test]
+fn t11_11_rules() {
+    let mut s = schemas();
+    let arg1 = s.t.ranked_role(s.argument, 1).unwrap();
+    assert_eq!(s.t.calque_parent(arg1), Some(s.python));                             // un rang vit dans le schéma de son rôle
+    let other = s.t.create_calque(Some(s.fichier), s.py_fonction, "autre").unwrap();
+    // l'appel bien formé passe
+    let (call, _) = s.t.compound_in(s.est_date, s.appel, &[(s.fonction, other), (arg1, s.x)], 1).unwrap();
+    assert_eq!(s.t.callers(other, s.fonction), vec![(call, Some(s.est_date))]);
+    let before = s.t.allocated();
+    let refuse = |t: &mut Takalaya, parts: &[(NodeId, NodeId)]| t.compound_in(s.est_date, s.appel, parts, 1);
+    assert_eq!(refuse(&mut s.t, &[(s.fonction, other), (s.fonction, s.est_date)]),
+        Err(TakalayaError::Schema(SchemaError::RoleRepeated { head_type: s.appel, role: s.fonction })));
+    assert_eq!(refuse(&mut s.t, &[(s.fonction, other), (s.argument, s.x)]),
+        Err(TakalayaError::Schema(SchemaError::RankRequired { head_type: s.appel, role: s.argument })));
+    assert_eq!(refuse(&mut s.t, &[(s.fonction, other), (s.decorateur, s.x)]),
+        Err(TakalayaError::Schema(SchemaError::RoleNotAccepted { head_type: s.appel, role: s.decorateur })));
+    assert_eq!(refuse(&mut s.t, &[(s.fonction, s.x)]),
+        Err(TakalayaError::Schema(SchemaError::WrongTarget { role: s.fonction, target: s.x })));
+    assert_eq!(s.t.allocated(), before);
+    // contient : un fichier Python contient des fonctions et des variables, pas un article
+    assert_eq!(s.t.create_calque(Some(s.fichier), s.article_type, "intrus"),
+        Err(TakalayaError::Schema(SchemaError::TypeNotContained { container_type: s.py_fichier, member_type: s.article_type })));
+    assert_eq!(s.t.intern_in_calque(s.fichier, "FORME_DATE", Some(s.variable)).map(|_| ()), Ok(()));
+    let y = s.t.intern("y").unwrap();
+    assert_eq!(s.t.put_in(y, s.fichier, Some(s.appel)),
+        Err(TakalayaError::Schema(SchemaError::TypeNotContained { container_type: s.py_fichier, member_type: s.appel })));
+    assert_eq!(s.t.allocated(), before + 2);                                         // FORME_DATE et y, rien d'autre
+    // seuls les cinq rôles de règle s'écrivent par add_rule
+    assert_eq!(s.t.add_rule(s.appel, DANS, s.fonction), Err(TakalayaError::NotARule(DANS)));
+}
+
+/// T11.12 — deux corpus, deux `valeur` ; `schéma:prose` adopte les réservés de la langue naturelle (leurs ids ne bougent pas) ; la
+/// prose s'écrit dans un article, un rôle de Cortex adopté par le schéma passe.
+#[test]
+fn t11_12_two_vocabularies() {
+    let mut s = schemas();
+    use takalaya::reserved::{KIND, NON, POLARITE, VALEUR};
+    let py_valeur = s.t.declare_role(s.python, "valeur").unwrap();
+    assert_ne!(py_valeur, VALEUR);
+    assert_eq!(s.t.declare_role(s.python, "valeur").unwrap(), py_valeur);           // idempotent
+    assert_eq!(s.t.resolve_name_in("vocabulaire", "valeur", s.python), Some(py_valeur));
+    assert_eq!(s.t.resolve_name_in("vocabulaire", "valeur", s.prose), Some(VALEUR));  // la base : le réservé
+    assert_eq!(s.t.vocabulary_id("valeur"), Some(VALEUR));
+    assert_eq!(s.t.prose_schema().unwrap(), s.prose);                                // idempotent
+    let members = s.t.calque_members(s.prose, None);
+    assert!(members.contains(&POLARITE) && members.contains(&VALEUR) && !members.contains(&KIND) && !members.contains(&DANS));
+    assert_eq!(s.t.calque_parent(POLARITE), Some(s.prose));
+    // la prose dans un article : un rôle réservé adopté, un rôle de Cortex adopté
+    let (john, born) = (s.t.intern_in_calque(s.article, "John Stafford", None).unwrap(), s.t.intern("born").unwrap());
+    let agent = s.t.role("agent").unwrap();
+    let before = s.t.allocated();
+    assert_eq!(s.t.event_in(s.article, born, &[(agent, john)]),
+        Err(TakalayaError::Schema(SchemaError::RoleNotAllowed { calque: s.article, role: agent, calque_type: s.article_type })));
+    assert_eq!(s.t.allocated(), before);
+    s.t.adopt_in_schema(s.prose, agent).unwrap();
+    let fact = s.t.event_in(s.article, born, &[(agent, john), (POLARITE, NON)]).unwrap();
+    assert!(s.t.is_negated(fact) && s.t.calque_parent(fact) == Some(s.article));
+    assert_eq!(s.t.adopt_in_schema(s.python, agent), Err(TakalayaError::AlreadyInCalque { node: agent, calque: s.prose }));
+    assert_eq!(s.t.declare_type(s.est_date, "t"), Err(TakalayaError::NotASchema(s.est_date)));
+}

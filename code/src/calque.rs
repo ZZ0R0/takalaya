@@ -292,6 +292,12 @@ impl Takalaya {
     /// (famille nature) ; 4. le nom : dans la portée du parent (`Symbols::denote_scoped`, langue des textes) ou, pour une racine,
     /// dans la base (`Symbols::bind`) ; 5. rend l'id.
     pub fn create_calque(&mut self, parent_node_id: Option<NodeId>, type_node_id: NodeId, name: &str) -> Result<NodeId, TakalayaError> {
+        self.create_calque_in(parent_node_id, type_node_id, name, self.lang)
+    }
+
+    /// create_calque_in — Ce qu'elle fait : `create_calque`, le nom écrit dans la langue donnée (les schémas sont nommés dans le
+    /// vocabulaire, `declare_schema`).
+    pub(crate) fn create_calque_in(&mut self, parent_node_id: Option<NodeId>, type_node_id: NodeId, name: &str, lang_id: LangId) -> Result<NodeId, TakalayaError> {
         if name.is_empty() {
             return Err(crate::symbols::SymbolError::EmptyName.into());
         }
@@ -301,8 +307,8 @@ impl Takalaya {
         if let Some(parent_node_id) = parent_node_id {
             self.check_calque(parent_node_id)?;
             self.check_contains(parent_node_id, type_node_id)?;
-            if let Some(label_id) = self.symbols.label_of(self.lang, name)
-                && let Some(existing) = self.symbols.scoped_get(self.lang, label_id, parent_node_id)
+            if let Some(label_id) = self.symbols.label_of(lang_id, name)
+                && let Some(existing) = self.symbols.scoped_get(lang_id, label_id, parent_node_id)
             {
                 return Err(crate::symbols::SymbolError::ScopeTaken { text: name.to_string(), calque: parent_node_id, existing }.into());
             }
@@ -314,10 +320,10 @@ impl Takalaya {
         match parent_node_id {
             Some(parent_node_id) => {
                 self.link_fact(calque_node_id, DANS, parent_node_id)?;
-                self.symbols.denote_scoped(self.lang, name, parent_node_id, calque_node_id)?;
+                self.symbols.denote_scoped(lang_id, name, parent_node_id, calque_node_id)?;
             }
             None => {
-                self.symbols.bind(self.lang, name, calque_node_id)?;
+                self.symbols.bind(lang_id, name, calque_node_id)?;
             }
         }
         Ok(calque_node_id)
@@ -371,13 +377,14 @@ impl Takalaya {
 
     /// event_in — À quoi ça sert : `event` ancré dans un calque : une phrase d'un article de Wikipédia, dont la tête est un verbe.
     /// Exemple : `event_in(article, born, &[(agent, john)])` déclare `born` verbe et rend le composé ancré.
-    /// Ce qu'elle fait : refuse une tête inexistante (`NENode`) ; déclare la tête `verbe` si elle ne l'est pas ; rend l'id de
-    /// `compound_in(calque, tête, parties, 1)`.
+    /// Ce qu'elle fait : refuse une tête inexistante (`NENode`) ; vérifie le calque et les règles de son schéma AVANT d'écrire quoi
+    /// que ce soit ; déclare la tête `verbe` si elle ne l'est pas ; rend l'id de `compound_in(calque, tête, parties, 1)`.
     pub fn event_in(&mut self, calque_node_id: NodeId, verb_node_id: NodeId, parts: &[(NodeId, NodeId)]) -> Result<NodeId, TakalayaError> {
         if !self.memory.exists(verb_node_id) {
             return Err(MemoryError::NENode.into());
         }
         self.check_calque(calque_node_id)?;
+        self.check_compound(calque_node_id, verb_node_id, parts)?; // vérifier avant d'écrire la nature du verbe
         if !self.is(verb_node_id, crate::reserved::VERBE) {
             self.declare(verb_node_id, crate::reserved::VERBE)?;
         }

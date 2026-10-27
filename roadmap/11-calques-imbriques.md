@@ -295,6 +295,11 @@ pub fn matching_any(&self, heads: &[NodeId], parts: &[(Vec<NodeId>, Vec<NodeId>)
 
 ## Pas 4 — F3 les schémas, F4 les règles (`schema.rs`)
 
+> **Codé le 27 octobre 2026.** `src/schema.rs` : `SchemaError` (six variantes), `PROSE_RESERVED` (42), `is_kernel`, `is_schema`,
+> `schema_of`, `check_compound_rules`, `check_contains_rule` (génériques sur `Read`) ; façade : `declare_schema`, `declare_type`,
+> `declare_role`, `adopt_in_schema`, `add_rule`, `prose_schema`, `calque_schema`, `schema_members` ; `TakalayaError` gagne
+> `Schema(#[from])`, `NotASchema`, `NotARule`. T11.10 à T11.12 verts.
+
 **Le schéma, sur un cas.** Un schéma est un calque de type `schéma` (30). Ses **types** sont des nœuds `dans→ S`, `est→ type`
 (le réservé 57 sert de nature « est un type ») ; ses **rôles** sont des nœuds `dans→ S`, `est→ rôle`. Leurs noms sont des
 dénotations de portée dans `S`, dans la table du vocabulaire : `valeur` de `schéma:python` (la droite d'une affectation) et

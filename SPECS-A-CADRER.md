@@ -1480,7 +1480,7 @@ nœuds), une seule paire doit tenir ; c'est aussi la forme « par étiquettes »
 **Exemple.** `appel{fonction: f, argument#1: a, argument#2: b}` = #90, `appel{fonction: f, argument#1: b, argument#2: a}` = #91 ;
 `matching(appel, {argument: a}) = [90, 91]` ; `matching(appel, {argument#1: a}) = [90]`.
 
-## D67 — Le schéma est un calque ; ses types et ses rôles sont des nœuds de sa portée `✅` (F3)
+## D67 — Le schéma est un calque ; ses types et ses rôles sont des nœuds de sa portée `✅` (F3) · codé (pas 4, 27 octobre 2026)
 
 **La règle.** `declare_schema("schéma:python")` crée un calque racine de type `schéma` (30), nommé dans le vocabulaire.
 `declare_type(S, "fonction")` crée un nœud `dans→ S`, `est→ type` (le réservé 57 sert aussi de nature « est un type ») ;
@@ -1490,13 +1490,15 @@ vocabulaire : deux schémas peuvent avoir chacun leur `valeur`. Le schéma d'un 
 **Le noyau réduit.** Les 66 réservés se partagent : le noyau (kind, est, dénote, de, traduit, ≈, instance, exception, contexte, rôle,
 schéma, réservé, notion, et les 11 de D62) et la langue naturelle (assoc, is_a, polarité, modalité, temps, aspect, quant, valeur,
 cmp, tête, attribut, composé, événement, groupe, quantité, nombre, individu, motif, langue, verbe, nom, unité, les valeurs de portée,
-les comparateurs, supérieur, inférieur, axe). `prose_schema()` crée `schéma:prose` et y **adopte** la seconde liste (`PROSE_RESERVED`)
-par des arêtes `dans→ schéma:prose` : les ids ne bougent pas, `check_value` ne bouge pas.
+les comparateurs, supérieur, inférieur, axe). `prose_schema()` crée `schéma:prose` et y **adopte** la seconde liste (`PROSE_RESERVED`, 42 ids ;
+le noyau en garde 24) par des arêtes `dans→ schéma:prose` : les ids ne bougent pas, `check_value` ne bouge pas. Un rôle que Cortex
+a déjà créé par `role("agent")` entre dans un schéma par `adopt_in_schema(prose, agent)`, avec son id ; un rôle propre à un corpus
+se crée par `declare_role(S, nom)`.
 
 **Exemple.** `declare_role(python, "valeur")` → #95 ; `VALEUR` = 16 ; `resolve_name_in("vocabulaire", "valeur", python) = 95` ;
 `vocabulary_id("valeur") = 16`.
 
-## D68 — Les règles comme données, vérifiées à l'écriture `✅` (F4)
+## D68 — Les règles comme données, vérifiées à l'écriture `✅` (F4) · codé (pas 4, 27 octobre 2026)
 
 **Les cinq sortes de règle**, arêtes de la famille nature : `T →contient→ U`, `H →accepte→ R`, `H →unique→ R` (accepte, une fois au
 plus), `H →ordonné→ R` (accepte, avec un rang seulement), `R →vers→ U`. takalaya les stocke et les vérifie ; il n'en écrit aucune.
