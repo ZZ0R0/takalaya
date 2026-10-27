@@ -203,14 +203,16 @@ fn lookup_with_imports<R: Read + ?Sized>(reader: &R, calque_node_id: NodeId, loo
 /// suivant les règles de portée que le schéma du corpus écrit comme données. La prose n'a pas de règle : elle remonte tout le chemin.
 /// Exemple : `resolve_scoped(m, est_date, &|c| portée(c, "FORME_DATE"))` rend `Found` de la constante de `dates.py` (deuxième étage) ;
 /// depuis `ecrire_operation` après `import_calque(vers, dates)`, `est_date` se trouve par l'import de `vers`. Avec les règles de
-/// `schéma:python` (`classe →invisible_depuis→ fonction`, `fichier →puis→ python:natifs`) : un `a` lu dans une méthode saute le `a`
+/// `schéma:python` (`classe →invisible_depuis→ calque`, `fichier →puis→ python:natifs`) : un `a` lu dans une méthode saute le `a`
 /// de la classe et rend celui du fichier ; `len` lu dans une fonction rend le natif ; un nom absent du fichier et des natifs rend
 /// `Closed` (ni le dossier, ni le projet, ni la base).
 /// Ce qu'elle fait :
 ///   1. le chemin (`path`) ; le calque de départ = le premier nœud du chemin qui est un calque, et son type `D` (`type_of`) ;
 ///   2. pour chaque nœud du chemin, du départ vers la racine : s'il est un calque AU-DESSUS du calque de départ et que son type porte
-///      `→invisible_depuis→ D`, sa portée et ses importés sont sautés ; sinon, la portée propre, puis celle de chaque importé (un
-///      importé n'apporte que sa portée propre, pas celle de ses parents) ; le premier trouvé gagne (`Found`) ;
+///      `→invisible_depuis→ D` ou `→invisible_depuis→ calque` (la nature 60 : « depuis tout calque qu'il contient » — la seule façon
+///      d'écrire « une classe n'est pas vue d'une classe interne » : l'arête `classe → classe` serait réflexive, D13), sa portée et ses
+///      importés sont sautés ; sinon, la portée propre, puis celle de chaque importé (un importé n'apporte que sa portée propre, pas
+///      celle de ses parents) ; le premier trouvé gagne (`Found`) ;
 ///   3. si ce calque a un type qui porte `→puis→ C` (une ou plusieurs cibles, par id croissant) : la portée de chaque C et de ses
 ///      importés ; trouvé, `Found` ; sinon `Closed` — la remontée s'arrête là ;
 ///   4. au bout du chemin, `Open` (l'appelant regarde la base).
@@ -223,9 +225,10 @@ pub fn resolve_scoped<R: Read + ?Sized>(reader: &R, from_node_id: NodeId, lookup
     let start_type_node_id = start.and_then(|start_index| type_of(reader, chain[start_index]));
     for (index, &calque_node_id) in chain.iter().enumerate() {
         let calque_type_node_id = if is_calque(reader, calque_node_id) { type_of(reader, calque_node_id) } else { None };
-        let hidden = match (start, start_type_node_id, calque_type_node_id) {
-            (Some(start_index), Some(start_type_node_id), Some(calque_type_node_id)) if index > start_index => {
-                scope_rule_targets(reader, calque_type_node_id, INVISIBLE_DEPUIS).contains(&start_type_node_id)
+        let hidden = match (start, calque_type_node_id) {
+            (Some(start_index), Some(calque_type_node_id)) if index > start_index => {
+                let hidden_from = scope_rule_targets(reader, calque_type_node_id, INVISIBLE_DEPUIS);
+                hidden_from.contains(&CALQUE) || start_type_node_id.is_some_and(|start_type_node_id| hidden_from.contains(&start_type_node_id))
             }
             _ => false,
         };

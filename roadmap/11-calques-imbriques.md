@@ -494,8 +494,15 @@ pub fn occurrence_in(&mut self, calque_node_id: NodeId, head_node_id: NodeId, pa
 pub fn version_set_text(&mut self, version_id: VersionId, node_id: NodeId, text: &str) -> Result<(), TakalayaError>
 ```
 
-**D75, la portée.** `classe →invisible_depuis→ fonction` et `fichier →puis→ python:natifs`, écrits par `add_rule` ; `resolve_name`
-les lit à travers le trait `Read`. Sans règle (la prose), rien ne change.
+**D75, la portée.** `classe →invisible_depuis→ calque` (la nature : depuis tout calque contenu ; `classe → classe` serait réflexive,
+D13) et `fichier →puis→ python:natifs`, écrits par `add_rule` ; `resolve_name` les lit à travers le trait `Read`. Sans règle (la
+prose), rien ne change.
+
+**Le branchement, mesuré** (`Cortex/poc/code_python/vers_v3.py`, 27 octobre 2026) : 873 682 opérations de l'analyseur (181 fichiers)
+rejouées en 4,8 s ; 0 erreur de schéma ; 0 occurrence fusionnée (88 628 sans l'octet) ; aller-retour 181 / 181 ; portée 0 désaccord
+sur 114 339 occurrences (15 768 sans les règles de D75) ; 300 / 300 questions par les lectures V3 ; le motif de FORME_DATE et le
+renommage de `n` par une version : rendu = celui de l'analyseur, seuls les octets visés, `rewind_version` → identique, `fold_into` →
+le texte et les étendues neuves.
 
 **Validation.**
 - **T11.20** — l'occurrence : sans octet, deux lectures fusionnent (le défaut) ; avec, deux nœuds, deux étendues ; le compte par
@@ -504,7 +511,8 @@ les lit à travers le trait `Read`. Sans règle (la prose), rien ne change.
   `fold_into` (trois étendues neuves, décalées de 5 octets par renommage précédent).
 - **T11.21** — la portée : sans règle, D65 ; avec, la méthode ne voit pas la classe, la classe se voit, `len` vient des natifs, ni le
   projet ni la base après le fichier, la base au bout hors d'un fichier ; un nom du fichier masque un natif ; une règle ajoutée change
-  la résolution ; la prose inchangée ; l'archive rend les mêmes résolutions.
+  la résolution ; une classe interne et la cible `calque` (la règle réflexive refusée) ; la prose inchangée ; l'archive rend les mêmes
+  résolutions.
 - **`test_occurrences_et_portee`** (Python) — les deux mêmes, par le pont.
 
 ---

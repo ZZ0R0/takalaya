@@ -1674,6 +1674,12 @@ plutôt que fusionnée en silence. Après `fold_into`, l'occurrence remplacée r
 contiennent (la comparaison `n is not None`) la visent toujours : D70 réécrit le texte, pas l'arbre. Reconstruire les parents dans la
 version est à Cortex.
 
+**Mesuré sur poc/ par le branchement** (27 octobre 2026, `Cortex/poc/code_python/vers_v3.py`, 180 fichiers de `poc/` et
+`test_takalaya.py`) : 320 038 nœuds venus du texte écrits par `occurrence_in`, **0 fusionné** ; la même traduction par `compound_in`
+seul en fusionne **88 628** (27,7 %) — moins que les 151 590 formes répétées comptées par l'analyseur, parce qu'un parent dont les
+parties sont deux occurrences distinctes a deux squelettes. L'aller-retour par les feuilles lues dans la base : 181 / 181 fichiers
+identiques octet pour octet. La base : 432 197 ids, 157,7 Mo sur le disque (le jsonl de l'analyseur : 104,2 Mo).
+
 **Test** : T11.20 (le défaut montré par `compound_in`, deux lectures = deux nœuds et deux étendues, compte par forme 2, l'octet non
 projeté, `matching` par la forme, `OccurrenceTaken` et `BadSpan` sans rien allouer, le renommage par une version : rendu, `rewind`,
 `fold_into` et les trois étendues neuves) ; Python `test_occurrences_et_portee`.
@@ -1694,14 +1700,16 @@ ne fait pas ça, sur deux points :
 famille nature entre nœuds du schéma, écrites par `add_rule` comme les cinq de D68 (`is_rule_role` couvre 62 à 68) :
 - `T →invisible_depuis→ U` : quand la recherche part d'un calque de type U, un calque de type T **au-dessus** du calque de départ est
   sauté (sa portée propre et ses importés). Le calque de départ est le premier calque du chemin du nœud de départ : un composé ancré
-  dans une classe part de la classe, qui se voit elle-même.
+  dans une classe part de la classe, qui se voit elle-même. La cible peut être la nature `calque` (60) : « depuis tout calque que T
+  contient ». C'est la seule façon d'écrire le cas de la classe dans une classe (`poc/` en a un) : l'arête `classe →invisible_depuis→
+  classe` est réflexive, et D13 refuse toute arête réflexive (`add_rule` rend `Memory(Reflexive)`).
 - `T →puis→ C` : quand la remontée atteint un calque de type T (après sa portée et ses importés), elle regarde la portée de C (et de
   ses importés), puis **s'arrête** : ni les parents de T, ni la base. `resolve_scoped` rend alors `Closed`, et `resolve_name` rend
   rien au lieu de regarder la base.
 
 Pour Python, le traducteur de Cortex (`poc/code_python/vers_v3.py`) écrit, depuis les règles de l'analyseur
-(`invisible_depuis_l_interieur {classe}`, `arret {fichier, puis: python:natifs}`) : `classe →invisible_depuis→ fonction`, `lambda`,
-`compréhension`, `classe` (tout calque qu'une classe peut contenir) et `fichier →puis→ python:natifs`. Le calque `python:natifs` est
+(`invisible_depuis_l_interieur {classe}`, `arret {fichier, puis: python:natifs}`) : `classe →invisible_depuis→ calque` et `fichier
+→puis→ python:natifs`. Le calque `python:natifs` est
 rangé **dans le calque `schéma:python`** : la règle ne vise que des nœuds du schéma, et les natifs sont ceux du langage, pas d'un
 projet (deux projets dans une base partagent les mêmes natifs).
 
@@ -1723,4 +1731,17 @@ son chemin puis la base, comme en D65.
 →invisible_depuis→ fonction` et `fichier →puis→ python:natifs` : `resolve_name("a", methode) = a de m.py`, `resolve_name("a", C) =
 a de C`, `resolve_name("len", methode) = len`, un nom du projet seul ou de la base vu depuis `methode` = rien ; depuis le projet, la
 base reste au bout. Ajouter `classe →invisible_depuis→ compréhension` fait passer `resolve_name("a", <listcomp> de C)` du `a` de C au
-`a` de `m.py` : la règle est une donnée.
+`a` de `m.py` : la règle est une donnée. Une classe `Interne` dans C voit le `a` de C tant que seule la règle vers `fonction` existe ;
+`classe →invisible_depuis→ calque` la lui cache.
+
+**Mesuré sur poc/ par le branchement** (27 octobre 2026, `vers_v3.py`) : 113 175 occurrences de noms (et 1 164 dans
+`takalaya/code/tests/python/test_takalaya.py`) résolues par `resolve_name` depuis le calque de chaque occurrence, comparées aux renvois
+`référence` de l'analyseur (eux-mêmes contrôlés par le bytecode, PLAN-AGENT §10.3) : **0 désaccord** (97 446 vers un symbole du dépôt,
+15 729 vers un natif). La même comparaison avec la remontée de D65 (sans ces règles) : 15 730 désaccords — les 15 729 natifs et le
+`hacher` de `Schema.hacher`.
+
+**Le point ouvert trouvé en chemin (D13 × D68)** : `T →contient→ T` (un dossier contient des dossiers, une fonction des fonctions) est
+une arête réflexive, refusée. Or la règle `contient` d'un type, si elle existe, doit lister tous les types permis ; un type qui se
+contient lui-même ne peut donc pas avoir de règle `contient` du tout. Le traducteur ne l'écrit pas pour six types de Python (dossier,
+fichier, classe, fonction, lambda, compréhension) : rien n'est vérifié sur ce qu'ils contiennent. Deux sorties possibles, non
+tranchées : la cible `calque` (comme ci-dessus, mais elle permettrait tout calque), ou une exception à D13 pour les arêtes de règle.

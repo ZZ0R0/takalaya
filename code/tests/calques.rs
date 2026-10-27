@@ -1095,6 +1095,14 @@ fn t11_21_scope_rules() {
     // les règles sont des données : une règle de plus, et la compréhension ne voit plus la classe
     p.t.add_rule(p.classe_type, takalaya::reserved::INVISIBLE_DEPUIS, p.comprehension_type).unwrap();
     assert_eq!(p.t.resolve_name("a", p.comprehension), Some(p.a_fichier));
+    // une classe dans la classe : `classe →invisible_depuis→ classe` serait une arête réflexive (D13) ; la cible `calque` (la nature)
+    // dit « depuis tout calque contenu »
+    let interne = p.t.create_calque(Some(p.classe), p.classe_type, "Interne").unwrap();
+    assert_eq!(p.t.resolve_name("a", interne), Some(p.a_classe));
+    assert_eq!(p.t.add_rule(p.classe_type, takalaya::reserved::INVISIBLE_DEPUIS, p.classe_type), Err(TakalayaError::Memory(MemoryError::Reflexive)));
+    p.t.add_rule(p.classe_type, takalaya::reserved::INVISIBLE_DEPUIS, CALQUE).unwrap();
+    assert_eq!(p.t.resolve_name("a", interne), Some(p.a_fichier));
+    assert_eq!(p.t.resolve_name("a", p.classe), Some(p.a_classe));                     // la classe se voit toujours elle-même
     assert_eq!(p.t.add_rule(p.fichier_type, takalaya::reserved::OCTET, p.natifs), Err(TakalayaError::NotARule(takalaya::reserved::OCTET)));
     // la prose : aucun schéma, aucune règle — la remontée de D65 entière, puis la base
     let (corpus_type, article_type, section_type) = (p.t.intern("corpus").unwrap(), p.t.intern("article").unwrap(), p.t.intern("section").unwrap());
@@ -1111,7 +1119,7 @@ fn t11_21_scope_rules() {
     let path = std::env::temp_dir().join(format!("takalaya_t11_21_{}.rkyv", std::process::id()));
     p.t.save(&path).unwrap();
     let archive = ArchivedView::open(&path).unwrap();
-    for calque in [p.projet, p.fichier, p.classe, p.methode, p.fonction, p.comprehension, p.natifs, ligne, corpus, article, section] {
+    for calque in [p.projet, p.fichier, p.classe, p.methode, p.fonction, p.comprehension, p.natifs, ligne, interne, corpus, article, section] {
         for name in ["a", "len", "projet_seul", "mot_de_la_base", "John Stafford", "Stafford", "inconnu"] {
             assert_eq!(archive.resolve_name(name, calque), p.t.resolve_name(name, calque), "{name} depuis #{calque}");
         }
