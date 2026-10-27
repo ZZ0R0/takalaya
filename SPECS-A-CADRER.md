@@ -1671,8 +1671,8 @@ se lit par l'étendue. takalaya n'écrit toujours pas de Python : Cortex donne l
 **La limite.** L'octet est l'octet de **naissance** : après `fold_into`, l'étendue d'une occurrence bouge, sa partie `octet` non. Une
 occurrence neuve de même forme écrite plus tard à l'octet de naissance d'une occurrence déplacée est refusée (`OccurrenceTaken`)
 plutôt que fusionnée en silence. Après `fold_into`, l'occurrence remplacée reste dans la base sans étendue, et les composés qui la
-contiennent (la comparaison `n is not None`) la visent toujours : D70 réécrit le texte, pas l'arbre. Reconstruire les parents dans la
-version est à Cortex.
+contiennent (la comparaison `n is not None`) la visent toujours : D70 réécrit le texte, pas l'arbre. (Corrigé par D78 : takalaya
+reconstruit les parents dans la version.)
 
 **Mesuré sur poc/ par le branchement** (27 octobre 2026, `Cortex/poc/code_python/vers_v3.py`, 180 fichiers de `poc/` et
 `test_takalaya.py`) : 320 038 nœuds venus du texte écrits par `occurrence_in`, **0 fusionné** ; la même traduction par `compound_in`
@@ -1749,7 +1749,9 @@ tranchées : la cible `calque` (comme ci-dessus, mais elle permettrait tout calq
 # 12. Après le branchement de l'analyseur Python (27 octobre 2026, dans la nuit) — D76 à D78
 
 > Trois défauts trouvés en branchant l'analyseur Python de Cortex sur la V3 (`Cortex/docs/PLAN-AGENT.md` §10.10, « ce qui reste »,
-> points 1 à 3). Décisions de l'utilisateur (27 octobre 2026) : « il faudra préciser / affiner le code pour gagner en granularité dans
+> points 1 à 3). Le deuxième (une règle `T →contient→ T` refusée par D13) a été codé comme une exception à D13 puis **abandonné** le
+> 27 octobre 2026 par l'utilisateur, qui conçoit une autre solution (des règles et des réservés propres à chaque type d'objet) : le
+> numéro D77 lui reste réservé, rien n'en est dans le code (commit d'annulation `fa0b9e1`). Décisions de l'utilisateur (27 octobre 2026) : « il faudra préciser / affiner le code pour gagner en granularité dans
 > tous les cas » ; « il faut dans tous les cas qu'on puisse imbriquer des nœuds / calques de différents types les uns dans les autres,
 > y compris un nœud de type fonction dans un nœud de type fonction » ; pour D76 : « la nature (type ou rôle) fait partie de l'identité
 > d'une entrée du schéma ; il manque seulement cette précision dans le code » (pas de sous-calques `types` / `rôles`).
@@ -1801,3 +1803,69 @@ base}` passe ; la règle du rôle `R →vers→ T` refuse `définition{R#1: x}` 
 **Mesuré par le branchement** : `vers_v3.py` déclare les six noms en commun sous leur nom (`rôle:` retiré) ; les 873 682 opérations
 passent, 0 erreur ; aller-retour 181 / 181 ; portée 0 désaccord ; 300 / 300 questions (`poc/tests/test_code_python_v3.py`,
 `test_un_type_et_un_role_de_meme_nom`).
+
+## D77 — (abandonné) une règle de schéma réflexive
+
+Réservé. Codé puis retiré le 27 octobre 2026 (voir l'en-tête de la partie 12) ; la conception qui le remplace est en cours avec
+l'utilisateur.
+
+## D78 — Après un remplacement, l'arbre suit le texte `✅` · codé (27 octobre 2026)
+
+**Le défaut, sur un cas réel.** `est_annee` (`poc/ingestion/dates.py`, lignes 55 à 57) : `return n is not None and 1000 <= n <= 2100`.
+La comparaison `1000 <= n <= 2100` est un composé dont la partie `comparé#1` est l'occurrence de `n` à l'octet 4206 ; le `and` contient
+cette comparaison, le `return` contient le `and`, et la fonction vise le `return` par le lien compté `corps#2`. Le renommage `n →
+nombre` crée une occurrence neuve `nombre` (D74) ; `fold_into` réécrivait le texte et décalait les étendues (D70), mais la comparaison
+gardait l'ancien `n` en partie (resté dans la base, sans étendue) : un parcours depuis la fonction (corps → renvoi → `and` →
+comparaison → comparé#1) trouvait `n`. Mesuré sur le binaire d'avant D78, par le parcours de l'arbre sans les étendues
+(`vers_v3.parcours_de_l_arbre`) : après le renommage, les 3 anciens `n` atteints, 0 des 3 `nombre` ; après le motif de FORME_DATE,
+l'ancien littéral atteint, pas le neuf. Le rendu par les feuilles (`rendre_par_les_feuilles`) ne le voyait pas : il saute un enfant
+sans étendue et recopie les octets du texte à sa place.
+
+**La règle** (`version_replace`, dans la version ; `fold_into` la consolide) :
+1. **Les parents d'un nœud dans le texte** : les composés vivants de la version (compte > 0) qui l'ont en partie (sauf la tête,
+   l'ancrage `dans` et l'octet) ET dont l'étendue englobe la sienne dans le même fichier (`enclosing_parents`). Une notion sans étendue
+   (le mot `«n»`, partie de milliers de composés) n'a pas de parent dans le texte : rien n'est reconstruit pour elle.
+2. **La reconstruction** : pour chaque parent, un composé neuf de même tête, mêmes parties — l'ancrage et l'octet compris, donc le
+   même calque et le même octet de naissance —, l'ancien enfant remplacé par le nouveau, de même compte (`stack_compound`, projection
+   comprise) ; on remonte ainsi jusqu'à un composé sans parent qui l'entoure (une instruction : elle est visée par la fonction par un
+   lien compté). Les règles du schéma sont vérifiées sur le premier parent avant toute écriture (`check_rebuild` : plus haut, même tête,
+   même type, rien ne peut changer) ; un refus n'écrit rien.
+3. **Le sort des anciens : gardés, retirés de l'arbre vivant** — un composé ne peut pas quitter son calque (l'ancrage est dans son
+   squelette, D64, son identité, D42) et rien ne s'efface dans takalaya. Chaque ancien composé (la feuille donnée par Cortex, et chaque
+   parent reconstruit) : (a) ce que sa projection avait écrit dans le profil en est retiré (`projection_of`) — le profil suit le texte :
+   `weight(«n», attribut:nom, nom)` passe de 3 à 0 et `«nombre»` de 0 à 3 ; (b) son compte est posé à 0 (`set_compound_count` : connu,
+   ne pèse plus rien) ; (c) ses liens hors structure et hors nature : les ENTRANTS passent au nouveau (même rôle, même compte : `corps#2`
+   de la fonction vise le `return` neuf) ; les SORTANTS passent au parent neuf pour un parent reconstruit (un appel dont un argument
+   change appelle toujours la même fonction) et sont retirés pour la feuille (son contenu a changé : Cortex écrit les liens du nœud
+   neuf, `référence` d'une occurrence renommée) ; (d) à `fold_into`, il perd son étendue (le parent neuf la reçoit, déjà décalée) et ses
+   arêtes à 0 sont effacées des deux côtés (`Memory::erase_zero_edges`) : `sources_in_family(symbole, référence)` ne rend plus l'ancienne
+   occurrence. Il reste : son squelette (`parts`, `callers`, `matching`, `calque_members` le voient encore, à compte 0 — D15/D38 :
+   « c'est au lecteur d'ignorer les comptes nuls »).
+4. **Dans la version**, `version_span(v, nœud)` donne l'étendue d'un parent reconstruit ou d'un remplaçant : celle de l'ancien, dans le
+   texte de la base (le texte vu par la version se lit par `render_source`). `rewind_version` jette l'ouvert : les parents neufs, les
+   liens re-pointés et la liste `open_rebuilt` avec lui.
+5. **La consolidation lit comme le pli** (correction trouvée en chemin) : un calque de version qui a sur une même arête un remplacement
+   (`sets`) et un ajout (`adds`) — le cas d'un parent reconstruit deux fois, le `and` de `est_annee` qui contient deux `n` — se lit
+   « remplacement + ajouts du même calque » dans le pli (`fold_out`) ; `consolidate_into_base` appliquait les ajouts puis les
+   remplacements, et perdait les ajouts. Les remplacements passent désormais avant les ajouts du même calque, dans
+   `consolidate_into_base` comme dans `consolidate`.
+
+**Ce que takalaya ne fait pas.** Les dénotations ne sont pas versionnées (`Symbols` est append-only, hors des calques de version) :
+Cortex écrit la dénotation neuve (`denote_in_calque(est_annee, "nombre", symbole)`) après `fold_into`, et l'ancienne (`n`) reste ;
+aucune occurrence ne lit plus `n`, mais `resolve_name("n", est_annee)` rend encore le symbole. L'historique (« quel nœud a remplacé
+celui-ci ») n'est pas écrit comme une arête : il demanderait un réservé, et les réservés sont repensés avec l'utilisateur (D77).
+
+**Exemple** (T11.24, le texte réel d'`est_annee`). Renommer les trois `n` dans une version posée sur `dates.py` : la comparaison
+`1000 <= n <= 2100` (compte 1) → un composé neuf avec `nombre` en `comparé#1` ; le `and` reconstruit deux fois (une fois par lecture),
+le `return` deux fois, l'affectation `n = _entier(texte)` une fois (l'appel qu'elle contient ne bouge pas et garde son lien) ; dans la
+version, le texte refait depuis les feuilles (étendues de `version_span`) est le texte renommé, aucun ancien `n` atteint ;
+`rewind_version` : l'arbre et le texte d'origine ; après `fold_into` : texte refait = texte du fichier, `corps#1` et `corps#2` visent
+les nœuds neufs, le `return` neuf a l'étendue de « return nombre is not None and 1000 <= nombre <= 2100 », l'ancien `return` compte 0
+et sans étendue, `sources_in_family(symbole, référence)` = les trois `nombre`.
+
+**Mesuré par le branchement** (`vers_v3.py`, `poc/` entier : 873 682 opérations). Après le motif de FORME_DATE puis le renommage,
+consolidés : texte refait depuis les feuilles = texte du fichier ; parcours de l'arbre sans les étendues : 0 ancien atteint (1 et 3
+avant D78), 1 et 3 nœuds neufs atteints (0 et 0 avant) ; sur les 181 fichiers après modification : aller-retour 181 / 181, portée lue
+sur l'arbre (`resolve_name` de chaque occurrence atteinte contre son lien `référence`) 0 désaccord sur 114 339 occurrences, les 300
+questions 300 / 300 ; `rewind_version` avant `fold_into` rend toujours le fichier identique ; étendues des trois `nombre` (4150, 4156),
+(4185, 4191), (4216, 4222) comme en D74.

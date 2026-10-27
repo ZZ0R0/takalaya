@@ -193,6 +193,44 @@ impl Memory {
         self.set(source_node_id, key.family(), key.role(), key.node, count)
     }
 
+    /// erase_zero_edges — À quoi ça sert (D78) : un composé retiré par un remplacement (`fold_into`) n'a plus de liens : ses arêtes
+    /// posées à 0 dans la version disparaissent de la base, sortantes et entrantes, avec leur miroir. Les familles gardées (la structure :
+    /// son squelette ; la nature) ne sont pas touchées ; une arête de compte non nul reste.
+    /// Exemple : l'occurrence `n` remplacée : `n →référence→ symbole` (compte 0) est effacée ; `sources(symbole, stats, référence)` ne la
+    /// rend plus.
+    /// Ce qu'elle fait : les clés sortantes à 0 hors des familles gardées, retirées de `out[nœud]` et de `in[cible]` ; les clés entrantes
+    /// dont l'arête (lue chez la source) vaut 0, retirées de `in[nœud]` et de `out[source]`. Une arête à 0 ne pèse rien : la marge ne
+    /// bouge pas.
+    pub(crate) fn erase_zero_edges(&mut self, node_id: NodeId, kept_families: &[u8]) {
+        let outgoing: Vec<Key> = match self.out(node_id) {
+            Some(adjacency) => adjacency.iter().filter(|(key, edge)| edge.count == 0 && !kept_families.contains(&key.family())).map(|(key, _)| *key).collect(),
+            None => return,
+        };
+        for key in outgoing {
+            self.out_mut(node_id).unwrap().remove(key);
+            if let Some(adjacency) = self.in_mut(key.node) {
+                adjacency.remove(key.with_node(node_id));
+            }
+        }
+        let incoming: Vec<Key> = self
+            .r#in(node_id)
+            .map(|adjacency| {
+                adjacency
+                    .iter()
+                    .filter(|(key, _)| !kept_families.contains(&key.family()))
+                    .map(|(key, _)| *key)
+                    .filter(|key| self.weight(key.node, key.family(), key.role(), node_id) == Some(0))
+                    .collect()
+            })
+            .unwrap_or_default();
+        for key in incoming {
+            self.in_mut(node_id).unwrap().remove(key);
+            if let Some(adjacency) = self.out_mut(key.node) {
+                adjacency.remove(key.with_node(node_id));
+            }
+        }
+    }
+
     /// clone_all — À quoi ça sert : la base neuve de la nuit part d'une copie ; les lecteurs continuent sur l'ancienne (T8.10).
     /// Exemple : `let neuve = base.clone_all();` puis un `link` sur `neuve` : `base` n'a pas bougé ; avant ce `link`, les deux
     /// rendent les mêmes `weight`, la même marge et le même `z_alpha`.

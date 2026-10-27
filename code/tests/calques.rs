@@ -1228,3 +1228,229 @@ fn t11_22_type_and_role_of_the_same_name() {
     drop(archive);
     std::fs::remove_file(&path).ok();
 }
+
+// ═══════════════════════════════ D78 — l'arbre suit le texte après un remplacement ═══════════════════════════════
+
+/// Le texte d'`est_annee` (`poc/ingestion/dates.py`, lignes 55 à 57) et son arbre, écrit comme le traducteur de Cortex l'écrit :
+/// chaque occurrence par `occurrence_in`, les instructions visées par des liens comptés `corps#k` depuis la fonction.
+const EST_ANNEE: &str = "def est_annee(texte: str) -> bool:\n    n = _entier(texte)\n    return n is not None and 1000 <= n <= 2100\n";
+
+struct EstAnnee {
+    t: Takalaya,
+    dates: NodeId,
+    est_annee: NodeId,
+    symbole: NodeId,
+    nom: NodeId,
+    attribut_nom: NodeId,
+    contexte: NodeId,
+    reference: NodeId,
+    lectures: Vec<NodeId>, // les trois `n` : l'écriture (octet 39), les lectures (octets 69, 95)
+    comparaison: NodeId,   // `1000 <= n <= 2100`
+    renvoi: NodeId,        // `return …`
+    leaf_roles: Vec<NodeId>,
+}
+
+fn est_annee_tree() -> EstAnnee {
+    let mut t = Takalaya::new("en", FAMILIES);
+    let (projet_type, fichier_type, fonction_type) = (t.intern("projet").unwrap(), t.intern("fichier").unwrap(), t.intern("fonction").unwrap());
+    let poc = t.create_calque(None, projet_type, "poc").unwrap();
+    let dates = t.create_calque(Some(poc), fichier_type, "ingestion/dates.py").unwrap();
+    t.set_source(dates, EST_ANNEE).unwrap();
+    let est_annee = t.create_calque(Some(dates), fonction_type, "est_annee").unwrap();
+    t.set_span(est_annee, dates, 0, EST_ANNEE.len() as u32).unwrap();
+    let symbole = t.intern_in_calque(est_annee, "n", None).unwrap();
+    let [nom, litteral, appel, affectation, comparaison_type, et, renvoi_type] =
+        ["nom", "littéral", "appel", "affectation", "comparaison", "et", "renvoi"].map(|w| t.intern(w).unwrap());
+    let [attribut_nom, attribut_texte, contexte, fonction, cible, valeur, gauche, reference] =
+        ["attribut:nom", "attribut:texte", "attribut:contexte", "fonction", "cible", "valeur", "gauche", "référence"].map(|w| t.role(w).unwrap());
+    let (argument, compare, valeurs, corps) = (t.role("argument").unwrap(), t.role("comparé").unwrap(), t.role("valeurs").unwrap(), t.role("corps").unwrap());
+    let [argument_1, compare_1, compare_2, valeurs_1, valeurs_2, corps_1, corps_2] =
+        [(argument, 1), (compare, 1), (compare, 2), (valeurs, 1), (valeurs, 2), (corps, 1), (corps, 2)].map(|(r, k)| t.ranked_role(r, k).unwrap());
+    let at = |text: &str, nth: usize| -> u32 { EST_ANNEE.match_indices(text).nth(nth).unwrap().0 as u32 };
+    let (lecture, ecriture) = (t.intern("lecture").unwrap(), t.intern("écriture").unwrap());
+    let occurrence = |t: &mut Takalaya, head: NodeId, parts: &[(NodeId, NodeId)], start: u32, len: usize| -> NodeId {
+        t.occurrence_in(est_annee, head, parts, dates, start, start + len as u32).unwrap()
+    };
+    let n_word = t.intern("n").unwrap();
+    let name_of = |t: &mut Takalaya, w: &str| t.intern(w).unwrap();
+    // n = _entier(texte)
+    let n_w = occurrence(&mut t, nom, &[(attribut_nom, n_word), (contexte, ecriture)], at("n = ", 0), 1);
+    let entier_word = name_of(&mut t, "_entier");
+    let entier = occurrence(&mut t, nom, &[(attribut_nom, entier_word), (contexte, lecture)], at("_entier", 0), 7);
+    let texte_word = name_of(&mut t, "texte");
+    let texte = occurrence(&mut t, nom, &[(attribut_nom, texte_word), (contexte, lecture)], at("texte)", 0), 5);
+    let call = occurrence(&mut t, appel, &[(fonction, entier), (argument_1, texte)], at("_entier", 0), 14);
+    let line_2 = occurrence(&mut t, affectation, &[(cible, n_w), (valeur, call)], at("n = ", 0), 18);
+    // return n is not None and 1000 <= n <= 2100
+    let n_r1 = occurrence(&mut t, nom, &[(attribut_nom, n_word), (contexte, lecture)], at("n is", 0), 1);
+    let none_word = name_of(&mut t, "None");
+    let none = occurrence(&mut t, litteral, &[(attribut_texte, none_word)], at("None", 0), 4);
+    let compare_a = occurrence(&mut t, comparaison_type, &[(gauche, n_r1), (compare_1, none)], at("n is", 0), 13);
+    let mille_word = name_of(&mut t, "1000");
+    let mille = occurrence(&mut t, litteral, &[(attribut_texte, mille_word)], at("1000", 0), 4);
+    let n_r2 = occurrence(&mut t, nom, &[(attribut_nom, n_word), (contexte, lecture)], at("<= n <=", 0) + 3, 1);
+    let deux_mille_word = name_of(&mut t, "2100");
+    let deux_mille = occurrence(&mut t, litteral, &[(attribut_texte, deux_mille_word)], at("2100", 0), 4);
+    let compare_b = occurrence(&mut t, comparaison_type, &[(gauche, mille), (compare_1, n_r2), (compare_2, deux_mille)], at("1000", 0), 17);
+    let boolop = occurrence(&mut t, et, &[(valeurs_1, compare_a), (valeurs_2, compare_b)], at("n is", 0), 35);
+    let renvoi = occurrence(&mut t, renvoi_type, &[(valeur, boolop)], at("return", 0), 42);
+    t.accumulate(est_annee, corps_1, line_2, 1).unwrap();
+    t.accumulate(est_annee, corps_2, renvoi, 1).unwrap();
+    for o in [n_w, n_r1, n_r2] {
+        t.accumulate(o, reference, symbole, 1).unwrap();
+    }
+    t.accumulate(call, fonction, entier, 1).unwrap(); // un lien sortant d'un composé (« appelle ») : il doit suivre l'appel reconstruit
+    EstAnnee {
+        t, dates, est_annee, symbole, nom, attribut_nom, contexte, reference, lectures: vec![n_w, n_r1, n_r2], comparaison: compare_b, renvoi,
+        leaf_roles: vec![attribut_nom, attribut_texte],
+    }
+}
+
+/// leaf_walk — le texte d'un fichier refait DEPUIS LES FEUILLES lues dans un lecteur (la base ou une version), comme le chemin de
+/// preuve de `vers_v3.py` : les enfants d'un calque sont ses liens comptés `corps#k`, ceux d'un composé ses parties de structure (hors
+/// ancrage, octet, attributs) ; triés par étendue ; une feuille (`nom`, `littéral`) écrit le nom de sa partie `attribut:nom` /
+/// `attribut:texte`. Rend (texte, les feuilles atteintes).
+fn leaf_walk<R: takalaya::layer::Read>(e: &EstAnnee, reader: &R, span: &dyn Fn(NodeId) -> Option<(NodeId, u32, u32)>) -> (String, Vec<NodeId>) {
+    struct Walk<'a, R> {
+        e: &'a EstAnnee,
+        reader: &'a R,
+        span: &'a dyn Fn(NodeId) -> Option<(NodeId, u32, u32)>,
+        source: &'a str,
+        leaf_heads: (NodeId, NodeId),
+        out: String,
+        reached: Vec<NodeId>,
+    }
+    impl<R: takalaya::layer::Read> Walk<'_, R> {
+        fn walk(&mut self, node: NodeId, bounds: (u32, u32)) {
+            let (e, reader) = (self.e, self.reader);
+            if let Some(head) = reader.head(node)
+                && (head == self.leaf_heads.0 || head == self.leaf_heads.1)
+            {
+                self.reached.push(node);
+                let leaf_part = reader.parts(node).into_iter().find(|(r, _)| e.leaf_roles.contains(r)).unwrap().1;
+                self.out.push_str(e.t.name(leaf_part).unwrap());
+                return;
+            }
+            let children: Vec<NodeId> = if reader.is_compound(node) {
+                reader.parts(node).into_iter().filter(|(r, _)| ![DANS, OCTET].contains(r) && !e.leaf_roles.contains(r) && *r != e.contexte).map(|(_, c)| c).collect()
+            } else {
+                reader.links_typed(node).into_iter().filter(|&(_, _, count)| count > 0).map(|(_, c, _)| c).collect()
+            };
+            let mut spans: Vec<(u32, u32, NodeId)> = children.into_iter().filter_map(|c| (self.span)(c).map(|(_, s, f)| (s, f, c))).collect();
+            spans.sort();
+            let mut position = bounds.0;
+            for (s, f, child) in spans {
+                self.out.push_str(&self.source[position as usize..s as usize]);
+                self.walk(child, (s, f));
+                position = f;
+            }
+            self.out.push_str(&self.source[position as usize..bounds.1 as usize]);
+        }
+    }
+    let source = e.t.source(e.dates).unwrap();
+    let leaf_heads = (e.t.id("nom").unwrap(), e.t.id("littéral").unwrap());
+    let mut walk = Walk { e, reader, span, source, leaf_heads, out: String::new(), reached: Vec::new() };
+    walk.walk(e.est_annee, (0, source.len() as u32));
+    (walk.out, walk.reached)
+}
+
+/// rename_in_version — dans la version, une occurrence neuve `nombre` par occurrence de `n` (même contexte, même octet), son texte,
+/// son lien `référence` vers le symbole, puis `version_replace` : ce que fait le renommage de `vers_v3.py`.
+fn rename_in_version(e: &mut EstAnnee, v: takalaya::version::VersionId) -> Vec<NodeId> {
+    let nombre = e.t.intern("nombre").unwrap();
+    let mut new_nodes = Vec::new();
+    for &old in &e.lectures.clone() {
+        let parts: Vec<(NodeId, NodeId)> = e.t.parts(old).into_iter()
+            .filter(|&(r, _)| r != DANS)
+            .map(|(r, p)| if r == e.attribut_nom { (r, nombre) } else { (r, p) })
+            .collect();
+        let (new_node, created) = e.t.version_compound_in(v, e.est_annee, e.nom, &parts, 1).unwrap();
+        assert!(created);
+        e.t.version_set_text(v, new_node, "nombre").unwrap();
+        e.t.version_accumulate(v, new_node, e.reference, e.symbole, 1).unwrap();
+        e.t.version_replace(v, old, new_node).unwrap();
+        new_nodes.push(new_node);
+    }
+    new_nodes
+}
+
+/// T11.24 — D78 : après un remplacement, l'arbre suit le texte. Renommer les trois `n` d'`est_annee` en `nombre` reconstruit les
+/// composés qui les contiennent (la comparaison, le `and`, le `return`, l'affectation), jusqu'au calque : dans la version, et après
+/// `fold_into`, le texte refait depuis les feuilles égale le texte du fichier, aucune feuille atteinte n'est un ancien `n`, les liens
+/// `corps#k` et `référence` visent les nœuds neufs, le profil compte `nombre` 3 fois et `n` 0 fois ; `rewind_version` rend l'arbre et
+/// le texte d'origine ; les anciens restent connus, à compte 0 et sans étendue.
+#[test]
+fn t11_24_tree_follows_text() {
+    let mut e = est_annee_tree();
+    let renamed = EST_ANNEE.replace("    n = ", "    nombre = ").replace("return n is", "return nombre is").replace("<= n <=", "<= nombre <=");
+    // avant : le texte refait depuis les feuilles de la base
+    let (text, reached) = leaf_walk(&e, e.t.memory(), &|n| e.t.span(n));
+    assert_eq!(text, EST_ANNEE);
+    assert!(e.lectures.iter().all(|n| reached.contains(n)));
+    let n_word = e.t.id("n").unwrap();
+    assert_eq!(e.t.weight(n_word, e.attribut_nom, e.nom), Some(3));
+    // dans la version
+    let v = e.t.open_version(Some(e.dates)).unwrap();
+    let new_nodes = rename_in_version(&mut e, v);
+    assert_eq!(e.t.render_source(e.dates, Some(v)).unwrap(), renamed);
+    {
+        let reader = e.t.version_reader(v).unwrap();
+        let version_span = |n: NodeId| e.t.version_span(v, n).unwrap();
+        let (text, reached) = leaf_walk(&e, &reader, &version_span);
+        // le texte de la base sous les étendues de la base, mais chaque feuille atteinte est un `nombre`
+        assert_eq!(text, renamed);
+        assert!(e.lectures.iter().all(|n| !reached.contains(n)));
+        assert!(new_nodes.iter().all(|n| reached.contains(n)));
+        let nombre = e.t.id("nombre").unwrap();
+        assert_eq!(reader.weight(nombre, e.attribut_nom, e.nom), Some(3));
+        assert_eq!(reader.weight(n_word, e.attribut_nom, e.nom), Some(0));
+        assert_eq!(reader.compound_count(e.comparaison), Some(0));
+    }
+    assert_eq!(e.t.weight(n_word, e.attribut_nom, e.nom), Some(3));                    // la base n'a pas bougé
+    // rewind_version : le fichier et l'arbre d'origine
+    e.t.rewind_version(v).unwrap();
+    assert_eq!(e.t.render_source(e.dates, Some(v)).unwrap(), EST_ANNEE);
+    {
+        let reader = e.t.version_reader(v).unwrap();
+        let (text, reached) = leaf_walk(&e, &reader, &|n| e.t.version_span(v, n).unwrap());
+        assert_eq!(text, EST_ANNEE);
+        assert!(e.lectures.iter().all(|n| reached.contains(n)));
+    }
+    // fold_into : l'arbre de la base suit son texte
+    let new_nodes = rename_in_version(&mut e, v);
+    e.t.fold_into(v).unwrap();
+    assert_eq!(e.t.source(e.dates), Some(renamed.as_str()));
+    let (text, reached) = leaf_walk(&e, e.t.memory(), &|n| e.t.span(n));
+    assert_eq!(text, renamed);
+    assert!(e.lectures.iter().all(|n| !reached.contains(n)), "une feuille atteinte est un ancien `n`");
+    assert!(new_nodes.iter().all(|n| reached.contains(n)));
+    for (&old, &new) in e.lectures.iter().zip(&new_nodes) {
+        assert_eq!((e.t.compound_count(old), e.t.span(old)), (Some(0), None));          // l'ancien : gardé, compte 0, sans étendue
+        let (_, s, f) = e.t.span(new).unwrap();
+        assert_eq!(&renamed[s as usize..f as usize], "nombre");
+    }
+    let mut references = e.t.sources_in_family(e.symbole, FAMILIES.stats, e.reference);
+    references.sort();
+    let mut expected = new_nodes.clone();
+    expected.sort();
+    assert_eq!(references, expected);                                                  // l'ancien lien `référence` est effacé
+    let corps_2 = e.t.vocabulary_id("corps#2").unwrap();
+    let [(new_return, 1)] = e.t.links_in_family(e.est_annee, FAMILIES.stats, corps_2)[..] else { panic!("corps#2") };
+    assert_ne!(new_return, e.renvoi);
+    let (_, s, f) = e.t.span(new_return).unwrap();
+    assert_eq!(&renamed[s as usize..f as usize], "return nombre is not None and 1000 <= nombre <= 2100");
+    assert_eq!((e.t.compound_count(e.renvoi), e.t.span(e.renvoi)), (Some(0), None));
+    let nombre = e.t.id("nombre").unwrap();
+    assert_eq!(e.t.weight(nombre, e.attribut_nom, e.nom), Some(3));
+    assert_eq!(e.t.weight(n_word, e.attribut_nom, e.nom), Some(0));                    // le profil suit le texte
+    assert_eq!(e.t.subtree_weight(e.est_annee, nombre, e.attribut_nom, e.nom), Some(3));
+    assert_eq!(e.t.subtree_weight(e.est_annee, n_word, e.attribut_nom, e.nom), Some(0));             // les anciens, à compte 0
+    // l'affectation `n = _entier(texte)` est reconstruite (sa cible a changé) ; l'appel qu'elle contient ne l'est pas, et garde son lien
+    let corps_1 = e.t.vocabulary_id("corps#1").unwrap();
+    let [(new_line_2, 1)] = e.t.links_in_family(e.est_annee, FAMILIES.stats, corps_1)[..] else { panic!("corps#1") };
+    let (cible, valeur, fonction) = (e.t.vocabulary_id("cible").unwrap(), e.t.vocabulary_id("valeur").unwrap(), e.t.vocabulary_id("fonction").unwrap());
+    assert_eq!(e.t.part(new_line_2, cible), Some(new_nodes[0]));
+    let call = e.t.part(new_line_2, valeur).unwrap();
+    assert_eq!(e.t.compound_count(call), Some(1));
+    assert_eq!(e.t.links_in_family(call, FAMILIES.stats, fonction).len(), 1);
+}

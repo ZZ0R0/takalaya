@@ -250,13 +250,20 @@ def test_occurrences_et_portee():
     debuts = [texte.index("n is"), texte.index("<= n <=") + 3]
     n1, n2 = (m.occurrence_in(est_annee, nom, [(nom_du_nom, n), (contexte, lecture)], dates, d, d + 1) for d in debuts)
     assert n1 != n2 and m.span(n1) == (dates, debuts[0], debuts[0] + 1) and m.subtree_weight(est_annee, lecture, contexte, nom) == 2
+    # D78 : la comparaison `1000 <= n <= 2100` contient n2 ; renommer n2 la reconstruit
+    compare1, debut_cmp = m.ranked_role(m.role("comparé"), 1), texte.index("1000 <=")
+    cmp = m.occurrence_in(est_annee, m.intern("comparaison"), [(compare1, n2)], dates, debut_cmp, debut_cmp + len("1000 <= n <= 2100"))
     v = m.open_version(dates)
+    neufs = []
     for ancien in (n1, n2):
         neuf, _ = m.version_compound_in(v, est_annee, nom, [(nom_du_nom, nombre), (contexte, lecture), (m.vocabulary_id("octet"), m.part(ancien, m.vocabulary_id("octet")))], 1)
-        m.version_set_text(v, neuf, "nombre"); m.version_replace(v, ancien, neuf)
+        m.version_set_text(v, neuf, "nombre"); m.version_replace(v, ancien, neuf); neufs.append(neuf)
     attendu = texte.replace("return n is", "return nombre is").replace("<= n <=", "<= nombre <=")
     assert m.render_source(dates, v) == attendu and m.render_source(dates) == texte
     m.fold_into(v); assert m.source(dates) == attendu
+    [neuf_cmp] = [c for c, _ in m.callers(neufs[1], compare1)]
+    assert neuf_cmp != cmp and m.compound_count(cmp) == 0 and m.span(cmp) is None
+    assert attendu[m.span(neuf_cmp)[1]:m.span(neuf_cmp)[2]] == "1000 <= nombre <= 2100"
     # la portée réglée par le schéma
     python = m.declare_schema("schéma:python")
     fichier_t, classe_t, fonction_t, natifs_t = (m.declare_type(python, w) for w in ("fichier", "classe", "fonction", "natifs"))

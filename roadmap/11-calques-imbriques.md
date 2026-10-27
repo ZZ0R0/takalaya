@@ -533,7 +533,24 @@ pub fn resolve_name_as(&self, lang_name: &str, text: &str, from_node_id: NodeId,
 pub fn resolve_name_in(&self, lang_name: &str, text: &str, from_node_id: NodeId) -> Result<Option<NodeId>, TakalayaError>
 ```
 
+**D77** : abandonné (l'utilisateur conçoit des règles et des réservés propres à chaque type d'objet) ; rien dans le code.
+
+**D78, l'arbre suit le texte.** `version_replace` reconstruit les composés qui contenaient l'ancien nœud (ceux dont l'étendue
+l'entoure), jusqu'au calque : composés neufs de même tête, mêmes parties, même octet ; les anciens sont retirés (projection hors du
+profil, compte 0, liens entrants re-pointés, sortants suivis ou retirés) ; `fold_into` donne au parent neuf l'étendue de l'ancien et
+efface les arêtes à 0 des anciens. La consolidation applique les remplacements d'un calque avant ses ajouts (comme le pli).
+
+```rust
+/// version_span — l'étendue d'un parent reconstruit ou d'un remplaçant, vue par la version (celle de l'ancien).
+pub fn version_span(&self, version_id: VersionId, node_id: NodeId) -> Result<Option<(NodeId, u32, u32)>, TakalayaError>
+```
+
 **Validation.**
+- **T11.24** — le texte réel d'`est_annee`, ses trois `n` renommés : dans la version, le texte refait depuis les feuilles est le texte
+  renommé, aucun ancien `n` atteint ; `rewind_version` rend l'arbre d'origine ; après `fold_into`, texte refait = texte du fichier,
+  `corps#k` et `référence` visent les neufs, le profil compte `nombre` 3 et `n` 0, les anciens à compte 0 et sans étendue.
+- **`test_occurrences_et_portee`** (Python) — la comparaison reconstruite, l'ancienne à compte 0.
+- **Cortex** `test_les_modifications_par_une_version` — l'arbre après les deux `fold_into`, la portée lue sur l'arbre, les questions.
 - **T11.22** — le type et le rôle `paramètre` : deux nœuds, chacun retrouvé par sa nature, `AmbiguousName` sans nature ; `def
   est_date(base: str)` (`base` typé par le type, visé par le rôle `paramètre#1`) ; la règle du type et celle du rôle ne se mélangent
   pas ; un rôle écrit à la main sous le nom d'un rang le prend ; la copie déterministe, `save`/`load` et l'archive gardent les deux.
@@ -550,6 +567,9 @@ pub fn resolve_name_in(&self, lang_name: &str, text: &str, from_node_id: NodeId)
       tests de performance refaits en alternance avec le binaire d'avant le pas 7 (même charge, trois passes, médianes : T1.18 1,70 s
       avant / 1,80 s après, T8.19 2,43 / 2,48 s, T10.9 211 / 217 ms, T8.7 pli 2,1× / 2,1×, T5.7 44 / 35 µs — dans le bruit de ±10 %,
       charge 9 à 13) — le 27 octobre 2026 au soir.
+- [x] Pas 8 (D76, D78 ; D77 abandonné) : `cargo test` 159 verts, 10 ignorés ; clippy 0 avec et sans `--features python` ;
+      `test_takalaya.py` 9/9 ; tests de performance dans le bruit (T2.19 matching 195–211 µs contre 218–223 µs pour le binaire d'avant,
+      trois passes chacun) ; `poc/tests` `-k code_python` 34 verts — le 27 octobre 2026 dans la nuit.
 - [x] D61 à D73 dans `SPECS-A-CADRER.md`, avec les mesures avant / après de D61 (trois binaires en alternance).
 - [ ] La bascule de Cortex (les `.rkyv` d'avant le pas 1 ne se relisent plus ; le module V3 n'est pas installé dans `Cortex/.venv`) :
       à faire au moment convenu avec l'utilisateur — un entraînement tournait sur les bases actuelles le 27 octobre au soir.

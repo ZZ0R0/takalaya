@@ -812,13 +812,13 @@ fn replay_into(source_memory: &Memory, target_memory: &mut Memory, as_set: bool)
 /// la vue).
 /// Exemple : v1 puis v2 donnent un calque avec corde +3 en ajout et luthier = 0 en remplacement ; le luthier +2 a disparu.
 /// Ce qu'elle fait : un calque neuf, `Layer::new(layout)` ; pour chaque calque, du plus ancien au plus récent : rejoue ses `sets`
-/// dans les `sets` du résultat, ses `adds` dans les `adds` du résultat ; puis, pour chaque arête de ses `sets`, retire du `adds` du
-/// résultat cette arête et son miroir (un remplacement efface les ajouts du dessous).
+/// dans les `sets` du résultat ; pour chaque arête de ses `sets`, retire du `adds` du résultat cette arête et son miroir (un
+/// remplacement efface les ajouts DU DESSOUS) ; puis rejoue ses `adds` dans les `adds` du résultat (les ajouts du même calque
+/// s'ajoutent au remplacement, comme dans le pli — D78).
 pub fn consolidate(layout: Layout, layers: &[Arc<Layer>]) -> Result<Layer, MemoryError> {
     let mut merged_layer = Layer::new(layout);
     for layer in layers {
         replay_into(&layer.sets, &mut merged_layer.sets, true)?;
-        replay_into(&layer.adds, &mut merged_layer.adds, false)?;
         for source_node_id in layer.sets.ids() {
             for (key, _) in layer.sets.out(source_node_id).unwrap().iter() {
                 if let Some(adjacency) = merged_layer.adds.out_mut(source_node_id) {
@@ -829,6 +829,7 @@ pub fn consolidate(layout: Layout, layers: &[Arc<Layer>]) -> Result<Layer, Memor
                 }
             }
         }
+        replay_into(&layer.adds, &mut merged_layer.adds, false)?;
     }
     Ok(merged_layer)
 }
@@ -844,9 +845,11 @@ pub fn consolidate(layout: Layout, layers: &[Arc<Layer>]) -> Result<Layer, Memor
 ///      traduit (chaque partie passée par `translate`, puis retrié) ; si `find` le trouve dans la base copiée : l'inscrire dans
 ///      `alias` vers l'existant (s'ils diffèrent) et `bump_raw` sur l'existant ; sinon faire exister le composé, ses parties et ses
 ///      rôles, et `insert_compound_raw`.
-///   2. Ses autres arêtes d'ajout (tout sauf la famille des structures, lue une fois avant la boucle) : source et cible traduites,
-///      sautée si elles deviennent égales, les trois nœuds existants, `link_raw`.
-///   3. Ses arêtes de remplacement : pareil avec `set_raw`.
+///   2. Ses arêtes de remplacement : source et cible traduites, les trois nœuds existants, `set_raw`.
+///   3. Ses autres arêtes d'ajout (tout sauf la famille des structures, lue une fois avant la boucle) : source et cible traduites,
+///      sautée si elles deviennent égales, les trois nœuds existants, `link_raw`. Les remplacements passent AVANT les ajouts du même
+///      calque (D78) : le pli (`fold_out`) lit « le remplacement plus les ajouts du même calque » ; la base consolidée lit la même
+///      valeur.
 pub fn consolidate_into_base(base: &Memory, layers: &[Arc<Layer>]) -> Result<(Memory, FxHashMap<NodeId, NodeId>), MemoryError> {
     let mut merged_memory = base.clone_all();
     let structure_family = base.layout().families.structure;
@@ -884,7 +887,18 @@ pub fn consolidate_into_base(base: &Memory, layers: &[Arc<Layer>]) -> Result<(Me
                 }
             }
         }
-        // 2. les autres arêtes d'ajout (comptées, natures, dérivées, libres), ids traduits
+        // 2. les remplacements, AVANT les ajouts du même calque : le pli lit « remplacement + ajouts du même calque » (fold_out) ; la
+        //    consolidation doit rendre la même valeur (D78 : une version qui retire puis rajoute sur une même arête)
+        for node_id in layer.sets.ids() {
+            for (key, edge) in layer.sets.out(node_id).unwrap().iter() {
+                let (source_node_id, target_node_id) = (translate(&alias, node_id), translate(&alias, key.node));
+                merged_memory.touch(source_node_id);
+                merged_memory.touch(target_node_id);
+                merged_memory.touch(key.role());
+                merged_memory.set_raw(source_node_id, key.with_node(target_node_id), edge.count)?;
+            }
+        }
+        // 3. les autres arêtes d'ajout (comptées, natures, dérivées, libres), ids traduits
         for node_id in layer.adds.ids() {
             for (key, edge) in layer.adds.out(node_id).unwrap().iter() {
                 if key.family() == structure_family {
@@ -898,16 +912,6 @@ pub fn consolidate_into_base(base: &Memory, layers: &[Arc<Layer>]) -> Result<(Me
                 merged_memory.touch(target_node_id);
                 merged_memory.touch(key.role());
                 merged_memory.link_raw(source_node_id, key.with_node(target_node_id), edge.count)?;
-            }
-        }
-        // 3. les remplacements
-        for node_id in layer.sets.ids() {
-            for (key, edge) in layer.sets.out(node_id).unwrap().iter() {
-                let (source_node_id, target_node_id) = (translate(&alias, node_id), translate(&alias, key.node));
-                merged_memory.touch(source_node_id);
-                merged_memory.touch(target_node_id);
-                merged_memory.touch(key.role());
-                merged_memory.set_raw(source_node_id, key.with_node(target_node_id), edge.count)?;
             }
         }
     }

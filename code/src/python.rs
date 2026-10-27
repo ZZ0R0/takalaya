@@ -773,9 +773,15 @@ impl PyTakalaya {
     fn version_compound_in(&mut self, version: u32, calque: u32, head: u32, parts: Vec<(u32, u32)>, count: u32) -> PyResult<(u32, bool)> {
         Ok(self.0.version_compound_in(version, calque, head, &parts, count)?)
     }
-    /// version_replace — Exemple : `m.version_replace(v, motif1, motif2)`. Ce qu'elle fait : la façade.
+    /// version_replace — Exemple : `m.version_replace(v, motif1, motif2)`. Ce qu'elle fait : la façade (D78 : les composés qui
+    /// contenaient l'ancien sont reconstruits jusqu'au calque).
     fn version_replace(&mut self, version: u32, old: u32, new: u32) -> PyResult<()> {
         Ok(self.0.version_replace(version, old, new)?)
+    }
+    /// version_span — Exemple (D78) : `m.version_span(v, return_neuf)` rend l'étendue du `return` qu'il remplace. Ce qu'elle fait : la
+    /// façade.
+    fn version_span(&self, version: u32, node: u32) -> PyResult<Option<(u32, u32, u32)>> {
+        Ok(self.0.version_span(version, node)?)
     }
     /// version_set_text — Exemple : `m.version_set_text(v, nombre1, "nombre")` (D74 : le texte d'une occurrence neuve de la version).
     /// Ce qu'elle fait : la façade.

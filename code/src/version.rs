@@ -41,6 +41,11 @@ pub struct Version {
     frozen_texts: Vec<FxHashMap<NodeId, Box<str>>>,
     /// Les textes de l'ouvert.
     open_texts: FxHashMap<NodeId, Box<str>>,
+    /// D78 : les parents reconstruits par chaque calque gelé (ancien parent → parent neuf, dans l'ordre de reconstruction), pour que
+    /// `fold_into` donne au parent neuf l'étendue de l'ancien.
+    frozen_rebuilt: Vec<Vec<(NodeId, NodeId)>>,
+    /// Les parents reconstruits de l'ouvert.
+    open_rebuilt: Vec<(NodeId, NodeId)>,
 }
 
 impl Takalaya {
@@ -70,6 +75,8 @@ impl Takalaya {
                 open_replaced: FxHashMap::default(),
                 frozen_texts: Vec::new(),
                 open_texts: FxHashMap::default(),
+                frozen_rebuilt: Vec::new(),
+                open_rebuilt: Vec::new(),
             },
         );
         Ok(version_id)
@@ -212,16 +219,232 @@ impl Takalaya {
         Ok(stack_compound(memory, &version.frozen, &mut version.open, ids, skeleton, count)?)
     }
 
-    /// version_replace — À quoi ça sert : modifier un nœud dans une version, pour le rendu (F7) : « à la place de `ancien`, écrire le
-    /// texte de `nouveau` ». Le remplacement vit dans le calque ouvert : `rewind_version` l'oublie.
+    /// version_replace — À quoi ça sert : modifier un nœud dans une version (F7) : « à la place de `ancien`, écrire le texte de
+    /// `nouveau` », et garder l'arbre égal au texte (D78) : les composés qui contenaient l'ancien sont reconstruits avec le nouveau,
+    /// jusqu'au calque. Tout vit dans le calque ouvert : `rewind_version` l'oublie.
     /// Exemple : `version_replace(v, motif1, motif2)` où `name(motif2) = r"d:\d{4}"` : `render_source(dates, Some(v))` ne change que
-    /// les octets du motif. Refus : un nœud inexistant (`Memory(NENode)`), un ancien nœud hors du sous-arbre (`OutsideVersion`).
-    /// Ce qu'elle fait : les refus ; `open_replaced.insert(ancien, nouveau)`.
+    /// les octets du motif. Renommer la lecture `n` (octet 4206) de `return n is not None and 1000 <= n <= 2100` en `nombre` : la
+    /// comparaison `1000 <= n <= 2100` est reconstruite avec `nombre` en `comparé#1` (un composé neuf, même octet), puis le `and` qui la
+    /// contient, puis le `return` ; le lien `corps#2` de `est_annee` vise le `return` neuf. Refus : un nœud inexistant (`Memory(NENode)`),
+    /// un ancien nœud hors du sous-arbre (`OutsideVersion`), une règle du schéma violée par le premier parent reconstruit (`Schema`,
+    /// rien n'est écrit).
+    /// Ce qu'elle fait : les refus ; `open_replaced.insert(ancien, nouveau)` ; `rebuild_after_replacement` (D78).
     pub fn version_replace(&mut self, version_id: VersionId, old_node_id: NodeId, new_node_id: NodeId) -> Result<(), TakalayaError> {
         self.check_version_exists(version_id, &[old_node_id, new_node_id])?;
         self.check_version_node(version_id, old_node_id)?;
+        self.check_rebuild(version_id, old_node_id, new_node_id)?;
         let version = self.versions.get_mut(&version_id).ok_or(TakalayaError::NoVersion(version_id))?;
         version.open_replaced.insert(old_node_id, new_node_id);
+        self.rebuild_after_replacement(version_id, old_node_id, new_node_id)
+    }
+
+    /// version_span — À quoi ça sert (D78) : l'étendue d'un nœud telle que la version la voit, dans le texte de la base : la sienne, ou
+    /// pour un parent reconstruit dans la version, celle du parent qu'il remplace, pour un remplaçant (`version_replace`), celle du nœud
+    /// qu'il remplace (le plus récent d'abord). Le texte d'un remplaçant se lit par `render_source` : l'étendue dit où il est écrit.
+    /// Exemple : le `return` reconstruit par le renommage de `n` a l'étendue du `return` d'origine, (dates, 4193, 4239).
+    /// Ce qu'elle fait : `Memory::span` ; sinon, l'ancien parent de ce nœud dans les listes de reconstruction (ouvert, puis gelés du plus
+    /// récent au plus ancien), ou l'ancien nœud dont il est le remplaçant, et son étendue (récursif, borné à 64 pas).
+    pub fn version_span(&self, version_id: VersionId, node_id: NodeId) -> Result<Option<(NodeId, u32, u32)>, TakalayaError> {
+        let version = self.version(version_id)?;
+        let mut current_node_id = node_id;
+        for _ in 0..64 {
+            if let Some(span) = self.memory.span(current_node_id) {
+                return Ok(Some(span));
+            }
+            let origin = version
+                .open_rebuilt
+                .iter()
+                .rev()
+                .chain(version.frozen_rebuilt.iter().rev().flat_map(|pairs| pairs.iter().rev()))
+                .find(|&&(_, rebuilt_node_id)| rebuilt_node_id == current_node_id)
+                .map(|&(old_node_id, _)| old_node_id)
+                .or_else(|| {
+                    std::iter::once(&version.open_replaced)
+                        .chain(version.frozen_replaced.iter().rev())
+                        .find_map(|replaced| replaced.iter().find(|&(_, &new_node_id)| new_node_id == current_node_id).map(|(&old_node_id, _)| old_node_id))
+                });
+            match origin {
+                Some(old_node_id) => current_node_id = old_node_id,
+                None => return Ok(None),
+            }
+        }
+        Ok(None)
+    }
+
+    /// enclosing_parents — Ce qu'elle fait (D78) : les composés vivants de la version (compte > 0) qui ont ce nœud en partie (tout rôle
+    /// sauf la tête, l'ancrage `dans` et l'octet) ET dont l'étendue englobe la sienne dans le même fichier : les parents de l'arbre du
+    /// texte. Un nœud sans étendue n'en a pas (une notion partagée, `«n»`, est une partie de milliers de composés : seuls ceux qui
+    /// l'entourent dans le texte sont ses parents) ; triés par id.
+    fn enclosing_parents(&self, version_id: VersionId, node_id: NodeId) -> Result<Vec<NodeId>, TakalayaError> {
+        let Some((file_node_id, start, end)) = self.version_span(version_id, node_id)? else { return Ok(Vec::new()) };
+        let reader = self.version_reader(version_id)?;
+        let layout = self.memory.layout();
+        let mut parent_node_ids: Vec<NodeId> = reader
+            .merged_in(node_id)
+            .into_iter()
+            .filter(|(key, _)| key.family() == layout.families.structure && ![layout.kind, DANS, OCTET].contains(&key.role()))
+            .map(|(key, _)| key.node)
+            .collect();
+        parent_node_ids.sort_unstable();
+        parent_node_ids.dedup();
+        let mut kept = Vec::new();
+        for parent_node_id in parent_node_ids {
+            if reader.compound_count(parent_node_id).unwrap_or(0) == 0 {
+                continue;
+            }
+            if let Some((parent_file_node_id, parent_start, parent_end)) = self.version_span(version_id, parent_node_id)?
+                && parent_file_node_id == file_node_id
+                && parent_start <= start
+                && parent_end >= end
+            {
+                kept.push(parent_node_id);
+            }
+        }
+        Ok(kept)
+    }
+
+    /// check_rebuild — Ce qu'elle fait (D78) : avant d'écrire quoi que ce soit, les règles du schéma pour chaque parent direct de
+    /// l'ancien nœud, ses parties lues avec le nouveau à sa place (`check_compound_rules` à travers la version). Plus haut, rien à
+    /// vérifier : un parent reconstruit a la même tête et le même type que l'ancien, ses parents restent valides.
+    fn check_rebuild(&self, version_id: VersionId, old_node_id: NodeId, new_node_id: NodeId) -> Result<(), TakalayaError> {
+        let parent_node_ids = self.enclosing_parents(version_id, old_node_id)?;
+        let reader = self.version_reader(version_id)?;
+        for parent_node_id in parent_node_ids {
+            let (Some(head_node_id), Some(calque_node_id)) = (reader.head(parent_node_id), reader.part(parent_node_id, DANS)) else { continue };
+            let parts: Vec<(NodeId, NodeId)> = reader
+                .parts(parent_node_id)
+                .into_iter()
+                .filter(|&(role_node_id, _)| role_node_id != DANS)
+                .map(|(role_node_id, part_node_id)| (role_node_id, if part_node_id == old_node_id { new_node_id } else { part_node_id }))
+                .collect();
+            check_compound_rules(&reader, calque_node_id, head_node_id, &parts)?;
+        }
+        Ok(())
+    }
+
+    /// version_put — Ce qu'elle fait (D78) : que la version lise exactement `value` sur une arête : l'ajout de l'ouvert sur cette arête
+    /// ramené à 0, un remplacement à `value` dans l'ouvert (le pli lit « remplacement + ajouts du même calque », la consolidation aussi).
+    fn version_put(&mut self, version_id: VersionId, family: u8, edge: (NodeId, NodeId, NodeId), value: Count) -> Result<(), TakalayaError> {
+        let (source_node_id, role_node_id, target_node_id) = edge;
+        let version = self.versions.get_mut(&version_id).ok_or(TakalayaError::NoVersion(version_id))?;
+        if version.open.adds.weight(source_node_id, family, role_node_id, target_node_id).is_some() {
+            version.open.adds.set(source_node_id, family, role_node_id, target_node_id, 0)?;
+        }
+        for node_id in [source_node_id, role_node_id, target_node_id] {
+            version.open.sets.touch(node_id);
+        }
+        version.open.sets.set(source_node_id, family, role_node_id, target_node_id, value)?;
+        Ok(())
+    }
+
+    /// version_add — Ce qu'elle fait (D78) : `+count` sur une arête, dans l'ajout de l'ouvert (les trois nœuds y existent).
+    fn version_add(&mut self, version_id: VersionId, family: u8, edge: (NodeId, NodeId, NodeId), count: Count) -> Result<(), TakalayaError> {
+        let (source_node_id, role_node_id, target_node_id) = edge;
+        let version = self.versions.get_mut(&version_id).ok_or(TakalayaError::NoVersion(version_id))?;
+        for node_id in [source_node_id, role_node_id, target_node_id] {
+            version.open.adds.touch(node_id);
+        }
+        version.open.adds.link(source_node_id, family, role_node_id, target_node_id, count)?;
+        Ok(())
+    }
+
+    /// rebuild_after_replacement — À quoi ça sert (D78) : l'invariant « l'arbre = le texte » après un remplacement, dans la version.
+    /// Exemple : renommer la lecture `n` de l'octet 4206 dans `est_annee` : `comparaison{gauche: 1000, comparé#1: n, comparé#2: 2100,
+    /// octet: 4199}` → la même avec `nombre` (composé neuf, même octet) ; le `and` qui la contient, le `return` qui contient le `and` ;
+    /// le lien compté `est_annee →corps#2→ return` passe au `return` neuf ; les anciens sont retirés.
+    /// Ce qu'elle fait :
+    ///   1. la chaîne des parents : depuis (ancien, nouveau), les parents qui l'entourent dans le texte (`enclosing_parents`) ; pour
+    ///      chacun, un composé neuf de même tête, mêmes parties (ancrage et octet compris), l'ancien remplacé par le nouveau, de même
+    ///      compte (`stack_compound`, la projection comprise) ; la paire (parent, parent neuf) rangée dans `open_rebuilt` et remontée à
+    ///      son tour, jusqu'à un composé sans parent qui l'entoure (une instruction : son parent est un calque, par un lien compté) ;
+    ///   2. chaque ancien qui est un composé (la feuille donnée par Cortex, si c'en est un, et chaque parent) est RETIRÉ : ce que sa
+    ///      projection avait écrit dans le profil est retiré (`projection_of`), son compte posé à 0 ;
+    ///   3. ses liens hors structure et hors nature : les entrants passent au nouveau (même rôle, même compte) ; les sortants passent au
+    ///      parent neuf pour un parent reconstruit (un appel dont un argument change appelle toujours la même fonction) et sont retirés
+    ///      pour la feuille (son contenu a changé : Cortex écrit les liens du nouveau nœud, `référence` d'une occurrence renommée).
+    ///
+    /// Une notion sans étendue (un mot de la base, partagé) n'a pas de parent dans le texte : rien n'est reconstruit, et ses liens ne
+    /// bougent pas (ils ne sont pas les siens à cet endroit).
+    fn rebuild_after_replacement(&mut self, version_id: VersionId, old_node_id: NodeId, new_node_id: NodeId) -> Result<(), TakalayaError> {
+        let layout = self.memory.layout();
+        let (structure_family, stats_family, nature_family) = (layout.families.structure, layout.families.stats, layout.families.nature);
+        // 1. la chaîne des parents
+        let mut replaced_pairs: Vec<(NodeId, NodeId, bool)> = vec![(old_node_id, new_node_id, true)];
+        let mut to_climb: Vec<(NodeId, NodeId)> = vec![(old_node_id, new_node_id)];
+        while let Some((child_node_id, new_child_node_id)) = to_climb.pop() {
+            for parent_node_id in self.enclosing_parents(version_id, child_node_id)? {
+                let (skeleton, count) = {
+                    let reader = self.version_reader(version_id)?;
+                    let head_node_id = reader.head(parent_node_id).ok_or(MemoryError::NENode)?;
+                    let parts: Vec<(NodeId, NodeId)> = reader
+                        .parts(parent_node_id)
+                        .into_iter()
+                        .map(|(role_node_id, part_node_id)| (role_node_id, if part_node_id == child_node_id { new_child_node_id } else { part_node_id }))
+                        .collect();
+                    (Skeleton::canonical(&layout, head_node_id, &parts), reader.compound_count(parent_node_id).unwrap_or(1).max(1))
+                };
+                let Takalaya { memory, versions, ids, .. } = self;
+                let version = versions.get_mut(&version_id).ok_or(TakalayaError::NoVersion(version_id))?;
+                let (rebuilt_node_id, _) = stack_compound(memory, &version.frozen, &mut version.open, ids, skeleton, count)?;
+                version.open_rebuilt.push((parent_node_id, rebuilt_node_id));
+                replaced_pairs.push((parent_node_id, rebuilt_node_id, false));
+                to_climb.push((parent_node_id, rebuilt_node_id));
+            }
+        }
+        // 2. les anciens composés retirés : leur projection hors du profil, leur compte à 0
+        for &(retired_node_id, _, _) in &replaced_pairs {
+            let (projection, head_node_id) = {
+                let reader = self.version_reader(version_id)?;
+                if !reader.is_compound(retired_node_id) {
+                    continue;
+                }
+                let projection: Vec<(NodeId, NodeId, NodeId, Count, Count)> = crate::calque::projection_of(&reader, retired_node_id)
+                    .into_iter()
+                    .map(|(source_node_id, role_node_id, target_node_id, count)| (source_node_id, role_node_id, target_node_id, count, 0))
+                    .collect();
+                (projection, reader.head(retired_node_id).ok_or(MemoryError::NENode)?)
+            };
+            for (source_node_id, role_node_id, target_node_id, count, _) in projection {
+                let current = self.version_reader(version_id)?.weight(source_node_id, role_node_id, target_node_id).unwrap_or(0);
+                self.version_put(version_id, stats_family, (source_node_id, role_node_id, target_node_id), current.saturating_sub(count))?;
+            }
+            self.version_put(version_id, structure_family, (retired_node_id, layout.kind, head_node_id), 0)?;
+        }
+        // 3. leurs liens : les entrants au nouveau ; les sortants au parent neuf, ou retirés pour la feuille
+        for &(retired_node_id, replacement_node_id, is_leaf) in &replaced_pairs {
+            let (incoming, outgoing) = {
+                let reader = self.version_reader(version_id)?;
+                if !reader.is_compound(retired_node_id) {
+                    continue;
+                }
+                let moved_family = |family: u8| family != structure_family && family != nature_family;
+                let incoming: Vec<(NodeId, u8, NodeId, Count)> = reader
+                    .merged_in(retired_node_id)
+                    .into_iter()
+                    .filter(|&(key, count)| moved_family(key.family()) && count > 0)
+                    .map(|(key, count)| (key.node, key.family(), key.role(), count))
+                    .collect();
+                let outgoing: Vec<(NodeId, u8, NodeId, Count)> = reader
+                    .merged_out(retired_node_id)
+                    .into_iter()
+                    .filter(|&(key, count)| moved_family(key.family()) && count > 0)
+                    .map(|(key, count)| (key.node, key.family(), key.role(), count))
+                    .collect();
+                (incoming, outgoing)
+            };
+            for (source_node_id, family, role_node_id, count) in incoming {
+                self.version_put(version_id, family, (source_node_id, role_node_id, retired_node_id), 0)?;
+                if source_node_id != replacement_node_id {
+                    self.version_add(version_id, family, (source_node_id, role_node_id, replacement_node_id), count)?;
+                }
+            }
+            for (target_node_id, family, role_node_id, count) in outgoing {
+                self.version_put(version_id, family, (retired_node_id, role_node_id, target_node_id), 0)?;
+                if !is_leaf && target_node_id != replacement_node_id {
+                    self.version_add(version_id, family, (replacement_node_id, role_node_id, target_node_id), count)?;
+                }
+            }
+        }
         Ok(())
     }
 
@@ -252,10 +475,12 @@ impl Takalaya {
         let open = std::mem::replace(&mut version.open, Layer::new(layout));
         let open_replaced = std::mem::take(&mut version.open_replaced);
         let open_texts = std::mem::take(&mut version.open_texts);
-        if !open.is_empty() || !open_replaced.is_empty() || !open_texts.is_empty() {
+        let open_rebuilt = std::mem::take(&mut version.open_rebuilt);
+        if !open.is_empty() || !open_replaced.is_empty() || !open_texts.is_empty() || !open_rebuilt.is_empty() {
             version.frozen.push(freeze(open));
             version.frozen_replaced.push(open_replaced);
             version.frozen_texts.push(open_texts);
+            version.frozen_rebuilt.push(open_rebuilt);
         }
         Ok(())
     }
@@ -264,13 +489,15 @@ impl Takalaya {
     /// gelés n'ont jamais bougé.
     /// Exemple : `version_replace(v, motif1, motif2)` puis `rewind_version(v)` : `render_source(dates, Some(v))` rend le fichier
     /// d'origine, octet pour octet.
-    /// Ce qu'elle fait : un ouvert neuf, une table de remplacements vide, une table de textes vide.
+    /// Ce qu'elle fait : un ouvert neuf, une table de remplacements vide, une table de textes vide, une liste de parents reconstruits
+    /// vide (D78 : les parents neufs vivaient dans l'ouvert, ils partent avec lui).
     pub fn rewind_version(&mut self, version_id: VersionId) -> Result<(), TakalayaError> {
         let layout = self.memory.layout();
         let version = self.versions.get_mut(&version_id).ok_or(TakalayaError::NoVersion(version_id))?;
         version.open = Layer::new(layout);
         version.open_replaced.clear();
         version.open_texts.clear();
+        version.open_rebuilt.clear();
         Ok(())
     }
 
@@ -288,9 +515,14 @@ impl Takalaya {
     /// Ce qu'elle fait : 1. retire la version ; 2. ses calques gelés et son ouvert (s'il n'est pas vide), du plus ancien au plus
     /// récent ; 3. `consolidate_into_base` ; 4. les colonnes de chaque calque (`absorb_columns`, ids traduits par la table d'alias
     /// rendue) ; 5. la base remplacée ; 6. les remplacements, du plus ancien calque au plus récent (par ancien id dans un calque),
-    /// écrits par `apply_replacement`, avec les textes que la version a donnés à ses nœuds neufs (`version_set_text`, D74).
+    /// écrits par `apply_replacement`, avec les textes que la version a donnés à ses nœuds neufs (`version_set_text`, D74) ; 7. (D78)
+    /// chaque parent reconstruit reçoit l'étendue de l'ancien, qui la perd ; 8. (D78) les arêtes à 0 d'un composé retiré (hors
+    /// structure et nature) sont effacées, avec leur miroir : `sources_in_family(symbole, référence)` ne rend plus l'occurrence
+    /// remplacée.
     pub fn fold_into(&mut self, version_id: VersionId) -> Result<usize, TakalayaError> {
         let version = self.versions.remove(&version_id).ok_or(TakalayaError::NoVersion(version_id))?;
+        let rebuilt_pairs: Vec<(NodeId, NodeId)> =
+            version.frozen_rebuilt.into_iter().flatten().chain(version.open_rebuilt).collect();
         let mut layers: Vec<Arc<Layer>> = version.frozen;
         let mut replaced_maps: Vec<FxHashMap<NodeId, NodeId>> = version.frozen_replaced;
         if !version.open.is_empty() {
@@ -308,11 +540,28 @@ impl Takalaya {
         }
         self.memory = merged_memory;
         let texts: FxHashMap<NodeId, Box<str>> = texts.into_iter().map(|(node_id, text)| (translate(node_id), text)).collect();
+        let mut retired_node_ids: Vec<NodeId> = Vec::new();
         for replaced in replaced_maps {
             let mut pairs: Vec<(NodeId, NodeId)> = replaced.into_iter().collect();
             pairs.sort_unstable();
             for (old_node_id, new_node_id) in pairs {
                 self.apply_replacement(translate(old_node_id), translate(new_node_id), &texts)?;
+                retired_node_ids.push(translate(old_node_id));
+            }
+        }
+        // D78 : chaque parent neuf prend l'étendue (déjà décalée) de celui qu'il remplace, dans l'ordre de reconstruction
+        for (old_parent_node_id, rebuilt_node_id) in rebuilt_pairs {
+            let (old_parent_node_id, rebuilt_node_id) = (translate(old_parent_node_id), translate(rebuilt_node_id));
+            if let Some((file_node_id, start, end)) = self.memory.span(old_parent_node_id) {
+                self.memory.remove_span(old_parent_node_id);
+                self.memory.set_span(rebuilt_node_id, file_node_id, start, end);
+            }
+            retired_node_ids.push(old_parent_node_id);
+        }
+        // D78 : un composé retiré n'a plus de liens (comptés, dérivés, libres) : leurs arêtes à 0 sont effacées des deux côtés
+        for retired_node_id in retired_node_ids {
+            if self.memory.is_compound(retired_node_id) {
+                self.memory.erase_zero_edges(retired_node_id, &[self.families().structure, self.families().nature]);
             }
         }
         Ok(alias.len())
