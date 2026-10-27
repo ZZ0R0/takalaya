@@ -195,7 +195,7 @@ Les **noms** de l'API sont fixés (D20) parce que les tests les appellent. La
                                         pas 7 : l'occurrence `octet` (D74), la portée réglée par le schéma
                                         (D75), avant le branchement de l'analyseur Python               ✅ (27 octobre 2026)
                                         pas 8 : la nature dans l'identité d'une entrée de schéma (D76) ✅,
-                                        la règle réflexive (D77) ✅, l'arbre après fold_into (D78)
+                                        la règle réflexive (D77), l'arbre après fold_into (D78)
 ```
 
 Chaque étape ne dépend que de ce qui est au-dessus. **On ne passe à la suivante que

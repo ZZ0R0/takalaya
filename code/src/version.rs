@@ -119,8 +119,7 @@ impl Takalaya {
     // ════ écrire dans une version ════
 
     /// version_link — Ce qu'elle fait : le pas commun des écritures d'arêtes : les nœuds existent, la source est dans le sous-arbre ;
-    /// les trois nœuds existent dans l'ouvert (un calque est creux, D52.1), puis `link` (dans `adds`) ou `set` (dans `sets`) ; une
-    /// règle de la famille nature passe par `link_self_allowed` (D77 : `fonction →contient→ fonction` écrit dans une version).
+    /// les trois nœuds existent dans l'ouvert (un calque est creux, D52.1), puis `link` (dans `adds`) ou `set` (dans `sets`).
     fn version_link(&mut self, version_id: VersionId, family: u8, as_set: bool, edge: (NodeId, NodeId, NodeId), count: Count) -> Result<(), TakalayaError> {
         let (source_node_id, role_node_id, target_node_id) = edge;
         self.check_version_exists(version_id, &[source_node_id, role_node_id, target_node_id])?;
@@ -130,11 +129,8 @@ impl Takalaya {
         for node_id in [source_node_id, role_node_id, target_node_id] {
             delta_memory.touch(node_id);
         }
-        let rule_edge = family == delta_memory.layout().families.nature && crate::reserved::is_rule_role(role_node_id);
         if as_set {
             delta_memory.set(source_node_id, family, role_node_id, target_node_id, count)?;
-        } else if rule_edge {
-            delta_memory.link_self_allowed(source_node_id, family, role_node_id, target_node_id, count)?; // D77 : une règle peut être réflexive
         } else {
             delta_memory.link(source_node_id, family, role_node_id, target_node_id, count)?;
         }

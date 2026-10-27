@@ -182,17 +182,15 @@ impl Memory {
     /// link_raw — À quoi ça sert : rejouer une arête telle quelle, la famille étant dans la clé (le rejeu d'un calque ne sait
     /// pas à quelle fonction appartient chaque famille, et n'a pas à le savoir).
     /// Exemple : `link_raw(guitare, Key::new(1, assoc, corde), 3)` fait la même chose que `link(guitare, 1, assoc, corde, 3)`.
-    /// Ce qu'elle fait : rend `self.link_self_allowed(source_node_id, key.family(), key.role(), key.node, delta)` : le rejeu ne
-    /// revérifie pas D13 — l'arête a été acceptée à son écriture, et une arête réflexive n'existe que pour une règle d'un schéma (D77).
-    /// Celui qui rejoue saute lui-même une arête que la traduction des ids rendrait réflexive (deux nœuds fusionnés).
+    /// Ce qu'elle fait : rend `self.link(source_node_id, key.family(), key.role(), key.node, delta)`.
     pub(crate) fn link_raw(&mut self, source_node_id: NodeId, key: Key, delta: Count) -> Result<(), MemoryError> {
-        self.link_self_allowed(source_node_id, key.family(), key.role(), key.node, delta)
+        self.link(source_node_id, key.family(), key.role(), key.node, delta)
     }
     /// set_raw — À quoi ça sert : la même chose pour un remplacement.
     /// Exemple : `set_raw(guitare, Key::new(1, assoc, luthier), 0)` pose le compte 0.
-    /// Ce qu'elle fait : le corps de `set`, sans le refus réflexif (D77, comme `link_raw`).
+    /// Ce qu'elle fait : rend `self.set(source_node_id, key.family(), key.role(), key.node, count)`.
     pub(crate) fn set_raw(&mut self, source_node_id: NodeId, key: Key, count: Count) -> Result<(), MemoryError> {
-        self.set_unchecked_self(source_node_id, key.family(), key.role(), key.node, count)
+        self.set(source_node_id, key.family(), key.role(), key.node, count)
     }
 
     /// clone_all — À quoi ça sert : la base neuve de la nuit part d'une copie ; les lecteurs continuent sur l'ancienne (T8.10).
@@ -309,21 +307,6 @@ impl Memory {
     /// Le rôle est un nœud : il doit exister.
     pub fn link(&mut self, source_node_id: NodeId, family: u8, role_node_id: NodeId, target_node_id: NodeId, delta: Count) -> Result<(), MemoryError> {
         self.validate_source_target(source_node_id, role_node_id, target_node_id)?;
-        self.link_unchecked_self(source_node_id, family, role_node_id, target_node_id, delta)
-    }
-    /// link_self_allowed — À quoi ça sert (D77) : écrire une arête dont la source peut être la cible : une RÈGLE d'un schéma (`dossier
-    /// →contient→ dossier`, `fonction →contient→ fonction`). `memory/` ne sait pas ce qu'est une règle : la façade ne l'appelle que
-    /// pour les rôles de règle, dans la famille nature ; un lien compté réflexif reste refusé par `link` (D13).
-    /// Exemple : `link_self_allowed(dossier, nature, contient, dossier, 1)` écrit l'arête ; `link(…)` la refuserait (`Reflexive`).
-    /// Ce qu'elle fait : les trois nœuds doivent exister (`NENode`) ; puis l'écriture de `link`, sans le refus réflexif.
-    pub(crate) fn link_self_allowed(&mut self, source_node_id: NodeId, family: u8, role_node_id: NodeId, target_node_id: NodeId, delta: Count) -> Result<(), MemoryError> {
-        if !self.exists(source_node_id) || !self.exists(target_node_id) || !self.exists(role_node_id) {
-            return Err(MemoryError::NENode);
-        }
-        self.link_unchecked_self(source_node_id, family, role_node_id, target_node_id, delta)
-    }
-    /// link_unchecked_self — Ce qu'elle fait : le corps commun de `link` et `link_self_allowed`, les nœuds déjà vérifiés.
-    fn link_unchecked_self(&mut self, source_node_id: NodeId, family: u8, role_node_id: NodeId, target_node_id: NodeId, delta: Count) -> Result<(), MemoryError> {
         self.nodes.get_mut(source_node_id).unwrap().out.entry(Key::new(family, role_node_id, target_node_id)).count += delta;
         *self.nodes.get_mut(target_node_id).unwrap().r#in.entry(Key::new(family, role_node_id, source_node_id)) += delta; // un Count, pas un Edge
         self.total_count += delta;
@@ -340,13 +323,6 @@ impl Memory {
     /// différence (elle peut BAISSER).
     pub fn set(&mut self, source_node_id: NodeId, family: u8, role_node_id: NodeId, target_node_id: NodeId, count: Count) -> Result<(), MemoryError> {
         self.validate_source_target(source_node_id, role_node_id, target_node_id)?;
-        self.set_unchecked_self(source_node_id, family, role_node_id, target_node_id, count)
-    }
-    /// set_unchecked_self — Ce qu'elle fait : le corps de `set`, sans le refus réflexif (le rejeu d'une arête déjà acceptée : `set_raw`).
-    fn set_unchecked_self(&mut self, source_node_id: NodeId, family: u8, role_node_id: NodeId, target_node_id: NodeId, count: Count) -> Result<(), MemoryError> {
-        if !self.exists(source_node_id) || !self.exists(target_node_id) || !self.exists(role_node_id) {
-            return Err(MemoryError::NENode);
-        }
         let previous_count = self.weight(source_node_id, family, role_node_id, target_node_id).unwrap_or(0);
         self.nodes.get_mut(source_node_id).unwrap().out.entry(Key::new(family, role_node_id, target_node_id)).count = count;
         *self.nodes.get_mut(target_node_id).unwrap().r#in.entry(Key::new(family, role_node_id, source_node_id)) = count;

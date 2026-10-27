@@ -147,7 +147,7 @@ pub fn alias(memory: &Memory, threshold: f32, use_pmi: bool, allowed: &(dyn Fn(N
 /// `Symbols::redirect`.
 /// Ce qu'elle fait : une base neuve, vide ; une table `compound_alias` qui part d'une copie de la table d'alias ; tous les ids triés.
 ///   1. Les notions (pas les composés) : la source résolue, qu'on fait exister ; chaque arête hors `families.structure` de sa table
-///      sortante : la cible résolue, sautée si elle DEVIENT égale à la source (une règle réflexive, D77, passe), les nœuds existants, `link_raw` : les comptes des deux
+///      sortante : la cible résolue, sautée si elle devient égale à la source, les nœuds existants, `link_raw` : les comptes des deux
 ///      anciennes notions s'additionnent naturellement.
 ///   2. Les composés, par id croissant : le squelette traduit (chaque partie passée par `compound_alias` puis `resolve_alias`,
 ///      retrié) ; si `find` le trouve dans la base neuve, deux composés sont devenus égaux : inscrire l'alias et `bump_raw` sur
@@ -174,8 +174,8 @@ pub fn merge_aliases(memory: &Memory, alias: &FxHashMap<NodeId, NodeId>) -> Resu
                 continue;
             }
             let target_node_id = resolve(key.node);
-            if source_node_id == target_node_id && node_id != key.node {
-                continue; // réflexive par l'alias ; une règle réflexive d'un schéma (D77) passe telle quelle
+            if source_node_id == target_node_id {
+                continue;
             }
             merged_memory.touch(target_node_id);
             merged_memory.touch(key.role());
@@ -220,7 +220,7 @@ pub fn merge_aliases(memory: &Memory, alias: &FxHashMap<NodeId, NodeId>) -> Resu
                 continue;
             }
             let target_node_id = resolve(key.node);
-            if source_node_id == target_node_id && compound_node_id != key.node {
+            if source_node_id == target_node_id {
                 continue;
             }
             merged_memory.touch(target_node_id);

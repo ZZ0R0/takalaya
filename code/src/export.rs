@@ -348,10 +348,7 @@ impl Takalaya {
                 }
             } else {
                 let existing_count = takalaya.memory.weight(source_node_id, family, role_node_id, target_node_id).unwrap_or(0);
-                if existing_count < count && family == snapshot.families.nature && crate::reserved::is_rule_role(role_node_id) {
-                    // D77 : une règle peut être réflexive (`dossier →contient→ dossier`)
-                    takalaya.memory.link_self_allowed(source_node_id, family, role_node_id, target_node_id, count - existing_count)?;
-                } else if existing_count < count {
+                if existing_count < count {
                     takalaya.memory.link(source_node_id, family, role_node_id, target_node_id, count - existing_count)?;
                 }
             }
