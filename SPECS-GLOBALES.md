@@ -190,6 +190,7 @@ La construction suit dix étapes (`takalaya/roadmap/00` à `10`), chacune avec u
 | 8 — calques, nuit, échelle | mémoire courte en calques, consolidation nocturne, archive mmap qui porte toute la lecture, plusieurs archives lues comme une base (D60) | `layers.rs`, `night.rs`, `archived.rs` 20 | `✅` codée (25 octobre 2026 ; D60 le 26) |
 | 9 — l'export | voisinage et trace en JSON, copie déterministe | `export.rs` 5 | `✅` codée (25 octobre 2026) |
 | 10 — l'intégration | PMI en direct, familles libres, pont Python, bascule de Cortex | `pmi.rs` 2, `families.rs` 3, Python 6 | `✅` codée le 25 octobre 2026 sauf le pas 4 (la bascule du POC, côté Cortex : attend `poc/data` et spaCy) |
+| 11 — les calques imbriqués (V3) | clé élargie (rôle ≥ 2²⁴), calque = nœud, portée des noms, rang dans le rôle, schémas et règles, versions posées sur un calque, étendues et rendu, comptes par sous-arbre (`V3.md`, D61–D73) | `calques.rs`, Python `test_calques` | 🔸 en cours (27 octobre 2026) : marche à suivre écrite (`roadmap/11-calques-imbriques.md`) |
 
 L'implémentation de référence passe 129 tests et 9 tests de performance. **Le code du dépôt, au 25 octobre 2026, passe 130 tests
 (`cargo test`), 9 tests de performance (`--release -- --ignored`) et 6 tests Python, avec `cargo clippy` sans avertissement.**

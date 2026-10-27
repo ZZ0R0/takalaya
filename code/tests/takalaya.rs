@@ -440,8 +440,9 @@ fn t1_21_perf_save_load() {
     let t = Instant::now();
     let back = Takalaya::load(&path).unwrap();
     let loaded = t.elapsed();
+    let file_len = std::fs::metadata(&path).map(|metadata| metadata.len()).unwrap_or(0);
     std::fs::remove_file(&path).ok();
-    println!("T1.21 écriture : {:?}, relecture : {:?}", saved, loaded);
+    println!("T1.21 écriture : {:?}, relecture : {:?}, fichier {:.1} Mo", saved, loaded, file_len as f64 / 1e6);
     assert!(saved.as_secs() < 30 && loaded.as_secs() < 30);
     assert_eq!(back.notion_count(), m.notion_count());
     assert_eq!(back.global_links_count(), m.global_links_count());

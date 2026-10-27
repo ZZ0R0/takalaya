@@ -187,7 +187,11 @@ Les **noms** de l'API sont fixés (D20) parce que les tests les appellent. La
    │
 ÉTAPE 10  intégration Cortex            pas 1 PMI vivant ✅, pas 2 familles libres ✅, pas 3 PyO3 ✅ (25 octobre 2026) ;
           (10-integration-cortex.md)    pas 4 : la bascule du POC sur takalaya ✅ (25 octobre 2026, poc/penser.py sur .rkyv)
-                                        — LA ROADMAP TAKALAYA EST FINIE ; la suite est côté Cortex (PLAN-INTELLECT §7.4)
+                                        — LA ROADMAP TAKALAYA V2 EST FINIE ; la suite est côté Cortex (PLAN-INTELLECT §7.4)
+   │
+ÉTAPE 11  les calques imbriqués (V3)    clé élargie (F6), calque = nœud (F1, F8), portée et rang (F2, F5), schémas et règles
+          (11-calques-imbriques.md)     (F3, F4), versions posées et rendu (F10, F7), comptes par sous-arbre, archive, pont
+                                        (F9, F11) — V3.md, D61–D73                                      🔸 en cours (27 octobre 2026)
 ```
 
 Chaque étape ne dépend que de ce qui est au-dessus. **On ne passe à la suivante que

@@ -1338,3 +1338,210 @@ pages : ~128 Ko par nœud visité, le noyau mappe 64 Kio autour de chaque défau
 **Vert quand :** T8.20, T8.21, T8.22 (`cargo test --test archived`), T8.23 (`--release -- --ignored`), `test_archive`
 (`tests/python/test_takalaya.py`). **Fait le 26 octobre 2026** : `archived` 5/5 + T8.23, `python` 7/7, `cargo test` 135 verts et 10 ignorés,
 `cargo clippy` 0 avec et sans `--features python`.
+
+---
+
+# 10. La V3 — les calques imbriqués (27 octobre 2026) — D61 à D73
+
+> La conception est `V3.md` (F1 à F12), validée en entier par l'utilisateur le 27 octobre 2026 au soir. V3.md laisse la
+> réalisation préciser ses `🔸` ; chaque précision est une décision ci-dessous, avec un exemple à valeurs réelles. La marche à
+> suivre est `roadmap/11-calques-imbriques.md`. État de chaque décision : `✅` (précision de V3 validée) puis « codé » à son pas.
+
+## D61 — La clé élargie : `Key { family: u8, role: u32, node: u32 }` `✅` (F6)
+
+**Avant.** `Key { famrole: u32, node: u32 }`, 8 octets ; `famrole = famille << 24 | rôle` : un rôle d'id ≥ 16 777 216 (2²⁴) ne
+pouvait pas s'écrire (ses bits hauts écrasaient la famille).
+
+**La règle.**
+1. Trois champs, dans cet ordre : `family`, `role`, `node`. `derive(Ord)` compare champ par champ : la table reste triée par
+   (famille, rôle, cible), une famille et une tranche (famille, rôle) restent des plages contiguës.
+2. Une tranche se désigne par la paire `(u8, NodeId)` (`Key::famrole(famille, rôle)` rend la paire ; `key.family_role()` la lit).
+3. L'empreinte d'un squelette hache les trois champs : les empreintes changent, les bases se reconstruisent (une seule fois, au
+   pas 1 de l'étape 11).
+4. Taille : 12 octets en mémoire comme dans l'archive (un `u8`, trois octets de remplissage, deux `u32`). Une entrée sortante
+   `(Key, Edge)` passe de 16 à 20 octets, une entrée entrante `(Key, Count)` de 12 à 16.
+
+**Exemple.** `Key::new(1, 20_000_000, 57)` : famille 1, rôle 20 000 000, cible 57 ; avant, `famrole` valait `1 << 24 | 20 000 000`
+= 36 777 216, que `family()` relisait 2 et `role()` 3 222 784 : une autre arête.
+
+**Mesures avant / après** (release, ce serveur) : voir la ligne « Fait » ci-dessous, remplie au pas 1.
+
+## D62 — Les noms du noyau V3 sont réservés à la suite des 55 : ids 56 à 66 `✅` (F1, F3, F4, F5)
+
+**Le choix.** Les 55 réservés gardent leurs ids (V3 §F3). Les noms dont le noyau V3 a besoin et qui n'existaient pas sont créés par
+`Takalaya::new`, à la suite, dans cet ordre : `dans` 56, `type` 57, `importe` 58, `rang` 59, `calque` 60, `alias` 61, `contient` 62,
+`accepte` 63, `vers` 64, `unique` 65, `ordonné` 66. `RESERVED` a 66 noms ; une base neuve alloue 67 au premier mot ; les rôles
+réservés passent de 23 à 33 (`calque` est une nature, les dix autres sont des rôles).
+
+**Pourquoi réservés et pas créés à la demande.** Créés au premier usage, ils auraient un id différent dans chaque base : `memory/`
+(le `Layout.anchor`, D64), l'archive et la nuit devraient les chercher par leur nom à chaque lecture. Réservés, ce sont des
+constantes (`DANS = 56`…), comme `KIND = 1`.
+
+**Pourquoi cinq rôles de règle en plus des 17 de V3.** takalaya vérifie les règles (F4) : il doit connaître le nom de chaque sorte de
+règle (`contient`, `accepte`, `vers`, `unique`, `ordonné`, D68). `alias` est réservé parce que V3 le met au noyau (D49 : l'identité
+entre articles) ; Cortex le crée aujourd'hui par `role("alias")`, qui rendra désormais 61.
+
+**Exemple.** Dans une base neuve, `vocabulary_id("dans")` rend 56, `is(57, ROLE)` est vrai, `is(60, ROLE)` est faux, `intern("army")`
+rend 67.
+
+**Ce que ça change dans les tests de l'étape 2.** T2.1 (`RESERVED.len() == 55`) devient 66 ; T2.5 (`role_count() == 23 + 1`)
+devient `33 + 1`. Aucun autre test n'écrit un id en dur.
+
+## D63 — Le calque est un nœud ; ses arêtes sont dans la famille `nature` `✅` (F1)
+
+**La règle.** Un calque est un nœud neuf avec, dans la famille `nature` (celle des faits posés, compte 1) : `est→ calque` (60),
+`type→ T`, et `dans→ parent` sauf pour une racine. Une notion rangée dans un calque (une variable, une personne d'un article) a
+`dans→ calque` et, si on la type, `type→ T`. `importe→ C` (58) va d'un calque à un autre. La base n'est pas un nœud : `calque_path`
+s'arrête au calque racine. Un `dans→` qui fermerait un cycle est refusé (`TakalayaError::Cycle(nœud)`) et n'écrit rien.
+
+**Le nom d'un calque** est une dénotation écrite dans la portée de son parent (D65) ; une racine est nommée dans la base (`bind`
+dans la langue des textes).
+
+**Exemple.** `create_calque(None, projet, "poc")` → #67 ; `create_calque(Some(67), python_fichier, "ingestion/dates.py")` → #68 ;
+`calque_path(68) = [68, 67]` ; `resolve_name("ingestion/dates.py", 67)` rend 68 ; `id("ingestion/dates.py")` rend rien.
+
+## D64 — Un composé appartient à un calque par sa partie `dans` : l'ancrage `✅` (F1, V3 §1.3)
+
+**La règle.** `compound_in(calque, tête, parties)` ajoute la partie `(dans, calque)` au squelette : l'identité du composé dépend de
+son calque (D46, l'ancrage : « l'ancre est le calque »). Les membres d'un calque sont les sources `(nature, dans)` (notions,
+sous-calques) et `(structure, dans)` (composés ancrés). La partie d'ancrage **ne se projette pas** : `Layout` gagne le champ
+`anchor` (le rôle dont la partie n'écrit rien dans la famille comptée) ; `Takalaya::new` y met `DANS`.
+
+**Pourquoi ne pas projeter.** La projection écrit `partie →rôle→ tête` pour chaque partie. Avec l'ancrage projeté, chaque article
+de Wikipédia (6,4 M) recevrait une arête comptée vers chaque tête de ses phrases (≈ 40 têtes distinctes par article : ≈ 250 M
+arêtes), et la marge de chaque tête monterait d'une unité par phrase lue, ce qui déplace tous les PMI.
+
+**Exemple.** `compound_in(calcul, retour, &[(valeur, n0)], 1)` → #80 ; `compound_in(double, retour, &[(valeur, n0)], 1)` → #81 ;
+`compound(retour, &[(valeur, n0)], 1)` → #82 (le composé de la base, sans calque) ; `weight(n0, valeur, retour) = 3`.
+
+## D65 — La portée : une dénotation écrite dans un calque, résolue en remontant `✅` (F2)
+
+**L'index**, dans `Symbols` (la couche des noms, D33), append-only comme le reste de `Symbols` :
+`scoped: (langue, étiquette, calque) → nœud` et `scoped_by_label: (langue, étiquette) → [(calque, nœud)]`. Une dénotation de portée
+**n'entre pas** dans la liste `denotes` de l'étiquette (`candidates`, `id` ne la voient pas) et **entre** dans `of_notion` (`name`
+la voit). Une seconde dénotation du même nom dans le même calque vers un autre nœud est refusée (`SymbolError::ScopeTaken`) ; la même
+vers le même nœud ne change rien.
+
+**La résolution** (`resolve_name(nom, depuis)`) : pour chaque calque du chemin, du calque de départ vers la racine : sa portée
+propre, puis la portée propre de chacun de ses importés (`importe→`, par id croissant — un importé n'apporte pas ses parents :
+`from dates import est_date` n'apporte pas le projet) ; après la racine, la base (`id_in`). Une recherche par étage : 5 étages pour
+une variable de méthode. Le nom de la fonction est `resolve_name` : `resolve(id)` existe (l'alias du jour, D49), Cortex l'appelle.
+
+**`global` et `nonlocal` de Python** ne demandent rien à takalaya : l'analyseur de Cortex écrit la dénotation dans la portée du
+module (ou de la fonction englobante) au lieu de la fonction.
+
+**Exemple.** `denote_in_calque(calcul, "b", 7001)`, `denote_in_calque(double, "b", 7002)` : `resolve_name("b", calcul) = 7001`,
+`resolve_name("b", double) = 7002`, `resolve_name("b", module) = rien`, `candidates("en", "b") = []`, `name(7001) = "b"`,
+`denotations("b") = [(calcul, 7001), (double, 7002)]`.
+
+## D66 — Le rang dans le rôle `✅` (F5)
+
+**La règle.** `ranked_role(argument, 2)` crée (une fois) le rôle `argument#2` : un nœud nommé « argument#2 » (dans la portée du
+schéma d'`argument` s'il en a un, sinon dans le vocabulaire), `est→ rôle`, `rang→ argument` (famille nature), `dans→ schéma` s'il y
+en a un, et la colonne des nombres porte son rang : `numeric(argument#2) = 2.0` (« le rang est un nombre », V3). Le squelette reste
+trié ; l'ordre est dans les clés.
+
+**La subsomption.** `matching` et `matching_any` développent un rôle général en lui-même et tous ses rangs (les sources `(nature,
+rang)` du rôle) ; un rôle de rang ne vaut que lui. `matching_any` prend des **alternatives** : chaque partie demandée est (rôles,
+nœuds), une seule paire doit tenir ; c'est aussi la forme « par étiquettes » (les nœuds = `denotations("b")`).
+
+**Exemple.** `appel{fonction: f, argument#1: a, argument#2: b}` = #90, `appel{fonction: f, argument#1: b, argument#2: a}` = #91 ;
+`matching(appel, {argument: a}) = [90, 91]` ; `matching(appel, {argument#1: a}) = [90]`.
+
+## D67 — Le schéma est un calque ; ses types et ses rôles sont des nœuds de sa portée `✅` (F3)
+
+**La règle.** `declare_schema("schéma:python")` crée un calque racine de type `schéma` (30), nommé dans le vocabulaire.
+`declare_type(S, "fonction")` crée un nœud `dans→ S`, `est→ type` (le réservé 57 sert aussi de nature « est un type ») ;
+`declare_role(S, "paramètre")` un nœud `dans→ S`, `est→ rôle`. Leurs noms sont des dénotations de portée dans S, table du
+vocabulaire : deux schémas peuvent avoir chacun leur `valeur`. Le schéma d'un calque est le calque qui contient le type du calque.
+
+**Le noyau réduit.** Les 66 réservés se partagent : le noyau (kind, est, dénote, de, traduit, ≈, instance, exception, contexte, rôle,
+schéma, réservé, notion, et les 11 de D62) et la langue naturelle (assoc, is_a, polarité, modalité, temps, aspect, quant, valeur,
+cmp, tête, attribut, composé, événement, groupe, quantité, nombre, individu, motif, langue, verbe, nom, unité, les valeurs de portée,
+les comparateurs, supérieur, inférieur, axe). `prose_schema()` crée `schéma:prose` et y **adopte** la seconde liste (`PROSE_RESERVED`)
+par des arêtes `dans→ schéma:prose` : les ids ne bougent pas, `check_value` ne bouge pas.
+
+**Exemple.** `declare_role(python, "valeur")` → #95 ; `VALEUR` = 16 ; `resolve_name_in("vocabulaire", "valeur", python) = 95` ;
+`vocabulary_id("valeur") = 16`.
+
+## D68 — Les règles comme données, vérifiées à l'écriture `✅` (F4)
+
+**Les cinq sortes de règle**, arêtes de la famille nature : `T →contient→ U`, `H →accepte→ R`, `H →unique→ R` (accepte, une fois au
+plus), `H →ordonné→ R` (accepte, avec un rang seulement), `R →vers→ U`. takalaya les stocke et les vérifie ; il n'en écrit aucune.
+
+**La vérification** (`schema.rs`, générique sur le trait `Read` : une règle écrite dans une version ne vaut que dans cette version) :
+1. le calque n'a pas de schéma (son type n'est dans aucun schéma) : rien n'est vérifié ;
+2. un rôle du noyau (`is_kernel`) passe toujours ;
+3. le rôle, ramené à son rôle général, doit être un rôle du schéma : sinon `RoleNotAllowed { calque, role, calque_type }` ;
+4. le type de la tête (la tête si c'est un type du schéma, sinon son `type→`) : s'il porte au moins une règle `accepte`, `unique` ou
+   `ordonné`, le rôle général doit en être une (`RoleNotAccepted`) ; `unique` : deux parties de ce rôle (rangs compris) →
+   `RoleRepeated` ; `ordonné` : le rôle sans rang → `RankRequired` ;
+5. `R →vers→ U` : le type de la cible doit être un des U (`WrongTarget`) ;
+6. `create_calque` et `put_in` : si le type du calque contenant porte une règle `contient`, le type du membre doit en être une
+   (`TypeNotContained`).
+
+`SchemaError` est fusionnée dans `TakalayaError` par `#[from]` (D33, D37) ; un refus n'alloue aucun id et n'écrit rien.
+
+**Ce qui n'est pas fait** : « combien de fois » au-delà de « une fois au plus » (une borne quelconque demanderait un nombre sur
+l'arête de règle) ; les règles détectées à l'ingestion et écrites par le modèle (V3 : sources 2 et 3) sont du côté de Cortex.
+
+**Exemple.** `appel →unique→ fonction`, `appel →ordonné→ argument` : `compound_in(f, appel, &[(fonction, g), (fonction, h)])` →
+`Schema(RoleRepeated { head_type: appel, role: fonction })`.
+
+## D69 — Les versions posées sur un calque, dans la façade `✅` (F10)
+
+**La règle.** `open_version(Some(C))` rend un numéro de version ; la version est une pile de `Layer` (le type de l'étape 8,
+inchangé) gardée par la façade, avec son point d'attache `C` (ou rien : toute la base). Ses lectures sont le pli (`Fold`, partagé
+avec `View`) ; ses écritures vont dans son calque ouvert, et sont refusées hors du sous-arbre de `C` : un composé doit être ancré
+dans `C` ou un descendant, un fait doit partir d'un nœud du sous-arbre (`TakalayaError::OutsideVersion { calque, node }`).
+`commit_version` gèle l'ouvert ; `rewind_version` le jette ; `fold_into` consolide la version dans la base
+(`consolidate_into_base`, colonnes comprises) et la ferme ; `drop_version` la jette entière.
+
+**Deux versions sont deux piles** : ce qu'écrit la version posée sur `dates.py` est invisible depuis la version posée sur
+`vers_takalaya.py`, et depuis la base.
+
+**Exemple.** L'exemple guitare de l'étape 8 à travers une version posée sur rien : `version_weight(v, guitare, assoc, corde) =
+12 403`, luthier 0, micro 1 ; `weight(guitare, assoc, corde)` (la base) reste 12 400.
+
+## D70 — Les étendues, le texte source, le rendu par épissure `✅` (F7)
+
+**La règle.** Deux colonnes de `Memory` : `span : nœud → (calque fichier, début, fin)` (octets) et `source : calque fichier → texte`.
+Une version modifie un nœud par `version_replace(v, ancien, nouveau)` : un remplacement ancien → nouveau gardé avec le calque
+ouvert (jeté par `rewind_version`). `render_source(fichier, version)` : le texte source où chaque nœud remplacé est remplacé par le
+**texte de son remplaçant** — son nom s'il en a un (un littéral, un identifiant), sinon le texte de son étendue s'il en a une (du
+code déplacé), sinon `TakalayaError::NoText(nœud)`. takalaya ne sait pas écrire du Python : un remplaçant sans texte est à nommer par
+Cortex. Les remplacements emboîtés : le plus englobant gagne.
+
+`fold_into` réécrit le texte source et décale les étendues : après la fin d'un remplacement, ± la différence de longueur ; une
+étendue qui l'englobe, sa fin seulement ; une étendue dedans est retirée ; le remplaçant reçoit l'étendue neuve.
+
+**Exemple.** `dates.py` = `FORME_DATE = r"d:\d{4}-\d{2}-\d{2}"\n` (36 octets), le littéral #120 a l'étendue (dates, 13, 35) ;
+`version_replace(v, 120, 121)` avec `name(121) = r"d:\d{4}"` : `render_source(dates, Some(v))` = `FORME_DATE = r"d:\d{4}"\n`
+(25 octets), les 13 premiers et le dernier inchangés.
+
+## D71 — Les références entre calques : `callers` `✅` (F8)
+
+**La règle.** Les ids sont globaux (un seul `IdSpace`) : une partie peut viser un nœud d'un autre calque. `callers(cible, rôle)`
+rend les composés qui ont la cible en partie à ce rôle (rangs compris), chacun avec son calque (`calque_parent`) ; l'étendue se lit
+par `span`. Le rôle est un argument (D56) : takalaya ne connaît pas `appelle`.
+
+**Exemple.** `appel{fonction: est_date, argument#1: x, dans: ecrire_operation}` = #130 : `callers(est_date, fonction) =
+[(130, Some(ecrire_operation))]`, `span(130) = Some((vers_takalaya, 412, 431))`.
+
+## D72 — Les comptes par sous-arbre, mis en cache par la nuit pour les calques racines `✅` (F9)
+
+**La règle.** `subtree_weight(C, s, r, t)` = la somme, sur les composés du sous-arbre de C (ancrés dans C ou un descendant), de ce
+que leur projection écrit sur `s →r→ t` (la règle de `project` : chaîne des têtes, ancrage sauté). La nuit range ce compte pour
+chaque calque **racine** dans la colonne `subtree_counts` (triée, lue par recherche binaire) ; un calque non racine (un article) se
+calcule à la lecture. La base reste la somme de tout : `weight` ne change pas.
+
+**Exemple.** `courir{agent: chat, dans: A}` et `courir{agent: chat, dans: B}`, A et B dans le corpus K : `subtree_weight(K, chat,
+agent, courir) = 2` (le cache, après `night`), `subtree_weight(A, …) = 1`, `weight(chat, agent, courir) = 2`.
+
+## D73 — Le pont Python de la V3 `✅` (F11)
+
+**La règle.** `Takalaya` (Python) gagne les écritures et lectures de D63 à D72 sous les mêmes noms qu'en Rust ; une version est un
+entier rendu par `open_version(calque)` (ou `open_version(None)`), passé aux méthodes `version_*`. `Archive` gagne les lectures
+(`calque_parent`, `calque_path`, `calque_members`, `resolve_name`, `denotations`, `span`, `source`, `render_source`,
+`subtree_weight`). Une `SchemaError` lève `TakalayaError` avec le message de la règle (« rôle #95 refusé dans le calque #70 de type
+#71 »).

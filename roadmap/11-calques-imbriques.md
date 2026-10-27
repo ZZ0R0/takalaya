@@ -1,0 +1,448 @@
+# ÉTAPE 11 — Les calques imbriqués (takalaya V3)
+
+> **D'où vient cette étape.** La conception est `../V3.md` (features F1 à F12), validée en entier par l'utilisateur le 27 octobre
+> 2026 au soir. Ce fichier est la marche à suivre : quoi construire, dans quel fichier, avec quelle signature, quels tests. Les
+> choix de réalisation que V3.md laissait ouverts sont les décisions D61 à D73 de `../SPECS-A-CADRER.md` (partie 10). Codée par
+> l'assistant (décision de l'utilisateur du 25 octobre 2026 : l'assistant finit takalaya).
+>
+> **Lecture des « Vert quand ».** Comme aux étapes 1 à 10 : les tests jouent Cortex — ils résolvent leurs chaînes (`intern`,
+> `role`, `vocabulary_id`), puis appellent l'API par ids. Les tests de cette étape sont `code/tests/calques.rs` (T11.x, Rust) et
+> `code/tests/python/test_takalaya.py` (`test_calques`, Python).
+
+`✅` décidé · `🔸` proposé · `⬜` ouvert
+
+---
+
+## 0. Les deux mots, sur un cas
+
+Le mot « calque » désignait jusqu'ici une seule chose : un **delta** posé sur la base (`layer.rs`, étape 8). La V3 sépare deux
+mécanismes, montrés sur le fichier `poc/ingestion/dates.py` de Cortex, qui contient la fonction `est_date`, qui contient son
+paramètre `base` :
+
+- **contenir** : `dates.py` contient `est_date`, qui contient `base`. C'est un arbre fixe. Il dit où une chose vit et quels noms
+  elle voit. Dans la V3, ce qui contient s'appelle un **calque** : c'est un **nœud de la base** (un entier), avec une arête `dans→`
+  vers son parent. Exemple : `#5014 est_date` a l'arête `dans→ #5001 dates.py`.
+- **changer** : « fais accepter `d:1899` à `est_date` ». On ouvre une **version** au-dessus de `dates.py`, on y remplace le motif,
+  on rend le fichier, on lance les tests ; s'ils échouent, on jette la version et le fichier n'a jamais bougé. Une version est le
+  `Layer` de l'étape 8, **inchangé** (deux mémoires creuses de deltas), auquel on ajoute un **point d'attache** : le calque sur
+  lequel elle est posée.
+
+Dans le code, `Layer` et `View` gardent leur nom (ce sont des versions) ; tout ce qui contient porte le mot `calque`
+(`create_calque`, `calque_parent`, `calque_path`, `calque_members`).
+
+---
+
+## 1. Ce qui change dans le code, fichier par fichier
+
+| Fichier | Ce qui change | Pas |
+|---|---|---|
+| `memory/adj.rs` | `Key { family: u8, role: u32, node: u32 }` (12 octets) au lieu de `Key { famrole: u32, node: u32 }` | 1 |
+| `memory/*.rs`, `layer.rs`, `night.rs`, `archive.rs` | les tranches se désignent par la paire `(famille, rôle)` | 1 |
+| `lib.rs`, `reserved.rs` | 11 noms du noyau V3 réservés à la suite des 55 (ids 56 à 66, D62) | 2 |
+| `memory/mod.rs` | `Layout.anchor` : le rôle d'ancrage, dont la partie ne se projette pas (D64) ; colonnes `span`, `source`, `subtree_counts` | 2, 5, 6 |
+| `calque.rs` (nouveau) | l'arbre des calques, lu par le trait `Read` : parent, chemin, membres, type, schéma, résolution des noms | 2, 3, 4 |
+| `symbols.rs` | l'index de portée : `(langue, étiquette, calque) → nœud` (D65) | 3 |
+| `schema.rs` (nouveau) | `SchemaError`, la vérification des règles à l'écriture (D68) | 4 |
+| `layer.rs` | `Fold` : le pli sur une base empruntée, partagé par `View` et les versions de la façade ; `Read` gagne deux lectures de famille | 5 |
+| `lib.rs` | `Version` : une pile de `Layer` posée sur un calque ; `open_version`, `commit_version`, `rewind_version`, `fold_into` | 5 |
+| `archive.rs`, `memory/archived.rs` | les mêmes lectures de calque sur l'archive (D60) | 6 |
+| `python.rs` | le pont des calques, des schémas et des versions | 6 |
+
+---
+
+## Pas 1 — F6 : la clé élargie (`memory/adj.rs`)
+
+**Le problème, avec des nombres.** La clé d'une arête rangeait famille et rôle dans un seul `u32` : `famrole = famille << 24 |
+rôle`. Un rôle devait donc avoir un id inférieur à 2²⁴ = 16 777 216. `2wiki-tout` a déjà 4 671 784 ids ; 4 parts de Wikipédia
+sur 512 en allouent 2 799 980 ; une base de 45 parts (≈ 31 M ids) ne pourrait plus créer de rôle passé le premier tiers. Or la V3
+crée des rôles à tout moment (un schéma par corpus, des rangs `argument#2` à la demande).
+
+**La forme.**
+
+```rust
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Archive, Serialize, Deserialize)]
+#[rkyv(derive(PartialEq, Eq, PartialOrd, Ord, Hash))]
+pub struct Key {
+    pub family: u8,
+    pub role: NodeId,
+    pub node: NodeId,
+}
+```
+
+L'ordre des champs est l'ordre de tri (`derive(Ord)` compare champ par champ) : `(famille, rôle, cible)`, le même ordre qu'avant.
+Une famille, puis un rôle dans une famille, restent des **plages contiguës** de la table triée. Taille : 12 octets (un `u8`, trois
+octets de remplissage, deux `u32`), contre 8.
+
+```rust
+// dans impl Key
+/// new — À quoi ça sert : la clé d'une arête. Exemple : `Key::new(1, 20_000_000, 57)` : famille 1, rôle 20 000 000, cible 57 — le
+/// rôle n'est plus borné à 2²⁴. Ce qu'elle fait : rend `Key { family, role: role_node_id, node: node_id }`.
+pub fn new(family: u8, role_node_id: NodeId, node_id: NodeId) -> Key
+
+// dans impl Key
+/// famrole — À quoi ça sert : la paire (famille, rôle) qui désigne une tranche. Exemple : `Key::famrole(1, 59)` rend `(1, 59)`.
+/// Ce qu'elle fait : rend le tuple.
+pub fn famrole(family: u8, role_node_id: NodeId) -> (u8, NodeId)
+
+// dans impl Key
+/// family_role — À quoi ça sert : la paire (famille, rôle) d'une clé, pour comparer deux tranches.
+/// Exemple : `Key::new(1, 59, 57).family_role()` rend `(1, 59)`. Ce qu'elle fait : rend `(self.family, self.role)`.
+pub fn family_role(&self) -> (u8, NodeId)
+
+// dans impl Key
+/// with_node — À quoi ça sert : la même tranche vers une autre cible (le rejeu d'une arête traduite par un alias).
+/// Exemple : `Key::new(1, 59, 57).with_node(60)` rend `Key::new(1, 59, 60)`. Ce qu'elle fait : copie la clé, change `node`.
+pub fn with_node(&self, node_id: NodeId) -> Key
+```
+
+`Adj::slice(famrole: (u8, NodeId))` et `Adj::family(family: u8)` gardent leur sens ; la borne haute d'une famille est
+`Key { family, role: u32::MAX, node: u32::MAX }`. L'empreinte d'un squelette hache les trois champs.
+
+**Validation.**
+- **T11.1** — un rôle d'id 20 000 000 : on avance le compteur jusqu'à 20 000 000 (des notions intermédiaires ne sont pas
+  nécessaires : `IdSpace::starting_at`), on crée le rôle, `accumulate(chat, rôle, souris, 3)`, `weight` rend 3, `links(chat, rôle)`
+  rend `[(souris, 3)]`, un composé `manger{rôle: chat}` se retrouve par `find` et `matching` ; `save`, `load`, puis
+  `ArchivedView::open` : les mêmes lectures rendent les mêmes valeurs.
+- **T11.2** — le tri : dans une table de 20 arêtes, les tranches `(1, 59)` et `(1, 20 000 000)` sont contiguës et disjointes ; la
+  famille 2 ne mélange aucune arête de la famille 1.
+- Les tests de performance avant / après sont notés dans D61 : T1.21 (taille du fichier), T5.7, T8.7 (pli ≤ 3× la lecture
+  simple), T8.12, T8.19, T8.23 (taille du fichier), T10.9.
+
+**Piège.** `rkyv` archive `Key` dans le même ordre de champs ; la recherche binaire de `memory/archived.rs` compare le triplet
+natif `(family, role, node)`, jamais une valeur empaquetée.
+
+**Vert quand :** `cargo test` entier, `cargo clippy` 0 avec et sans `--features python`, les tests ignorés en release.
+
+---
+
+## Pas 2 — F1 le calque est un nœud, F8 les références entre calques (`calque.rs`)
+
+**Ce que c'est, sur un cas.**
+
+```
+#5000  est→ calque ; type→ projet          ; nom (dans la base) « poc »
+#5001  est→ calque ; dans→ #5000 ; type→ python_fichier  ; nom (dans #5000) « ingestion/dates.py »
+#5014  est→ calque ; dans→ #5001 ; type→ python_fonction ; nom (dans #5001) « est_date »
+```
+
+Les trois arêtes `est→`, `dans→`, `type→` sont dans la famille `nature` (D63) : ce sont des faits posés, de compte 1, comme « army
+est une notion ». La base n'est pas un nœud : un calque sans arête `dans→` est une **racine**.
+
+**L'ancrage d'un composé (D64).** Un composé écrit dans un calque porte la partie `dans: calque` **dans son squelette**. Deux
+occurrences de la même ligne de code dans deux fonctions restent deux nœuds : `retour{valeur: 0, dans: #5014}` et
+`retour{valeur: 0, dans: #5020}` ont deux empreintes. La partie d'ancrage ne se projette pas : `Layout.anchor = DANS` (56), et
+`project` saute ce rôle (sinon chaque article de Wikipédia recevrait une arête comptée vers chaque tête de ses phrases : ≈ 250 M
+arêtes de plus).
+
+**Les membres d'un calque** sont donc lus à deux endroits : les sources `(nature, dans)` de sa table entrante (les notions et les
+sous-calques), et les sources `(structure, dans)` (les composés ancrés).
+
+**Les signatures (façade, `lib.rs`, et lectures génériques, `calque.rs`).**
+
+```rust
+// dans impl Takalaya
+/// create_calque — À quoi ça sert : créer un calque : un nœud neuf, `est→ calque`, `dans→ parent` s'il y en a un, `type→ type`, et
+/// son nom écrit dans la portée du parent (une racine : dans la base).
+/// Exemple : `create_calque(None, projet, "poc")` rend #5000 ; `create_calque(Some(5000), python_fichier, "ingestion/dates.py")`
+/// rend #5001 ; `create_calque(Some(999_999), …)` rend `Err(Memory(NENode))` et n'alloue rien.
+/// Ce qu'elle fait : 1. vérifie que le parent et le type existent ; 2. vérifie la règle « contient » du schéma du parent (pas 4) ;
+/// 3. alloue l'id, `touch` ; 4. écrit `est→ CALQUE`, `type→ type`, `dans→ parent` (famille nature) ; 5. écrit le nom : dans la
+/// portée du parent (pas 3) ou, pour une racine, par `bind` dans la langue des textes ; 6. rend l'id.
+pub fn create_calque(&mut self, parent: Option<NodeId>, type_node_id: NodeId, name: &str) -> Result<NodeId, TakalayaError>
+
+// dans impl Takalaya
+/// put_in — À quoi ça sert : ranger une notion (une variable, une personne) dans un calque, avec son type.
+/// Exemple : `put_in(b, calcul, Some(variable))` : `calque_parent(b)` rend `Some(calcul)`.
+/// Ce qu'elle fait : vérifie la règle « contient » (pas 4) ; écrit `dans→ calque` et, si un type est donné, `type→ type`.
+pub fn put_in(&mut self, node_id: NodeId, calque_node_id: NodeId, type_node_id: Option<NodeId>) -> Result<(), TakalayaError>
+
+// dans impl Takalaya
+/// compound_in — À quoi ça sert : un composé ancré dans un calque : sa partie `dans: calque` est dans son squelette.
+/// Exemple : `compound_in(calcul, affecter, &[(cible, b), (valeur, f)], 1)` rend (#7010, vrai) ; le même appel dans `double` rend un
+/// autre id.
+/// Ce qu'elle fait : vérifie les règles du schéma du calque (pas 4) ; ajoute `(DANS, calque)` aux parties ; rend `compound(…)`.
+pub fn compound_in(&mut self, calque_node_id: NodeId, head_node_id: NodeId, parts: &[(NodeId, NodeId)], count: Count) -> Result<(NodeId, bool), TakalayaError>
+
+// dans calque.rs, générique sur `R: Read + ?Sized` (la base, une vue, une version, l'archive)
+/// parent — À quoi ça sert : le calque qui contient ce nœud. Exemple : `parent(m, #5014)` rend `Some(#5001)` ; `parent(m, #5000)`
+/// rend rien (une racine). Ce qu'elle fait : la partie `dans` si c'est un composé ancré, sinon la cible `(nature, dans)`.
+pub fn parent<R: Read + ?Sized>(reader: &R, node_id: NodeId) -> Option<NodeId>
+
+/// path — Exemple : `path(m, #5014)` rend `[#5014, #5001, #5000]`. Ce qu'elle fait : le nœud, puis ses parents jusqu'à la racine,
+/// avec une garde à 4 096 étages (un cycle `dans→` ne peut pas s'écrire : `put_in` le refuse).
+pub fn path<R: Read + ?Sized>(reader: &R, node_id: NodeId) -> Vec<NodeId>
+
+/// members — Exemple : `members(m, #5001, Some(python_fonction))` rend `[#5014, …]`, triés par id.
+/// Ce qu'elle fait : les sources `(nature, dans)` et `(structure, dans)` ; filtrées par type si un type est demandé.
+pub fn members<R: Read + ?Sized>(reader: &R, calque_node_id: NodeId, type_node_id: Option<NodeId>) -> Vec<NodeId>
+
+/// type_of — Exemple : `type_of(m, #5014)` rend `Some(python_fonction)` ; pour un composé sans `type→`, le type de sa tête, ou la
+/// tête elle-même si c'est un type d'un schéma. Ce qu'elle fait : la cible `(nature, type)`, sinon la règle du composé.
+pub fn type_of<R: Read + ?Sized>(reader: &R, node_id: NodeId) -> Option<NodeId>
+
+// dans impl Takalaya
+/// callers — À quoi ça sert : F8, « qui appelle `est_date` ? » sans parcourir les fichiers : les composés qui ont `est_date` en
+/// partie à ce rôle, chacun avec le calque qui le contient.
+/// Exemple : `callers(#5014, fonction)` rend `[(#6200 l'appel, Some(#6120 ecrire_operation))]`.
+/// Ce qu'elle fait : `occurrences(cible, rôle)`, plus les rangs du rôle (pas 3) ; pour chacune, `calque::parent`.
+pub fn callers(&self, target_node_id: NodeId, role_node_id: NodeId) -> Vec<(NodeId, Option<NodeId>)>
+```
+
+**Validation.**
+- **T11.3** — projet → fichier → fonction : `calque_parent(#5014) = #5001`, `calque_members(#5001, python_fonction) = [#5014, …]`,
+  `calque_path(#5014) = [#5014, #5001, #5000]` ; `is(#5014, CALQUE)`.
+- **T11.4** — l'ancrage : `retour{valeur: 0}` dans deux fonctions = deux ids ; `matching(retour, {valeur: 0})` rend les deux ;
+  `calque_members` de chaque fonction rend le sien ; le profil `0 →valeur→ retour` vaut 2 et aucune arête comptée ne part d'un
+  calque.
+- **T11.5** — F8 : deux fichiers, `vers_takalaya.py` importe `est_date` de `dates.py` et l'appelle dans `ecrire_operation` ;
+  `callers(est_date, fonction)` rend l'appel et `ecrire_operation`.
+- **T11.6** — les refus : un parent inexistant, un type inexistant, un cycle (`put_in(#5000, #5014)`) — rien n'est alloué.
+
+---
+
+## Pas 3 — F2 la portée, F5 le rang (`symbols.rs`, `calque.rs`)
+
+**La portée, sur un cas.** Deux fonctions ont chacune une variable `b` :
+
+```
+étiquette « b » (une seule, dédupliquée par la chaîne, D48)
+  dénote #7001 dans #5020 (fonction calcul)     dénote #7002 dans #5030 (fonction double)
+```
+
+`resolve_name("b", #5020)` rend #7001 ; depuis `double`, #7002 ; depuis le module qui contient les deux, rien. Le nom de la fonction
+de la façade est `resolve_name` parce que `resolve(id)` existe déjà (l'alias du jour, D49) et que Cortex l'appelle.
+
+**L'index (D65), dans `Symbols`.**
+
+```rust
+pub(crate) scoped: FxHashMap<(LangId, LabelId, NodeId), NodeId>,             // (langue, étiquette, calque) → nœud
+pub(crate) scoped_by_label: FxHashMap<(LangId, LabelId), Vec<(NodeId, NodeId)>>, // (langue, étiquette) → [(calque, nœud)]
+```
+
+Une dénotation de portée n'entre pas dans `denotes` (donc `candidates` et `id` ne la voient pas : « b » n'est pas un mot de la
+base) ; elle entre dans `of_notion` (donc `name(#7001)` rend « b »).
+
+```rust
+// dans impl Takalaya
+/// denote_in_calque — À quoi ça sert : écrire « dans ce calque, ce nom désigne ce nœud ».
+/// Exemple : `denote_in_calque(calcul, "b", b1)` ; un second appel identique ne change rien ; `denote_in_calque(calcul, "b", b2)`
+/// rend `Err(Symbol(ScopeTaken))`.
+/// Ce qu'elle fait : l'étiquette dans la langue des textes (créée si besoin, sans notion) ; `Symbols::denote_scoped`.
+pub fn denote_in_calque(&mut self, calque_node_id: NodeId, text: &str, node_id: NodeId) -> Result<(), TakalayaError>
+
+// dans impl Takalaya
+/// resolve_name — À quoi ça sert : la portée lexicale : le nœud qu'un nom désigne vu depuis un calque.
+/// Exemple : `resolve_name("FORME_DATE", est_date)` rend la constante de `dates.py` ; un nom importé par `from dates import
+/// est_date` se résout depuis `vers_takalaya.py` ; `resolve_name("inconnu", est_date)` rend rien.
+/// Ce qu'elle fait : 1. l'étiquette (rien si elle n'existe pas) ; 2. pour chaque calque du chemin, du nœud vers la racine : sa
+/// portée propre, puis la portée propre de chacun de ses importés (`importe→`, triés par id) ; 3. la base : `id_in`.
+pub fn resolve_name(&self, text: &str, from_calque_node_id: NodeId) -> Option<NodeId>
+
+// dans impl Takalaya
+/// import_calque — Exemple : `import_calque(vers_takalaya, dates)` écrit `vers_takalaya →importe→ dates`.
+pub fn import_calque(&mut self, calque_node_id: NodeId, imported_calque_node_id: NodeId) -> Result<(), TakalayaError>
+
+// dans impl Takalaya
+/// denotations — À quoi ça sert : toutes les dénotations d'un nom, tous calques : la forme « par étiquettes » de matching.
+/// Exemple : `denotations("b")` rend `[(calcul, #7001), (double, #7002)]`.
+pub fn denotations(&self, text: &str) -> Vec<(NodeId, NodeId)>
+```
+
+**Le rang (D66), sur un cas.** `appel{fonction: f, argument: a, argument: b}` et le même avec `b, a` étaient le même nœud : le
+squelette est trié. Une partie ordonnée porte son rang dans le rôle : `argument#1`, `argument#2` sont des nœuds, rôles, liés à
+`argument` par `rang→` (famille nature), et `numeric(argument#2) = 2.0`.
+
+```rust
+// dans impl Takalaya
+/// ranked_role — Exemple : `ranked_role(argument, 2)` rend `argument#2`, créé au premier appel, le même ensuite.
+/// Ce qu'elle fait : le nom « argument#2 » dans la portée du schéma de `argument` s'il en a un, sinon dans le vocabulaire ; un
+/// nœud neuf, `est→ rôle`, `rang→ argument`, `dans→ schéma` s'il y en a un, la valeur 2.0.
+pub fn ranked_role(&mut self, role_node_id: NodeId, rank: u32) -> Result<NodeId, TakalayaError>
+
+// dans impl Takalaya
+/// matching_any — À quoi ça sert : `matching` avec des alternatives : chaque partie demandée est (rôles, nœuds) — une seule doit
+/// tenir ; un rôle général vaut tous ses rangs.
+/// Exemple : `matching_any(&[appel], &[(vec![argument], vec![a])], &[])` rend les deux appels ; avec `argument#1`, le premier.
+pub fn matching_any(&self, heads: &[NodeId], parts: &[(Vec<NodeId>, Vec<NodeId>)], forbidden: &[(NodeId, NodeId)]) -> Vec<NodeId>
+```
+
+`matching(head, parts, …)` développe aussi un rôle général en ses rangs.
+
+**Validation.**
+- **T11.7** — les deux `b` : `resolve_name` depuis `calcul` et depuis `double` ; « où b est-elle modifiée ? » posé dans `calcul`
+  (`matching(affecter, {cible: resolve_name("b", calcul)})`) ne rend que la première ligne ; la forme par étiquettes (`cible` ∈
+  `denotations("b")`, `valeur` ∈ les `fois` dont une partie est dénotée « a ») rend les deux.
+- **T11.8** — `FORME_DATE` résolu depuis `est_date` dans `dates.py` ; un nom importé ; un nom absent rend rien ;
+  `candidates("b")` ne voit pas les dénotations de portée ; `name(#7001)` rend « b ».
+- **T11.9** — `f(a, b) ≠ f(b, a)` : deux ids ; `matching(appel, {argument: a})` rend les deux ; `{argument#1: a}` le premier ;
+  `numeric(argument#2) = 2.0` ; `ranked_role` est idempotent.
+
+---
+
+## Pas 4 — F3 les schémas, F4 les règles (`schema.rs`)
+
+**Le schéma, sur un cas.** Un schéma est un calque de type `schéma` (30). Ses **types** sont des nœuds `dans→ S`, `est→ type`
+(le réservé 57 sert de nature « est un type ») ; ses **rôles** sont des nœuds `dans→ S`, `est→ rôle`. Leurs noms sont des
+dénotations de portée dans `S`, dans la table du vocabulaire : `valeur` de `schéma:python` (la droite d'une affectation) et
+`valeur` de la prose (le réservé 16) sont deux nœuds.
+
+Le schéma d'un calque est le calque qui contient son type : `type_of(#5014) = python_fonction`, `parent(python_fonction) =
+schéma:python`.
+
+**Les règles (D68)** sont des arêtes de la famille nature entre nœuds du schéma, avec cinq rôles du noyau :
+
+| Règle | Arête | Exemple |
+|---|---|---|
+| un calque de ce type peut contenir ce type | `T →contient→ U` | `python_fichier →contient→ python_fonction` |
+| un composé de cette tête accepte ce rôle | `H →accepte→ R` | `appel →accepte→ fonction` |
+| … au plus une fois | `H →unique→ R` | `appel →unique→ fonction` |
+| … seulement avec un rang | `H →ordonné→ R` | `appel →ordonné→ argument` |
+| la cible de ce rôle a ce type | `R →vers→ U` | `fonction →vers→ python_fonction` |
+
+**La vérification**, à l'écriture (`compound_in`, `create_calque`, `put_in`), lue à travers le trait `Read` : un calque sans
+schéma n'est pas vérifié ; un rôle du noyau (kind, dans, rang…) passe toujours ; sinon le rôle (ramené à son rôle général s'il a un
+rang) doit être un rôle du schéma, puis les règles de la tête et de la cible s'appliquent si la tête en a.
+
+```rust
+#[derive(Debug, Error, PartialEq)]
+pub enum SchemaError {
+    #[error("rôle #{role} refusé dans le calque #{calque} de type #{calque_type}")]
+    RoleNotAllowed { calque: NodeId, role: NodeId, calque_type: NodeId },
+    #[error("le type #{head_type} n'accepte pas le rôle #{role}")]
+    RoleNotAccepted { head_type: NodeId, role: NodeId },
+    #[error("le type #{head_type} accepte le rôle #{role} une fois au plus")]
+    RoleRepeated { head_type: NodeId, role: NodeId },
+    #[error("le type #{head_type} demande un rang pour le rôle #{role}")]
+    RankRequired { head_type: NodeId, role: NodeId },
+    #[error("la cible #{target} du rôle #{role} n'a pas le type attendu")]
+    WrongTarget { role: NodeId, target: NodeId },
+    #[error("un calque de type #{container_type} ne contient pas le type #{member_type}")]
+    TypeNotContained { container_type: NodeId, member_type: NodeId },
+}
+```
+
+`TakalayaError::Schema(#[from] SchemaError)` (D33, D37).
+
+```rust
+// dans impl Takalaya
+/// declare_schema — Exemple : `declare_schema("schéma:python")` rend S, le même au second appel. Ce qu'elle fait : le nom dans le
+/// vocabulaire ; un calque racine de type `schéma`.
+pub fn declare_schema(&mut self, name: &str) -> Result<NodeId, TakalayaError>
+/// declare_type, declare_role — Exemple : `declare_type(S, "fonction")`, `declare_role(S, "paramètre")`. Ce qu'elles font : le nom
+/// dans la portée de S (idempotent) ; un nœud neuf `dans→ S`, `est→ type` (ou `est→ rôle`).
+pub fn declare_type(&mut self, schema_node_id: NodeId, name: &str) -> Result<NodeId, TakalayaError>
+pub fn declare_role(&mut self, schema_node_id: NodeId, name: &str) -> Result<NodeId, TakalayaError>
+/// add_rule — Exemple : `add_rule(appel, ACCEPTE, fonction)`. Ce qu'elle fait : vérifie que le rôle de règle est un des cinq ;
+/// écrit l'arête (famille nature).
+pub fn add_rule(&mut self, source_node_id: NodeId, rule_role_node_id: NodeId, target_node_id: NodeId) -> Result<(), TakalayaError>
+/// prose_schema — À quoi ça sert : le schéma de la prose, qui adopte les réservés de la langue naturelle (polarité, modalité, temps,
+/// aspect, quant, valeur, cmp, attribut…) : ils gardent leurs ids. Exemple : `prose_schema()` rend S ; `calque_members(S, None)`
+/// contient POLARITE ; KIND n'y est pas.
+pub fn prose_schema(&mut self) -> Result<NodeId, TakalayaError>
+```
+
+**Validation.**
+- **T11.10** — `schéma:python` déclare `paramètre` ; `compound_in(fonction_calque, fonction, &[(paramètre, x)])` passe ; le même
+  rôle dans un calque `prose_article` est refusé par `Schema(RoleNotAllowed { … })` et rien n'est alloué.
+- **T11.11** — les règles : `appel` accepte `fonction` (unique) et `argument` (ordonné) ; un `appel` avec deux `fonction` est
+  refusé (`RoleRepeated`), avec `argument` sans rang (`RankRequired`), avec `décorateur` (`RoleNotAccepted`), avec une `fonction`
+  qui vise une variable (`WrongTarget`) ; `python_fichier →contient→ python_fonction` refuse un calque `prose_article` dans un
+  fichier (`TypeNotContained`).
+- **T11.12** — les deux `valeur` sont deux nœuds ; `prose_schema()` adopte les réservés (POLARITE membre, KIND non) ;
+  `compound_in(article, …, &[(POLARITE, NON)])` passe dans un calque de prose.
+
+---
+
+## Pas 5 — F10 les versions posées, F7 les étendues et le rendu (`layer.rs`, `lib.rs`)
+
+**Une version (D69)** est une pile de `Layer` (le type de l'étape 8, inchangé) dans la façade, avec un point d'attache :
+
+```rust
+pub struct Version {
+    calque: Option<NodeId>,                   // None : toute la base
+    frozen: Vec<(Arc<Layer>, FxHashMap<NodeId, NodeId>)>, // chaque calque gelé, avec ses remplacements (ancien → nouveau)
+    open: Layer,
+    open_replaced: FxHashMap<NodeId, NodeId>,
+}
+```
+
+Les écritures d'une version posée sur `C` sont refusées hors du sous-arbre de `C` (`TakalayaError::OutsideVersion`) : un composé
+doit être ancré dans `C` ou un de ses descendants ; un fait (nature, compté) doit partir d'un nœud du sous-arbre. Toutes les
+lectures d'une version passent par le **pli** : `Fold { base: &Memory, layers: Vec<&Layer> }` (`layer.rs`), le même code que
+`View`, qui le délègue désormais.
+
+**Les étendues et le rendu (D70).**
+
+```rust
+// colonnes de Memory
+span: FxHashMap<NodeId, (NodeId, u32, u32)>,   // nœud → (calque fichier, octet de début, octet de fin)
+source: FxHashMap<NodeId, Box<str>>,           // calque fichier → son texte source
+```
+
+```rust
+// dans impl Takalaya
+/// render_source — À quoi ça sert : le texte d'un fichier tel qu'une version le voit : le texte source, où chaque nœud remplacé
+/// dans la version est remplacé par le texte de son remplaçant ; tout le reste garde ses octets, commentaires et blancs compris.
+/// Exemple : sans version, `render_source(dates, None)` rend le fichier lu, octet pour octet ; après `version_replace(v, motif1,
+/// motif2)`, seuls les octets du motif changent.
+/// Ce qu'elle fait : 1. le texte source du calque ; 2. les remplacements de la version (du plus récent au plus ancien, le premier
+/// gagne) dont l'ancien nœud a une étendue dans ce fichier ; 3. triés par début, les étendues contenues dans une étendue déjà prise
+/// sautées ; 4. l'épissure : les octets entre les étendues, puis le texte du remplaçant (son nom, sinon le texte de son étendue).
+pub fn render_source(&self, file_calque_node_id: NodeId, version: Option<VersionId>) -> Result<String, TakalayaError>
+```
+
+`fold_into(v)` : `consolidate_into_base` des calques de la version, les colonnes recopiées, puis, pour chaque remplacement dans un
+fichier, le texte source réécrit et les étendues décalées (celles d'après la fin gagnent la différence de longueur ; celles qui
+englobent le remplacement aussi, à leur fin ; celles qui sont dedans sont retirées ; le remplaçant reçoit l'étendue neuve).
+
+**Validation.**
+- **T11.13** — l'exemple guitare (12 403 / 0 / 1) reste vert à travers une version de la façade posée sur rien.
+- **T11.14** — une version posée sur `dates.py` : remplacer le motif ne change que ses octets ; la même lecture depuis une version
+  posée sur `vers_takalaya.py` rend le fichier d'origine ; `rewind_version` rend le fichier identique octet pour octet ; une
+  écriture hors du sous-arbre est refusée.
+- **T11.15** — un schéma modifié dans une version (posée sur rien) change ce qui est accepté dans cette version seulement.
+- **T11.16** — la conversation : « Actually she was called Paule » écrit `mother{of: jeunet, is: paule}` dans la version posée sur
+  le calque de la conversation ; la version voit les deux mères, la base garde Paulette seule ; `fold_into` verse le fait.
+- **T11.17** — l'aller-retour exact : chaque fichier de `code/src/` (et de `../Cortex/poc/` s'il est là), découpé en un nœud par
+  ligne, se rend octet pour octet ; remplacer une ligne ne change que cette ligne ; `fold_into` puis `render_source` rend le texte
+  modifié, et les étendues suivantes sont décalées.
+
+---
+
+## Pas 6 — F9 les comptes par sous-arbre, F11 l'archive et le pont
+
+**F9 (D72).** Le compte d'un lien du profil dans un sous-arbre = la projection des composés du sous-arbre, sommée.
+
+```rust
+// dans impl Takalaya
+/// subtree_weight — Exemple : deux articles qui ont chacun `courir{agent: chat, dans: article}` : `subtree_weight(corpus, chat,
+/// agent, courir)` rend `Some(2)`, `subtree_weight(article_a, …)` rend `Some(1)`.
+/// Ce qu'elle fait : le cache de la nuit pour ce calque s'il existe ; sinon les composés du sous-arbre, projetés à la volée.
+pub fn subtree_weight(&self, calque_node_id: NodeId, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId) -> Option<Count>
+```
+
+La nuit (`night`) calcule et range le cache des calques **racines** (le corpus, le projet) : `subtree_counts`.
+
+**F11.** L'arbre, l'index de portée, les schémas, les étendues sont dans la base : l'archive les porte sans rien de plus que les
+lectures (`ArchivedView` : `calque_parent`, `calque_path`, `calque_members`, `resolve_name`, `denotations`, `span`, `source`,
+`render_source`, `subtree_weight`). Le pont Python expose les mêmes noms, plus l'écriture (`create_calque`, `put_in`,
+`compound_in`, `denote_in_calque`, `import_calque`, `declare_schema`, `declare_type`, `declare_role`, `add_rule`, `ranked_role`,
+`set_span`, `set_source`) et les versions (`open_version`, `version_compound_in`, `version_replace`, `commit_version`,
+`rewind_version`, `fold_into`). Une `SchemaError` devient une `TakalayaError` Python dont le message nomme la règle.
+
+**Validation.**
+- **T11.18** — F9 : les deux articles ; le corpus lit 2 après la nuit (cache), l'article 1.
+- **T11.19** — l'archive : chaque lecture de calque de T11.3, T11.7, T11.8, T11.17, T11.18 rend la même valeur sur la base
+  chargée et sur l'archive mappée.
+- **`test_calques`** (Python) — créer un calque, `calque_path`, `calque_members`, `resolve_name`, `declare_schema`, une erreur de
+  schéma levée, `open_version` / `version_replace` / `commit_version` / `rewind_version` / `fold_into`.
+
+---
+
+## Fin d'étape
+
+- [ ] `cargo test` entier, `cargo clippy` 0 avec et sans `--features python`, les tests ignorés en release, `test_takalaya.py`.
+- [ ] D61 à D73 dans `SPECS-A-CADRER.md`, avec les mesures avant / après de D61.
+- [ ] La procédure de bascule de Cortex (les `.rkyv` du format 8 octets ne se relisent plus) : dans le rapport, à faire au moment
+      convenu avec l'utilisateur — l'agent qui entraîne sur les bases actuelles ne doit pas être interrompu.
+- [ ] **commit + push** après chaque pas vert.
