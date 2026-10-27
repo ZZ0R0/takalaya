@@ -3,7 +3,8 @@
 //! takalaya n'a pas d'API par chaînes : ces aides sont la commodité des tests, pas une couche du moteur.
 //! N'utilise que des fonctions qui existent à la fin du pas 3.4.5.
 #![allow(dead_code)]
-use takalaya::{takes_vocabulary_value, Count, Families, NodeId, Takalaya, TakalayaError, ASSOC, PMI};
+use takalaya::schema::is_prose_name;
+use takalaya::{Count, Families, NodeId, Takalaya, TakalayaError, PMI};
 
 /// Les familles des bases de test (D58) : les numéros que CE remplisseur choisit, comme Cortex choisira les siens.
 /// Une base peut en choisir d'autres : T10.11 vérifie qu'elle répond exactement pareil.
@@ -36,6 +37,15 @@ pub trait Profil {
     fn closests_s(&self, source: &str) -> Vec<(&str, f32)>;
 }
 
+/// role_s — Un nom de rôle → son id, créé s'il manque ; un nom de la prose (`polarité`, `is_a`…) crée d'abord `schéma:prose` (D84 : la
+/// prose n'existe pas dans une base qui n'en a jamais écrit, et ses noms y sont des données, plus des réservés).
+pub fn role_s(t: &mut Takalaya, role: &str) -> Result<NodeId, TakalayaError> {
+    if is_prose_name(role) {
+        t.prose()?;
+    }
+    t.role(role)
+}
+
 /// Le tri de présentation (D19) : compte décroissant, puis nom croissant.
 pub fn by_count_then_name(t: &Takalaya, pairs: Vec<(NodeId, Count)>) -> Vec<(&str, Count)> {
     let mut named: Vec<(&str, Count)> = pairs.into_iter().filter_map(|(id, count)| t.name(id).map(|name| (name, count))).collect();
@@ -48,23 +58,23 @@ impl Profil for Takalaya {
         self.intern(word).unwrap()
     }
     fn r(&mut self, role: &str) -> NodeId {
-        self.role(role).unwrap()
+        role_s(self, role).unwrap()
     }
     fn v(&self, name: &str) -> NodeId {
         self.vocabulary_id(name).unwrap()
     }
     fn value(&mut self, role: NodeId, text: &str) -> Result<NodeId, TakalayaError> {
-        if takes_vocabulary_value(role) && let Some(id) = self.vocabulary_id(text) {
+        if self.takes_closed_values(role) && let Some(id) = self.vocabulary_id(text) {
             return Ok(id);
         }
-        self.intern(text) // une valeur fermée inconnue devient un mot : takalaya la refusera (NotInVocabulary)
+        self.intern(text) // une valeur fermée inconnue devient un mot : takalaya la refusera (ValueNotAllowed, D82)
     }
     fn value_id(&self, role: NodeId, text: &str) -> Option<NodeId> {
-        if takes_vocabulary_value(role) { self.vocabulary_id(text) } else { self.id(text) }
+        if self.takes_closed_values(role) { self.vocabulary_id(text) } else { self.id(text) }
     }
     fn accumulate_s(&mut self, source: &str, role: &str, target: &str, count: Count) -> Result<(), TakalayaError> {
         let source = self.intern(source)?;
-        let role = self.role(role)?;
+        let role = role_s(self, role)?;
         let target = self.value(role, target)?;
         self.accumulate(source, role, target, count)
     }
@@ -74,7 +84,8 @@ impl Profil for Takalaya {
     fn replace_assoc_s(&mut self, source: &str, target: &str, count: Count) -> Result<(), TakalayaError> {
         let source = self.intern(source)?;
         let target = self.intern(target)?;
-        self.replace(source, ASSOC, target, count)
+        let assoc = self.role("assoc")?;
+        self.replace(source, assoc, target, count)
     }
     fn weight_s(&self, source: &str, role: &str, target: &str) -> Option<Count> {
         self.weight_id_s(self.id(source)?, role, target)

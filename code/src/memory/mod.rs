@@ -74,6 +74,9 @@ impl Families {
 /// `occurrence` (D74) : le rôle de la partie qui distingue deux occurrences de la même forme dans le même calque (le réservé
 /// « octet », 69 : l'octet où l'occurrence commence dans son texte). Elle fait l'identité et ne se projette pas, comme l'ancrage :
 /// les deux `n` lus dans `est_annee` sont deux nœuds, et le profil compte toujours « `n` lu 2 fois ».
+/// `rule` (D79) : la tête d'une règle de schéma (le réservé « règle », 18). Un composé de cette tête est une donnée du schéma, pas
+/// un fait lu : il ne se projette pas (sinon chaque règle `contient` écrirait `contient →sorte→ règle` dans le profil, et les marges
+/// de toute la base bougeraient pour des données de schéma).
 /// 0 veut dire « aucun » (l'id 0 n'est jamais un nœud).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Archive, Serialize, Deserialize)]
 pub struct Layout {
@@ -81,6 +84,7 @@ pub struct Layout {
     pub kind: NodeId,
     pub anchor: NodeId,
     pub occurrence: NodeId,
+    pub rule: NodeId,
 }
 
 impl Layout {
@@ -90,6 +94,72 @@ impl Layout {
     /// Ce qu'elle fait : vrai si le rôle n'est ni `anchor` ni `occurrence`.
     pub fn projects(&self, role_node_id: NodeId) -> bool {
         role_node_id != self.anchor && role_node_id != self.occurrence
+    }
+
+    /// projects_head — À quoi ça sert (D79) : la règle des trois projections pour la tête : un composé de tête `rule` (une règle de
+    /// schéma) n'écrit rien dans le profil.
+    /// Exemple : `projects_head(manger)` vrai ; `projects_head(REGLE)` faux.
+    /// Ce qu'elle fait : vrai si la tête n'est pas `rule`.
+    pub fn projects_head(&self, head_node_id: NodeId) -> bool {
+        head_node_id != self.rule
+    }
+}
+
+/// Une lecture gardée par le cache de `Memory` : un résultat quelconque, rangé sous un nœud (D86).
+pub type CachedRead = std::sync::Arc<dyn std::any::Any + Send + Sync>;
+
+/// Le cache de lecture d'une base (D86) : des résultats calculés par la façade à partir des règles de schéma (les joueurs d'un office,
+/// D83), rangés sous un nœud. `memory/` ne sait pas ce qu'ils valent ; il sait seulement quand les vider : à toute écriture de l'arête
+/// de tête d'une règle (`layout.rule` : une règle créée, retirée, réactivée). Pas sauvé, pas copié par `clone_all` : un cache, pas une
+/// donnée — les octets du fichier n'en dépendent pas.
+#[derive(Default)]
+pub struct ReadCache {
+    /// La lecture la plus demandée (la table des offices, lue à chaque `compare`) : une case sans verrou (une lecture atomique).
+    main: std::sync::OnceLock<CachedRead>,
+    entries: std::sync::Mutex<FxHashMap<NodeId, CachedRead>>,
+}
+
+impl ReadCache {
+    /// get_or_compute — À quoi ça sert : le résultat rangé sous ce nœud, calculé au premier appel.
+    /// Exemple : `cache.get_or_compute(OFFICE_NEGATION, || offices_uncached(m, OFFICE_NEGATION))`.
+    /// Ce qu'elle fait : sous le verrou, l'entrée si elle est du bon type ; sinon le calcul (verrou relâché pendant), rangé, rendu.
+    pub fn get_or_compute<T: std::any::Any + Send + Sync>(&self, key: NodeId, compute: impl FnOnce() -> T) -> std::sync::Arc<T> {
+        if let Some(found) = self.entries.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(&key).cloned()
+            && let Ok(typed) = found.downcast::<T>()
+        {
+            return typed;
+        }
+        let computed = std::sync::Arc::new(compute());
+        self.entries.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(key, computed.clone());
+        computed
+    }
+
+    /// get_or_compute_main — À quoi ça sert : la case sans verrou, pour la lecture la plus demandée.
+    /// Exemple : `cache.get_or_compute_main(|| OfficeTable::read(m))`. Ce qu'elle fait : `OnceLock::get_or_init`, puis le type vérifié
+    /// (un autre type dans la case : le calcul, sans le ranger).
+    pub fn get_or_compute_main<T: std::any::Any + Send + Sync>(&self, compute: impl FnOnce() -> T) -> std::sync::Arc<T> {
+        let mut computed: Option<std::sync::Arc<T>> = None;
+        let stored = self.main.get_or_init(|| {
+            let fresh = std::sync::Arc::new(compute());
+            computed = Some(fresh.clone());
+            fresh
+        });
+        if let Some(fresh) = computed {
+            return fresh;
+        }
+        match stored.clone().downcast::<T>() {
+            Ok(typed) => typed,
+            Err(_) => unreachable!("la case principale ne garde qu'un type de lecture"),
+        }
+    }
+
+    /// clear — Ce qu'elle fait : vide le cache (sans verrou : l'appelant tient la mémoire en écriture).
+    fn clear(&mut self) {
+        self.main.take();
+        let entries = self.entries.get_mut().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !entries.is_empty() {
+            entries.clear();
+        }
     }
 }
 
@@ -119,6 +189,9 @@ pub struct Memory {
     spans: FxHashMap<NodeId, (NodeId, u32, u32)>,                // nœud → (calque fichier, octet de début, octet de fin)
     sources: FxHashMap<NodeId, Box<str>>,                        // calque fichier → son texte source
     pub(crate) subtree_counts: FxHashMap<NodeId, Vec<(NodeId, Key, Count)>>, // calque racine → (source, clé, compte), trié (la nuit)
+    // ── D86 : le cache de lecture (les offices des schémas), vidé à toute écriture d'une règle ; ni sauvé ni copié
+    #[rkyv(with = rkyv::with::Skip)]
+    pub(crate) read_cache: ReadCache,
 }
 
 impl Memory {
@@ -152,6 +225,7 @@ impl Memory {
             spans: FxHashMap::default(),
             sources: FxHashMap::default(),
             subtree_counts: FxHashMap::default(),
+            read_cache: ReadCache::default(),
         }
     }
     pub fn layout(&self) -> Layout {
@@ -229,6 +303,23 @@ impl Memory {
                 adjacency.remove(key.with_node(node_id));
             }
         }
+    }
+
+    /// remove_edge — À quoi ça sert : retirer une arête des deux tables (la sortante et son miroir), sans toucher aux marges : un fait de
+    /// la famille nature qui cesse d'être vrai (le `type→` d'un calque qui change de type, `Takalaya::set_calque_type`).
+    /// Exemple : `remove_edge(c, nature, TYPE, fonction)` : `links(c, nature, TYPE)` ne rend plus `fonction`, ni le miroir de `fonction`.
+    /// Ce qu'elle fait : retire la clé de la table sortante de la source et la clé inverse de la table entrante de la cible ; rend vrai
+    /// si l'arête existait.
+    pub(crate) fn remove_edge(&mut self, source_node_id: NodeId, family: u8, role_node_id: NodeId, target_node_id: NodeId) -> bool {
+        let key = Key::new(family, role_node_id, target_node_id);
+        let existed = self.out(source_node_id).is_some_and(|adjacency| adjacency.get(key).is_some());
+        if let Some(adjacency) = self.out_mut(source_node_id) {
+            adjacency.remove(key);
+        }
+        if let Some(adjacency) = self.in_mut(target_node_id) {
+            adjacency.remove(key.with_node(source_node_id));
+        }
+        existed
     }
 
     /// clone_all — À quoi ça sert : la base neuve de la nuit part d'une copie ; les lecteurs continuent sur l'ancienne (T8.10).
@@ -345,6 +436,7 @@ impl Memory {
     /// Le rôle est un nœud : il doit exister.
     pub fn link(&mut self, source_node_id: NodeId, family: u8, role_node_id: NodeId, target_node_id: NodeId, delta: Count) -> Result<(), MemoryError> {
         self.validate_source_target(source_node_id, role_node_id, target_node_id)?;
+        self.forget_reads_if_rule(family, role_node_id, target_node_id);
         self.nodes.get_mut(source_node_id).unwrap().out.entry(Key::new(family, role_node_id, target_node_id)).count += delta;
         *self.nodes.get_mut(target_node_id).unwrap().r#in.entry(Key::new(family, role_node_id, source_node_id)) += delta; // un Count, pas un Edge
         self.total_count += delta;
@@ -361,6 +453,7 @@ impl Memory {
     /// différence (elle peut BAISSER).
     pub fn set(&mut self, source_node_id: NodeId, family: u8, role_node_id: NodeId, target_node_id: NodeId, count: Count) -> Result<(), MemoryError> {
         self.validate_source_target(source_node_id, role_node_id, target_node_id)?;
+        self.forget_reads_if_rule(family, role_node_id, target_node_id);
         let previous_count = self.weight(source_node_id, family, role_node_id, target_node_id).unwrap_or(0);
         self.nodes.get_mut(source_node_id).unwrap().out.entry(Key::new(family, role_node_id, target_node_id)).count = count;
         *self.nodes.get_mut(target_node_id).unwrap().r#in.entry(Key::new(family, role_node_id, source_node_id)) = count;
@@ -375,6 +468,26 @@ impl Memory {
         }
         Ok(())
     }
+    /// forget_reads_if_rule — Ce qu'elle fait (D86) : vide le cache de lecture si l'arête écrite est l'arête de tête d'une règle
+    /// (famille structure, rôle `kind`, cible `layout.rule`) : une règle créée, retirée ou réactivée. Trois comparaisons d'entiers par
+    /// écriture.
+    fn forget_reads_if_rule(&mut self, family: u8, role_node_id: NodeId, target_node_id: NodeId) {
+        if target_node_id == self.layout.rule && role_node_id == self.layout.kind && family == self.layout.families.structure {
+            self.read_cache.clear();
+        }
+    }
+
+    /// cached — À quoi ça sert (D86) : une lecture coûteuse gardée jusqu'à la prochaine écriture d'une règle.
+    /// Exemple : `memory.cached(OFFICE_NEGATION, || …)`. Ce qu'elle fait : `ReadCache::get_or_compute`.
+    pub fn cached<T: std::any::Any + Send + Sync>(&self, key: NodeId, compute: impl FnOnce() -> T) -> std::sync::Arc<T> {
+        self.read_cache.get_or_compute(key, compute)
+    }
+
+    /// cached_main — Ce qu'elle fait (D86) : `ReadCache::get_or_compute_main` : la lecture la plus demandée, sans verrou.
+    pub fn cached_main<T: std::any::Any + Send + Sync>(&self, compute: impl FnOnce() -> T) -> std::sync::Arc<T> {
+        self.read_cache.get_or_compute_main(compute)
+    }
+
     /// Les rejets (D12, D13) : réflexif, ou un des TROIS nœuds inexistant. La famille est un octet de la clé :
     /// toutes ses valeurs sont valides (D57).
     fn validate_source_target(&self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId) -> Result<(), MemoryError> {

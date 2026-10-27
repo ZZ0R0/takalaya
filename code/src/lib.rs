@@ -48,90 +48,55 @@ pub type LabelId = u32;
 
 pub const ALPHA: f64 = 0.75;
 
-/// Les 69 noms réservés, dans l'ordre de leurs ids : le premier reçoit l'id 1, le dernier l'id 69 (les 55 de l'étape 2 gardent leurs
-/// ids ; les 11 du noyau V3 suivent, D62 ; puis les deux règles de portée, D75, et l'occurrence, D74). Chaque constante de
-/// `reserved.rs` vaut la position de son nom ici (KIND = 1 ↔ "kind", AXE = 55 ↔ "axe", DANS = 56 ↔ "dans", ORDONNE = 66 ↔
-/// "ordonné", OCTET = 69 ↔ "octet").
-pub const RESERVED: [&str; 69] = [
-    // rôles 1..=20
+/// Les 38 noms réservés (D84), dans l'ordre de leurs ids : le premier reçoit l'id 1, le dernier l'id 38. Chaque constante de
+/// `reserved.rs` vaut la position de son nom ici (KIND = 1 ↔ "kind", DANS = 11 ↔ "dans", REGLE = 18 ↔ "règle", OFFICE_MESURE = 38 ↔
+/// "office:mesure"). Le vocabulaire d'un corpus (la prose, Python) n'est pas ici : ce sont des données de son schéma.
+pub const RESERVED: [&str; 38] = [
+    // le squelette 1..=7
     "kind",
-    "assoc",
-    "is_a",
     "est",
-    "dénote",
-    "de",
-    "traduit",
-    "≈",
-    "instance",
-    "exception",
-    "polarité",
-    "modalité",
-    "temps",
-    "aspect",
-    "quant",
-    "valeur",
-    "cmp",
-    "contexte",
-    "tête",
-    "attribut",
-    // natures 21..=35
     "réservé",
     "notion",
     "composé",
-    "événement",
-    "groupe",
-    "quantité",
-    "nombre",
     "rôle",
-    "individu",
-    "schéma",
-    "motif",
-    "langue",
-    "verbe",
-    "nom",
-    "unité",
-    // valeurs de portée 36..=46 (étape 4)
-    "non",
-    "possible",
-    "obligatoire",
-    "souhaitable",
-    "passé",
-    "futur",
-    "en_cours",
-    "tous",
-    "certains",
-    "aucun",
-    "la_plupart",
-    // comparateurs 47..=52 (étape 4)
-    "=",
-    ">",
-    "<",
-    "~",
-    ">=",
-    "<=",
-    // rôles de comparaison 53..=55
-    "supérieur",
-    "inférieur",
-    "axe",
-    // le noyau V3 56..=66 (étape 11, D62)
-    "dans",
+    "nombre",
+    // les calques 8..=14
+    "calque",
     "type",
+    "schéma",
+    "dans",
     "importe",
     "rang",
-    "calque",
-    "alias",
+    "octet",
+    // ce que la nuit écrit 15..=17
+    "≈",
+    "instance",
+    "exception",
+    // la règle et ses parties 18..=23 (D79)
+    "règle",
+    "sorte",
+    "cible",
+    "au_moins",
+    "au_plus",
+    "pour",
+    // les sortes de règle 24..=32 (D82)
     "contient",
     "accepte",
-    "vers",
-    "unique",
     "ordonné",
-    // la portée réglée par le schéma 67..=68 (D75), l'occurrence 69 (D74)
+    "vers",
+    "parmi",
     "invisible_depuis",
     "puis",
-    "octet",
+    "par_tête",
+    "office",
+    // les offices 33..=38 (D83)
+    "office:négation",
+    "office:hyperonyme",
+    "office:supérieur",
+    "office:inférieur",
+    "office:axe",
+    "office:mesure",
 ];
-
-pub const QUALIFIERS: [NodeId; 5] = [ATTRIBUT, QUANT, VALEUR, CMP, CONTEXTE];
 
 // La struct `Takalaya { symbols, memory }`, l'enum `TakalayaError` (la fusion) et la
 // persistance s'écrivent ici — roadmap/01-noyau.md, pas 6 à 9.
@@ -146,8 +111,6 @@ pub enum TakalayaError {
     Io(String),
     #[error("fichier illisible : {0}")]
     Corrupt(String),
-    #[error("absent du vocabulaire : {0}")]
-    NotInVocabulary(String),
     #[error("valeur non numérique : {0}")]
     NotANumber(String),
     #[error("famille déclarée par la base, à écrire par sa fonction : {0}")]
@@ -164,8 +127,10 @@ pub enum TakalayaError {
     Schema(#[from] schema::SchemaError),
     #[error("#{0} n'est pas un schéma")]
     NotASchema(NodeId),
-    #[error("#{0} n'est pas un rôle de règle (contient, accepte, vers, unique, ordonné, invisible_depuis, puis)")]
+    #[error("#{0} n'est pas une sorte de règle (contient, accepte, ordonné, vers, parmi, invisible_depuis, puis, par_tête, office) ni une règle")]
     NotARule(NodeId),
+    #[error("#{0} n'est pas une entrée de schéma (un type ou un rôle), ou pas de la même nature")]
+    NotASchemaEntry(NodeId),
     // ── étape 11 : les versions, les étendues, le rendu (D69, D70) ──
     #[error("aucune version ouverte sous le numéro {0}")]
     NoVersion(u32),
@@ -213,6 +178,12 @@ pub struct Takalaya {
     /// Le prochain numéro de version.
     #[rkyv(with = rkyv::with::Skip)]
     next_version_id: version::VersionId,
+    /// Les ids de la prose (D84), gardés par `prose()` : un cache, pas une donnée (non sauvé ; `prose_ids` les relit par leurs noms).
+    #[rkyv(with = rkyv::with::Skip)]
+    pub(crate) prose_cache: Option<schema::Prose>,
+    /// Les règles résolues (D86) : un cache, pas une donnée (non sauvé, vidé à toute écriture qui change une résolution).
+    #[rkyv(with = rkyv::with::Skip)]
+    pub(crate) rule_cache: schema::RuleCache,
 }
 
 impl Takalaya {
@@ -241,13 +212,16 @@ impl Takalaya {
                 kind: KIND,
                 anchor: DANS,
                 occurrence: OCTET,
+                rule: REGLE,
             }),
             lang,
             alias: FxHashMap::default(),
             versions: FxHashMap::default(),
             next_version_id: 0,
+            prose_cache: None,
+            rule_cache: schema::RuleCache::default(),
         };
-        // les 69 réservés, ids 1..=69 dans l'ordre de RESERVED (pas notion_in : NOTION n'existe pas encore)
+        // les 38 réservés, ids 1..=38 dans l'ordre de RESERVED (pas notion_in : NOTION n'existe pas encore)
         for reserved_name in RESERVED {
             let node_id = takalaya.ids.next();
             takalaya.memory.touch(node_id);
@@ -256,9 +230,9 @@ impl Takalaya {
                 .bind(VOCABULARY, reserved_name, node_id)
                 .unwrap();
         }
-        // leurs natures, une fois les 69 créés : une arête exige que sa cible existe
+        // leurs natures, une fois les 38 créés : une arête exige que sa cible existe
         for node_id in 1..=RESERVED_COUNT {
-            // `réservé` ne peut pas se déclarer lui-même : ce serait l'arête 21 → 21 (Reflexive)
+            // `réservé` ne peut pas se déclarer lui-même : ce serait l'arête 3 → 3 (Reflexive)
             if node_id != RESERVE {
                 takalaya.declare(node_id, RESERVE).unwrap();
             }
@@ -310,24 +284,6 @@ impl Takalaya {
         self.symbols.lang_name(self.lang)
     }
 
-    /// La valeur d'un rôle fermé (portée, comparateur) doit être un mot du vocabulaire (D55).
-    fn check_value(
-        &self,
-        role_node_id: NodeId,
-        value_node_id: NodeId,
-    ) -> Result<(), TakalayaError> {
-        if takes_vocabulary_value(role_node_id)
-            && self.symbols.lang_of(value_node_id) != Some(VOCABULARY)
-        {
-            let value_text = self
-                .name(value_node_id)
-                .map(str::to_string)
-                .unwrap_or_else(|| format!("#{value_node_id}"));
-            return Err(TakalayaError::NotInVocabulary(value_text));
-        }
-        Ok(())
-    }
-
     // ══ 2. ÉCRIRE et 3. LIRE, par ids : §3.4.5 — les fonctions de l'étape 1 ci-dessous sont à remplacer ══
 
     // ════ la disposition de la base ════
@@ -344,51 +300,27 @@ impl Takalaya {
     // ════ les natures (pas 4) : une arête (famille nature, EST, nature) ════
 
     /// declare — À quoi ça sert : écrire « ce nœud est un … ». C'est la seule façon de poser une nature ; rien ne la retire.
-    /// Exemple : `declare(56, VERBE)` écrit (2, est, 33) dans la table sortante de build, et le miroir dans la table entrante
-    /// de verbe. `declare(21, RESERVE)` est refusé par `MemoryError::Reflexive`.
-    /// Ce qu'elle fait : lit la famille des natures avant l'emprunt mutable de `self.memory`, puis écrit l'arête de compte 1.
+    /// Exemple : `declare(build, verbe)` écrit (nature, est, verbe) dans la table sortante de build, et le miroir dans la table entrante
+    /// de verbe. `declare(RESERVE, RESERVE)` est refusé par `MemoryError::Reflexive`.
+    /// Ce qu'elle fait : lit la famille des natures avant l'emprunt mutable de `self.memory` ; si le nœud est une entrée de schéma et la
+    /// nature n'est pas du noyau (un héritage, D81), vide le cache des règles ; puis écrit l'arête de compte 1.
     fn declare(&mut self, node_id: NodeId, nature_node_id: NodeId) -> Result<(), MemoryError> {
         let nature_family = self.families().nature;
+        if nature_node_id > RESERVED_COUNT && schema::is_schema_entry(&self.memory, node_id) {
+            self.forget_rules(); // un héritage entre entrées de schéma (D81) change les règles résolues
+        }
         self.memory
             .link(node_id, nature_family, EST, nature_node_id, 1)
     }
 
-    // dans impl Takalaya
-    /// À quoi ça sert : « ce nœud est-il un … ? », pour une notion (par son arête) comme pour un composé (par sa tête).
-    ///
-    /// Exemple : `has_nature(56, VERBE)` vrai (l'arête existe) ; `has_nature(61, EVENEMENT)` vrai : 61 n'a aucune arête de
-    /// nature, mais sa tête 56 est un verbe ; `has_nature(61, COMPOSE)` vrai : 61 a une tête ; `has_nature(57, EVENEMENT)`
-    /// faux : army n'a pas de tête ; `has_nature(61, ROLE)` faux : rôle ne se déduit pas.
-    ///
-    /// Ce qu'elle fait :
-    ///   1. si `self.memory.has(node_id, self.families().nature, EST, nature_node_id)`, rend vrai ;
-    ///   2. traduit la nature demandée en la nature que la tête doit avoir : EVENEMENT → VERBE, GROUPE → NOM,
-    ///      QUANTITE → UNITE, COMPOSE → 0 (aucune condition) ; pour toute autre nature, rend faux ;
-    ///   3. si `self.memory.head(node_id)` ne rend rien, rend faux ;
-    ///   4. sinon, si la nature demandée est COMPOSE, rend vrai ; sinon rend `self.has_nature(tête, nature traduite)`
-    ///      (récursif : une tête peut être elle-même un composé).
-    ///
-    /// Idiome : l'étape 2 est un `match nature_node_id { EVENEMENT => VERBE, GROUPE => NOM, QUANTITE => UNITE, COMPOSE => 0,
-    /// _ => return false }` ; les constantes de `reserved.rs` sont des `const`, elles s'écrivent dans un motif.
+    /// has_nature — À quoi ça sert : « ce nœud est-il un … ? », pour une notion (par son arête) comme pour un composé (par sa tête).
+    /// Exemple, dans une base de prose (`p = prose()`) : `has_nature(build, p.verbe)` vrai (l'arête existe) ; `has_nature(e,
+    /// p.evenement)` vrai : `e` n'a aucune arête de nature, mais sa tête `build` est un verbe et `événement` porte la règle
+    /// `par_tête{verbe}` (D82) ; `has_nature(e, COMPOSE)` vrai : `e` a une tête ; `has_nature(army, p.evenement)` faux ;
+    /// `has_nature(e, ROLE)` faux : rôle ne se déduit pas.
+    /// Ce qu'elle fait : `schema::is_nature` sur la base, les règles `par_tête` lues par le cache (D86).
     fn has_nature(&self, node_id: NodeId, nature_node_id: NodeId) -> bool {
-        if self
-            .memory
-            .has(node_id, self.families().nature, EST, nature_node_id)
-        {
-            return true;
-        }
-        // la nature que la tête doit avoir ; 0 = aucune condition (composé : il suffit d'avoir une tête)
-        let head_nature_node_id = match nature_node_id {
-            EVENEMENT => VERBE,
-            GROUPE => NOM,
-            QUANTITE => UNITE,
-            COMPOSE => 0,
-            _ => return false,
-        };
-        let Some(head_node_id) = self.memory.head(node_id) else {
-            return false;
-        };
-        nature_node_id == COMPOSE || self.has_nature(head_node_id, head_nature_node_id)
+        schema::is_nature(&self.memory, &self.cached_resolver(), node_id, nature_node_id)
     }
 
     /// is — À quoi ça sert : la même question que `has_nature`, pour Cortex.
@@ -431,7 +363,8 @@ impl Takalaya {
     /// accumulate — À quoi ça sert : ajouter `count` au lien `source →rôle→ cible` du profil. C'est la seule écriture du
     /// profil, et le rôle est toujours un argument.
     /// Exemple : `accumulate(56, 58, 57, 3)` puis `accumulate(56, 58, 57, 1)` : le compte de army →agent→ build vaut 4.
-    /// `accumulate(56, POLARITE, nn, 1)`, avec « nn » un mot du texte, est refusé par `NotInVocabulary("nn")`.
+    /// Dans une base de prose, `accumulate(56, polarité, nn, 1)`, avec « nn » un mot du texte, est refusé par
+    /// `Schema(ValueNotAllowed { role: polarité, value: nn })` (la règle `parmi` de `polarité`, D82).
     /// `accumulate(56, 58, 56, 1)` (army agent army) est refusé par `Memory(Reflexive)`, l'erreur de `Memory`.
     /// Ce qu'elle fait : 1. `self.check_value(role_node_id, target_node_id)?` ;
     /// 2. `let stats_family = self.families().stats;` (avant l'appel : voir le piège d'emprunt) ;
@@ -741,11 +674,12 @@ impl Takalaya {
     ///
     /// Exemple : `compound(56, &[(59, 57), (60, 58)], 1)` rend `(61, true)` ; `compound(56, &[(60, 58), (59, 57)], 1)`
     /// rend ensuite `(61, false)`, et `compound_count(61)` vaut 2. `compound(56, &[(59, 999)], 1)` est refusé par `NENode`
-    /// et `allocated()` n'a pas bougé. `compound(56, &[(POLARITE, 57)], 1)` est refusé par `NotInVocabulary("army")` :
-    /// la valeur d'une polarité doit être un mot du vocabulaire (pas 3.4.4).
+    /// et `allocated()` n'a pas bougé. Dans une base de prose, `compound(56, &[(polarité, 57)], 1)` est refusé par
+    /// `Schema(ValueNotAllowed { … })` : la valeur d'une polarité est une des valeurs fermées de son rôle (D82).
     ///
     /// Ce qu'elle fait :
-    ///   1. pour chaque (rôle, partie) : `self.check_value(rôle, partie)?` ;
+    ///   1. pour chaque (rôle, partie) : `self.check_value(rôle, partie)?` (les valeurs fermées, D82) ; une règle de schéma (tête
+    ///      `règle`, D79) vide le cache des règles résolues ;
     ///   2. `let skeleton = Skeleton::canonical(&self.memory.layout(), head_node_id, parts);` (la disposition de la base, D58) ;
     ///   3. si `self.memory.find(&skeleton)` rend un id : `self.memory.bump(id, count)?` et rend `Ok((id, false))` ;
     ///   4. sinon, AVANT d'allouer : pour chaque clé du squelette, si `key.node` ou `key.role()` n'existe pas
@@ -764,6 +698,9 @@ impl Takalaya {
         let skeleton = Skeleton::canonical(&self.memory.layout(), head_node_id, parts);
         if let Some(id) = self.memory.find(&skeleton) {
             self.memory.bump(id, count)?;
+            if head_node_id == REGLE {
+                self.forget_rules();
+            }
             return Ok((id, false));
         } else {
             for key in &skeleton.0 {
@@ -776,14 +713,17 @@ impl Takalaya {
         let id = self.ids.next();
         self.memory.touch(id);
         self.memory.insert_compound(id, skeleton, count)?;
+        if head_node_id == REGLE {
+            self.forget_rules();
+        }
         Ok((id, true))
     }
 
     /// À quoi ça sert : le corps commun de `event`, `group` et (étape 4) `quantity` : déclarer la nature de la tête, puis
     /// créer le composé avec un compte de 1.
     ///
-    /// Exemple : `head_of_nature(56, VERBE, &[(59, 57), (60, 58)])` déclare build verbe (s'il ne l'était pas) et rend 61.
-    /// `head_of_nature(999, VERBE, …)` est refusé par `NENode` : la tête n'existe pas.
+    /// Exemple : `head_of_nature(build, p.verbe, &[(agent, army), (patient, dam)])` déclare build verbe (s'il ne l'était pas) et rend
+    /// le composé. `head_of_nature(999, p.verbe, …)` est refusé par `NENode` : la tête n'existe pas.
     ///
     /// Ce qu'elle fait :
     ///   1. si `!self.memory.exists(head_node_id)`, rend `Err(MemoryError::NENode.into())` (sans ce test, `declare`
@@ -805,33 +745,32 @@ impl Takalaya {
         Ok(self.compound(head_node_id, parts, 1)?.0)
     }
 
-    /// À quoi ça sert : écrire une phrase : un composé dont la tête est un verbe.
-    ///
-    /// Exemple : `event(56, &[(59, 57), (60, 58)])` rend 61 ; ensuite `is(56, VERBE)` et `is(61, EVENEMENT)` sont vrais.
-    /// Une partie peut être un composé : « les scientifiques croient que [la Terre se réchauffe] » met l'id du composé
-    /// intérieur en patient (étape 3).
-    ///
-    /// Ce qu'elle fait : rend `self.head_of_nature(verb_node_id, VERBE, parts)`.
+    /// event — À quoi ça sert : écrire une phrase : un composé dont la tête est un verbe (la nature `verbe` de `schéma:prose`, créé au
+    /// premier besoin, D84).
+    /// Exemple : `event(build, &[(agent, army), (patient, dam)])` rend `e` ; ensuite `is(build, p.verbe)` et `is(e, p.evenement)` sont
+    /// vrais (`p = prose_ids().unwrap()`). Une partie peut être un composé : « les scientifiques croient que [la Terre se réchauffe] »
+    /// met l'id du composé intérieur en patient (étape 3).
+    /// Ce qu'elle fait : `let verbe = self.prose()?.verbe;` puis `self.head_of_nature(verb_node_id, verbe, parts)`.
     pub fn event(
         &mut self,
         verb_node_id: NodeId,
         parts: &[(NodeId, NodeId)],
     ) -> Result<NodeId, TakalayaError> {
-        self.head_of_nature(verb_node_id, VERBE, parts)
+        let verbe = self.prose()?.verbe;
+        self.head_of_nature(verb_node_id, verbe, parts)
     }
 
-    /// À quoi ça sert : écrire un groupe nominal : un composé dont la tête est un nom.
-    ///
-    /// Exemple : avec `united_states` = 62, `group(57, &[(ATTRIBUT, 62)])` rend 63 = `army{attribut: united_states}` ;
-    /// ensuite `is(57, NOM)` et `is(63, GROUPE)` sont vrais, et 63 peut être agent d'un `event`.
-    ///
-    /// Ce qu'elle fait : rend `self.head_of_nature(noun_node_id, NOM, parts)`.
+    /// group — À quoi ça sert : écrire un groupe nominal : un composé dont la tête est un nom (la nature `nom` de la prose).
+    /// Exemple : `group(army, &[(p.attribut, united_states)])` rend `g` = `army{attribut: united_states}` ; ensuite `is(army, p.nom)` et
+    /// `is(g, p.groupe)` sont vrais, et `g` peut être agent d'un `event`.
+    /// Ce qu'elle fait : `self.head_of_nature(noun_node_id, self.prose()?.nom, parts)`.
     pub fn group(
         &mut self,
         noun_node_id: NodeId,
         parts: &[(NodeId, NodeId)],
     ) -> Result<NodeId, TakalayaError> {
-        self.head_of_nature(noun_node_id, NOM, parts)
+        let nom = self.prose()?.nom;
+        self.head_of_nature(noun_node_id, nom, parts)
     }
 
     /// À quoi ça sert : chercher un composé sans le créer.
@@ -934,6 +873,9 @@ impl Takalaya {
     /// composé), refusé par `Memory(NENode)`. Ce qu'elle fait : `self.memory.set_count(compound_node_id, count)?`.
     pub fn set_compound_count(&mut self, compound_node_id: NodeId, count: Count) -> Result<(), TakalayaError> {
         self.memory.set_count(compound_node_id, count)?;
+        if self.memory.head(compound_node_id) == Some(REGLE) {
+            self.forget_rules(); // une règle retirée ou réactivée (D79)
+        }
         Ok(())
     }
 
@@ -1002,47 +944,55 @@ impl Takalaya {
     }
 
     /// detours — À quoi ça sert : les qualificatifs d'un composé (« bleue » dans « la souris bleue »), séparés de ses
-    /// participants. Par ids (D56) : l'affichage est à l'appelant, par `render`.
-    /// Exemple : `detours(g)` rend `[(ATTRIBUT, blue)]` ; `detours(b)` rend `[]` (agent et patient sont des participants).
-    /// Ce qu'elle fait : rend `self.memory.detours(compound_node_id, &QUALIFIERS)`.
+    /// participants. Par ids (D56) : l'affichage est à l'appelant, par `render`. Les qualificatifs sont des rôles de la prose
+    /// (`attribut`, `quant`, `valeur`, `cmp`, `contexte`) ; une base sans prose n'en a pas.
+    /// Exemple : `detours(g)` rend `[(p.attribut, blue)]` ; `detours(b)` rend `[]` (agent et patient sont des participants).
+    /// Ce qu'elle fait : les cinq rôles lus par `prose_ids()` (aucun sans prose) ; `self.memory.detours(compound_node_id, &rôles)`.
     pub fn detours(&self, compound_node_id: NodeId) -> Vec<(NodeId, NodeId)> {
-        self.memory.detours(compound_node_id, &QUALIFIERS)
+        let Some(prose) = self.prose_ids() else { return Vec::new() };
+        self.memory.detours(compound_node_id, &[prose.attribut, prose.quant, prose.valeur, prose.cmp, prose.contexte])
     }
 
     /// is_negated — À quoi ça sert : « cette phrase dit-elle le contraire ? ». `fill` (étape 5) exclut les niés de la lecture
-    /// et les compte comme des « non ».
-    /// Exemple : `is_negated(e)` rend vrai ; sur `fly{agent: bird}`, faux.
-    /// Ce qu'elle fait : rend `self.memory.has_part(compound_node_id, POLARITE, NON)`.
+    /// et les compte comme des « non ». La négation est un office (D83) : la prose déclare `polarité: non`, un autre corpus la sienne.
+    /// Exemple : `is_negated(e)` rend vrai pour `fly{agent: dogs, polarité: non}` ; sur `fly{agent: bird}`, faux ; `étape{statut:
+    /// annulée}` vrai si `schéma:recette` déclare l'office.
+    /// Ce qu'elle fait : `schema::is_negated_in(&self.memory, composé, &negation_pairs(&self.memory))`.
     pub fn is_negated(&self, compound_node_id: NodeId) -> bool {
-        self.memory.has_part(compound_node_id, POLARITE, NON)
+        schema::is_negated_in(&self.memory, compound_node_id, &schema::negation_pairs(&self.memory))
     }
 
-    /// modality — À quoi ça sert : « possible, obligatoire, souhaitable, ou rien ».
-    /// Exemple : `modality(e)` rend `Some(POSSIBLE)` (37) ; sur `fly{agent: bird}`, rien.
-    /// Ce qu'elle fait : rend `self.memory.part(compound_node_id, MODALITE)` (rien s'il n'y a pas de partie à ce rôle).
+    /// prose_part — Ce qu'elle fait : la partie d'un composé au rôle de la prose choisi (rien sans prose, ou sans partie à ce rôle).
+    fn prose_part(&self, compound_node_id: NodeId, role_of: fn(&schema::Prose) -> NodeId) -> Option<NodeId> {
+        self.memory.part(compound_node_id, role_of(&self.prose_ids()?))
+    }
+
+    /// modality — À quoi ça sert : « possible, obligatoire, souhaitable, ou rien » (le rôle `modalité` de la prose).
+    /// Exemple : `modality(e)` rend `Some(p.possible)` ; sur `fly{agent: bird}`, rien.
+    /// Ce qu'elle fait : la partie au rôle `modalité` (`prose_part`).
     pub fn modality(&self, compound_node_id: NodeId) -> Option<NodeId> {
-        self.memory.part(compound_node_id, MODALITE)
+        self.prose_part(compound_node_id, |prose| prose.modalite)
     }
 
     /// tense — À quoi ça sert : le temps de la phrase : passé, futur, ou rien pour le présent.
-    /// Exemple : `tense(e)` rend rien : le présent est l'absence de partie ; sur `fly{agent: bird, temps: passé}`, `Some(PASSE)` (40).
-    /// Ce qu'elle fait : rend `self.memory.part(compound_node_id, TEMPS)`.
+    /// Exemple : `tense(e)` rend rien : le présent est l'absence de partie ; sur `fly{agent: bird, temps: passé}`, `Some(p.passe)`.
+    /// Ce qu'elle fait : la partie au rôle `temps` (`prose_part`).
     pub fn tense(&self, compound_node_id: NodeId) -> Option<NodeId> {
-        self.memory.part(compound_node_id, TEMPS)
+        self.prose_part(compound_node_id, |prose| prose.temps)
     }
 
     /// aspect — À quoi ça sert : l'aspect de la phrase : en cours, ou rien.
-    /// Exemple : sur `warm{agent: earth, aspect: en_cours}`, `Some(EN_COURS)` (42) ; `aspect(e)` rend rien.
-    /// Ce qu'elle fait : rend `self.memory.part(compound_node_id, ASPECT)`.
+    /// Exemple : sur `warm{agent: earth, aspect: en_cours}`, `Some(p.en_cours)` ; `aspect(e)` rend rien.
+    /// Ce qu'elle fait : la partie au rôle `aspect` (`prose_part`).
     pub fn aspect(&self, compound_node_id: NodeId) -> Option<NodeId> {
-        self.memory.part(compound_node_id, ASPECT)
+        self.prose_part(compound_node_id, |prose| prose.aspect)
     }
 
     /// quantifier — À quoi ça sert : « tous, certains, aucun ». Il est porté par le groupe, pas par l'événement (D2).
-    /// Exemple : `quantifier(g)` rend `Some(AUCUN)` (45) ; `quantifier(e)` rend rien : l'événement n'a pas de partie `quant`.
-    /// Ce qu'elle fait : rend `self.memory.part(group_node_id, QUANT)`.
+    /// Exemple : `quantifier(g)` rend `Some(p.aucun)` ; `quantifier(e)` rend rien : l'événement n'a pas de partie `quant`.
+    /// Ce qu'elle fait : la partie au rôle `quant` (`prose_part`).
     pub fn quantifier(&self, group_node_id: NodeId) -> Option<NodeId> {
-        self.memory.part(group_node_id, QUANT)
+        self.prose_part(group_node_id, |prose| prose.quant)
     }
 
     /// number — À quoi ça sert : interner un nombre comme une notion, son étiquette étant sa chaîne (« 20 », « 20.5 »), et poser
@@ -1062,25 +1012,26 @@ impl Takalaya {
         Ok(node_id)
     }
 
-    /// quantity — À quoi ça sert : « 20 kg », « plus d'une heure » : le composé `unité{valeur: n, cmp: c}`. Sa tête est l'unité,
-    /// donc sa nature `quantité` se déduit (D52.3).
-    /// Exemple : `quantity(kg, n20, None)` rend 72, `kg{valeur: 20}` ; le même appel rend 72 encore (hash-consing) ;
-    /// `quantity(heure, n1, Some(SUP))` rend un autre id, `heure{valeur: 1, cmp: >}` ; `quantity(heure, n1, Some(un mot du
-    /// texte))` est refusé par `NotInVocabulary` (02 §3.4.4).
-    /// Ce qu'elle fait : 1. `let mut parts = vec![(VALEUR, number_node_id)];` ; 2. si un comparateur est donné, ajoute
-    ///    `(CMP, comparateur)` ; 3. rend `self.head_of_nature(unit_node_id, UNITE, &parts)` (02 pas 7) : la tête est déclarée
-    ///    `unité`, et `compound` vérifie le comparateur avant de créer.
+    /// quantity — À quoi ça sert : « 20 kg », « plus d'une heure » : le composé `unité{valeur: n, cmp: c}` (les rôles et la nature
+    /// `unité` de la prose). Sa tête est l'unité, donc sa nature `quantité` se déduit (la règle `par_tête{unité}` de `quantité`, D82).
+    /// Exemple : `quantity(kg, n20, None)` rend `q` = `kg{valeur: 20}` ; le même appel rend `q` encore (hash-consing) ;
+    /// `quantity(heure, n1, Some(p.sup))` rend un autre id, `heure{valeur: 1, cmp: >}` ; `quantity(heure, n1, Some(un mot du texte))`
+    /// est refusé par `Schema(ValueNotAllowed { … })` (la règle `parmi` de `cmp`).
+    /// Ce qu'elle fait : 1. `let prose = self.prose()?;` ; 2. `let mut parts = vec![(prose.valeur, number_node_id)];` ; 3. si un
+    ///    comparateur est donné, ajoute `(prose.cmp, comparateur)` ; 4. rend `self.head_of_nature(unit_node_id, prose.unite, &parts)` :
+    ///    la tête est déclarée `unité`, et `compound` vérifie le comparateur avant de créer.
     pub fn quantity(
         &mut self,
         unit_node_id: NodeId,
         number_node_id: NodeId,
         cmp_node_id_opt: Option<NodeId>,
     ) -> Result<NodeId, TakalayaError> {
-        let mut parts = vec![(VALEUR, number_node_id)];
+        let prose = self.prose()?;
+        let mut parts = vec![(prose.valeur, number_node_id)];
         if let Some(cmp_node_id) = cmp_node_id_opt {
-            parts.push((CMP, cmp_node_id));
+            parts.push((prose.cmp, cmp_node_id));
         }
-        self.head_of_nature(unit_node_id, UNITE, &parts)
+        self.head_of_nature(unit_node_id, prose.unite, &parts)
     }
 
     /// numeric — À quoi ça sert : la valeur d'une notion-nombre, pour Cortex.
@@ -1093,33 +1044,28 @@ impl Takalaya {
     /// quantities — À quoi ça sert : « qu'a-t-on lu comme poids du lynx ? » : chaque quantité atteinte par ce rôle, avec sa
     /// valeur, son unité, son comparateur éventuel et le nombre de fois où on l'a lue.
     /// Exemple : `quantities(lynx, weight)` rend `[(20.0, kg, None, 3), (25.0, kg, None, 1)]`.
-    /// Ce qu'elle fait : chaque cible du lien `lynx →weight→ …` est censée être une quantité, c'est-à-dire un composé
-    /// `unité{valeur: nombre, cmp: comparateur}` posé par `quantity` : 72 = `kg{valeur: 71}` où 71 est la notion « 20 ».
-    /// « Sa partie au rôle R » veut dire : le nœud rangé dans ce composé sous le rôle R, lu par `self.memory.part(composé, R)`
-    /// (03 pas 1, la tranche (structure, R) de sa table sortante). Pour 72 : la partie au rôle `VALEUR` est 71, la partie au
-    /// rôle `CMP` n'existe pas (`None`).
-    /// Pour chaque (cible, compte) de `self.memory.links(source_node_id, self.families().stats, role_node_id)` :
-    ///    1. l'unité est la tête de la cible, `self.memory.head(cible)` (kg pour 72) ;
-    ///    2. la valeur est le nombre rangé sous le rôle `VALEUR`, relu dans la colonne des nombres :
-    ///       `self.memory.numeric(self.memory.part(cible, VALEUR)?)?` (71 → 20.0) ;
-    ///    3. si l'un des deux manque, la cible n'est pas une quantité (un `weight` vers une notion ordinaire) : on la saute.
-    ///       Idiome : `filter_map(|(cible, compte)| { … ; Some((…)) })` — dans la fermeture, `?` rend `None`, et `filter_map`
-    ///       écarte ce `None` ; dans une boucle `for`, `?` ne compile pas (la fonction rend un `Vec`), il faudrait
-    ///       `let Some(unité) = … else { continue };` ;
-    ///    4. le comparateur est `self.memory.part(cible, CMP)`, un `Option` gardé tel quel ;
+    /// Ce qu'elle fait : chaque cible du lien `lynx →weight→ …` est censée être une quantité, un composé `unité{valeur: nombre, cmp:
+    /// comparateur}` posé par `quantity`. Le rôle qui porte le nombre est celui qui joue l'office `mesure` (D83 : `valeur` pour la
+    /// prose) ; le comparateur, le rôle `cmp` de la prose. Pour chaque (cible, compte) de `self.memory.links(source, stats, rôle)` :
+    ///    1. l'unité est la tête de la cible ;
+    ///    2. la valeur est le nombre de sa partie à un rôle de mesure, relu dans la colonne des nombres ;
+    ///    3. si l'un des deux manque, la cible n'est pas une quantité : on la saute (`filter_map`, `?`) ;
+    ///    4. le comparateur est la partie au rôle `cmp`, un `Option` gardé tel quel (rien sans prose) ;
     ///    5. rend (valeur, unité, comparateur, compte).
     pub fn quantities(
         &self,
         source_node_id: NodeId,
         role_node_id: NodeId,
     ) -> Vec<(f64, NodeId, Option<NodeId>, Count)> {
+        let measure_roles = schema::office_roles(&self.memory, OFFICE_MESURE);
+        let cmp_role = self.prose_ids().map(|prose| prose.cmp);
         self.memory
             .links(source_node_id, self.families().stats, role_node_id)
             .into_iter()
             .filter_map(|(node_id, count)| {
                 let unit = self.memory.head(node_id)?;
-                let value = self.memory.numeric(self.memory.part(node_id, VALEUR)?)?;
-                let cmp = self.memory.part(node_id, CMP);
+                let value = measure_roles.iter().find_map(|&measure_role| self.memory.numeric(self.memory.part(node_id, measure_role)?))?;
+                let cmp = cmp_role.and_then(|cmp_role| self.memory.part(node_id, cmp_role));
                 Some((value, unit, cmp, count))
             })
             .collect()
@@ -1514,6 +1460,7 @@ impl Takalaya {
         let (merged_memory, _) = layer::consolidate_into_base(&self.memory, &[layer::freeze(layer)])
             .expect("un calque dérivé se consolide toujours : ses nœuds existent");
         self.memory = merged_memory;
+        self.forget_rules();
     }
 
     /// night — À quoi ça sert : la nuit entière, dans l'ordre, et son rapport (`NightReport`).
@@ -1542,6 +1489,7 @@ impl Takalaya {
             let (merged_memory, compound_alias) =
                 night::merge_aliases(&self.memory, &self.alias).expect("la fusion rejoue des arêtes existantes");
             self.memory = merged_memory;
+            self.forget_rules();
             self.symbols.redirect(&compound_alias);
             report.aliases = self.alias.len();
             self.alias.clear();

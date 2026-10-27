@@ -60,7 +60,7 @@ fn t8_13_fallback_when_missing_or_corrupt() {
 use takalaya::archive::{compose, decompose, Archives, BASE_SHIFT};
 use takalaya::layer::Read;
 use takalaya::walk::{self, Cursors, Frontier, Operation};
-use takalaya::{COMPOSE, EVENEMENT, GROUPE, NOM, NOMBRE, NOTION, QUANTITE, ROLE, VERBE};
+use takalaya::{COMPOSE, NOMBRE, NOTION, ROLE};
 
 /// Une base de quelques centaines de nœuds avec tout ce qui se lit : liens, événements répétés, groupes, événements enchâssés,
 /// quantités, négations, provenance, surface, jours, traits, motifs, dérivés, une seconde langue, le PMI calculé.
@@ -101,8 +101,9 @@ fn rich_base(seed: usize) -> Takalaya {
         t.accumulate(t.id(name).unwrap(), weight, q, (i as u32 % 3) + 1).unwrap();
     }
     let (fly, dog, agent) = (t.intern("fly").unwrap(), t.intern("dog").unwrap(), t.role("agent").unwrap());
-    t.event(fly, &[(agent, dog), (takalaya::POLARITE, takalaya::NON)]).unwrap();
-    t.event(fly, &[(agent, dog), (takalaya::MODALITE, takalaya::POSSIBLE)]).unwrap();
+    let p = t.prose().unwrap();
+    t.event(fly, &[(agent, dog), (p.polarite, p.non)]).unwrap();
+    t.event(fly, &[(agent, dog), (p.modalite, p.possible)]).unwrap();
     t.set_motif(&[takalaya::SIMILAIRE, agent], None, 0.8);
     t.set_motif(&[takalaya::SIMILAIRE, agent], Some(fly), 0.5);
     t.link_derived(t.id("w1").unwrap(), takalaya::SIMILAIRE, t.id("w2").unwrap(), 0.82).unwrap();
@@ -127,10 +128,11 @@ fn t8_20_archive_reads_equal_live_reads_exhaustively() {
     assert_eq!(v.roles(), t.roles());
     assert_eq!(v.role_count(), t.role_count());
     assert_eq!(v.motifs(), t.motifs());
-    for nature in [VERBE, NOM, ROLE, NOTION, NOMBRE] { assert_eq!(v.members(nature), t.members(nature), "members({nature})"); }
+    let pr = t.prose_ids().unwrap();
+    for nature in [pr.verbe, pr.nom, ROLE, NOTION, NOMBRE] { assert_eq!(v.members(nature), t.members(nature), "members({nature})"); }
     for &role in &t.roles() { assert_eq!(v.vocabulary_id(t.name(role).unwrap()), Some(role)); assert_eq!(v.role(t.name(role).unwrap()), Some(role)); }
     assert_eq!(v.role("verbe"), None);
-    assert_eq!(v.vocabulary_id("verbe"), Some(VERBE));
+    assert_eq!(v.vocabulary_id("verbe"), Some(pr.verbe));
     assert_eq!(v.candidates("en", "word-one"), t.candidates("en", "word-one").to_vec());
     for id in 1..t.allocated() {
         assert_eq!(v.name(id), t.name(id), "name({id})");
@@ -159,7 +161,7 @@ fn t8_20_archive_reads_equal_live_reads_exhaustively() {
         assert_eq!(v.links_lmi(id), t.links_lmi(id), "links_lmi({id})");
         assert_eq!(v.closests(id), t.closests(id), "closests({id})");
         assert_eq!(v.derived(id, takalaya::SIMILAIRE), t.derived(id, takalaya::SIMILAIRE));
-        for nature in [COMPOSE, EVENEMENT, GROUPE, QUANTITE, VERBE, NOM, ROLE, NOTION, NOMBRE] { assert_eq!(v.is(id, nature), t.is(id, nature), "is({id}, {nature})"); }
+        for nature in [COMPOSE, pr.evenement, pr.groupe, pr.quantite, pr.verbe, pr.nom, ROLE, NOTION, NOMBRE] { assert_eq!(v.is(id, nature), t.is(id, nature), "is({id}, {nature})"); }
         for &(role, target, count) in &t.links_typed(id) {
             assert_eq!(v.weight(id, role, target), Some(count));
             assert_eq!(v.links(id, role), t.links(id, role), "links({id}, {role})");
@@ -175,8 +177,12 @@ fn t8_20_archive_reads_equal_live_reads_exhaustively() {
     }
     let fly = t.id("fly").unwrap();
     let agent = t.vocabulary_id("agent").unwrap();
-    assert_eq!(v.matching(Some(fly), &[], &[(takalaya::POLARITE, takalaya::NON)], &[]), t.matching(Some(fly), &[], &[(takalaya::POLARITE, takalaya::NON)], &[]));
-    assert_eq!(v.matching(None, &[(agent, t.id("dog").unwrap())], &[], &[EVENEMENT]), t.matching(None, &[(agent, t.id("dog").unwrap())], &[], &[EVENEMENT]));
+    assert_eq!(v.matching(Some(fly), &[], &[(pr.polarite, pr.non)], &[]), t.matching(Some(fly), &[], &[(pr.polarite, pr.non)], &[]));
+    assert_eq!(v.matching(None, &[(agent, t.id("dog").unwrap())], &[], &[pr.evenement]), t.matching(None, &[(agent, t.id("dog").unwrap())], &[], &[pr.evenement]));
+    for &rule in &t.rules_of(pr.polarite) { assert_eq!(v.rule(rule), t.rule(rule)); }                   // D79 : les règles se lisent dans le fichier
+    assert_eq!(v.rules_of(pr.polarite), t.rules_of(pr.polarite));
+    assert_eq!(v.rules_of(pr.polarite).len(), 2);                                                       // parmi {non}, office négation pour non
+    assert_eq!(v.offices(takalaya::OFFICE_NEGATION), t.offices(takalaya::OFFICE_NEGATION));
     assert_eq!(Read::motif_confidence(&v, &[takalaya::SIMILAIRE, agent], Some(fly)), 0.5);
     assert_eq!(Read::motif_confidence(&v, &[takalaya::SIMILAIRE, agent], Some(t.id("eat").unwrap())), 0.8);
     assert_eq!(Read::motif_confidence(&v, &[agent], None), 1.0);
@@ -260,7 +266,7 @@ fn t8_22_archives_read_several_bases_as_one() {
     let names: Vec<&str> = roles.iter().map(|&r| both.name(r).unwrap()).collect();
     assert_eq!(names.iter().filter(|&&n| n == "agent").count(), 1);
     assert!(names.contains(&"pays") && names.contains(&"publication"));
-    assert_eq!(roles.len(), 36 + 4);                                          // les 36 rôles réservés (D62, D74, D75), agent, patient, publication, pays
+    assert_eq!(roles.len(), 15 + 14 + 4);                                     // les 15 rôles réservés (D84), les 14 rôles de la prose, agent, patient, publication, pays
     // un composé de la base 1 : ses parties, sa provenance, son rendu, le hash-consing en lecture
     let e_b_global = compose(1, e_b);
     assert!(both.is_compound(e_b_global) && !both.is_compound(cat_b));
@@ -275,7 +281,8 @@ fn t8_22_archives_read_several_bases_as_one() {
     assert_eq!(both.find(compose(1, b.id("eat").unwrap()), &[(agent, cat_b)]), None);
     assert_eq!(both.find(compose(1, b.id("eat").unwrap()), &both.parts(e_b_global)), Some(e_b_global));
     assert_eq!(both.matching(Some(compose(1, b.id("eat").unwrap())), &[(agent, cat_b)], &[], &[]), vec![e_b_global]);
-    assert!(both.is(e_b_global, EVENEMENT as u64) && both.is(cat_b, NOTION as u64));
+    let evenement = both.vocabulary_id("événement").unwrap();                // une nature de la prose, accordée par le nom (D84)
+    assert!(both.is(e_b_global, evenement) && both.is(cat_b, NOTION as u64));
     assert_eq!(both.weight(cat_b, agent, compose(1, b.id("eat").unwrap())), Some(1));
     assert_eq!(both.weight(cat_b, agent, a.id("build").unwrap() as u64), None);   // deux bases : pas de lien
     assert_eq!(both.name(compose(7, 5)), None);                                   // une base qui n'existe pas

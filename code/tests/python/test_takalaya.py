@@ -17,7 +17,7 @@ FAMILIES = dict(structure=0, stats=1, nature=2, derived=3)
 
 def t10_01():
     m = tk.Takalaya("fr", **FAMILIES)
-    math, science, assoc = m.intern("math"), m.intern("science"), m.vocabulary_id("assoc")
+    math, science, assoc = m.intern("math"), m.intern("science"), m.role("assoc")     # D84 : `assoc` n'est plus réservé
     m.accumulate(math, assoc, science, 2); m.accumulate(math, assoc, science, 3)
     assert m.weight(math, assoc, science) == 5
     assert m.links_all(math) == [(science, 5)] and m.name(science) == "science"
@@ -26,7 +26,7 @@ def t10_02():
     m = tk.Takalaya("fr", **FAMILIES)
     try: m.intern(""); raise AssertionError("aucune exception")
     except tk.TakalayaError as e: assert "vide" in str(e)
-    x, assoc = m.intern("x"), m.vocabulary_id("assoc")
+    x, assoc = m.intern("x"), m.role("assoc")
     try: m.accumulate(x, assoc, x, 1); raise AssertionError("aucune exception")
     except tk.TakalayaError as e: assert "réflexif" in str(e)
     try: m.number("abc"); raise AssertionError("aucune exception")
@@ -35,10 +35,10 @@ def t10_02():
 def t10_03():
     m = tk.Takalaya("fr", **FAMILIES)
     math, physique, science, calcul = (m.intern(w) for w in ("math", "physique", "science", "calcul"))
-    assoc = m.vocabulary_id("assoc")
+    assoc = m.role("assoc")
     m.accumulate(math, assoc, science, 2); m.accumulate(math, assoc, calcul, 3); m.accumulate(physique, assoc, science, 4); m.accumulate(physique, assoc, calcul, 1)
     c = m.closests(math); assert c[0][0] == physique and abs(c[0][1] - (4/3 + 0.75)) < 1e-5
-    assert m.notion_count() == 4 and m.global_links_count() == 4
+    assert m.notion_count() == 4 + 1 and m.global_links_count() == 4                 # + le rôle `assoc` (D84)
     p = os.path.join(tempfile.gettempdir(), "takalaya_py.rkyv"); m.save(p); back = tk.Takalaya.load(p); os.remove(p)
     assert back.weight_all(math, calcul) == 3 and "math\n" in back.to_text()
     build, army, dam = m.intern("build"), m.intern("army"), m.intern("dam")
@@ -57,6 +57,8 @@ def t10_03():
 def t10_04_scope():
     """Étape 4 à travers le pont : portée, quantités, traces, surface."""
     m = tk.Takalaya("fr", **FAMILIES)
+    p = m.prose()                                                     # D84 : la prose est une donnée, créée au premier besoin
+    assert p["polarité"] == m.vocabulary_id("polarité") and m.takes_closed_values(p["polarité"])
     non, possible, aucun = m.vocabulary_id("non"), m.vocabulary_id("possible"), m.vocabulary_id("aucun")
     polarite, modalite, quant = m.vocabulary_id("polarité"), m.vocabulary_id("modalité"), m.vocabulary_id("quant")
     dog, fly, agent = m.intern("dog"), m.intern("fly"), m.role("agent")
@@ -81,7 +83,7 @@ def t10_04_scope():
 def t10_05_walk():
     """Étape 5 à travers le pont : step, trace, proximité, motifs, compare, plan, fill."""
     m = tk.Takalaya("fr", **FAMILIES)
-    assoc = m.vocabulary_id("assoc")
+    assoc = m.role("assoc")
     for s, o, w in [("lynx", "forest", 3), ("lynx", "prey", 2), ("lynx", "fur", 4), ("lynx", "claw", 2),
                     ("cat", "fur", 5), ("cat", "claw", 3), ("cat", "mouse", 4),
                     ("wolf", "forest", 4), ("wolf", "prey", 5), ("wolf", "pack", 3)]:
@@ -137,7 +139,7 @@ def test_archive():
     build, army, dam, doc = m.intern("build"), m.intern("army"), m.intern("dam"), m.intern("doc/a.txt")
     agent, patient = m.role("agent"), m.role("patient")
     e = m.event(build, [(agent, army), (patient, dam)]); m.event(build, [(agent, army), (patient, dam)])
-    m.add_provenance(e, doc); m.accumulate(army, m.vocabulary_id("assoc"), dam, 4)
+    m.add_provenance(e, doc); m.accumulate(army, m.role("assoc"), dam, 4)
     kg, weight = m.intern("kg"), m.role("weight"); m.accumulate(army, weight, m.quantity(kg, m.number("20")), 1)
     m.sleep()
     p = os.path.join(tempfile.gettempdir(), "takalaya_py_archive.rkyv"); m.save(p)
@@ -274,4 +276,65 @@ def test_occurrences_et_portee():
     m.add_rule(classe_t, m.vocabulary_id("invisible_depuis"), fonction_t); m.add_rule(fichier_t, m.vocabulary_id("puis"), natifs)
     assert m.resolve_name("a", meth) == a_f and m.resolve_name("a", c) == a_c and m.resolve_name("len", meth) == len_n
 
-for t in (t10_01, t10_02, t10_03, t10_04_scope, t10_05_walk, t10_10, test_archive, test_calques, test_occurrences_et_portee): t(); print(t.__name__, "ok")
+def test_regles_recette():
+    """D79 à D85 à travers le pont : `schéma:recette`, un schéma que le code ne connaît pas, écrit par l'API seule ; chaque règle est un
+    nœud (lue, comptée, retirée, modifiée dans une version) ; takalaya fait respecter chacune (les refus levés comme TakalayaError) ;
+    sa négation par un office ; l'archive lit les mêmes règles."""
+    m = tk.Takalaya("fr", **FAMILIES)
+    v = m.vocabulary_id
+    CONTIENT, ACCEPTE, PARMI, VERS, OFFICE, NEGATION = v("contient"), v("accepte"), v("parmi"), v("vers"), v("office"), v("office:négation")
+    assert (CONTIENT, ACCEPTE, OFFICE, NEGATION) == (24, 25, 32, 33) and v("polarité") is None      # D84 : 38 réservés, pas de prose
+    s = m.declare_schema("schéma:recette")
+    recette, etape, ingredient = m.declare_type(s, "recette"), m.declare_type(s, "étape"), m.declare_type(s, "ingrédient")
+    action, utilise, temps, statut = (m.declare_role(s, n) for n in ("action", "ingrédient_utilisé", "temps_de_cuisson", "statut"))
+    cuisson = m.declare_role(etape, "cuisson")                                   # un rôle propre aux étapes
+    four, poele, casserole = (m.declare_value(cuisson, n) for n in ("four", "poêle", "casserole"))
+    annulee = m.declare_value(statut, "annulée")
+    contient_etape = m.add_rule(etape, CONTIENT, etape)                         # une étape contient des étapes : un nœud, pas une arête réflexive
+    assert m.add_rule(etape, CONTIENT, etape) == contient_etape                 # la même règle : le même nœud
+    m.add_rule(recette, CONTIENT, etape, au_moins=1); m.add_rule(recette, CONTIENT, ingredient, au_plus=2)
+    trois = m.add_rule(recette, ACCEPTE, temps, au_plus=3)
+    m.add_rule(etape, ACCEPTE, action, au_moins=1)
+    for r in (cuisson, utilise, statut): m.add_rule(etape, ACCEPTE, r)
+    m.add_rule(utilise, VERS, ingredient); m.add_rule(cuisson, PARMI, four); m.add_rule(cuisson, PARMI, poele); m.add_rule(statut, PARMI, annulee)
+    m.declare_office(statut, NEGATION, annulee)
+    assert m.rule(trois) == {"id": trois, "calque": recette, "sorte": ACCEPTE, "cible": temps, "au_moins": None, "au_plus": 3, "pour": None, "compte": 1}
+    assert len(m.rules_of(etape)) == 5 and m.offices(NEGATION) == [(m.rules_of(statut)[-1], statut, annulee)]
+    crepes = m.create_calque(None, recette, "crêpes")
+    preparer = m.create_calque(crepes, etape, "préparer"); m.create_calque(preparer, etape, "mélanger")
+    farine = m.intern_in_calque(crepes, "farine", ingredient); m.intern_in_calque(crepes, "lait", ingredient)
+    assert m.missing_members(crepes) == [] and m.missing_members(m.create_calque(None, recette, "vide")) == [(etape, 1, 0)]
+    melanger, cuire = m.intern("mélanger"), m.intern("cuire")
+    m.compound_in(preparer, etape, [(action, melanger), (utilise, farine), (cuisson, four)], 1)
+    for parts, message in [([(utilise, farine)], "fois au moins"), ([(action, melanger), (cuisson, casserole)], "n'est pas permise"),
+                           ([(action, melanger), (utilise, melanger)], "type attendu")]:
+        try: m.compound_in(preparer, etape, parts, 1); raise AssertionError("aucune exception")
+        except tk.TakalayaError as error: assert message in str(error), error
+    try: m.intern_in_calque(crepes, "oeufs", ingredient); raise AssertionError("aucune exception")
+    except tk.TakalayaError as error: assert "contient déjà 2" in str(error), error
+    try: m.create_calque(preparer, recette, "intrus"); raise AssertionError("aucune exception")
+    except tk.TakalayaError as error: assert "ne contient pas" in str(error), error
+    minutes = [m.number(x) for x in ("5", "10", "15", "20")]
+    try: m.compound_in(crepes, recette, [(temps, x) for x in minutes], 1); raise AssertionError("aucune exception")
+    except tk.TakalayaError as error: assert "3 fois au plus" in str(error), error
+    annulee_e, _ = m.compound_in(preparer, etape, [(action, cuire), (statut, annulee)], 1)
+    assert m.is_negated(annulee_e)
+    # dans une version : 4 temps de cuisson ; la base reste à 3 ; rewind puis fold_into
+    w = m.open_version(None)
+    quatre = m.version_modify_rule(w, trois, au_plus=4)
+    m.version_compound_in(w, crepes, recette, [(temps, x) for x in minutes], 1)
+    assert quatre in m.version_rules_of(w, recette) and trois in m.rules_of(recette)
+    m.rewind_version(w); assert trois in m.version_rules_of(w, recette)
+    quatre = m.version_modify_rule(w, trois, au_plus=4); m.fold_into(w)
+    assert m.rules_of(recette).count(quatre) == 1 and m.rule(trois)["compte"] == 0
+    m.compound_in(crepes, recette, [(temps, x) for x in minutes], 1)
+    m.retire_rule(contient_etape)                                               # plus aucune règle `contient` pour étape : tout y passe
+    m.create_calque(preparer, recette, "une recette dans une étape")
+    assert contient_etape not in m.rules_of(etape) and m.rule(contient_etape)["compte"] == 0
+    # l'archive lit les règles
+    p = os.path.join(tempfile.gettempdir(), "takalaya_py_regles.rkyv"); m.save(p)
+    a = tk.Archive.open(p)
+    assert a.rules_of(recette) == m.rules_of(recette) and a.rule(quatre) == m.rule(quatre) and a.offices(NEGATION) == m.offices(NEGATION)
+    os.remove(p)
+
+for t in (t10_01, t10_02, t10_03, t10_04_scope, t10_05_walk, t10_10, test_archive, test_calques, test_occurrences_et_portee, test_regles_recette): t(); print(t.__name__, "ok")

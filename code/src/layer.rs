@@ -96,6 +96,30 @@ pub trait Read {
     /// sources_of_family — À quoi ça sert (étape 11) : le miroir : qui pointe vers ce nœud par ce rôle dans cette famille.
     /// Exemple : `sources_of_family(dates, nature, DANS)` rend `[est_date, autre]` (l'ordre des ids). Ce qu'elle fait : à fournir.
     fn sources_of_family(&self, target_node_id: NodeId, family: u8, role_node_id: NodeId) -> Vec<NodeId>;
+
+    /// has_edge — À quoi ça sert (D79) : « cette arête existe-t-elle ? », sans construire de liste : la question que posent les
+    /// règles à chaque écriture (`est→ calque`, la partie `sorte` d'une règle).
+    /// Exemple : `has_edge(fonction, nature, EST, CALQUE)` vrai ; `has_edge(army, nature, EST, CALQUE)` faux.
+    /// Ce qu'elle fait, par défaut : cherche la cible parmi `links_of_family` ; la base lit la clé directement.
+    fn has_edge(&self, source_node_id: NodeId, family: u8, role_node_id: NodeId, target_node_id: NodeId) -> bool {
+        self.links_of_family(source_node_id, family, role_node_id).iter().any(|&(node_id, _)| node_id == target_node_id)
+    }
+
+    /// offices_of — À quoi ça sert (D83, D86) : qui joue tel office, (règle, rôle, valeur) par id de règle : ce que la nuit, `fill` et
+    /// `compare` lisent à chaque appel.
+    /// Exemple : `offices_of(OFFICE_NEGATION)` rend `[(r, polarité, Some(non))]`. Ce qu'elle fait, par défaut : `schema::offices_uncached`
+    /// (une version, l'archive) ; la base le garde dans son cache de lecture, vidé à toute écriture d'une règle.
+    fn offices_of(&self, office_node_id: NodeId) -> Arc<Vec<(NodeId, NodeId, Option<NodeId>)>> {
+        Arc::new(crate::schema::offices_uncached(self, office_node_id))
+    }
+
+    /// office_table — À quoi ça sert (D83, D86) : les six offices d'un coup (la négation, l'hyperonyme, les trois rôles d'une
+    /// comparaison, la mesure) : `compare` et `fill` les lisent à chaque appel, une seule lecture du cache au lieu de six.
+    /// Exemple : `office_table().hyperonym` rend `[is_a]` dans une base de prose. Ce qu'elle fait, par défaut : `OfficeTable::read` ;
+    /// la base la garde dans son cache de lecture.
+    fn office_table(&self) -> Arc<crate::schema::OfficeTable> {
+        Arc::new(crate::schema::OfficeTable::read(self))
+    }
 }
 
 /// La base elle-même : chaque méthode appelle la méthode de `Memory` du même nom, sur la famille que la base déclare
@@ -154,6 +178,15 @@ impl Read for Memory {
     fn sources_of_family(&self, target_node_id: NodeId, family: u8, role_node_id: NodeId) -> Vec<NodeId> {
         Memory::sources(self, target_node_id, family, role_node_id)
     }
+    fn has_edge(&self, source_node_id: NodeId, family: u8, role_node_id: NodeId, target_node_id: NodeId) -> bool {
+        Memory::has(self, source_node_id, family, role_node_id, target_node_id)
+    }
+    fn offices_of(&self, office_node_id: NodeId) -> Arc<Vec<(NodeId, NodeId, Option<NodeId>)>> {
+        self.cached(office_node_id, || crate::schema::offices_uncached(self, office_node_id))
+    }
+    fn office_table(&self) -> Arc<crate::schema::OfficeTable> {
+        self.cached_main(|| crate::schema::OfficeTable::read(self))
+    }
 }
 
 // ═══════════════════════════════════════ étape 8 : les calques ═══════════════════════════════════════
@@ -194,7 +227,7 @@ impl Layer {
 /// ```compile_fail
 /// use takalaya::layer::{freeze, Layer};
 /// use takalaya::memory::{Families, Layout};
-/// let layout = Layout { families: Families { structure: 0, stats: 1, nature: 2, derived: 3 }, kind: 1, anchor: 56, occurrence: 69 };
+/// let layout = Layout { families: Families { structure: 0, stats: 1, nature: 2, derived: 3 }, kind: 1, anchor: 11, occurrence: 14, rule: 18 };
 /// let mut layer = Layer::new(layout);
 /// let frozen = freeze(layer);
 /// layer.adds.touch(5); // `layer` a été déplacé dans `freeze` : ne compile pas
@@ -755,7 +788,8 @@ impl Read for View {
 /// squelette (refus `NENode` sans tête) ; `find` dans la pile ; les chaînes de têtes des parties (`head_chains`). Si le composé est
 /// trouvé : y fait exister le composé, `kind` et la tête dans l'ouvert ; `+count` sur l'arête (`families.structure`, kind, tête) ;
 /// la projection. Rend (id, faux). Sinon : un id de l'`IdSpace` ; le composé, chaque partie et chaque rôle existants dans l'ouvert ;
-/// `insert_compound_raw` (la structure seule) ; la même projection. Rend (id, vrai).
+/// `insert_compound_raw` (la structure seule) ; la même projection. Rend (id, vrai). Une règle de schéma (tête `layout.rule`, D79) n'a pas
+/// de chaînes : rien n'est projeté.
 pub(crate) fn stack_compound(base: &Memory, frozen: &[Arc<Layer>], open_layer: &mut Layer, ids: &IdSpace, skeleton: Skeleton, count: Count) -> Result<(NodeId, bool), MemoryError> {
     let layout = base.layout();
     let (structure_family, stats_family, kind_node_id) = (layout.families.structure, layout.families.stats, layout.kind);
@@ -767,7 +801,9 @@ pub(crate) fn stack_compound(base: &Memory, frozen: &[Arc<Layer>], open_layer: &
             Some(compound_node_id) => fold.parts(compound_node_id),
             None => skeleton.parts(&layout),
         };
-        (found_node_id, fold.head_chains(&parts))
+        // une règle de schéma (D79) ne se projette pas : aucune chaîne
+        let chains = if layout.projects_head(head_node_id) { fold.head_chains(&parts) } else { Vec::new() };
+        (found_node_id, chains)
     };
     if let Some(compound_node_id) = found_node_id {
         View::touch_edge(&mut open_layer.adds, compound_node_id, kind_node_id, head_node_id);

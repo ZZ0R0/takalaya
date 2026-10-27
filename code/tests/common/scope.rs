@@ -1,7 +1,7 @@
 //! Aides de test, étape 4 : la portée, les quantités, la provenance, par les noms. Demande `profile.rs`.
 #![allow(dead_code)]
 use crate::profile::Profil;
-use takalaya::{Count, NodeId, Takalaya, TakalayaError, CMP};
+use takalaya::{Count, NodeId, Takalaya, TakalayaError};
 
 pub trait Portee {
     /// `unit{valeur: value, cmp: cmp}` : l'unité est un mot, la valeur un nombre écrit, le comparateur un mot du vocabulaire.
@@ -23,14 +23,17 @@ impl Portee for Takalaya {
         let unit = self.intern(unit)?;
         let number = self.number(value)?;
         let cmp = match cmp {
-            Some(cmp) => Some(self.value(CMP, cmp)?),
+            Some(cmp) => {
+                let cmp_role = self.prose()?.cmp;
+                Some(self.value(cmp_role, cmp)?)
+            }
             None => None,
         };
         self.quantity(unit, number, cmp)
     }
     fn accumulate_q_s(&mut self, source: &str, role: &str, quantity: NodeId, count: Count) -> Result<(), TakalayaError> {
         let source = self.intern(source)?;
-        let role = self.role(role)?;
+        let role = crate::profile::role_s(self, role)?;
         self.accumulate(source, role, quantity, count)
     }
     fn tense_s(&self, compound: NodeId) -> Option<&str> {

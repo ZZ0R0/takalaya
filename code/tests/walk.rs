@@ -12,7 +12,7 @@ use portee::Portee;
 mod parcours;
 use parcours::Parcours;
 use std::time::Instant;
-use takalaya::reserved::{ASSOC, IS_A, SIMILAIRE};
+use takalaya::reserved::SIMILAIRE;
 use takalaya::walk::{compare, fill, plan, proximity, step, trace, trace_roles, Cursors, Frontier, Operation, Ordering3, Verdict};
 use takalaya::Takalaya;
 
@@ -28,7 +28,7 @@ fn t5_01_follow_with_threshold() {
     assert_eq!(f.partials.len(), 1);
     assert_eq!(f.partials[0].node, t.id("science").unwrap());
     assert!((f.partials[0].score - 8.0).abs() < 1e-6);            // le premier pas rend le poids (score ∞ au départ)
-    assert_eq!(f.partials[0].motif, vec![ASSOC]);
+    assert_eq!(f.partials[0].motif, vec![t.vocabulary_id("assoc").unwrap()]);
 }
 
 /// T5.2 — la série : a →2→ b →4→ c → c à 1,333.
@@ -176,7 +176,8 @@ fn t5_10_motifs_reorder() {
 #[test]
 fn t5_11_motif_defaults() {
     let mut t = Takalaya::new("fr", FAMILIES);
-    assert_eq!(t.memory().motif_confidence(&[ASSOC, IS_A], None), 1.0);
+    let (assoc, is_a) = (t.role("assoc").unwrap(), t.prose().unwrap().is_a);
+    assert_eq!(t.memory().motif_confidence(&[assoc, is_a], None), 1.0);
     t.set_motif_s(&["assoc", "is_a"], 0.5).unwrap();
     assert_eq!(t.motifs_s().len(), 1);
     t.set_motif_s(&["assoc", "is_a"], 1.0).unwrap();
@@ -272,3 +273,48 @@ fn t5_16_fill_a_hole() {
     let q2 = t.question_s("manger", &[("agent", "poil"), ("patient", "nuit")]).unwrap();
     assert_eq!(fill(t.memory(), &q2, &c(10, 3, 0.0)).verdict, Verdict::Unknown);
 }
+
+/// T5.21 — le coût de `compare` et de `fill` sur une base de prose (D83 : la comparaison, la négation et la montée lisent les offices
+/// du schéma au lieu d'ids réservés). 2 000 espèces is_a 40 familles, 2 040 comparaisons lues (espèces et familles), 20 000 événements dont 2 000 niés.
+#[test]
+#[ignore]
+fn t5_21_perf_compare_and_fill() {
+    use std::time::Instant;
+    let mut t = Takalaya::new("fr", FAMILIES);
+    t.prose_schema().unwrap();
+    let v = |t: &Takalaya, name: &str| t.vocabulary_id(name).unwrap();
+    let (pol, non, is_a, sup, inf, axe) = (v(&t, "polarité"), v(&t, "non"), v(&t, "is_a"), v(&t, "supérieur"), v(&t, "inférieur"), v(&t, "axe"));
+    let (agent, patient, vitesse) = (t.role("agent").unwrap(), t.role("patient").unwrap(), t.role("vitesse").unwrap());
+    let comparer = t.intern("comparer").unwrap();
+    let families: Vec<takalaya::NodeId> = (0..40).map(|i| t.intern(&format!("famille{i}")).unwrap()).collect();
+    let species: Vec<takalaya::NodeId> = (0..2000).map(|i| t.intern(&format!("espèce{i}")).unwrap()).collect();
+    for (i, &s) in species.iter().enumerate() { t.accumulate(s, is_a, families[i % 40], 10).unwrap(); }
+    for i in 0..2000 { t.compound(comparer, &[(sup, species[i]), (inf, species[(i * 7 + 3) % 2000]), (axe, vitesse)], 1).unwrap(); }
+    for i in 0..40 { t.compound(comparer, &[(sup, families[i]), (inf, families[(i + 1) % 40]), (axe, vitesse)], 1).unwrap(); }
+    let verbs: Vec<takalaya::NodeId> = (0..20).map(|i| t.intern(&format!("verbe{i}")).unwrap()).collect();
+    for i in 0..20_000 {
+        let parts = [(agent, species[i % 2000]), (patient, species[(i * 13) % 2000])];
+        if i % 10 == 0 { t.event(verbs[i % 20], &[parts[0], parts[1], (pol, non)]).unwrap(); } else { t.event(verbs[i % 20], &parts).unwrap(); }
+    }
+    t.sleep();
+    let memory = t.memory();
+    let started = Instant::now();
+    let mut known = 0;
+    for i in 0..1000 {
+        let right = if i % 2 == 0 { (i + 1) % 2000 } else { (i * 7 + 3) % 2000 };
+        if compare(memory, species[i], species[right], vitesse, 2) != takalaya::walk::Ordering3::Unknown { known += 1; }
+    }
+    let compare_time = started.elapsed();
+    let layout = memory.layout();
+    let cursors = Cursors { width: 4, max_depth: 2, threshold: 0.0 };
+    let started = Instant::now();
+    let mut answered = 0; let mut paths = 0;
+    for i in 0..200 {
+        let question = takalaya::memory::Skeleton::canonical(&layout, verbs[i % 20], &[(agent, species[i]), (patient, species[(i * 13) % 2000])]);
+        let answer = fill(memory, &question, &cursors); paths += answer.paths.len(); if answer.verdict != takalaya::walk::Verdict::Unknown { answered += 1; }
+    }
+    let fill_time = started.elapsed();
+    println!("T5.21 compare ×1000 : {compare_time:?} ({known} connus) ; fill ×200 : {fill_time:?} ({answered} répondus, {paths} chemins)");
+    assert!(known > 0 && answered > 0);
+}
+

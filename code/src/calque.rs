@@ -12,7 +12,8 @@
 //! la partie `dans` d'un composé ancré (famille structure, D64). La façade (`impl Takalaya`, en bas) écrit et vérifie.
 use crate::layer::Read;
 use crate::memory::MemoryError;
-use crate::reserved::{CALQUE, DANS, EST, IMPORTE, INVISIBLE_DEPUIS, KIND, NOTION, PUIS, RANG, ROLE, TYPE, VOCABULARY};
+use crate::reserved::{CALQUE, DANS, EST, IMPORTE, KIND, NOTION, RANG, ROLE, TYPE, VOCABULARY};
+use crate::schema::Resolver;
 use crate::symbols::SymbolError;
 use crate::{Count, LangId, NodeId, Takalaya, TakalayaError};
 
@@ -26,10 +27,9 @@ pub type AnyConstraint = (u8, Vec<NodeId>, Vec<NodeId>);
 
 /// has_nature_edge — À quoi ça sert : « ce nœud a-t-il l'arête `est→ nature` ? », lu à travers n'importe quel lecteur.
 /// Exemple : `has_nature_edge(m, est_date, CALQUE)` vrai ; `has_nature_edge(m, army, CALQUE)` faux.
-/// Ce qu'elle fait : cherche la nature parmi les cibles de la tranche (nature, `est`) du nœud.
+/// Ce qu'elle fait : l'arête (nature, `est`, nature), par `Read::has_edge`.
 pub fn has_nature_edge<R: Read + ?Sized>(reader: &R, node_id: NodeId, nature_node_id: NodeId) -> bool {
-    let nature_family = reader.layout().families.nature;
-    reader.links_of_family(node_id, nature_family, EST).iter().any(|&(target_node_id, _)| target_node_id == nature_node_id)
+    reader.has_edge(node_id, reader.layout().families.nature, EST, nature_node_id)
 }
 
 /// is_calque — À quoi ça sert : « ce nœud est-il un calque ? ». Exemple : vrai pour `dates.py`, faux pour une variable.
@@ -208,15 +208,6 @@ impl Lookup {
     }
 }
 
-/// scope_rule_targets — Ce qu'elle fait : les cibles d'une règle de portée (`invisible_depuis`, `puis`) posée sur un type, lues dans la
-/// tranche (nature, règle), triées par id.
-fn scope_rule_targets<R: Read + ?Sized>(reader: &R, type_node_id: NodeId, rule_role_node_id: NodeId) -> Vec<NodeId> {
-    let mut targets: Vec<NodeId> =
-        reader.links_of_family(type_node_id, reader.layout().families.nature, rule_role_node_id).into_iter().map(|(node_id, _)| node_id).collect();
-    targets.sort_unstable();
-    targets
-}
-
 /// lookup_with_imports — Ce qu'elle fait : la portée propre d'un calque, puis celle de chacun de ses importés (`imports_of`) ; le
 /// premier qui connaît le nom (un nœud, ou des homonymes) gagne.
 fn lookup_with_imports<R: Read + ?Sized>(reader: &R, calque_node_id: NodeId, lookup: &dyn Fn(NodeId) -> Lookup) -> (NodeId, Lookup) {
@@ -252,20 +243,20 @@ fn scoped_from(calque_node_id: NodeId, found: Lookup) -> Option<Scoped> {
 /// Ce qu'elle fait :
 ///   1. le chemin (`path`) ; le calque de départ = le premier nœud du chemin qui est un calque, et son type `D` (`type_of`) ;
 ///   2. pour chaque nœud du chemin, du départ vers la racine : s'il est un calque AU-DESSUS du calque de départ et que son type porte
-///      `→invisible_depuis→ D` ou `→invisible_depuis→ calque` (la nature 60 : « depuis tout calque qu'il contient » — la seule façon
-///      d'écrire « une classe n'est pas vue d'une classe interne » : l'arête `classe → classe` serait réflexive, D13), sa portée et ses
+///      `invisible_depuis{D}` ou `invisible_depuis{calque}` (la nature `calque` : « depuis tout calque qu'il contient »), sa portée et ses
 ///      importés sont sautés ; sinon, la portée propre, puis celle de chaque importé (un importé n'apporte que sa portée propre, pas
 ///      celle de ses parents) ; le premier trouvé gagne (`Found`) ;
-///   3. si ce calque a un type qui porte `→puis→ C` (une ou plusieurs cibles, par id croissant) : la portée de chaque C et de ses
+///   3. si ce calque a un type qui porte `puis{C}` (une ou plusieurs cibles, par id croissant) : la portée de chaque C et de ses
 ///      importés ; trouvé, `Found` ; sinon `Closed` — la remontée s'arrête là ;
 ///   4. au bout du chemin, `Open` (l'appelant regarde la base).
 ///
 /// Un étage qui connaît le nom sous plusieurs nœuds (D76 : le type et le rôle `paramètre` d'un schéma) rend `Ambiguous` : la recherche
 /// s'arrête là, sans choisir. Chercher en disant la nature (`resolve_name_as`) filtre les candidats avant (`lookup`).
 ///
-/// `lookup` est la portée d'UN calque, lue dans `Symbols` (natif ou archivé : l'appelant la fournit) ; les règles sont lues à travers
-/// le trait `Read` (la base, une version, l'archive).
-pub fn resolve_scoped<R: Read + ?Sized>(reader: &R, from_node_id: NodeId, lookup: &dyn Fn(NodeId) -> Lookup) -> Scoped {
+/// `lookup` est la portée d'UN calque, lue dans `Symbols` (natif ou archivé : l'appelant la fournit) ; les règles sont des nœuds
+/// (D79), lues par le résolveur (`resolver` : le cache de la façade, ou `schema::uncached` pour l'archive et une version), héritage
+/// compris (D81) : `classe →invisible_depuis→ classe` s'écrit (une règle rangée dans `classe`, pas une arête réflexive).
+pub fn resolve_scoped<R: Read + ?Sized>(reader: &R, resolver: Resolver, from_node_id: NodeId, lookup: &dyn Fn(NodeId) -> Lookup) -> Scoped {
     let chain = path(reader, from_node_id);
     let start = chain.iter().position(|&node_id| is_calque(reader, node_id));
     let start_type_node_id = start.and_then(|start_index| type_of(reader, chain[start_index]));
@@ -273,7 +264,7 @@ pub fn resolve_scoped<R: Read + ?Sized>(reader: &R, from_node_id: NodeId, lookup
         let calque_type_node_id = if is_calque(reader, calque_node_id) { type_of(reader, calque_node_id) } else { None };
         let hidden = match (start, calque_type_node_id) {
             (Some(start_index), Some(calque_type_node_id)) if index > start_index => {
-                let hidden_from = scope_rule_targets(reader, calque_type_node_id, INVISIBLE_DEPUIS);
+                let hidden_from = &resolver(calque_type_node_id).hidden_from;
                 hidden_from.contains(&CALQUE) || start_type_node_id.is_some_and(|start_type_node_id| hidden_from.contains(&start_type_node_id))
             }
             _ => false,
@@ -285,7 +276,7 @@ pub fn resolve_scoped<R: Read + ?Sized>(reader: &R, from_node_id: NodeId, lookup
             }
         }
         if let Some(calque_type_node_id) = calque_type_node_id {
-            let then_node_ids = scope_rule_targets(reader, calque_type_node_id, PUIS);
+            let then_node_ids = resolver(calque_type_node_id).then.clone();
             if !then_node_ids.is_empty() {
                 for then_node_id in then_node_ids {
                     let (where_node_id, found) = lookup_with_imports(reader, then_node_id, lookup);
@@ -431,6 +422,9 @@ pub fn projection_of<R: Read + ?Sized>(reader: &R, compound_node_id: NodeId) -> 
     let Some(head_node_id) = reader.head(compound_node_id) else { return Vec::new() };
     let count = reader.compound_count(compound_node_id).unwrap_or(0);
     let layout = reader.layout();
+    if !layout.projects_head(head_node_id) {
+        return Vec::new(); // une règle de schéma (D79) ne se projette pas
+    }
     let mut projected = Vec::new();
     for (role_node_id, part_node_id) in reader.parts(compound_node_id) {
         if !layout.projects(role_node_id) {
@@ -518,7 +512,7 @@ impl Takalaya {
         }
         if let Some(parent_node_id) = parent_node_id {
             self.check_calque(parent_node_id)?;
-            self.check_contains(parent_node_id, type_node_id)?;
+            self.check_contains(parent_node_id, type_node_id, None)?;
             if let Some(label_id) = self.symbols.label_of(lang_id, name)
                 && let Some(existing) = self.symbols.scoped_get(lang_id, label_id, parent_node_id)
             {
@@ -563,7 +557,10 @@ impl Takalaya {
             return Err(TakalayaError::AlreadyInCalque { node: node_id, calque: existing_calque_node_id });
         }
         if let Some(type_node_id) = type_node_id {
-            self.check_contains(calque_node_id, type_node_id)?;
+            self.check_contains(calque_node_id, type_node_id, Some(node_id))?;
+        }
+        if crate::schema::is_entry_nature(&self.memory, node_id) {
+            self.forget_rules(); // une entrée rangée ailleurs : son schéma, son type propriétaire changent (D80)
         }
         self.link_fact(node_id, DANS, calque_node_id)?;
         if let Some(type_node_id) = type_node_id {
@@ -587,18 +584,21 @@ impl Takalaya {
         self.compound(head_node_id, &anchored_parts, count)
     }
 
-    /// event_in — À quoi ça sert : `event` ancré dans un calque : une phrase d'un article de Wikipédia, dont la tête est un verbe.
+    /// event_in — À quoi ça sert : `event` ancré dans un calque : une phrase d'un article de Wikipédia, dont la tête est un verbe (la
+    /// nature `verbe` de `schéma:prose`, créé au premier besoin, D84).
     /// Exemple : `event_in(article, born, &[(agent, john)])` déclare `born` verbe et rend le composé ancré.
     /// Ce qu'elle fait : refuse une tête inexistante (`NENode`) ; vérifie le calque et les règles de son schéma AVANT d'écrire quoi
-    /// que ce soit ; déclare la tête `verbe` si elle ne l'est pas ; rend l'id de `compound_in(calque, tête, parties, 1)`.
+    /// que ce soit (hormis `schéma:prose`, s'il manquait) ; déclare la tête `verbe` si elle ne l'est pas ; rend l'id de
+    /// `compound_in(calque, tête, parties, 1)`.
     pub fn event_in(&mut self, calque_node_id: NodeId, verb_node_id: NodeId, parts: &[(NodeId, NodeId)]) -> Result<NodeId, TakalayaError> {
         if !self.memory.exists(verb_node_id) {
             return Err(MemoryError::NENode.into());
         }
         self.check_calque(calque_node_id)?;
         self.check_compound(calque_node_id, verb_node_id, parts)?; // vérifier avant d'écrire la nature du verbe
-        if !self.is(verb_node_id, crate::reserved::VERBE) {
-            self.declare(verb_node_id, crate::reserved::VERBE)?;
+        let verbe = self.prose()?.verbe;
+        if !self.is(verb_node_id, verbe) {
+            self.declare(verb_node_id, verbe)?;
         }
         Ok(self.compound_in(calque_node_id, verb_node_id, parts, 1)?.0)
     }
@@ -673,7 +673,7 @@ impl Takalaya {
             return Ok(existing_node_id);
         }
         if let Some(type_node_id) = type_node_id {
-            self.check_contains(calque_node_id, type_node_id)?;
+            self.check_contains(calque_node_id, type_node_id, None)?;
         }
         let node_id = self.ids.next();
         self.memory.touch(node_id);
@@ -747,7 +747,7 @@ impl Takalaya {
             }
             Lookup::from_candidates(candidates)
         };
-        match resolve_scoped(&self.memory, from_node_id, &lookup) {
+        match resolve_scoped(&self.memory, &self.cached_resolver(), from_node_id, &lookup) {
             Scoped::Found(node_id) => Ok(Some(node_id)),
             Scoped::Closed => Ok(None),
             Scoped::Open => Ok(self

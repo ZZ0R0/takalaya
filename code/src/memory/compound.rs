@@ -392,6 +392,9 @@ impl Memory {
     /// `self` en mutable) sans conflit d'emprunt.
     fn project(&mut self, compound_node_id: NodeId, count: Count) -> Result<(), MemoryError> {
         let head = self.head(compound_node_id).ok_or(MemoryError::NENode)?;
+        if !self.layout.projects_head(head) {
+            return Ok(()); // une règle de schéma (D79) est une donnée, pas un fait lu
+        }
         let parts = self.parts(compound_node_id);
         for (role, part) in parts {
             if !self.layout.projects(role) {

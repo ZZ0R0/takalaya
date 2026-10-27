@@ -1,10 +1,14 @@
 //! La nuit (étape 8, D50) : chaque travail lit la base et écrit un calque DÉRIVÉ, dans l'ordre —
 //! alias → pmi → similaires → schémas → exceptions → motifs. `Takalaya::night` (lib.rs) les enchaîne et verse les calques.
-//! Chaque travail lit les familles dans la base qu'il traite (`memory.layout().families`, D58) : aucun numéro de famille ici.
+//! Chaque travail lit les familles dans la base qu'il traite (`memory.layout().families`, D58) : aucun numéro de famille ici. Aucun
+//! rôle d'un corpus non plus (D83) : la négation et le rôle « est une sorte de » sont lus par les offices des schémas de la base
+//! (`negation_pairs`, `office_roles(…, OFFICE_HYPERONYME)` : `polarité: non` et `is_a` pour la prose) ; une règle de schéma (tête
+//! `layout.rule`, D79) n'est ni une tête de schéma ni un composé testé.
 use crate::ids::IdSpace;
 use crate::layer::Layer;
 use crate::memory::{Edge, Key, Memory, MemoryError, Skeleton};
-use crate::reserved::{EXCEPTION, INSTANCE, IS_A, NON, POLARITE, SIMILAIRE};
+use crate::reserved::{EXCEPTION, INSTANCE, OFFICE_HYPERONYME, SIMILAIRE};
+use crate::schema::{is_negated_in, negation_pairs, office_roles};
 use crate::{Count, NodeId};
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
@@ -262,20 +266,24 @@ pub fn similaires(memory: &Memory, top: usize, use_pmi: bool) -> Layer {
     layer
 }
 
-/// parents — À quoi ça sert : les parents `is_a` d'une notion, pour l'abstraction : les plus sûrs d'abord.
-/// Exemple : chat is_a félin (PMI 2,1), carnivore (1,4), problème (0,2) : `parents(chat, 1.0)` rend `[félin, carnivore]` ; si aucun
-/// n'atteignait le seuil, le plus fort resterait (petites bases) ; sans PMI posé, l'ordre est celui des comptes.
-/// Ce qu'elle fait : 1. les arêtes de la tranche `(families.stats, IS_A)` de la table sortante, en (parent, pmi, compte) ; 2. si
-/// l'une a un PMI positif : tri par PMI décroissant, puis on garde celles qui atteignent `pmi_min` ; si aucune, on garde la première
-/// seule ; 3. sinon (aucun PMI), tri par compte décroissant ; 4. rend les trois premiers parents.
-pub fn parents(memory: &Memory, node_id: NodeId, pmi_min: f32) -> Vec<NodeId> {
+/// parents — À quoi ça sert : les parents d'une notion par les rôles qui jouent l'office `hyperonyme` (D83 : `is_a` pour la prose),
+/// pour l'abstraction : les plus sûrs d'abord.
+/// Exemple : chat is_a félin (PMI 2,1), carnivore (1,4), problème (0,2) : `parents(m, &[is_a], chat, 1.0)` rend `[félin, carnivore]` ;
+/// si aucun n'atteignait le seuil, le plus fort resterait (petites bases) ; sans PMI posé, l'ordre est celui des comptes ; sans rôle
+/// hyperonyme (une base sans prose ni office), `[]`.
+/// Ce qu'elle fait : 1. les arêtes des tranches `(families.stats, r)` de la table sortante, pour chaque rôle hyperonyme r, en (parent,
+/// pmi, compte) ; 2. si l'une a un PMI positif : tri par PMI décroissant, puis on garde celles qui atteignent `pmi_min` ; si aucune, on
+/// garde la première seule ; 3. sinon (aucun PMI), tri par compte décroissant ; 4. rend les trois premiers parents.
+pub fn parents(memory: &Memory, hyper_role_node_ids: &[NodeId], node_id: NodeId, pmi_min: f32) -> Vec<NodeId> {
     const KEPT_PARENTS: usize = 3;
     let families = memory.layout().families;
     let Some(adjacency) = memory.out(node_id) else {
         return Vec::new();
     };
-    let mut parent_links: Vec<(NodeId, f32, Count)> =
-        adjacency.slice(Key::famrole(families.stats, IS_A)).map(|(key, edge)| (key.node, edge.pmi, edge.count)).collect();
+    let mut parent_links: Vec<(NodeId, f32, Count)> = hyper_role_node_ids
+        .iter()
+        .flat_map(|&hyper_role_node_id| adjacency.slice(Key::famrole(families.stats, hyper_role_node_id)).map(|(key, edge)| (key.node, edge.pmi, edge.count)))
+        .collect();
     let any_pmi = parent_links.iter().any(|&(_, pmi, _)| pmi > 0.0);
     if any_pmi {
         parent_links.sort_by(|left, right| right.1.total_cmp(&left.1));
@@ -297,7 +305,7 @@ pub fn parents(memory: &Memory, node_id: NodeId, pmi_min: f32) -> Vec<NodeId> {
 /// Ce qu'elle fait : 1. la liste commence par `(partie, 0)` ; 2. si la partie a une tête (c'est un groupe), `(tête, 1)` est ajoutée
 /// et la recherche part de la tête ; 3. puis trois fois au plus : le niveau monte de 1 ; chaque `parents` de la frontière qui n'est
 /// pas déjà dans la liste y entre à ce niveau et forme la frontière suivante ; on s'arrête si elle est vide.
-fn chain(memory: &Memory, part_node_id: NodeId, pmi_min: f32) -> Vec<(NodeId, usize)> {
+fn chain(memory: &Memory, hyper_role_node_ids: &[NodeId], part_node_id: NodeId, pmi_min: f32) -> Vec<(NodeId, usize)> {
     const MAX_CLIMB: usize = 3;
     let mut ancestors = vec![(part_node_id, 0usize)];
     let mut frontier = vec![part_node_id];
@@ -311,7 +319,7 @@ fn chain(memory: &Memory, part_node_id: NodeId, pmi_min: f32) -> Vec<(NodeId, us
         level += 1;
         let mut next_frontier = Vec::new();
         for &node_id in &frontier {
-            for parent_node_id in parents(memory, node_id, pmi_min) {
+            for parent_node_id in parents(memory, hyper_role_node_ids, node_id, pmi_min) {
                 if !ancestors.iter().any(|&(known_node_id, _)| known_node_id == parent_node_id) {
                     ancestors.push((parent_node_id, level));
                     next_frontier.push(parent_node_id);
@@ -361,7 +369,8 @@ type HeadCandidates = (FxHashMap<Vec<Key>, SchemaCandidate>, FxHashMap<(NodeId, 
 /// Exemple (T8.15) : 4 carnivores × 3 rongeurs, chaque phrase lue 2 fois, parmi 1 000 phrases de bruit : un schéma
 /// `manger{carnivore, rongeur}` de support 12, numérateur 24, couverture 1,0, niveau 2, relié à 8 instances ; aucun schéma de
 /// support ≥ 3 sur le bruit.
-/// Ce qu'elle fait : les têtes candidates sont les notions qui ont au moins une occurrence au rôle `kind`. Pour chaque tête, en
+/// Ce qu'elle fait : les têtes candidates sont les notions qui ont au moins une occurrence au rôle `kind`, sauf `règle` (D79). Les
+/// ancêtres d'une partie montent par les rôles hyperonymes (D83). Pour chaque tête, en
 /// parallèle : une table `candidates` de squelette généralisé vers un candidat, et une table `denominators` de (rôle, classe) vers un
 /// total de comptes. Pour chaque instance de la tête, si elle a de 1 à 4 parties : son compte ; la chaîne d'ancêtres de chaque
 /// partie ; chaque ancêtre ajoute le compte de l'instance au dénominateur de (son rôle, lui) — « combien de fois a-t-on vu un
@@ -377,10 +386,11 @@ pub fn schemas(memory: &Memory, ids: &IdSpace, support_min: usize, pmi_min: f32)
     const KEPT_INSTANCES: usize = 8;
     let layout = memory.layout();
     let families = layout.families;
+    let hyper_role_node_ids = office_roles(memory, OFFICE_HYPERONYME);
     let head_node_ids: Vec<NodeId> = memory
         .ids()
         .into_iter()
-        .filter(|&node_id| !memory.is_compound(node_id) && !memory.occurrences(node_id, layout.kind).is_empty())
+        .filter(|&node_id| node_id != layout.rule && !memory.is_compound(node_id) && !memory.occurrences(node_id, layout.kind).is_empty())
         .collect();
     let per_head: Vec<HeadCandidates> = head_node_ids
         .par_iter()
@@ -394,7 +404,7 @@ pub fn schemas(memory: &Memory, ids: &IdSpace, support_min: usize, pmi_min: f32)
                 }
                 let count = memory.compound_count(compound_node_id).unwrap_or(0);
                 let chains: Vec<Vec<(NodeId, usize)>> =
-                    parts.iter().map(|&(_, part_node_id)| chain(memory, part_node_id, pmi_min)).collect();
+                    parts.iter().map(|&(_, part_node_id)| chain(memory, &hyper_role_node_ids, part_node_id, pmi_min)).collect();
                 for (part_index, part_chain) in chains.iter().enumerate() {
                     for &(ancestor_node_id, _) in part_chain {
                         *denominators.entry((parts[part_index].0, ancestor_node_id)).or_insert(0) += count;
@@ -467,7 +477,7 @@ pub fn schemas(memory: &Memory, ids: &IdSpace, support_min: usize, pmi_min: f32)
 /// exceptions — À quoi ça sert : repérer les cas particuliers qui contredisent un schéma, pour que `fill` coupe la montée.
 /// Exemple (T8.16) : le schéma S = `voler{agent: oiseau}` (couverture ≥ 0,5) et le nié `voler{agent: pingouin, polarité: non}` lu 5
 /// fois : le calque rendu contient `pingouin →exception→ S`, compte 5.
-/// Ce qu'elle fait : les composés niés sont ceux qui ont la partie (polarité, non). Pour chaque schéma dont la couverture atteint le
+/// Ce qu'elle fait : les composés niés sont ceux qui ont une partie de l'office `négation` (D83 : `polarité: non` pour la prose). Pour chaque schéma dont la couverture atteint le
 /// seuil : son squelette (dans le calque des schémas, sinon dans la base), sa tête, ses parties. Pour chaque nié de même tête : le
 /// schéma s'applique si chacune de ses parties (rôle, classe) est atteinte par une partie du nié de même rôle, soit égale à la
 /// classe, soit dont la chaîne d'ancêtres contient la classe à un niveau strictement positif ; dans ce second cas, on retient cette
@@ -477,8 +487,13 @@ pub fn exceptions(memory: &Memory, schemas: &Layer, stats: &[SchemaStats], cover
     let layout = memory.layout();
     let families = layout.families;
     let mut layer = Layer::new(layout);
-    let negated_node_ids: Vec<NodeId> =
-        memory.ids().into_iter().filter(|&node_id| memory.is_compound(node_id) && memory.has_part(node_id, POLARITE, NON)).collect();
+    let hyper_role_node_ids = office_roles(memory, OFFICE_HYPERONYME);
+    let pairs = negation_pairs(memory);
+    let negated_node_ids: Vec<NodeId> = if pairs.is_empty() {
+        Vec::new()
+    } else {
+        memory.ids().into_iter().filter(|&node_id| memory.is_compound(node_id) && is_negated_in(memory, node_id, &pairs)).collect()
+    };
     for schema_stats in stats.iter().filter(|schema_stats| schema_stats.coverage >= coverage_min) {
         let schema_skeleton = schemas
             .adds
@@ -503,7 +518,7 @@ pub fn exceptions(memory: &Memory, schemas: &Layer, stats: &[SchemaStats], cover
                     if negated_part_node_id == class_node_id {
                         return true;
                     }
-                    let is_descendant = chain(memory, negated_part_node_id, pmi_min)
+                    let is_descendant = chain(memory, &hyper_role_node_ids, negated_part_node_id, pmi_min)
                         .iter()
                         .any(|&(ancestor_node_id, level)| ancestor_node_id == class_node_id && level > 0);
                     if is_descendant {
@@ -555,16 +570,24 @@ pub fn motifs(memory: &Memory, sample: usize) -> Vec<((Vec<NodeId>, NodeId), f32
     const PMI_MIN: f32 = 1.0;
     let layout = memory.layout();
     let families = layout.families;
+    let hyper_role_node_ids = office_roles(memory, OFFICE_HYPERONYME);
     let top_level_node_ids: Vec<NodeId> = memory
         .ids()
         .into_iter()
-        .filter(|&node_id| memory.is_compound(node_id) && memory.is_top_level(node_id) && memory.compound_count(node_id).unwrap_or(0) >= 2)
+        .filter(|&node_id| {
+            memory.is_compound(node_id)
+                && memory.head(node_id) != Some(layout.rule)
+                && memory.is_top_level(node_id)
+                && memory.compound_count(node_id).unwrap_or(0) >= 2
+        })
         .take(sample)
         .collect();
     let mut attempts: FxHashMap<(Vec<NodeId>, NodeId), (usize, usize)> = FxHashMap::default();
     let same_class = |left_node_id: NodeId, right_node_id: NodeId| -> bool {
         left_node_id == right_node_id
-            || parents(memory, left_node_id, PMI_MIN).iter().any(|parent_node_id| parents(memory, right_node_id, PMI_MIN).contains(parent_node_id))
+            || parents(memory, &hyper_role_node_ids, left_node_id, PMI_MIN)
+                .iter()
+                .any(|parent_node_id| parents(memory, &hyper_role_node_ids, right_node_id, PMI_MIN).contains(parent_node_id))
     };
     let derived_similar = |node_id: NodeId| -> Option<NodeId> {
         memory.links(node_id, families.derived, SIMILAIRE).first().map(|&(similar_node_id, _)| similar_node_id)

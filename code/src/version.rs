@@ -14,8 +14,8 @@
 use crate::calque::{is_calque, is_in_subtree, with_ranks};
 use crate::layer::{consolidate_into_base, freeze, stack_compound, Fold, Layer, Read};
 use crate::memory::{MemoryError, Skeleton};
-use crate::reserved::{DANS, EST, KIND, OCTET};
-use crate::schema::check_compound_rules;
+use crate::reserved::{DANS, EST, KIND, OCTET, REGLE};
+use crate::schema::{check_closed_value, check_compound_rules, is_rule, read_rule, uncached, RuleSpec};
 use crate::{Count, NodeId, Takalaya, TakalayaError};
 use rustc_hash::FxHashMap;
 use std::sync::Arc;
@@ -80,6 +80,14 @@ impl Takalaya {
             },
         );
         Ok(version_id)
+    }
+
+    /// version_check_value — Ce qu'elle fait (D82) : les valeurs fermées (`parmi`) lues à travers la version : une règle `parmi` écrite
+    /// dans la version ne vaut que pour elle.
+    fn version_check_value(&self, version_id: VersionId, role_node_id: NodeId, value_node_id: NodeId) -> Result<(), TakalayaError> {
+        let reader = self.version_reader(version_id)?;
+        check_closed_value(&reader, &uncached(&reader), role_node_id, value_node_id)?;
+        Ok(())
     }
 
     /// version — Ce qu'elle fait : la version de ce numéro, ou `NoVersion(numéro)`.
@@ -147,19 +155,20 @@ impl Takalaya {
     /// version_accumulate — À quoi ça sert : `accumulate` dans une version : `+count` sur `source →rôle→ cible` du profil, vu par la
     /// version seulement.
     /// Exemple : l'exemple guitare : `version_accumulate(v, guitare, ASSOC, corde, 3)` ; la base garde 12 400, la version lit 12 403.
-    /// Refus : ceux d'`accumulate` (`NotInVocabulary`, `Reflexive`, `NENode`), une source hors du sous-arbre (`OutsideVersion`).
-    /// Ce qu'elle fait : `check_value`, puis `version_link` dans la famille comptée, en ajout.
+    /// Refus : ceux d'`accumulate` (`Schema(ValueNotAllowed)`, `Reflexive`, `NENode`), une source hors du sous-arbre (`OutsideVersion`).
+    /// Ce qu'elle fait : `version_check_value` (les valeurs fermées telles que la version les voit), puis `version_link` dans la famille
+    /// comptée, en ajout.
     pub fn version_accumulate(&mut self, version_id: VersionId, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId, count: Count) -> Result<(), TakalayaError> {
-        self.check_value(role_node_id, target_node_id)?;
+        self.version_check_value(version_id, role_node_id, target_node_id)?;
         let stats_family = self.families().stats;
         self.version_link(version_id, stats_family, false, (source_node_id, role_node_id, target_node_id), count)
     }
 
     /// version_set — À quoi ça sert : `replace` dans une version : un compte exact, qui masque tout ce qui est en dessous.
     /// Exemple : `version_set(v, guitare, ASSOC, luthier, 0)` : la version lit 0, même si un calque plus ancien ajoutait 2.
-    /// Ce qu'elle fait : `check_value`, puis `version_link` dans la famille comptée, en remplacement.
+    /// Ce qu'elle fait : `version_check_value`, puis `version_link` dans la famille comptée, en remplacement.
     pub fn version_set(&mut self, version_id: VersionId, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId, count: Count) -> Result<(), TakalayaError> {
-        self.check_value(role_node_id, target_node_id)?;
+        self.version_check_value(version_id, role_node_id, target_node_id)?;
         let stats_family = self.families().stats;
         self.version_link(version_id, stats_family, true, (source_node_id, role_node_id, target_node_id), count)
     }
@@ -206,17 +215,78 @@ impl Takalaya {
             {
                 return Err(TakalayaError::OutsideVersion { calque: version_calque_node_id, node: calque_node_id });
             }
-            check_compound_rules(&reader, calque_node_id, head_node_id, parts)?;
+            check_compound_rules(&reader, &uncached(&reader), calque_node_id, head_node_id, parts)?;
             if skeleton.0.iter().any(|key| !reader.exists(key.node) || !reader.exists(key.role())) {
                 return Err(MemoryError::NENode.into());
             }
         }
         for &(role_node_id, part_node_id) in parts {
-            self.check_value(role_node_id, part_node_id)?;
+            self.version_check_value(version_id, role_node_id, part_node_id)?;
         }
         let Takalaya { memory, versions, ids, .. } = self;
         let version = versions.get_mut(&version_id).ok_or(TakalayaError::NoVersion(version_id))?;
         Ok(stack_compound(memory, &version.frozen, &mut version.open, ids, skeleton, count)?)
+    }
+
+    // ════ les règles dans une version (D85) ════
+
+    /// version_write_rule — À quoi ça sert (D85) : écrire une règle dans une version : elle ne vaut que dans la version (la base, les
+    /// autres versions ne la voient pas) ; `rewind_version` l'oublie, `fold_into` la verse dans la base.
+    /// Exemple : `version_write_rule(v, recette, &RuleSpec::new(CONTIENT).target(note))` : à travers `v`, une recette contient des
+    /// notes ; dans la base, non. Refus : ceux de `write_rule`, lus à travers la version, et un calque hors du sous-arbre de la version
+    /// (`OutsideVersion`).
+    /// Ce qu'elle fait : les refus de la règle (à travers la version) ; ses parties (les nombres d'une borne sont des notions de la base,
+    /// créées s'il le faut, comme `number`) ; le squelette cherché dans la pile : trouvé et retiré dans la version, son compte remis à 1
+    /// dans la version ; trouvé et actif, rien ; sinon `version_compound_in(calque, règle, parties)`.
+    pub fn version_write_rule(&mut self, version_id: VersionId, anchor_node_id: NodeId, spec: &RuleSpec) -> Result<NodeId, TakalayaError> {
+        {
+            let reader = self.version_reader(version_id)?;
+            self.check_rule_spec(&|node_id| reader.exists(node_id), is_calque(&reader, anchor_node_id), anchor_node_id, spec)?;
+        }
+        let mut parts = self.rule_parts(anchor_node_id, spec)?;
+        let found_node_id = self.version_reader(version_id)?.find(&Skeleton::canonical(&self.memory.layout(), REGLE, &parts));
+        if let Some(rule_node_id) = found_node_id {
+            if self.version_reader(version_id)?.compound_count(rule_node_id) == Some(0) {
+                self.check_version_node(version_id, rule_node_id)?;
+                self.version_put(version_id, self.families().structure, (rule_node_id, KIND, REGLE), 1)?;
+            }
+            return Ok(rule_node_id);
+        }
+        parts.retain(|&(role_node_id, _)| role_node_id != DANS);
+        Ok(self.version_compound_in(version_id, anchor_node_id, REGLE, &parts, 1)?.0)
+    }
+
+    /// version_retire_rule — À quoi ça sert (D85) : une règle ne vaut plus, dans la version seulement.
+    /// Exemple : `version_retire_rule(v, r)` : à travers `v`, `rules_of` ne la rend plus ; la base la garde active. Refus : un nœud qui
+    /// n'est pas une règle (`NotARule`), une règle hors du sous-arbre de la version (`OutsideVersion`).
+    /// Ce qu'elle fait : le compte de la règle posé à 0 dans l'ouvert (`version_put` sur l'arête de tête).
+    pub fn version_retire_rule(&mut self, version_id: VersionId, rule_node_id: NodeId) -> Result<(), TakalayaError> {
+        if !is_rule(&self.version_reader(version_id)?, rule_node_id) {
+            return Err(TakalayaError::NotARule(rule_node_id));
+        }
+        self.check_version_node(version_id, rule_node_id)?;
+        let structure_family = self.families().structure;
+        self.version_put(version_id, structure_family, (rule_node_id, KIND, REGLE), 0)
+    }
+
+    /// version_modify_rule — À quoi ça sert (D85) : changer les bornes d'une règle dans la version : la neuve écrite, l'ancienne retirée,
+    /// à travers la version seulement.
+    /// Exemple : `version_modify_rule(v, r3, None, Some(4))` : à travers `v`, une recette a au plus 4 temps de cuisson ; la base, 3.
+    /// Ce qu'elle fait : lit la règle à travers la version ; `version_write_rule` aux nouvelles bornes ; `version_retire_rule` de l'ancienne
+    /// si l'id diffère ; rend l'id neuf.
+    pub fn version_modify_rule(&mut self, version_id: VersionId, rule_node_id: NodeId, at_least: Option<u32>, at_most: Option<u32>) -> Result<NodeId, TakalayaError> {
+        let rule = read_rule(&self.version_reader(version_id)?, rule_node_id).ok_or(TakalayaError::NotARule(rule_node_id))?;
+        let new_rule_node_id = self.version_write_rule(version_id, rule.anchor, &RuleSpec { at_least, at_most, ..rule.spec })?;
+        if new_rule_node_id != rule_node_id {
+            self.version_retire_rule(version_id, rule_node_id)?;
+        }
+        Ok(new_rule_node_id)
+    }
+
+    /// version_rules_of — Exemple : `version_rules_of(v, recette)` rend les règles actives vues par la version. Ce qu'elle fait :
+    /// `schema::rules_in` à travers la version.
+    pub fn version_rules_of(&self, version_id: VersionId, anchor_node_id: NodeId) -> Result<Vec<NodeId>, TakalayaError> {
+        Ok(crate::schema::rules_in(&self.version_reader(version_id)?, anchor_node_id).into_iter().map(|rule| rule.id).collect())
     }
 
     /// version_replace — À quoi ça sert : modifier un nœud dans une version (F7) : « à la place de `ancien`, écrire le texte de
@@ -317,7 +387,7 @@ impl Takalaya {
                 .filter(|&(role_node_id, _)| role_node_id != DANS)
                 .map(|(role_node_id, part_node_id)| (role_node_id, if part_node_id == old_node_id { new_node_id } else { part_node_id }))
                 .collect();
-            check_compound_rules(&reader, calque_node_id, head_node_id, &parts)?;
+            check_compound_rules(&reader, &uncached(&reader), calque_node_id, head_node_id, &parts)?;
         }
         Ok(())
     }
@@ -539,6 +609,7 @@ impl Takalaya {
             merged_memory.absorb_columns(&layer.adds, &translate);
         }
         self.memory = merged_memory;
+        self.forget_rules(); // la version a pu écrire, retirer, modifier des règles (D85)
         let texts: FxHashMap<NodeId, Box<str>> = texts.into_iter().map(|(node_id, text)| (translate(node_id), text)).collect();
         let mut retired_node_ids: Vec<NodeId> = Vec::new();
         for replaced in replaced_maps {

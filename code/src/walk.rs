@@ -1,10 +1,11 @@
 //! Le parcours : les primitives du raisonneur (étape 5, SPEC 3.5.11, REALISATION §5). Ce fichier ne fait que LIRE, à travers le
 //! trait `Read` (`layer.rs`) : il accepte la base (`Memory`) comme une vue à calques (`View`, étape 8). Il ne décide rien : quelle
 //! opération ensuite, combien de pas, quand s'arrêter, c'est Cortex (la politique). Un `if` sur le SENS d'un nœud ici, c'est Cortex
-//! qui déborde.
+//! qui déborde. Aucun rôle d'un corpus ici non plus (D83) : la négation, le rôle « est une sorte de », les trois rôles d'une comparaison
+//! et le rôle d'une mesure sont lus par les offices des schémas de la base (`polarité: non`, `is_a`, `supérieur`… pour la prose).
 use crate::layer::Read;
 use crate::memory::{Key, Skeleton};
-use crate::reserved::{AXE, EXCEPTION, INFERIEUR, IS_A, KIND, NON, POLARITE, SIMILAIRE, SUPERIEUR, VALEUR};
+use crate::reserved::{EXCEPTION, KIND, SIMILAIRE};
 use crate::{Count, Depth, NodeId};
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -282,19 +283,25 @@ pub fn proximity<R: Read + ?Sized>(memory: &R, node_id: NodeId, region: &[NodeId
 }
 
 /// quantities — À quoi ça sert : les quantités atteintes par un rôle d'axe, pour `compare` : (valeur, unité, compte).
-/// Exemple : `quantities(lynx, weight)` rend `[(20.0, kg, 1)]`.
+/// Exemple : `quantities(m, &[valeur], lynx, weight)` rend `[(20.0, kg, 1)]`.
 /// Ce qu'elle fait : pour chaque (cible, compte) de `memory.links(node_id, axis_role_node_id)` : l'unité est `head(cible)`, la valeur
-/// est `numeric(part(cible, VALEUR))` ; une cible sans l'un ou l'autre est sautée (`filter_map`, `?`) ; rend (valeur, unité, compte).
-fn quantities<R: Read + ?Sized>(memory: &R, node_id: NodeId, axis_role_node_id: NodeId) -> Vec<(f64, NodeId, Count)> {
+/// est le nombre de sa partie à un rôle de mesure (l'office `mesure`, D83) ; une cible sans l'un ou l'autre est sautée (`filter_map`,
+/// `?`) ; rend (valeur, unité, compte).
+fn quantities<R: Read + ?Sized>(memory: &R, measure_role_node_ids: &[NodeId], node_id: NodeId, axis_role_node_id: NodeId) -> Vec<(f64, NodeId, Count)> {
     memory
         .links(node_id, axis_role_node_id)
         .into_iter()
         .filter_map(|(quantity_node_id, count)| {
             let unit_node_id = memory.head(quantity_node_id)?;
-            let value = memory.numeric(memory.part(quantity_node_id, VALEUR)?)?;
+            let value = measure_role_node_ids.iter().find_map(|&measure_role_node_id| memory.numeric(memory.part(quantity_node_id, measure_role_node_id)?))?;
             Some((value, unit_node_id, count))
         })
         .collect()
+}
+
+/// first_part — Ce qu'elle fait : la première partie d'un composé à un des rôles donnés (un office joué par plusieurs schémas).
+fn first_part<R: Read + ?Sized>(memory: &R, compound_node_id: NodeId, role_node_ids: &[NodeId]) -> Option<NodeId> {
+    role_node_ids.iter().find_map(|&role_node_id| memory.part(compound_node_id, role_node_id))
 }
 
 /// compare — À quoi ça sert : « lequel des deux est le plus … ? » sur un axe (weight, speed, lethality) : d'abord par les nombres,
@@ -304,11 +311,14 @@ fn quantities<R: Read + ?Sized>(memory: &R, node_id: NodeId, axis_role_node_id: 
 /// Ce qu'elle fait :
 ///   1. les quantités des deux côtés ; s'il y en a des deux côtés : unités différentes → `Unknown` (la conversion est à Cortex) ;
 ///      sinon la comparaison des deux premières valeurs → `Greater`, `Less` ou `Equal` ;
-///   2. sinon, une fermeture `ancestors(nœud)` : le nœud, puis, `max_depth` fois, les parents `is_a` (`links(·, IS_A)`) et les ≈
+///   2. sinon, une fermeture `ancestors(nœud)` : le nœud, puis, `max_depth` fois, les parents par les rôles hyperonymes et les ≈
 ///      dérivés (`derived(·, SIMILAIRE)`) de la frontière, sans doublon ; les ancêtres de chaque côté ;
-///   3. pour chaque ancêtre de gauche : chaque composé où il est `SUPERIEUR` (`occurrences`) dont l'`AXE` est le bon et dont
-///      l'`INFERIEUR` est un ancêtre de droite → `Greater` ; chaque composé où il est `INFERIEUR`, même axe, dont le `SUPERIEUR` est un
-///      ancêtre de droite → `Less` ;
+///   3. pour chaque ancêtre de gauche : chaque composé où il tient un rôle `supérieur` (`occurrences`) dont l'axe (un rôle `axe`) est le
+///      bon et dont l'inférieur est un ancêtre de droite → `Greater` ; chaque composé où il tient un rôle `inférieur`, même axe, dont le
+///      supérieur est un ancêtre de droite → `Less` ;
+///
+/// Les rôles (mesure, hyperonyme, supérieur, inférieur, axe) sont ceux qui jouent ces offices dans les schémas de la base (D83), lus
+/// une fois au début.
 ///   4. sinon `Unknown`.
 pub fn compare<R: Read + ?Sized>(
     memory: &R,
@@ -317,8 +327,9 @@ pub fn compare<R: Read + ?Sized>(
     axis_role_node_id: NodeId,
     max_depth: Depth,
 ) -> Ordering3 {
-    let left_quantities = quantities(memory, left_node_id, axis_role_node_id);
-    let right_quantities = quantities(memory, right_node_id, axis_role_node_id);
+    let offices = memory.office_table();
+    let left_quantities = quantities(memory, &offices.measure, left_node_id, axis_role_node_id);
+    let right_quantities = quantities(memory, &offices.measure, right_node_id, axis_role_node_id);
     if let (Some(&(left_value, left_unit, _)), Some(&(right_value, right_unit, _))) = (left_quantities.first(), right_quantities.first()) {
         if left_unit != right_unit {
             return Ordering3::Unknown; // unités différentes : la conversion est à Cortex
@@ -331,14 +342,18 @@ pub fn compare<R: Read + ?Sized>(
             Ordering3::Equal
         };
     }
-    // les ancêtres is_a (et ≈ dérivés) de chaque côté, jusqu'à max_depth, sans doublon
+    // les ancêtres par les rôles hyperonymes (et ≈ dérivés) de chaque côté, jusqu'à max_depth, sans doublon
+    let hyper_role_node_ids = &offices.hyperonym;
     let ancestors = |start_node_id: NodeId| -> Vec<NodeId> {
         let mut known = vec![start_node_id];
         let mut frontier = vec![start_node_id];
         for _ in 0..max_depth {
             let mut next_frontier = Vec::new();
             for &node_id in &frontier {
-                let parents = memory.links(node_id, IS_A).into_iter().chain(memory.derived(node_id, SIMILAIRE));
+                let parents = hyper_role_node_ids
+                    .iter()
+                    .flat_map(|&hyper_role_node_id| memory.links(node_id, hyper_role_node_id))
+                    .chain(memory.derived(node_id, SIMILAIRE));
                 for (ancestor_node_id, _) in parents {
                     if !known.contains(&ancestor_node_id) {
                         known.push(ancestor_node_id);
@@ -350,23 +365,31 @@ pub fn compare<R: Read + ?Sized>(
         }
         known
     };
+    let (upper_role_node_ids, lower_role_node_ids, axis_role_node_ids) = (&offices.upper, &offices.lower, &offices.axis);
+    if upper_role_node_ids.is_empty() || lower_role_node_ids.is_empty() || axis_role_node_ids.is_empty() {
+        return Ordering3::Unknown; // aucun schéma ne déclare de comparaison lue
+    }
     let left_ancestors = ancestors(left_node_id);
     let right_ancestors = ancestors(right_node_id);
     for &left_ancestor_node_id in &left_ancestors {
-        for compare_node_id in memory.occurrences(left_ancestor_node_id, SUPERIEUR) {
-            if memory.part(compare_node_id, AXE) != Some(axis_role_node_id) {
-                continue;
-            }
-            if memory.part(compare_node_id, INFERIEUR).is_some_and(|lower_node_id| right_ancestors.contains(&lower_node_id)) {
-                return Ordering3::Greater;
+        for &upper_role_node_id in upper_role_node_ids {
+            for compare_node_id in memory.occurrences(left_ancestor_node_id, upper_role_node_id) {
+                if first_part(memory, compare_node_id, axis_role_node_ids) != Some(axis_role_node_id) {
+                    continue;
+                }
+                if first_part(memory, compare_node_id, lower_role_node_ids).is_some_and(|lower_node_id| right_ancestors.contains(&lower_node_id)) {
+                    return Ordering3::Greater;
+                }
             }
         }
-        for compare_node_id in memory.occurrences(left_ancestor_node_id, INFERIEUR) {
-            if memory.part(compare_node_id, AXE) != Some(axis_role_node_id) {
-                continue;
-            }
-            if memory.part(compare_node_id, SUPERIEUR).is_some_and(|upper_node_id| right_ancestors.contains(&upper_node_id)) {
-                return Ordering3::Less;
+        for &lower_role_node_id in lower_role_node_ids {
+            for compare_node_id in memory.occurrences(left_ancestor_node_id, lower_role_node_id) {
+                if first_part(memory, compare_node_id, axis_role_node_ids) != Some(axis_role_node_id) {
+                    continue;
+                }
+                if first_part(memory, compare_node_id, upper_role_node_ids).is_some_and(|upper_node_id| right_ancestors.contains(&upper_node_id)) {
+                    return Ordering3::Less;
+                }
             }
         }
     }
@@ -422,13 +445,18 @@ fn constraints_of(skeleton: &Skeleton) -> Vec<(u8, NodeId, NodeId)> {
     skeleton.0.iter().map(|key| (key.family(), key.role(), key.node)).collect()
 }
 
-/// parents — À quoi ça sert : les parents `is_a` d'une notion, pour la montée : les trois plus comptés.
-/// Exemple : `parents(renard)` rend `[(carnivore, 40)]`.
-/// Ce qu'elle fait : prend `memory.links(node_id, IS_A)`, trie par compte décroissant, coupe à 3, rend la liste.
-fn parents<R: Read + ?Sized>(memory: &R, node_id: NodeId) -> Vec<(NodeId, Count)> {
+/// parents — À quoi ça sert : les parents d'une notion par les rôles hyperonymes (D83), pour la montée : les trois plus comptés, chacun
+/// avec le rôle qui y mène (il entre dans les arêtes du chemin de preuve).
+/// Exemple : `parents(m, &[is_a], renard)` rend `[(is_a, carnivore, 40)]`.
+/// Ce qu'elle fait : les liens de chaque rôle hyperonyme, en (rôle, parent, compte) ; tri par compte décroissant (stable : l'ordre des
+/// rôles, puis des cibles, à compte égal) ; coupe à 3.
+fn parents<R: Read + ?Sized>(memory: &R, hyper_role_node_ids: &[NodeId], node_id: NodeId) -> Vec<(NodeId, NodeId, Count)> {
     const KEPT_PARENTS: usize = 3;
-    let mut parent_links = memory.links(node_id, IS_A);
-    parent_links.sort_by_key(|&(_, count)| std::cmp::Reverse(count));
+    let mut parent_links: Vec<(NodeId, NodeId, Count)> = hyper_role_node_ids
+        .iter()
+        .flat_map(|&hyper_role_node_id| memory.links(node_id, hyper_role_node_id).into_iter().map(move |(parent_node_id, count)| (hyper_role_node_id, parent_node_id, count)))
+        .collect();
+    parent_links.sort_by_key(|&(_, _, count)| std::cmp::Reverse(count));
     parent_links.truncate(KEPT_PARENTS);
     parent_links
 }
@@ -438,11 +466,12 @@ fn parents<R: Read + ?Sized>(memory: &R, node_id: NodeId) -> Vec<(NodeId, Count)
 /// `manger{chat, souris}`) et la montée (renard is_a carnivore, souris is_a rongeur, puis `manger{carnivore, rongeur}`) ; après 800
 /// lectures de `manger{renard, souris, polarité: non}`, `No` ; une question sans rien, `Unknown`.
 /// Ce qu'elle fait :
-///   1. `let layout = memory.layout();` ; la tête de la question, `question.head(&layout)` ; l'interdit `[(POLARITE, NON)]` ; une
-///      fermeture `hit_score(hits)` = la somme des `compound_count` des composés trouvés ;
+///   1. `let layout = memory.layout();` ; la tête de la question, `question.head(&layout)` ; l'interdit : les paires de l'office
+///      `négation` (D83 : `[(polarité, non)]` pour la prose) ; une fermeture `hit_score(hits)` = la somme des `compound_count` des
+///      composés trouvés ;
 ///   2. LECTURE : `matching(constraints_of(question), interdit)` ; s'il y a des résultats, un chemin « oui » de score `hit_score`. Le
-///      NÉGATIF DIRECT : la même question plus la clé `Key::new(layout.families.structure, POLARITE, NON)` (triée), sans interdit ;
-///      s'il y a des résultats, un chemin « non » ;
+///      NÉGATIF DIRECT : pour chaque paire de négation, la même question plus sa clé (triée), sans interdit ; les composés trouvés,
+///      réunis (sans doublon, dans l'ordre), font un chemin « non » ;
 ///   3. LATÉRAL, pour chaque partie (rôle, partie) hors `kind` : les ≈ dérivés de la partie (`derived(partie, SIMILAIRE)`, compte / 1000),
 ///      ou à défaut `closests(partie)` divisés par le meilleur score ; les `cursors.width` premiers ; pour chacun, la question où la
 ///      partie est remplacée (`Skeleton::canonical(&layout, tête, …)`), puis `matching` avec l'interdit ; s'il y a des résultats, un
@@ -452,8 +481,8 @@ fn parents<R: Read + ?Sized>(memory: &R, node_id: NodeId) -> Vec<(NodeId, Count)
 ///      `parents`, chaque maillon avec son score série et ses arêtes `is_a` ; les combinaisons = le produit des chaînes (un indice de
 ///      niveau par partie), borné à 256, sauf « tout au niveau 0 » (déjà lu) ; pour chacune : le squelette généralisé, `matching` avec
 ///      l'interdit ; une exception dérivée d'une partie (`derived(partie, EXCEPTION)`) qui contient un des résultats coupe ; sinon un
-///      chemin des arêtes `is_a` plus `(premier résultat, kind, tête)`, de score `series(score des niveaux, hit_score) ×
-///      motif_confidence(&[IS_A, KIND], Some(tête))` ;
+///      chemin des arêtes hyperonymes plus `(premier résultat, kind, tête)`, de score `series(score des niveaux, hit_score) ×
+///      motif_confidence(&[le premier rôle hyperonyme, KIND], Some(tête))` ;
 ///   5. AGRÉGER : `yes` = la somme des scores des chemins « oui », `no` = celle des « non » ; les chemins triés par score décroissant ;
 ///      le verdict : `Unknown` si les deux sont nuls, `Yes` si `yes ≥ 1,5 × no`, `No` si `no ≥ 1,5 × yes`, sinon `Unknown` (1,5 est
 ///      une première valeur : l'étape 8 la calibre) ; rend `Answer`.
@@ -463,14 +492,15 @@ pub fn fill<R: Read + ?Sized>(memory: &R, question: &Skeleton, cursors: &Cursors
     const VERDICT_RATIO: Score = 1.5; // une première valeur : l'étape 8 la calibre
     let layout = memory.layout();
     let head_node_id = question.head(&layout).unwrap_or(0);
-    let forbidden_negation = [(POLARITE, NON)];
+    let offices = memory.office_table();
+    let (forbidden_negation, hyper_role_node_ids) = (&offices.negation, &offices.hyperonym);
     let mut paths: Vec<Path> = Vec::new();
     let hit_score = |hit_node_ids: &[NodeId]| -> Score {
         hit_node_ids.iter().map(|&hit_node_id| memory.compound_count(hit_node_id).unwrap_or(0) as Score).sum()
     };
 
     // 2. LECTURE : la question telle quelle (les niés exclus), puis le négatif direct
-    let exact_hits = memory.matching(&constraints_of(question), &forbidden_negation);
+    let exact_hits = memory.matching(&constraints_of(question), forbidden_negation);
     if !exact_hits.is_empty() {
         paths.push(Path {
             edges: exact_hits.iter().map(|&hit_node_id| (hit_node_id, KIND, head_node_id)).collect(),
@@ -478,16 +508,20 @@ pub fn fill<R: Read + ?Sized>(memory: &R, question: &Skeleton, cursors: &Cursors
             polarity: true,
         });
     }
-    let mut negated_keys = question.0.clone();
-    negated_keys.push(Key::new(layout.families.structure, POLARITE, NON));
-    negated_keys.sort_unstable();
-    let negated_hits = memory.matching(&constraints_of(&Skeleton(negated_keys)), &[]);
-    if !negated_hits.is_empty() {
-        paths.push(Path {
-            edges: negated_hits.iter().map(|&hit_node_id| (hit_node_id, POLARITE, NON)).collect(),
-            score: hit_score(&negated_hits),
-            polarity: false,
-        });
+    let mut negated_edges: Vec<(NodeId, NodeId, NodeId)> = Vec::new();
+    for &(negation_role_node_id, negation_value_node_id) in forbidden_negation.iter() {
+        let mut negated_keys = question.0.clone();
+        negated_keys.push(Key::new(layout.families.structure, negation_role_node_id, negation_value_node_id));
+        negated_keys.sort_unstable();
+        for hit_node_id in memory.matching(&constraints_of(&Skeleton(negated_keys)), &[]) {
+            if !negated_edges.iter().any(|&(known_node_id, _, _)| known_node_id == hit_node_id) {
+                negated_edges.push((hit_node_id, negation_role_node_id, negation_value_node_id));
+            }
+        }
+    }
+    if !negated_edges.is_empty() {
+        let negated_hits: Vec<NodeId> = negated_edges.iter().map(|&(hit_node_id, _, _)| hit_node_id).collect();
+        paths.push(Path { edges: negated_edges, score: hit_score(&negated_hits), polarity: false });
     }
 
     // 3. LATÉRAL : une partie remplacée par un semblable
@@ -510,7 +544,7 @@ pub fn fill<R: Read + ?Sized>(memory: &R, question: &Skeleton, cursors: &Cursors
             lateral = candidates.into_iter().map(|(candidate_node_id, score)| (candidate_node_id, score / best_score)).collect();
         }
         for (similar_node_id, similarity) in lateral.into_iter().take(cursors.width) {
-            let hits = memory.matching(&constraints_of(&substitute(similar_node_id)), &forbidden_negation);
+            let hits = memory.matching(&constraints_of(&substitute(similar_node_id)), forbidden_negation);
             if hits.is_empty() {
                 continue;
             }
@@ -533,12 +567,12 @@ pub fn fill<R: Read + ?Sized>(memory: &R, question: &Skeleton, cursors: &Cursors
             for _ in 0..MAX_CLIMB {
                 let mut next_frontier: Vec<ChainLink> = Vec::new();
                 for (node_id, score, edges) in &frontier {
-                    for (parent_node_id, count) in parents(memory, *node_id) {
+                    for (hyper_role_node_id, parent_node_id, count) in parents(memory, hyper_role_node_ids, *node_id) {
                         if chain.iter().any(|(known_node_id, _, _)| *known_node_id == parent_node_id) {
                             continue;
                         }
                         let mut parent_edges = edges.clone();
-                        parent_edges.push((*node_id, IS_A, parent_node_id));
+                        parent_edges.push((*node_id, hyper_role_node_id, parent_node_id));
                         next_frontier.push((parent_node_id, series(*score, count as Score), parent_edges));
                     }
                 }
@@ -571,7 +605,7 @@ pub fn fill<R: Read + ?Sized>(memory: &R, question: &Skeleton, cursors: &Cursors
             .map(|(part_index, &(role_node_id, _))| (role_node_id, chains[part_index][combination[part_index]].0))
             .collect();
         let generalized_skeleton = Skeleton::canonical(&layout, head_node_id, &generalized_parts);
-        let hits = memory.matching(&constraints_of(&generalized_skeleton), &forbidden_negation);
+        let hits = memory.matching(&constraints_of(&generalized_skeleton), forbidden_negation);
         if hits.is_empty() {
             continue;
         }
@@ -592,7 +626,7 @@ pub fn fill<R: Read + ?Sized>(memory: &R, question: &Skeleton, cursors: &Cursors
             }
         }
         edges.push((hits[0], KIND, head_node_id));
-        let motif = [IS_A, KIND];
+        let motif = [hyper_role_node_ids.first().copied().unwrap_or(0), KIND];
         paths.push(Path {
             edges,
             score: series(climb_score, hit_score(&hits)) * memory.motif_confidence(&motif, Some(head_node_id)),

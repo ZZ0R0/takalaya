@@ -12,6 +12,7 @@
 //! seule écriture sur le disque.
 use crate::archive::{ArchivedView, Archives};
 use crate::memory::Skeleton;
+use crate::schema::{Prose, Rule, RuleSpec};
 use crate::walk::{self, Cursors, Frontier, Operation, Ordering3, Tree, Verdict};
 use crate::{Families, Takalaya, TakalayaError};
 use pyo3::create_exception;
@@ -34,6 +35,78 @@ impl From<TakalayaError> for PyErr {
 type PyPath = (Vec<(u32, u32, u32)>, f32, bool);
 /// La réponse de `fill` aplatie pour Python : (verdict « yes » / « no » / « unknown », masse des oui, masse des non, chemins).
 type PyAnswer = (&'static str, f32, f32, Vec<PyPath>);
+
+/// Une règle lue (D85), aplatie pour Python : un dictionnaire `{"id", "calque", "sorte", "cible", "au_moins", "au_plus", "pour",
+/// "compte"}` ; une partie absente vaut `None`.
+type PyRule = HashMap<&'static str, Option<u32>>;
+
+/// rule_to_py — À quoi ça sert : une `Rule` en dictionnaire Python. Exemple : `{"id": 950, "calque": 900, "sorte": 24, "cible": 900,
+/// "au_moins": None, "au_plus": None, "pour": None, "compte": 1}`. Ce qu'elle fait : un champ par clé.
+fn rule_to_py(rule: Rule) -> PyRule {
+    HashMap::from([
+        ("id", Some(rule.id)),
+        ("calque", Some(rule.anchor)),
+        ("sorte", Some(rule.spec.sort)),
+        ("cible", rule.spec.target),
+        ("au_moins", rule.spec.at_least),
+        ("au_plus", rule.spec.at_most),
+        ("pour", rule.spec.value),
+        ("compte", Some(rule.count)),
+    ])
+}
+
+/// spec_of — Ce qu'elle fait : les arguments Python d'une règle en `RuleSpec`.
+fn spec_of(sort: u32, target: Option<u32>, at_least: Option<u32>, at_most: Option<u32>, value: Option<u32>) -> RuleSpec {
+    RuleSpec { sort, target, at_least, at_most, value }
+}
+
+/// prose_to_py — À quoi ça sert : les ids de la prose (D84) en dictionnaire, par leurs noms : `p["polarité"]`, `p["non"]`.
+/// Ce qu'elle fait : un nom par champ de `Prose`.
+fn prose_to_py(prose: Prose) -> HashMap<&'static str, u32> {
+    HashMap::from([
+        ("schéma", prose.schema),
+        ("is_a", prose.is_a),
+        ("polarité", prose.polarite),
+        ("modalité", prose.modalite),
+        ("temps", prose.temps),
+        ("aspect", prose.aspect),
+        ("quant", prose.quant),
+        ("valeur", prose.valeur),
+        ("cmp", prose.cmp),
+        ("contexte", prose.contexte),
+        ("tête", prose.tete),
+        ("attribut", prose.attribut),
+        ("événement", prose.evenement),
+        ("groupe", prose.groupe),
+        ("quantité", prose.quantite),
+        ("individu", prose.individu),
+        ("motif", prose.motif),
+        ("langue", prose.langue),
+        ("verbe", prose.verbe),
+        ("nom", prose.nom),
+        ("unité", prose.unite),
+        ("non", prose.non),
+        ("possible", prose.possible),
+        ("obligatoire", prose.obligatoire),
+        ("souhaitable", prose.souhaitable),
+        ("passé", prose.passe),
+        ("futur", prose.futur),
+        ("en_cours", prose.en_cours),
+        ("tous", prose.tous),
+        ("certains", prose.certains),
+        ("aucun", prose.aucun),
+        ("la_plupart", prose.la_plupart),
+        ("=", prose.egal),
+        (">", prose.sup),
+        ("<", prose.inf),
+        ("~", prose.environ),
+        (">=", prose.sup_egal),
+        ("<=", prose.inf_egal),
+        ("supérieur", prose.superieur),
+        ("inférieur", prose.inferieur),
+        ("axe", prose.axe),
+    ])
+}
 
 /// La classe Python : la façade, dans une struct-tuple.
 #[pyclass(name = "Takalaya")]
@@ -732,17 +805,94 @@ impl PyTakalaya {
     fn declare_type(&mut self, schema: u32, name: &str) -> PyResult<u32> {
         Ok(self.0.declare_type(schema, name)?)
     }
-    /// declare_role — Ce qu'elle fait : la façade.
+    /// declare_role — Ce qu'elle fait : la façade (le conteneur : un schéma, ou un type pour un rôle propre à ce type, D80).
     fn declare_role(&mut self, schema: u32, name: &str) -> PyResult<u32> {
         Ok(self.0.declare_role(schema, name)?)
+    }
+    /// declare_value — Exemple : `m.declare_value(cuisson, "four")`. Ce qu'elle fait : la façade (D80).
+    fn declare_value(&mut self, container: u32, name: &str) -> PyResult<u32> {
+        Ok(self.0.declare_value(container, name)?)
+    }
+    /// inherit — Exemple : `m.inherit(methode, fonction)`. Ce qu'elle fait : la façade (D81).
+    fn inherit(&mut self, entry: u32, parent: u32) -> PyResult<()> {
+        Ok(self.0.inherit(entry, parent)?)
     }
     /// adopt_in_schema — Exemple : `m.adopt_in_schema(prose, agent)`. Ce qu'elle fait : la façade.
     fn adopt_in_schema(&mut self, schema: u32, node: u32) -> PyResult<()> {
         Ok(self.0.adopt_in_schema(schema, node)?)
     }
-    /// add_rule — Exemple : `m.add_rule(appel, m.vocabulary_id("unique"), fonction)`. Ce qu'elle fait : la façade.
-    fn add_rule(&mut self, source: u32, rule_role: u32, target: u32) -> PyResult<()> {
-        Ok(self.0.add_rule(source, rule_role, target)?)
+    /// add_rule — À quoi ça sert (D79) : écrire une règle-nœud rangée dans le calque d'une entrée ; rend son id.
+    /// Exemple : `m.add_rule(recette, m.vocabulary_id("accepte"), temps_de_cuisson, au_plus=3)` ; `m.add_rule(statut,
+    /// m.vocabulary_id("office"), m.vocabulary_id("office:négation"), pour=annulee)`. Ce qu'elle fait : `write_rule`.
+    #[pyo3(signature = (anchor, sort, target=None, au_moins=None, au_plus=None, pour=None))]
+    fn add_rule(&mut self, anchor: u32, sort: u32, target: Option<u32>, au_moins: Option<u32>, au_plus: Option<u32>, pour: Option<u32>) -> PyResult<u32> {
+        Ok(self.0.write_rule(anchor, &spec_of(sort, target, au_moins, au_plus, pour))?)
+    }
+    /// rules_of — Ce qu'elle fait : la façade (les règles actives rangées dans le calque, par id).
+    fn rules_of(&self, anchor: u32) -> Vec<u32> {
+        self.0.rules_of(anchor)
+    }
+    /// rule — Exemple : `m.rule(r)["au_plus"]` rend 3. Ce qu'elle fait : la façade, en dictionnaire.
+    fn rule(&self, rule: u32) -> Option<PyRule> {
+        self.0.rule(rule).map(rule_to_py)
+    }
+    /// effective_rules — Ce qu'elle fait : la façade (D81 : l'héritage compris), en dictionnaires.
+    fn effective_rules(&self, node: u32) -> Vec<PyRule> {
+        self.0.effective_rules(node).into_iter().map(rule_to_py).collect()
+    }
+    /// retire_rule — Ce qu'elle fait : la façade.
+    fn retire_rule(&mut self, rule: u32) -> PyResult<()> {
+        Ok(self.0.retire_rule(rule)?)
+    }
+    /// modify_rule — Exemple : `m.modify_rule(r, au_plus=4)` rend l'id neuf. Ce qu'elle fait : la façade.
+    #[pyo3(signature = (rule, au_moins=None, au_plus=None))]
+    fn modify_rule(&mut self, rule: u32, au_moins: Option<u32>, au_plus: Option<u32>) -> PyResult<u32> {
+        Ok(self.0.modify_rule(rule, au_moins, au_plus)?)
+    }
+    /// declare_office — Exemple : `m.declare_office(statut, m.vocabulary_id("office:négation"), annulee)`. Ce qu'elle fait : la façade.
+    #[pyo3(signature = (role, office, pour=None))]
+    fn declare_office(&mut self, role: u32, office: u32, pour: Option<u32>) -> PyResult<u32> {
+        Ok(self.0.declare_office(role, office, pour)?)
+    }
+    /// offices — Exemple : `m.offices(m.vocabulary_id("office:négation"))` rend `[(r, polarité, non), (r2, statut, annulée)]`. Ce qu'elle
+    /// fait : la façade.
+    fn offices(&self, office: u32) -> Vec<(u32, u32, Option<u32>)> {
+        self.0.offices(office)
+    }
+    /// missing_members — Ce qu'elle fait : la façade (D82 : la borne basse d'une règle `contient`).
+    fn missing_members(&self, calque: u32) -> Vec<(u32, u32, u32)> {
+        self.0.missing_members(calque)
+    }
+    /// set_calque_type — Ce qu'elle fait : la façade.
+    fn set_calque_type(&mut self, calque: u32, type_: u32) -> PyResult<()> {
+        Ok(self.0.set_calque_type(calque, type_)?)
+    }
+    /// takes_closed_values — Ce qu'elle fait : la façade (le rôle a des règles `parmi`).
+    fn takes_closed_values(&self, role: u32) -> bool {
+        self.0.takes_closed_values(role)
+    }
+    /// prose — Exemple : `p = m.prose()` ; `p["polarité"]`. Ce qu'elle fait : la façade (crée `schéma:prose` s'il manque), en dictionnaire.
+    fn prose(&mut self) -> PyResult<HashMap<&'static str, u32>> {
+        Ok(prose_to_py(self.0.prose()?))
+    }
+    /// version_write_rule — Ce qu'elle fait : la façade (D85).
+    #[pyo3(signature = (version, anchor, sort, target=None, au_moins=None, au_plus=None, pour=None))]
+    #[allow(clippy::too_many_arguments)]
+    fn version_write_rule(&mut self, version: u32, anchor: u32, sort: u32, target: Option<u32>, au_moins: Option<u32>, au_plus: Option<u32>, pour: Option<u32>) -> PyResult<u32> {
+        Ok(self.0.version_write_rule(version, anchor, &spec_of(sort, target, au_moins, au_plus, pour))?)
+    }
+    /// version_retire_rule — Ce qu'elle fait : la façade.
+    fn version_retire_rule(&mut self, version: u32, rule: u32) -> PyResult<()> {
+        Ok(self.0.version_retire_rule(version, rule)?)
+    }
+    /// version_modify_rule — Ce qu'elle fait : la façade.
+    #[pyo3(signature = (version, rule, au_moins=None, au_plus=None))]
+    fn version_modify_rule(&mut self, version: u32, rule: u32, au_moins: Option<u32>, au_plus: Option<u32>) -> PyResult<u32> {
+        Ok(self.0.version_modify_rule(version, rule, au_moins, au_plus)?)
+    }
+    /// version_rules_of — Ce qu'elle fait : la façade.
+    fn version_rules_of(&self, version: u32, anchor: u32) -> PyResult<Vec<u32>> {
+        Ok(self.0.version_rules_of(version, anchor)?)
     }
     /// prose_schema — Ce qu'elle fait : la façade.
     fn prose_schema(&mut self) -> PyResult<u32> {
@@ -1094,6 +1244,19 @@ impl PyArchive {
     }
     fn calque_type(&self, node: u32) -> Option<u32> {
         self.0.calque_type(node)
+    }
+    /// rules_of / rule / effective_rules / offices — Ce qu'elles font (D79, D83) : les lectures de l'archive, les mêmes noms que `Takalaya`.
+    fn rules_of(&self, anchor: u32) -> Vec<u32> {
+        self.0.rules_of(anchor)
+    }
+    fn rule(&self, rule: u32) -> Option<PyRule> {
+        self.0.rule(rule).map(rule_to_py)
+    }
+    fn effective_rules(&self, node: u32) -> Vec<PyRule> {
+        self.0.effective_rules(node).into_iter().map(rule_to_py).collect()
+    }
+    fn offices(&self, office: u32) -> Vec<(u32, u32, Option<u32>)> {
+        self.0.offices(office)
     }
     fn calque_schema(&self, calque: u32) -> Option<u32> {
         self.0.calque_schema(calque)

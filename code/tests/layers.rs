@@ -8,14 +8,18 @@ use compound::Composes;
 use std::sync::Arc;
 use takalaya::layer::{consolidate, consolidate_into_base, set_conflicts, freeze, Layer, Read, View};
 use takalaya::memory::{Layout, Skeleton};
-use takalaya::reserved::{ASSOC, DANS, KIND, OCTET};
+use takalaya::reserved::{DANS, KIND, OCTET, REGLE};
 
 /// La disposition des calques de test : les familles du remplisseur, et le rôle de tête du vocabulaire.
-const TEST_LAYOUT: Layout = Layout { families: FAMILIES, kind: KIND, anchor: DANS, occurrence: OCTET };
+const TEST_LAYOUT: Layout = Layout { families: FAMILIES, kind: KIND, anchor: DANS, occurrence: OCTET, rule: REGLE };
+/// Le rôle `assoc` de ces bases : D84 ne le réserve plus ; chaque base de ce fichier le crée en premier (`role("assoc")`), il reçoit
+/// le premier id libre d'une base neuve, 39.
+const ASSOC: u32 = 39;
 use takalaya::Takalaya;
 
 fn base() -> (Takalaya, u32, u32, u32, u32) {
     let mut t = Takalaya::new("fr", FAMILIES);
+    assert_eq!(t.role("assoc").unwrap(), ASSOC);
     t.assoc_s("guitare", "corde", 12_400).unwrap();
     t.assoc_s("luthier", "bois", 1).unwrap();
     t.assoc_s("micro", "son", 1).unwrap();
@@ -78,6 +82,7 @@ fn t8_04_two_contexts() {
 #[test]
 fn t8_05_closests_through_layers() {
     let mut t = Takalaya::new("fr", FAMILIES);
+    assert_eq!(t.role("assoc").unwrap(), ASSOC);
     t.assoc_s("math", "science", 2).unwrap(); t.assoc_s("math", "calcul", 3).unwrap();
     t.assoc_s("physique", "science", 4).unwrap();
     let (math, physique, calcul) = (t.id("math").unwrap(), t.id("physique").unwrap(), t.id("calcul").unwrap());
@@ -105,6 +110,7 @@ fn t8_06_freeze_consumes() {
 fn t8_07_fold_cost() {
     use std::time::Instant;
     let mut t = Takalaya::new("fr", FAMILIES);
+    assert_eq!(t.role("assoc").unwrap(), ASSOC);
     let names: Vec<String> = (0..20_000).map(|i| format!("n{i}")).collect();
     for i in 0..20_000usize { for j in 1..=20usize { let k = (i * 7 + j * 13) % 20_000; if k != i { t.assoc_s(&names[i], &names[k], 1).unwrap(); } } }
     let ids: Vec<u32> = (0..20_000).map(|i| t.id(&names[i]).unwrap()).collect();
@@ -140,6 +146,7 @@ fn t8_08_consolidate_equals_view() {
 #[test]
 fn t8_09_compound_merges_into_base() {
     let mut t = Takalaya::new("fr", FAMILIES);
+    assert_eq!(t.role("assoc").unwrap(), ASSOC);
     let e = t.event_s("eat", &[("agent", "cat"), ("patient", "mouse")]).unwrap();
     let sk = t.skeleton_of(e).unwrap();
     let ids = t.ids_clone();
@@ -191,6 +198,7 @@ fn t8_11_set_conflicts_are_reported() {
 #[test]
 fn t8_14_hash_consing_at_consolidation() {
     let mut t = Takalaya::new("fr", FAMILIES);
+    assert_eq!(t.role("assoc").unwrap(), ASSOC);
     t.accumulate_s("cat", "agent", "eat", 0).unwrap(); t.accumulate_s("mouse", "patient", "eat", 0).unwrap();
     let (eat, cat, mouse, agent, patient) = (t.id("eat").unwrap(), t.id("cat").unwrap(), t.id("mouse").unwrap(), t.vocabulary_id("agent").unwrap(), t.vocabulary_id("patient").unwrap());
     let ids = t.ids_clone();

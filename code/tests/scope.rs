@@ -11,7 +11,8 @@ use compound::Composes;
 #[path = "common/scope.rs"]
 mod portee;
 use portee::Portee;
-use takalaya::{Takalaya, TakalayaError, TEMPS, POLARITE};
+use takalaya::schema::SchemaError;
+use takalaya::{Takalaya, TakalayaError};
 
 /// T4.1 — « No dog can fly » : nié, possible, quantifié ; et la question affirmative ne le trouve pas.
 #[test]
@@ -192,19 +193,20 @@ fn t4_13_surface_per_language() {
 }
 
 /// T4.14 — D55 : dans un événement, le mot « temps » et le rôle « temps » ne se confondent pas ;
-/// la valeur d'un rôle de portée vient du vocabulaire, à l'écriture comme à la lecture.
+/// la valeur d'un rôle de portée vient du vocabulaire (une des valeurs de la règle `parmi` du rôle, D82), à l'écriture comme à la lecture.
 #[test]
 fn t4_14_scope_values_come_from_the_vocabulary() {
     let mut t = Takalaya::new("fr", FAMILIES);
+    let p = t.prose().unwrap();                                                         // D84 : la prose d'abord, ses rôles avant `agent`
     let beau = t.event_s("être", &[("agent", "temps"), ("attribut", "beau")]).unwrap();   // « le temps est beau »
     let parti = t.event_s("partir", &[("agent", "il"), ("temps", "passé")]).unwrap();     // « il est parti »
-    assert_ne!(t.id("temps"), Some(TEMPS));
-    assert_eq!(t.render(beau), "être{attribut: beau, agent: temps}");                   // les parties, par id de rôle : attribut (20) avant agent
+    assert_ne!(t.id("temps"), Some(p.temps));
+    assert_eq!(t.render(beau), "être{attribut: beau, agent: temps}");                   // les parties, par id de rôle : attribut (de la prose) avant agent
     assert_eq!(t.tense_s(parti), Some("passé"));
     assert_eq!(t.tense_s(beau), None);
     assert_eq!(t.id("passé"), None);                                                // rien créé dans la langue des textes
     assert_eq!(t.find_s("partir", &[("agent", "il"), ("temps", "passé")]), Some(parti));
     assert_eq!(t.matching_s(Some("partir"), &[("temps", "passé")], &[], &[]), vec![parti]);
     let (voler, nn) = (t.intern("voler").unwrap(), t.intern("nn").unwrap());              // « nn » : un mot, pas une valeur de portée
-    assert_eq!(t.event(voler, &[(POLARITE, nn)]), Err(TakalayaError::NotInVocabulary("nn".to_string())));
+    assert_eq!(t.event(voler, &[(p.polarite, nn)]), Err(TakalayaError::Schema(SchemaError::ValueNotAllowed { role: p.polarite, value: nn })));
 }

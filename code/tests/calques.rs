@@ -5,11 +5,11 @@ mod profile;
 use profile::FAMILIES;
 use rkyv::rancor;
 use takalaya::memory::{ArchivedMemory, Key, Layout, Memory, MemoryError, Skeleton};
-use takalaya::reserved::{CALQUE, DANS, KIND, OCTET};
+use takalaya::reserved::{CALQUE, DANS, KIND, OCTET, REGLE};
 use takalaya::{NodeId, Takalaya, TakalayaError};
 
 /// La disposition des mémoires de ce fichier : les familles du remplisseur, le rôle de tête du vocabulaire, le rôle d'ancrage (D64).
-const TEST_LAYOUT: Layout = Layout { families: FAMILIES, kind: KIND, anchor: DANS, occurrence: OCTET };
+const TEST_LAYOUT: Layout = Layout { families: FAMILIES, kind: KIND, anchor: DANS, occurrence: OCTET, rule: REGLE };
 
 /// Le rôle de T11.1 : un id au-delà de 2²⁴ = 16 777 216, que l'ancienne clé (`famrole = famille << 24 | rôle`) ne savait pas ranger.
 const BIG_ROLE: u32 = 20_000_000;
@@ -151,9 +151,9 @@ fn t11_03_calque_tree() {
     assert_eq!(p.t.id("est_date"), None);                                           // … pas dans la base
     assert_eq!(p.t.id("poc"), Some(p.poc));                                         // une racine est nommée dans la base
     assert!(p.t.is_in_calque(p.est_date, p.poc) && !p.t.is_in_calque(p.est_date, p.vers));
-    // le noyau V3 : des ids réservés à la suite des 55 (D62)
+    // le noyau : des ids réservés (D84 : 38 noms, `dans` 11, `calque` 8)
     assert_eq!(p.t.vocabulary_id("dans"), Some(DANS));
-    assert_eq!((DANS, CALQUE), (56, 60));
+    assert_eq!((DANS, CALQUE), (11, 8));
 }
 
 /// T11.4 — l'ancrage (D64) : la même ligne dans deux fonctions = deux nœuds ; dans la même, un seul, compté deux fois ; la partie
@@ -435,10 +435,10 @@ fn schemas() -> Schemas {
         t.declare_role(python, "argument").unwrap(),
         t.declare_role(python, "décorateur").unwrap(),
     );
-    use takalaya::reserved::{CONTIENT, ORDONNE, UNIQUE, VERS};
+    use takalaya::reserved::{ACCEPTE, CONTIENT, ORDONNE, VERS};
     t.add_rule(py_fichier, CONTIENT, py_fonction).unwrap();
     t.add_rule(py_fichier, CONTIENT, variable).unwrap();
-    t.add_rule(appel, UNIQUE, fonction).unwrap();
+    t.write_rule(appel, &takalaya::schema::RuleSpec::new(ACCEPTE).target(fonction).at_most(1)).unwrap();   // D82 : « unique » = au plus 1
     t.add_rule(appel, ORDONNE, argument).unwrap();
     t.add_rule(fonction, VERS, py_fonction).unwrap();
     let prose = t.prose_schema().unwrap();
@@ -480,7 +480,7 @@ fn t11_10_schema_role_allowed_or_refused() {
     assert!(error.to_string().contains("refusé dans le calque"), "{error}");
 }
 
-/// T11.11 — les règles comme données (D68) : unique, ordonné, accepte, vers, contient.
+/// T11.11 — les règles comme données (D68, D79) : accepte au plus 1 (l'ancien `unique`), ordonné, accepte, vers, contient.
 #[test]
 fn t11_11_rules() {
     let mut s = schemas();
@@ -493,7 +493,7 @@ fn t11_11_rules() {
     let before = s.t.allocated();
     let refuse = |t: &mut Takalaya, parts: &[(NodeId, NodeId)]| t.compound_in(s.est_date, s.appel, parts, 1);
     assert_eq!(refuse(&mut s.t, &[(s.fonction, other), (s.fonction, s.est_date)]),
-        Err(TakalayaError::Schema(SchemaError::RoleRepeated { head_type: s.appel, role: s.fonction })));
+        Err(TakalayaError::Schema(SchemaError::TooMany { head_type: s.appel, role: s.fonction, at_most: 1, found: 2 })));
     assert_eq!(refuse(&mut s.t, &[(s.fonction, other), (s.argument, s.x)]),
         Err(TakalayaError::Schema(SchemaError::RankRequired { head_type: s.appel, role: s.argument })));
     assert_eq!(refuse(&mut s.t, &[(s.fonction, other), (s.decorateur, s.x)]),
@@ -509,26 +509,27 @@ fn t11_11_rules() {
     assert_eq!(s.t.put_in(y, s.fichier, Some(s.appel)),
         Err(TakalayaError::Schema(SchemaError::TypeNotContained { container_type: s.py_fichier, member_type: s.appel })));
     assert_eq!(s.t.allocated(), before + 2);                                         // FORME_DATE et y, rien d'autre
-    // seuls les cinq rôles de règle s'écrivent par add_rule
+    // seules les neuf sortes de règle s'écrivent (D82)
     assert_eq!(s.t.add_rule(s.appel, DANS, s.fonction), Err(TakalayaError::NotARule(DANS)));
 }
 
-/// T11.12 — deux corpus, deux `valeur` ; `schéma:prose` adopte les réservés de la langue naturelle (leurs ids ne bougent pas) ; la
-/// prose s'écrit dans un article, un rôle de Cortex adopté par le schéma passe.
+/// T11.12 — deux corpus, deux `valeur` ; `schéma:prose` écrit le vocabulaire de la langue naturelle comme des données (D84 : ses noms
+/// restent dans la table du vocabulaire) ; la prose s'écrit dans un article, un rôle de Cortex adopté par le schéma passe.
 #[test]
 fn t11_12_two_vocabularies() {
     let mut s = schemas();
-    use takalaya::reserved::{KIND, NON, POLARITE, VALEUR};
+    use takalaya::reserved::KIND;
+    let p = s.t.prose_ids().unwrap();
     let py_valeur = s.t.declare_role(s.python, "valeur").unwrap();
-    assert_ne!(py_valeur, VALEUR);
+    assert_ne!(py_valeur, p.valeur);
     assert_eq!(s.t.declare_role(s.python, "valeur").unwrap(), py_valeur);           // idempotent
     assert_eq!(s.t.resolve_name_in("vocabulaire", "valeur", s.python), Ok(Some(py_valeur)));
-    assert_eq!(s.t.resolve_name_in("vocabulaire", "valeur", s.prose), Ok(Some(VALEUR)));  // la base : le réservé
-    assert_eq!(s.t.vocabulary_id("valeur"), Some(VALEUR));
+    assert_eq!(s.t.resolve_name_in("vocabulaire", "valeur", s.prose), Ok(Some(p.valeur)));  // la base : le nom global de la prose
+    assert_eq!(s.t.vocabulary_id("valeur"), Some(p.valeur));
     assert_eq!(s.t.prose_schema().unwrap(), s.prose);                                // idempotent
     let members = s.t.calque_members(s.prose, None);
-    assert!(members.contains(&POLARITE) && members.contains(&VALEUR) && !members.contains(&KIND) && !members.contains(&DANS));
-    assert_eq!(s.t.calque_parent(POLARITE), Some(s.prose));
+    assert!(members.contains(&p.polarite) && members.contains(&p.valeur) && !members.contains(&KIND) && !members.contains(&DANS));
+    assert_eq!(s.t.calque_parent(p.polarite), Some(s.prose));
     // la prose dans un article : un rôle réservé adopté, un rôle de Cortex adopté
     let (john, born) = (s.t.intern_in_calque(s.article, "John Stafford", None).unwrap(), s.t.intern("born").unwrap());
     let agent = s.t.role("agent").unwrap();
@@ -537,7 +538,7 @@ fn t11_12_two_vocabularies() {
         Err(TakalayaError::Schema(SchemaError::RoleNotAllowed { calque: s.article, role: agent, calque_type: s.article_type })));
     assert_eq!(s.t.allocated(), before);
     s.t.adopt_in_schema(s.prose, agent).unwrap();
-    let fact = s.t.event_in(s.article, born, &[(agent, john), (POLARITE, NON)]).unwrap();
+    let fact = s.t.event_in(s.article, born, &[(agent, john), (p.polarite, p.non)]).unwrap();
     assert!(s.t.is_negated(fact) && s.t.calque_parent(fact) == Some(s.article));
     assert_eq!(s.t.adopt_in_schema(s.python, agent), Err(TakalayaError::AlreadyInCalque { node: agent, calque: s.prose }));
     assert_eq!(s.t.declare_type(s.est_date, "t"), Err(TakalayaError::NotASchema(s.est_date)));
@@ -546,7 +547,6 @@ fn t11_12_two_vocabularies() {
 // ═══════════════════════════════ pas 5 — F10 les versions posées, F7 les étendues et le rendu (D69, D70) ═══════════════════════════════
 
 use takalaya::layer::Read;
-use takalaya::reserved::ASSOC;
 
 /// T11.13 — l'exemple guitare de l'étape 8 (SPEC 5.11.3), à travers une version de la façade posée sur toute la base : 12 403 / 0 / 1 ;
 /// la base n'a pas bougé ; `rewind_version` jette l'ouvert ; `fold_into` verse la version.
@@ -554,26 +554,27 @@ use takalaya::reserved::ASSOC;
 fn t11_13_guitar_through_a_version() {
     let mut t = Takalaya::new("fr", FAMILIES);
     let (g, c, l, m) = (t.intern("guitare").unwrap(), t.intern("corde").unwrap(), t.intern("luthier").unwrap(), t.intern("micro").unwrap());
-    t.accumulate(g, ASSOC, c, 12_400).unwrap();
+    let assoc = t.role("assoc").unwrap();                                            // D84 : un rôle comme un autre
+    t.accumulate(g, assoc, c, 12_400).unwrap();
     let v = t.open_version(None).unwrap();
-    t.version_accumulate(v, g, ASSOC, c, 3).unwrap();
-    t.version_accumulate(v, g, ASSOC, l, 2).unwrap();
+    t.version_accumulate(v, g, assoc, c, 3).unwrap();
+    t.version_accumulate(v, g, assoc, l, 2).unwrap();
     t.commit_version(v).unwrap();                                                    // v1
-    t.version_set(v, g, ASSOC, l, 0).unwrap();
+    t.version_set(v, g, assoc, l, 0).unwrap();
     t.commit_version(v).unwrap();                                                    // v2
-    t.version_accumulate(v, g, ASSOC, m, 1).unwrap();                                // v3, ouvert
-    assert_eq!(t.version_weight(v, g, ASSOC, c).unwrap(), Some(12_403));
-    assert_eq!(t.version_weight(v, g, ASSOC, l).unwrap(), Some(0));
-    assert_eq!(t.version_weight(v, g, ASSOC, m).unwrap(), Some(1));
-    assert_eq!((t.weight(g, ASSOC, c), t.weight(g, ASSOC, l), t.weight(g, ASSOC, m)), (Some(12_400), None, None));
+    t.version_accumulate(v, g, assoc, m, 1).unwrap();                                // v3, ouvert
+    assert_eq!(t.version_weight(v, g, assoc, c).unwrap(), Some(12_403));
+    assert_eq!(t.version_weight(v, g, assoc, l).unwrap(), Some(0));
+    assert_eq!(t.version_weight(v, g, assoc, m).unwrap(), Some(1));
+    assert_eq!((t.weight(g, assoc, c), t.weight(g, assoc, l), t.weight(g, assoc, m)), (Some(12_400), None, None));
     t.rewind_version(v).unwrap();                                                    // v3 jeté
-    assert_eq!(t.version_weight(v, g, ASSOC, m).unwrap(), None);
-    assert_eq!(t.version_weight(v, g, ASSOC, c).unwrap(), Some(12_403));
+    assert_eq!(t.version_weight(v, g, assoc, m).unwrap(), None);
+    assert_eq!(t.version_weight(v, g, assoc, c).unwrap(), Some(12_403));
     let w = t.open_version(None).unwrap();                                           // une autre pile ne voit rien
-    assert_eq!(t.version_weight(w, g, ASSOC, c).unwrap(), Some(12_400));
+    assert_eq!(t.version_weight(w, g, assoc, c).unwrap(), Some(12_400));
     assert_eq!(t.fold_into(v).unwrap(), 0);
-    assert_eq!((t.weight(g, ASSOC, c), t.weight(g, ASSOC, l)), (Some(12_403), Some(0)));
-    assert_eq!(t.version_weight(v, g, ASSOC, c), Err(TakalayaError::NoVersion(v)));
+    assert_eq!((t.weight(g, assoc, c), t.weight(g, assoc, l)), (Some(12_403), Some(0)));
+    assert_eq!(t.version_weight(v, g, assoc, c), Err(TakalayaError::NoVersion(v)));
     t.drop_version(w).unwrap();
     assert_eq!(t.drop_version(w), Err(TakalayaError::NoVersion(w)));
 }
@@ -634,7 +635,8 @@ fn t11_14_version_on_a_file() {
     let (appel, fonction) = (t.intern("appel").unwrap(), t.role("fonction").unwrap());
     assert_eq!(t.version_compound_in(v, f.p.ecrire, appel, &[(fonction, f.p.est_date)], 1),
         Err(TakalayaError::OutsideVersion { calque: f.p.dates, node: f.p.ecrire }));
-    assert_eq!(t.version_accumulate(v, f.p.ecrire, ASSOC, f.p.est_date, 1),
+    let assoc = t.role("assoc").unwrap();
+    assert_eq!(t.version_accumulate(v, f.p.ecrire, assoc, f.p.est_date, 1),
         Err(TakalayaError::OutsideVersion { calque: f.p.dates, node: f.p.ecrire }));
     assert_eq!(t.version_replace(w, f.literal, new_literal),
         Err(TakalayaError::OutsideVersion { calque: f.p.vers, node: f.literal }));
@@ -1095,11 +1097,15 @@ fn t11_21_scope_rules() {
     // les règles sont des données : une règle de plus, et la compréhension ne voit plus la classe
     p.t.add_rule(p.classe_type, takalaya::reserved::INVISIBLE_DEPUIS, p.comprehension_type).unwrap();
     assert_eq!(p.t.resolve_name("a", p.comprehension), Some(p.a_fichier));
-    // une classe dans la classe : `classe →invisible_depuis→ classe` serait une arête réflexive (D13) ; la cible `calque` (la nature)
-    // dit « depuis tout calque contenu »
+    // une classe dans la classe : la règle `invisible_depuis{classe}` rangée dans `classe` est un nœud (D79), aucune arête n'est
+    // réflexive — elle s'écrit ; la cible `calque` (la nature) dit « depuis tout calque contenu »
     let interne = p.t.create_calque(Some(p.classe), p.classe_type, "Interne").unwrap();
     assert_eq!(p.t.resolve_name("a", interne), Some(p.a_classe));
-    assert_eq!(p.t.add_rule(p.classe_type, takalaya::reserved::INVISIBLE_DEPUIS, p.classe_type), Err(TakalayaError::Memory(MemoryError::Reflexive)));
+    let classe_de_classe = p.t.add_rule(p.classe_type, takalaya::reserved::INVISIBLE_DEPUIS, p.classe_type).unwrap();
+    assert_eq!(p.t.resolve_name("a", interne), Some(p.a_fichier));
+    assert!(p.t.memory().links(p.classe_type, FAMILIES.nature, takalaya::reserved::INVISIBLE_DEPUIS).is_empty());   // aucune arête de règle
+    p.t.retire_rule(classe_de_classe).unwrap();
+    assert_eq!(p.t.resolve_name("a", interne), Some(p.a_classe));                      // retirée : la classe interne revoit la classe
     p.t.add_rule(p.classe_type, takalaya::reserved::INVISIBLE_DEPUIS, CALQUE).unwrap();
     assert_eq!(p.t.resolve_name("a", interne), Some(p.a_fichier));
     assert_eq!(p.t.resolve_name("a", p.classe), Some(p.a_classe));                     // la classe se voit toujours elle-même
@@ -1202,8 +1208,9 @@ fn t11_22_type_and_role_of_the_same_name() {
     assert_eq!(t.calque_type(nom_du_parametre), Some(parametre_type));
     assert_eq!(t.compound_in(est_date, parametre_type, &[(annotation_role, base)], 1),
         Err(TakalayaError::Schema(SchemaError::RoleNotAccepted { head_type: parametre_type, role: annotation_role })));  // celle du type
-    assert!(t.links_in_family(parametre_role, FAMILIES.nature, ACCEPTE).is_empty());
-    assert!(t.links_in_family(parametre_type, FAMILIES.nature, VERS).is_empty());
+    let sorts = |t: &Takalaya, entry: NodeId| -> Vec<NodeId> { t.rules_of(entry).into_iter().map(|rule| t.rule(rule).unwrap().spec.sort).collect() };
+    assert_eq!(sorts(&t, parametre_role), vec![VERS]);                                // D79 : chaque règle rangée dans son entrée
+    assert_eq!(sorts(&t, parametre_type), vec![ACCEPTE]);
     // le type `paramètre` n'est pas un rôle : en partie d'un composé, refusé
     assert_eq!(t.compound_in(est_date, definition_type, &[(parametre_type, base)], 1),
         Err(TakalayaError::Schema(SchemaError::RoleNotAllowed { calque: est_date, role: parametre_type, calque_type: fonction_type })));

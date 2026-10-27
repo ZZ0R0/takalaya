@@ -274,6 +274,9 @@ impl Takalaya {
             for &(old_node_id, count) in denotes {
                 if let Some(&new_node_id) = id_map.get(&old_node_id) {
                     match takalaya.symbols.label_of(lang_id, text) {
+                        // un réservé est déjà nommé par `Takalaya::new` : le redénoter doublerait son compte (la copie de la copie
+                        // ne serait plus la copie, T11.28)
+                        Some(label_id) if takalaya.symbols.denotes_of(lang_id, label_id).iter().any(|&(node_id, _)| node_id == new_node_id) => {}
                         Some(label_id) => takalaya.symbols.denote(lang_id, label_id, new_node_id, count),
                         None => {
                             takalaya.symbols.bind(lang_id, text, new_node_id)?;

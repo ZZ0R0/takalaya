@@ -7,7 +7,7 @@ use profile::{Profil, FAMILIES};
 #[path = "common/compound.rs"]
 mod compound;
 use compound::Composes;
-use takalaya::{Families, Takalaya, TakalayaError, SIMILAIRE, VERBE};
+use takalaya::{Families, Takalaya, TakalayaError, SIMILAIRE};
 
 /// Le même remplissage pour toutes les bases : quatre co-occurrences, trois phrases, une déduction de nuit, le sommeil.
 fn fill(t: &mut Takalaya) {
@@ -78,8 +78,10 @@ fn t10_11_answers_do_not_depend_on_family_numbers() {
     assert_eq!(b.find_s("build", &[("agent", "army"), ("patient", "dam")]), Some(event));
     assert_eq!((a.compound_count(event), b.compound_count(event)), (Some(2), Some(2)));
     assert_eq!(a.matching_s(Some("build"), &[("patient", "dam")], &[], &[]), b.matching_s(Some("build"), &[("patient", "dam")], &[], &[]));
-    assert!(a.is(build, VERBE) && b.is(build, VERBE));
-    assert_eq!(a.members(VERBE), b.members(VERBE));
+    let (verbe_a, verbe_b) = (a.prose_ids().unwrap().verbe, b.prose_ids().unwrap().verbe);
+    assert_eq!(verbe_a, verbe_b);                                     // la prose est écrite au même moment dans les deux bases
+    assert!(a.is(build, verbe_a) && b.is(build, verbe_b));
+    assert_eq!(a.members(verbe_a), b.members(verbe_b));
     assert_eq!(a.derived(math, SIMILAIRE), b.derived(math, SIMILAIRE));
     assert_eq!(a.to_text(), b.to_text());
     // sur le disque : l'arête army →agent→ build est rangée sous l'octet 1 dans a, sous l'octet 5 dans b

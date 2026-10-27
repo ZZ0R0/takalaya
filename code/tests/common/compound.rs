@@ -25,7 +25,7 @@ impl Composes for Takalaya {
     fn parts_s(&mut self, parts: &[(&str, &str)]) -> Result<Vec<(NodeId, NodeId)>, TakalayaError> {
         let mut ids = Vec::with_capacity(parts.len());
         for (role, part) in parts {
-            let role = self.role(role)?;
+            let role = crate::profile::role_s(self, role)?;
             ids.push((role, self.value(role, part)?));
         }
         Ok(ids)
@@ -50,7 +50,7 @@ impl Composes for Takalaya {
         let verb = self.intern(verb)?;
         let mut ids = Vec::with_capacity(parts.len());
         for (role, part) in parts {
-            ids.push((self.role(role)?, *part));
+            ids.push((crate::profile::role_s(self, role)?, *part));
         }
         self.event(verb, &ids)
     }

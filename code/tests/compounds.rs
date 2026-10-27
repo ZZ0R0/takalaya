@@ -9,7 +9,7 @@ use nature::Nature;
 mod compound;
 use compound::Composes;
 use std::time::Instant;
-use takalaya::{Takalaya, TakalayaError, EVENEMENT, VERBE};
+use takalaya::{Takalaya, TakalayaError};
 
 /// T2.8 — même structure, participants dans l'ordre inverse → même id, compte 2.
 #[test]
@@ -58,13 +58,16 @@ fn t2_10_skeleton_roundtrip_and_refusal() {
 #[test]
 fn t2_11_render_and_text() {
     let mut t = Takalaya::new("fr", FAMILIES);
+    t.prose().unwrap();
+    let prose_names = t.notion_count();                              // D84 : les noms de la prose sont des notions de la base (41)
     let g = t.group_s("mouse", &[("attribut", "blue")]).unwrap();
     let e = t.event_s("eat", &[("agent", "cat"), ("patient", "blue mouse")]).unwrap();
     let _ = g;
     let e2 = t.event_s("eat", &[("agent", "cat"), ("patient", "mouse")]).unwrap();
     assert_ne!(e, e2);
-    // eat, cat, mouse, blue, "blue mouse" + les rôles agent, patient (des notions aussi ; attribut est réservé)
-    assert_eq!(t.notion_count(), 7);
+    // eat, cat, mouse, blue, "blue mouse" + les rôles agent, patient (des notions aussi ; attribut est de la prose)
+    assert_eq!(prose_names, 41);
+    assert_eq!(t.notion_count() - prose_names, 7);
     let text = t.to_text();
     assert!(text.contains("cat\n  --agent--> eat 2\n"), "{text}");
     assert!(text.contains("= eat{agent: cat, patient: mouse} 1"), "{text}");
@@ -167,7 +170,8 @@ fn t2_20_event_feeds_the_profile() {
     assert_eq!(t.weight(army, agent, build), Some(4));            // la projection : army →agent→ build, +1
     assert_eq!(t.weight(dam, patient, build), Some(1));
     assert_eq!(t.render(e), "build{agent: army, patient: dam}");
-    assert!(t.is(e, EVENEMENT) && t.is(build, VERBE));            // la nature de l'événement se déduit de sa tête
+    let p = t.prose_ids().unwrap();
+    assert!(t.is(e, p.evenement) && t.is(build, p.verbe));        // la nature de l'événement se déduit de sa tête (la règle `par_tête` de `événement`, D82)
 }
 
 /// T2.19 — performance : 100 000 événements à 3 rôles, matching < 1 ms, occurrences < 1 ms.

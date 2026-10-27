@@ -224,25 +224,12 @@ impl ArchivedView {
 
     // ════ les natures ════
 
-    /// is — À quoi ça sert : « ce nœud est-il un … ? », la règle de `Takalaya::has_nature` : par son arête, ou par la nature de sa tête.
-    /// Exemple : `is(build, VERBE)` vrai ; `is(61, EVENEMENT)` vrai (sa tête est un verbe) ; `is(61, COMPOSE)` vrai ; `is(army, ROLE)` faux.
-    /// Ce qu'elle fait : l'arête (nature, EST, nature demandée) ; sinon la nature que la tête doit avoir (EVENEMENT → VERBE, GROUPE → NOM,
-    /// QUANTITE → UNITE, COMPOSE → aucune) et la récursion sur la tête.
+    /// is — À quoi ça sert : « ce nœud est-il un … ? », la règle de `Takalaya::has_nature` : par son arête, ou par la nature de sa tête
+    /// (les règles `par_tête` du schéma, D82, lues dans le fichier).
+    /// Exemple : `is(build, verbe)` vrai ; `is(61, événement)` vrai (sa tête est un verbe) ; `is(61, COMPOSE)` vrai ; `is(army, ROLE)` faux.
+    /// Ce qu'elle fait : `schema::is_nature` sur la vue archivée, sans cache.
     pub fn is(&self, node_id: NodeId, nature_node_id: NodeId) -> bool {
-        if self.memory().has(node_id, self.families().nature, EST, nature_node_id) {
-            return true;
-        }
-        let head_nature_node_id = match nature_node_id {
-            EVENEMENT => VERBE,
-            GROUPE => NOM,
-            QUANTITE => UNITE,
-            COMPOSE => 0,
-            _ => return false,
-        };
-        let Some(head_node_id) = self.memory().head(node_id) else {
-            return false;
-        };
-        nature_node_id == COMPOSE || self.is(head_node_id, head_nature_node_id)
+        crate::schema::is_nature(self, &crate::schema::uncached(self), node_id, nature_node_id)
     }
 
     /// members — Exemple : `members(ROLE)` rend les 23 rôles réservés puis ceux du run, par id. Ce qu'elle fait : les sources de la tranche
@@ -461,23 +448,28 @@ impl ArchivedView {
         self.memory().depth(compound_node_id)
     }
 
-    /// is_negated — Ce qu'elle fait : `has_part(composé, POLARITE, NON)`.
+    /// is_negated — Ce qu'elle fait : la règle de `Takalaya::is_negated` : une des paires de l'office `négation` (D83) est une partie.
     pub fn is_negated(&self, compound_node_id: NodeId) -> bool {
-        self.memory().has_part(compound_node_id, POLARITE, NON)
+        crate::schema::is_negated_in(self, compound_node_id, &crate::schema::negation_pairs(self))
     }
 
-    /// modality / tense / aspect / quantifier — Ce qu'elles font : `part` avec le rôle réservé (étape 4).
+    /// prose_role — Ce qu'elle fait : un rôle de la prose par son nom dans le vocabulaire (D84 : les noms de la prose sont globaux).
+    fn prose_role(&self, name: &str) -> Option<NodeId> {
+        self.vocabulary_id(name)
+    }
+
+    /// modality / tense / aspect / quantifier — Ce qu'elles font : `part` avec le rôle de la prose de ce nom (rien sans prose).
     pub fn modality(&self, compound_node_id: NodeId) -> Option<NodeId> {
-        self.part(compound_node_id, MODALITE)
+        self.part(compound_node_id, self.prose_role("modalité")?)
     }
     pub fn tense(&self, compound_node_id: NodeId) -> Option<NodeId> {
-        self.part(compound_node_id, TEMPS)
+        self.part(compound_node_id, self.prose_role("temps")?)
     }
     pub fn aspect(&self, compound_node_id: NodeId) -> Option<NodeId> {
-        self.part(compound_node_id, ASPECT)
+        self.part(compound_node_id, self.prose_role("aspect")?)
     }
     pub fn quantifier(&self, group_node_id: NodeId) -> Option<NodeId> {
-        self.part(group_node_id, QUANT)
+        self.part(group_node_id, self.prose_role("quant")?)
     }
 
     // ════ les colonnes ════
@@ -487,17 +479,20 @@ impl ArchivedView {
         self.memory().numeric(node_id)
     }
 
-    /// quantities — Ce qu'elle fait : la règle de `Takalaya::quantities` : pour chaque cible du rôle, (valeur de sa partie `valeur`, sa
-    /// tête, sa partie `cmp`, le compte) ; une cible qui n'est pas une quantité est sautée.
+    /// quantities — Ce qu'elle fait : la règle de `Takalaya::quantities` : pour chaque cible du rôle, (le nombre de sa partie à un rôle
+    /// de l'office `mesure`, D83 ; sa tête ; sa partie au rôle `cmp` de la prose ; le compte) ; une cible qui n'est pas une quantité est
+    /// sautée.
     pub fn quantities(&self, source_node_id: NodeId, role_node_id: NodeId) -> Vec<(f64, NodeId, Option<NodeId>, Count)> {
         let memory = self.memory();
+        let measure_roles = crate::schema::office_roles(self, OFFICE_MESURE);
+        let cmp_role = self.prose_role("cmp");
         memory
             .links(source_node_id, self.families().stats, role_node_id)
             .into_iter()
             .filter_map(|(node_id, count)| {
                 let unit = memory.head(node_id)?;
-                let value = memory.numeric(memory.part(node_id, VALEUR)?)?;
-                Some((value, unit, memory.part(node_id, CMP), count))
+                let value = measure_roles.iter().find_map(|&measure_role| memory.numeric(memory.part(node_id, measure_role)?))?;
+                Some((value, unit, cmp_role.and_then(|cmp_role| memory.part(node_id, cmp_role)), count))
             })
             .collect()
     }
@@ -588,6 +583,27 @@ impl ArchivedView {
         calque::is_in_subtree(self, node_id, calque_node_id)
     }
 
+    /// rules_of — Exemple (D79) : `rules_of(fonction)` rend les règles actives rangées dans `fonction`, lues dans le fichier. Ce qu'elle
+    /// fait : `schema::rules_in`.
+    pub fn rules_of(&self, anchor_node_id: NodeId) -> Vec<NodeId> {
+        crate::schema::rules_in(self, anchor_node_id).into_iter().map(|rule| rule.id).collect()
+    }
+
+    /// rule — Exemple : `rule(950)` rend la règle `contient fonction`, comme `Takalaya::rule`. Ce qu'elle fait : `schema::read_rule`.
+    pub fn rule(&self, rule_node_id: NodeId) -> Option<crate::schema::Rule> {
+        crate::schema::read_rule(self, rule_node_id)
+    }
+
+    /// effective_rules — Ce qu'elle fait (D81) : `schema::effective_rules` sur le fichier.
+    pub fn effective_rules(&self, node_id: NodeId) -> Vec<crate::schema::Rule> {
+        crate::schema::effective_rules(self, node_id)
+    }
+
+    /// offices — Exemple (D83) : `offices(OFFICE_NEGATION)` rend `[(r, polarité, Some(non))]`. Ce qu'elle fait : `schema::offices`.
+    pub fn offices(&self, office_node_id: NodeId) -> Vec<(NodeId, NodeId, Option<NodeId>)> {
+        crate::schema::offices(self, office_node_id)
+    }
+
     /// calque_schema — Exemple : `calque_schema(est_date)` rend `Some(schéma:python)`. Ce qu'elle fait : `schema::schema_of`.
     pub fn calque_schema(&self, calque_node_id: NodeId) -> Option<NodeId> {
         crate::schema::schema_of(self, calque_node_id).map(|(_, schema_node_id)| schema_node_id)
@@ -618,7 +634,7 @@ impl ArchivedView {
             candidates.retain(|&node_id| has_nature(node_id));
             calque::Lookup::from_candidates(candidates)
         };
-        match calque::resolve_scoped(self, from_node_id, &lookup) {
+        match calque::resolve_scoped(self, &crate::schema::uncached(self), from_node_id, &lookup) {
             calque::Scoped::Found(node_id) => Ok(Some(node_id)),
             calque::Scoped::Closed => Ok(None),
             calque::Scoped::Open => Ok(self.id_in(lang_id, text).filter(|&node_id| has_nature(node_id))),

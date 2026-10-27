@@ -5,35 +5,40 @@ use profile::{Profil, FAMILIES};
 #[path = "common/nature.rs"]
 mod nature;
 use nature::Nature;
-use takalaya::{Takalaya, TakalayaError, RESERVED, TEMPS, NON, ATTRIBUT, NOTION, ROLE, POLARITE, ASSOC};
+use takalaya::schema::SchemaError;
+use takalaya::{Takalaya, TakalayaError, RESERVED, NOTION, ROLE};
 use takalaya::memory::MemoryError;
 use takalaya::symbols::SymbolError;
 
-/// T2.1 — les réservés ont leurs ids par construction : 1..=34, dans l'ordre de RESERVED.
+/// T2.1 — les réservés ont leurs ids par construction : 1..=38, dans l'ordre de RESERVED (D84 : le noyau que le moteur exécute ; le
+/// vocabulaire de la prose — `assoc`, `is_a`, `verbe`, `non`… — n'y est plus : une base neuve ne le connaît pas).
 #[test]
 fn t2_01_reserved_ids_by_construction() {
     let t = Takalaya::new("fr", FAMILIES);
     assert_eq!(t.vocabulary_id("kind"), Some(1));
-    assert_eq!(t.vocabulary_id("assoc"), Some(2));
-    assert_eq!(t.vocabulary_id("is_a"), Some(3));
-    assert_eq!(t.vocabulary_id("est"), Some(4));
-    assert_eq!(t.vocabulary_id("tête"), Some(19));
-    assert_eq!(t.vocabulary_id("attribut"), Some(20));
-    assert_eq!(t.vocabulary_id("réservé"), Some(21));
-    assert_eq!(t.vocabulary_id("verbe"), Some(33));
-    assert_eq!(t.vocabulary_id("unité"), Some(35));
-    assert_eq!(t.vocabulary_id("non"), Some(36));
-    assert_eq!(t.vocabulary_id("<="), Some(52));
-    assert_eq!(t.vocabulary_id("axe"), Some(55));
-    assert_eq!(t.vocabulary_id("dans"), Some(56));            // étape 11 (D62) : le noyau V3 suit les 55, qui gardent leurs ids
-    assert_eq!(t.vocabulary_id("ordonné"), Some(66));
-    assert_eq!(RESERVED.len(), 69);
-    let (kind, verbe) = (t.vocabulary_id("kind").unwrap(), t.vocabulary_id("verbe").unwrap());
+    assert_eq!(t.vocabulary_id("est"), Some(2));
+    assert_eq!(t.vocabulary_id("réservé"), Some(3));
+    assert_eq!(t.vocabulary_id("notion"), Some(4));
+    assert_eq!(t.vocabulary_id("rôle"), Some(6));
+    assert_eq!(t.vocabulary_id("calque"), Some(8));
+    assert_eq!(t.vocabulary_id("dans"), Some(11));
+    assert_eq!(t.vocabulary_id("octet"), Some(14));
+    assert_eq!(t.vocabulary_id("≈"), Some(15));
+    assert_eq!(t.vocabulary_id("règle"), Some(18));
+    assert_eq!(t.vocabulary_id("contient"), Some(24));
+    assert_eq!(t.vocabulary_id("office"), Some(32));
+    assert_eq!(t.vocabulary_id("office:mesure"), Some(38));
+    assert_eq!(RESERVED.len(), 38);
+    for prose_name in ["assoc", "is_a", "polarité", "verbe", "non", "axe", "dénote", "alias", "unique"] {
+        assert_eq!(t.vocabulary_id(prose_name), None, "{prose_name} n'est plus réservé");
+    }
+    let (kind, contient) = (t.vocabulary_id("kind").unwrap(), t.vocabulary_id("contient").unwrap());
     assert!(t.is_id_s(kind, "réservé") && t.is_id_s(kind, "rôle"));
-    assert!(t.is_id_s(verbe, "réservé") && !t.is_id_s(verbe, "rôle"));
+    assert!(t.is_id_s(contient, "réservé") && !t.is_id_s(contient, "rôle"));     // une sorte de règle est une valeur, pas un rôle
     assert_eq!(t.id("kind"), None);        // D55 : un nom du vocabulaire n'est pas un mot des textes
     assert_eq!(t.notion_count(), 0);            // les réservés ne comptent pas comme notions de l'utilisateur
     assert_eq!(t.global_links_count(), 0);      // ni leurs natures comme liens de profil
+    assert_eq!(t.allocated(), 39);              // le premier mot d'une base neuve reçoit 39 (70 avant D84)
 }
 
 /// T2.2 — un lien de profil typé : la tranche d'un rôle.
@@ -95,7 +100,7 @@ fn t2_06_nature_is_read() {
     assert!(t.is_id_s(agent, "rôle") && t.is_id_s(agent, "notion"));
     assert_eq!(t.id("agent"), None);
     assert!(!t.is_s("army", "rôle"));
-    assert_eq!(t.role_count(), 36 + 1);                       // les 36 rôles réservés (23 de l'étape 2, 10 du noyau V3, D62, 3 de D74–D75) + agent
+    assert_eq!(t.role_count(), 15 + 1);                       // les 15 rôles réservés (D84 : kind, est, type, dans, importe, rang, octet, ≈, instance, exception, sorte, cible, au_moins, au_plus, pour) + agent
     assert!(t.members_s("rôle").contains(&"agent"));
     assert!(!t.is_s("army", "zzz"));                             // nature inconnue : faux, rien créé
     let n = t.notion_count();
@@ -128,26 +133,28 @@ fn t2_07_errors_and_persistence() {
 }
 
 /// T2.8 — D55 : deux tables. Le vocabulaire (table 0) et la langue des textes, choisie par `new`.
-/// Un mot du texte égal à un nom du vocabulaire est une notion à part ; la valeur d'un rôle fermé est un mot du vocabulaire.
+/// Un mot du texte égal à un nom du vocabulaire est une notion à part ; la valeur d'un rôle fermé est une de ses valeurs (D82 : la règle
+/// `parmi` de `polarité`, écrite par `schéma:prose`, D84).
 #[test]
 fn t2_08_vocabulary_and_text_language_are_two_tables() {
     let mut t = Takalaya::new("fr", FAMILIES);
+    let p = t.prose().unwrap();
     assert_eq!(t.text_lang(), "fr");
     // « le temps est beau » : le MOT temps n'est pas le RÔLE temps
     let (mot_temps, beau) = (t.intern("temps").unwrap(), t.intern("beau").unwrap());
-    t.accumulate(mot_temps, ATTRIBUT, beau, 1).unwrap();
-    assert_ne!(mot_temps, TEMPS);
-    assert_eq!(t.vocabulary_id("temps"), Some(TEMPS));
-    assert_eq!(t.role("temps").unwrap(), TEMPS);                  // un nom de rôle se résout dans le vocabulaire
-    assert!(t.is(mot_temps, NOTION) && !t.is(mot_temps, ROLE) && t.is(TEMPS, ROLE));
-    // la valeur d'un rôle fermé (portée) est un mot du vocabulaire
+    t.accumulate(mot_temps, p.attribut, beau, 1).unwrap();
+    assert_ne!(mot_temps, p.temps);
+    assert_eq!(t.vocabulary_id("temps"), Some(p.temps));
+    assert_eq!(t.role("temps").unwrap(), p.temps);                // un nom de rôle se résout dans le vocabulaire
+    assert!(t.is(mot_temps, NOTION) && !t.is(mot_temps, ROLE) && t.is(p.temps, ROLE));
+    // la valeur d'un rôle fermé (portée) est une des valeurs de son rôle
     let pingouin = t.intern("pingouin").unwrap();
-    t.accumulate(pingouin, POLARITE, NON, 1).unwrap();
-    assert_eq!(t.weight(pingouin, POLARITE, NON), Some(1));
+    t.accumulate(pingouin, p.polarite, p.non, 1).unwrap();
+    assert_eq!(t.weight(pingouin, p.polarite, p.non), Some(1));
     assert_eq!(t.id("non"), None);                                // « non » n'est pas un mot des textes
     let nn = t.intern("nn").unwrap();                             // un MOT, pas une valeur de portée
-    assert_eq!(t.accumulate(pingouin, POLARITE, nn, 1), Err(TakalayaError::NotInVocabulary("nn".to_string())));
-    assert_eq!(t.weight(pingouin, POLARITE, nn), None);           // refusé : aucun lien
+    assert_eq!(t.accumulate(pingouin, p.polarite, nn, 1), Err(TakalayaError::Schema(SchemaError::ValueNotAllowed { role: p.polarite, value: nn })));
+    assert_eq!(t.weight(pingouin, p.polarite, nn), None);         // refusé : aucun lien
     // la langue des textes est sauvée avec la base
     let path = std::env::temp_dir().join("takalaya_t2_08.rkyv");
     t.save(&path).unwrap();
@@ -155,9 +162,12 @@ fn t2_08_vocabulary_and_text_language_are_two_tables() {
     std::fs::remove_file(&path).ok();
     assert_eq!(back.text_lang(), "fr");
     assert_eq!(back.id("temps"), Some(mot_temps));
-    // une autre langue de textes : le même vocabulaire, aux mêmes ids
-    let en = Takalaya::new("en", FAMILIES);
-    assert_eq!((en.text_lang(), en.vocabulary_id("temps"), en.vocabulary_id("non")), ("en", Some(TEMPS), Some(NON)));
+    assert_eq!(back.prose_ids(), Some(p));                        // la prose est une donnée de la base : relue par ses noms
+    // une autre langue de textes : la même prose, écrite au même moment, aux mêmes ids
+    let mut en = Takalaya::new("en", FAMILIES);
+    let p_en = en.prose().unwrap();
+    assert_eq!((en.text_lang(), en.vocabulary_id("temps"), en.vocabulary_id("non")), ("en", Some(p.temps), Some(p.non)));
+    assert_eq!(p_en, p);
 }
 
 /// T2.9 — D55 : le nom du vocabulaire ne peut pas être la langue des textes.
@@ -180,7 +190,8 @@ fn t2_10_ids_api_roles_explicit() {
     assert_eq!(t.weight_all(army, build), Some(5));
     assert_eq!(t.links(army, agent), vec![(build, 3)]);
     assert_eq!(t.links_all(army), vec![(build, 5)]);
-    assert_eq!(t.pmi(army, ASSOC, build), None);                  // aucun lien `assoc` n'a été écrit
+    let assoc = t.role("assoc").unwrap();                         // D84 : `assoc` n'est plus réservé, il se crée comme tout rôle
+    assert_eq!(t.pmi(army, assoc, build), None);                  // aucun lien `assoc` n'a été écrit
     assert_eq!(t.id("agent"), None);                              // un nom de rôle n'est pas un mot
     assert_eq!(t.role("agent").unwrap(), agent);                  // résoudre deux fois rend le même id
 }

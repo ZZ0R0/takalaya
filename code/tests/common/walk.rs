@@ -25,12 +25,12 @@ impl Parcours for Takalaya {
         Some(Skeleton::canonical(&self.memory().layout(), head, &parts?))
     }
     fn set_motif_s(&mut self, roles: &[&str], confidence: f32) -> Result<(), TakalayaError> {
-        let roles: Vec<NodeId> = roles.iter().map(|role| self.role(role)).collect::<Result<_, _>>()?;
+        let roles: Vec<NodeId> = roles.iter().map(|role| crate::profile::role_s(self, role)).collect::<Result<_, _>>()?;
         self.set_motif(&roles, None, confidence);
         Ok(())
     }
     fn set_motif_for_s(&mut self, roles: &[&str], head: &str, confidence: f32) -> Result<(), TakalayaError> {
-        let roles: Vec<NodeId> = roles.iter().map(|role| self.role(role)).collect::<Result<_, _>>()?;
+        let roles: Vec<NodeId> = roles.iter().map(|role| crate::profile::role_s(self, role)).collect::<Result<_, _>>()?;
         let head = self.intern(head)?;
         self.set_motif(&roles, Some(head), confidence);
         Ok(())
@@ -50,7 +50,7 @@ impl Parcours for Takalaya {
     }
     fn link_derived_s(&mut self, source: &str, role: &str, target: &str, confidence: f32) -> Result<(), TakalayaError> {
         let source = self.intern(source)?;
-        let role = self.role(role)?;
+        let role = crate::profile::role_s(self, role)?;
         let target = self.intern(target)?;
         self.link_derived(source, role, target, confidence)
     }

@@ -220,11 +220,11 @@ fn t1_10_counts() {
     m.assoc_s("math", "science", 1).unwrap();
     m.assoc_s("math", "calcul", 1).unwrap();
     m.assoc_s("physique", "science", 1).unwrap();
-    assert_eq!(m.notion_count(), 4);
+    assert_eq!(m.notion_count(), 4 + 1);           // D84 : `assoc` n'est plus réservé ; créé au premier usage, il compte comme `agent`
     assert_eq!(m.global_links_count(), 3);
     // accumuler sur un lien existant ne crée ni notion ni lien
     m.assoc_s("math", "science", 1).unwrap();
-    assert_eq!(m.notion_count(), 4);
+    assert_eq!(m.notion_count(), 4 + 1);
     assert_eq!(m.global_links_count(), 3);
 }
 
@@ -329,7 +329,7 @@ fn t1_15_replace_missing_link_creates_it() {
     let mut m = Takalaya::new("fr", FAMILIES);
     m.replace_assoc_s("math", "science", 5).unwrap();
     assert_eq!(m.weight_all_s("math", "science"), Some(5));
-    assert_eq!(m.notion_count(), 2);
+    assert_eq!(m.notion_count(), 2 + 1);           // math, science, et le rôle `assoc` (D84)
     assert_eq!(m.global_links_count(), 1);
 }
 

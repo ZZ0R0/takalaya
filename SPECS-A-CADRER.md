@@ -2017,11 +2017,11 @@ sont `kind`, `est`, `type`, `dans`, `importe`, `rang`, `octet`, `≈`, `instance
 
 **Proposés par l'utilisateur, retirés parce qu'aucune fonction ne les lit ni ne les écrit** : `dénote` (la dénotation vit dans
 `Symbols`, D48, pas dans une arête), `langue` (aucune nature `langue` n'est posée), `alias` (la nuit fusionne par une table interne,
-D49, et n'écrit aucune arête `alias` ; Cortex crée son rôle `alias` par `role("alias")`). Retirés aussi : `de`, `traduit`, `unique`
+D49, et n'écrit aucune arête `alias` ; Cortex crée son rôle `alias` par `role("alias")`). Retirés aussi : `de`, `traduit`, `assoc`, `unique`
 (remplacé par `au_plus: 1`).
 
 **La prose en données.** `prose_schema()` (ou `prose()`, qui la crée au premier besoin : `event`, `group`, `quantity`, `event_in`)
-écrit `schéma:prose` comme n'importe quel schéma : ses rôles (`assoc`, `is_a`, `polarité`, `modalité`, `temps`, `aspect`, `quant`,
+écrit `schéma:prose` comme n'importe quel schéma : ses rôles (`is_a`, `polarité`, `modalité`, `temps`, `aspect`, `quant`,
 `valeur`, `cmp`, `contexte`, `tête`, `attribut`, `supérieur`, `inférieur`, `axe`), ses natures (`événement`, `groupe`, `quantité`,
 `individu`, `motif`, `langue`, `verbe`, `nom`, `unité`), ses valeurs (`non`, `possible`, `obligatoire`, `souhaitable`, `passé`, `futur`,
 `en_cours`, `tous`, `certains`, `aucun`, `la_plupart`, `=`, `>`, `<`, `~`, `>=`, `<=`), ses règles `parmi` (polarité ∈ {non},
@@ -2029,7 +2029,8 @@ modalité ∈ {possible, obligatoire, souhaitable}, temps ∈ {passé, futur}, a
 la_plupart}, cmp ∈ {=, >, <, ~, >=, <=}), `par_tête` (événement ← verbe, groupe ← nom, quantité ← unité) et ses offices (négation :
 polarité pour non ; hyperonyme : is_a ; supérieur, inférieur, axe ; mesure : valeur). Les noms de la prose restent dans la table du
 vocabulaire (`vocabulary_id("polarité")` les trouve, comme les rôles que Cortex crée par `role("agent")` et adopte, D67) : c'est la
-seule différence avec `schéma:python`, dont les noms sont dans la portée de S. Une base qui n'a jamais écrit de prose n'a pas
+seule différence avec `schéma:python`, dont les noms sont dans la portée de S. `assoc` (la co-occurrence de l'étape 1) n'est ni du noyau
+(aucune fonction ne le lit) ni de la prose (aucun corpus n'en a l'exclusivité) : il se crée par `role("assoc")`. Une base qui n'a jamais écrit de prose n'a pas
 `schéma:prose`. Les ids changent (accepté par l'utilisateur : toutes les bases sont à reconstruire pour la V3).
 
 ## D85 — Une règle se lit, se compte, se modifie, se retire, dans la base ou dans une version ; les octets sont reproductibles `✅`
