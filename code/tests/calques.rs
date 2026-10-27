@@ -5,11 +5,11 @@ mod profile;
 use profile::FAMILIES;
 use rkyv::rancor;
 use takalaya::memory::{ArchivedMemory, Key, Layout, Memory, MemoryError, Skeleton};
-use takalaya::reserved::{CALQUE, DANS, KIND};
+use takalaya::reserved::{CALQUE, DANS, KIND, OCTET};
 use takalaya::{NodeId, Takalaya, TakalayaError};
 
 /// La disposition des mémoires de ce fichier : les familles du remplisseur, le rôle de tête du vocabulaire, le rôle d'ancrage (D64).
-const TEST_LAYOUT: Layout = Layout { families: FAMILIES, kind: KIND, anchor: DANS };
+const TEST_LAYOUT: Layout = Layout { families: FAMILIES, kind: KIND, anchor: DANS, occurrence: OCTET };
 
 /// Le rôle de T11.1 : un id au-delà de 2²⁴ = 16 777 216, que l'ancienne clé (`famrole = famille << 24 | rôle`) ne savait pas ranger.
 const BIG_ROLE: u32 = 20_000_000;
@@ -903,4 +903,221 @@ fn t11_19_archive_reads_calques() {
     assert_eq!(back.render_source(d.p.dates, None).unwrap(), DATES_PY);
     drop(archive);
     std::fs::remove_file(&path).ok();
+}
+
+// ═══════════════════════════════ après l'étape 11 — D74 l'occurrence, D75 la portée réglée par le schéma ═══════════════════════════════
+
+/// Le début de `est_annee`, recopié de `../Cortex/poc/ingestion/dates.py` (lignes 55 à 57) : `n` y est écrit une fois et lu deux fois.
+const EST_ANNEE_PY: &str = "def est_annee(texte: str) -> bool:\n    n = _entier(texte)\n    return n is not None and 1000 <= n <= 2100\n";
+
+/// T11.20 — D74 : chaque occurrence lue dans le texte est un nœud, avec sa propre étendue ; la partie `octet` qui les sépare ne se
+/// projette pas (le profil compte « `n` lu 2 fois ») ; le renommage de `n` en `nombre` par une version ne change que les octets visés,
+/// `rewind_version` rend le fichier d'origine, `fold_into` donne à chaque occurrence neuve son étendue.
+#[test]
+fn t11_20_occurrences() {
+    let mut t = Takalaya::new("en", FAMILIES);
+    let (projet_type, fichier_type, fonction_type) = (t.intern("projet").unwrap(), t.intern("fichier").unwrap(), t.intern("fonction").unwrap());
+    let poc = t.create_calque(None, projet_type, "poc").unwrap();
+    let dates = t.create_calque(Some(poc), fichier_type, "ingestion/dates.py").unwrap();
+    let est_annee = t.create_calque(Some(dates), fonction_type, "est_annee").unwrap();
+    let est_jour = t.create_calque(Some(dates), fonction_type, "est_jour").unwrap();
+    t.set_source(dates, EST_ANNEE_PY).unwrap();
+    let (nom, n, nombre, lecture, ecriture) =
+        (t.intern("nom").unwrap(), t.intern("n").unwrap(), t.intern("nombre").unwrap(), t.intern("lecture").unwrap(), t.intern("écriture").unwrap());
+    let (nom_du_nom, contexte) = (t.role("attribut:nom").unwrap(), t.role("attribut:contexte").unwrap());
+    let read_parts = [(nom_du_nom, n), (contexte, lecture)];
+    let written = EST_ANNEE_PY.find("n = ").unwrap() as u32;                          // 39
+    let first = EST_ANNEE_PY.find("n is").unwrap() as u32;                            // 69
+    let second = EST_ANNEE_PY.find("<= n <=").unwrap() as u32 + 3;                    // 94
+    // le défaut : sans la partie octet, les deux lectures de `n` sont un seul nœud (hash-consing), compté 2, une seule étendue
+    let (fused1, _) = t.compound_in(est_jour, nom, &read_parts, 1).unwrap();
+    let (fused2, created) = t.compound_in(est_jour, nom, &read_parts, 1).unwrap();
+    assert_eq!((fused1, created), (fused2, false));
+    // la règle : une occurrence par lecture, chacune son étendue
+    let n_written = t.occurrence_in(est_annee, nom, &[(nom_du_nom, n), (contexte, ecriture)], dates, written, written + 1).unwrap();
+    let n1 = t.occurrence_in(est_annee, nom, &read_parts, dates, first, first + 1).unwrap();
+    let n2 = t.occurrence_in(est_annee, nom, &read_parts, dates, second, second + 1).unwrap();
+    assert!(n1 != n2 && n1 != n_written && n2 != fused1);
+    assert_eq!(t.span(n1), Some((dates, first, first + 1)));
+    assert_eq!(t.span(n2), Some((dates, second, second + 1)));
+    assert_eq!(t.calque_parent(n2), Some(est_annee));
+    let octet_of_n2 = t.part(n2, takalaya::reserved::OCTET).unwrap();
+    assert_eq!(t.numeric(octet_of_n2), Some(second as f64));                          // l'octet est un nombre (D45)
+    // la projection ne voit pas l'octet : « n lu 2 fois dans est_annee », « n écrit 1 fois »
+    assert_eq!(t.subtree_weight(est_annee, lecture, contexte, nom), Some(2));
+    assert_eq!(t.subtree_weight(est_annee, n, nom_du_nom, nom), Some(3));
+    assert_eq!(t.subtree_weight(est_jour, lecture, contexte, nom), Some(2));          // le nœud fusionné compte 2 : le même total
+    assert_eq!(t.weight(octet_of_n2, takalaya::reserved::OCTET, nom), None);
+    assert_eq!(t.weight(est_annee, DANS, nom), None);
+    // la forme sans octet retrouve les occurrences (subsomption)
+    let mut readings = t.matching(Some(nom), &read_parts, &[], &[]);
+    readings.sort();
+    assert_eq!(readings, { let mut v = vec![n1, n2, fused1]; v.sort(); v });
+    // relire la même occurrence : le même nœud, compté 2 ; la même forme au même octet avec une autre étendue : refusé, rien d'écrit
+    assert_eq!(t.occurrence_in(est_annee, nom, &read_parts, dates, first, first + 1).unwrap(), n1);
+    assert_eq!(t.compound_count(n1), Some(2));
+    let allocated = t.allocated();
+    assert_eq!(
+        t.occurrence_in(est_annee, nom, &read_parts, dates, first, first + 2),
+        Err(TakalayaError::OccurrenceTaken { node: n1, start: first })
+    );
+    assert_eq!(t.occurrence_in(est_annee, nom, &read_parts, dates, 200, 201), Err(TakalayaError::BadSpan { node: 0, start: 200, end: 201 }));
+    assert_eq!(t.allocated(), allocated);
+    // renommer n en nombre dans une version posée sur dates.py : une occurrence neuve par occurrence ancienne, son texte donné par Cortex
+    let renamed = EST_ANNEE_PY.replace("    n = ", "    nombre = ").replace("return n is", "return nombre is").replace("<= n <=", "<= nombre <=");
+    let v = t.open_version(Some(dates)).unwrap();
+    let mut new_occurrences = Vec::new();
+    for (old, context) in [(n_written, ecriture), (n1, lecture), (n2, lecture)] {
+        let octet = t.part(old, takalaya::reserved::OCTET).unwrap();
+        let (new, created) =
+            t.version_compound_in(v, est_annee, nom, &[(nom_du_nom, nombre), (contexte, context), (takalaya::reserved::OCTET, octet)], 1).unwrap();
+        assert!(created);
+        assert_eq!(t.render_source(dates, None).unwrap(), EST_ANNEE_PY);
+        t.version_set_text(v, new, "nombre").unwrap();
+        t.version_replace(v, old, new).unwrap();
+        new_occurrences.push(new);
+    }
+    assert_eq!(t.render_source(dates, Some(v)).unwrap(), renamed);
+    assert_eq!(t.render_source(dates, None).unwrap(), EST_ANNEE_PY);                  // la base n'a pas bougé
+    t.rewind_version(v).unwrap();
+    assert_eq!(t.render_source(dates, Some(v)).unwrap(), EST_ANNEE_PY);              // rewind : le fichier d'origine, octet pour octet
+    let v = t.open_version(Some(dates)).unwrap();
+    let mut new_occurrences = Vec::new();
+    for (old, context) in [(n_written, ecriture), (n1, lecture), (n2, lecture)] {
+        let octet = t.part(old, takalaya::reserved::OCTET).unwrap();
+        let (new, _) =
+            t.version_compound_in(v, est_annee, nom, &[(nom_du_nom, nombre), (contexte, context), (takalaya::reserved::OCTET, octet)], 1).unwrap();
+        t.version_set_text(v, new, "nombre").unwrap();
+        t.version_replace(v, old, new).unwrap();
+        new_occurrences.push(new);
+    }
+    assert_eq!(t.fold_into(v).unwrap(), 0);
+    assert_eq!(t.render_source(dates, None).unwrap(), renamed);
+    // chaque occurrence neuve a son étendue, décalée de 5 octets par renommage qui la précède ; les anciennes n'en ont plus
+    for (index, (&new, &old_start)) in new_occurrences.iter().zip([written, first, second].iter()).enumerate() {
+        let start = old_start + 5 * index as u32;
+        assert_eq!(t.span(new), Some((dates, start, start + 6)), "occurrence {index}");
+        assert_eq!(&renamed[start as usize..start as usize + 6], "nombre");
+    }
+    assert_eq!(t.span(n1), None);
+    assert_eq!(t.subtree_weight(est_annee, nombre, nom_du_nom, nom), Some(3));
+}
+
+/// Un projet Python minimal, avec les règles de portée de `schéma:python` posées ou non (T11.21).
+struct Portee {
+    t: Takalaya,
+    projet: NodeId,
+    fichier: NodeId,
+    classe: NodeId,
+    methode: NodeId,
+    fonction: NodeId,
+    comprehension: NodeId,
+    natifs: NodeId,
+    a_fichier: NodeId,
+    a_classe: NodeId,
+    len_natif: NodeId,
+    projet_seul: NodeId,
+    mot_de_la_base: NodeId,
+    classe_type: NodeId,
+    fonction_type: NodeId,
+    fichier_type: NodeId,
+    comprehension_type: NodeId,
+    python: NodeId,
+}
+
+/// portee — Le projet de T11.21 : `projet` → `m.py` → `class C: a = 1; def methode(self): …; [x for x in a]` ; `def fonction(): …` ;
+/// `a = 0` dans le fichier ; `len` dans `python:natifs`, un calque du schéma ; un nom dans le projet seul ; un mot de la base.
+fn portee(with_rules: bool) -> Portee {
+    let mut t = Takalaya::new("en", FAMILIES);
+    let python = t.declare_schema("schéma:python").unwrap();
+    let (fichier_type, classe_type, fonction_type, comprehension_type, natifs_type) = (
+        t.declare_type(python, "fichier").unwrap(),
+        t.declare_type(python, "classe").unwrap(),
+        t.declare_type(python, "fonction").unwrap(),
+        t.declare_type(python, "compréhension").unwrap(),
+        t.declare_type(python, "natifs").unwrap(),
+    );
+    let projet_type = t.intern("projet").unwrap();
+    let projet = t.create_calque(None, projet_type, "cortex-poc").unwrap();
+    let natifs = t.create_calque(Some(python), natifs_type, "python:natifs").unwrap();
+    let fichier = t.create_calque(Some(projet), fichier_type, "m.py").unwrap();
+    let classe = t.create_calque(Some(fichier), classe_type, "C").unwrap();
+    let methode = t.create_calque(Some(classe), fonction_type, "methode").unwrap();
+    let comprehension = t.create_calque(Some(classe), comprehension_type, "<listcomp>").unwrap();
+    let fonction = t.create_calque(Some(fichier), fonction_type, "fonction").unwrap();
+    let a_fichier = t.intern_in_calque(fichier, "a", None).unwrap();
+    let a_classe = t.intern_in_calque(classe, "a", None).unwrap();
+    let len_natif = t.intern_in_calque(natifs, "len", None).unwrap();
+    let projet_seul = t.intern_in_calque(projet, "projet_seul", None).unwrap();
+    let mot_de_la_base = t.intern("mot_de_la_base").unwrap();
+    if with_rules {
+        t.add_rule(classe_type, takalaya::reserved::INVISIBLE_DEPUIS, fonction_type).unwrap();
+        t.add_rule(fichier_type, takalaya::reserved::PUIS, natifs).unwrap();
+    }
+    Portee {
+        t, projet, fichier, classe, methode, fonction, comprehension, natifs, a_fichier, a_classe, len_natif, projet_seul, mot_de_la_base,
+        classe_type, fonction_type, fichier_type, comprehension_type, python,
+    }
+}
+
+/// T11.21 — D75 : `resolve_name` suit les règles de portée écrites dans le schéma : la classe n'est pas vue depuis sa méthode, après
+/// le fichier on va aux natifs puis on s'arrête ; sans règle (la prose, ou Python avant ses règles), la remontée est celle de D65 ; les
+/// règles sont des données : en ajouter une change la résolution ; l'archive lit les mêmes règles.
+#[test]
+fn t11_21_scope_rules() {
+    // sans les règles : D65 tel quel — la méthode voit le `a` de la classe, `len` n'est pas trouvé, le projet et la base le sont
+    let p = portee(false);
+    assert_eq!(p.t.resolve_name("a", p.methode), Some(p.a_classe));
+    assert_eq!(p.t.resolve_name("len", p.methode), None);
+    assert_eq!(p.t.resolve_name("projet_seul", p.methode), Some(p.projet_seul));
+    assert_eq!(p.t.resolve_name("mot_de_la_base", p.methode), Some(p.mot_de_la_base));
+    // avec les règles de schéma:python
+    let mut p = portee(true);
+    let t = &p.t;
+    assert_eq!(t.resolve_name("a", p.methode), Some(p.a_fichier));                     // la classe est sautée
+    assert_eq!(t.resolve_name("a", p.classe), Some(p.a_classe));                       // le corps de la classe voit sa portée
+    assert_eq!(t.resolve_name("a", p.fonction), Some(p.a_fichier));
+    assert_eq!(t.resolve_name("a", p.comprehension), Some(p.a_classe));                // pas de règle pour la compréhension : vue
+    assert_eq!(t.resolve_name("len", p.methode), Some(p.len_natif));                   // après le fichier : les natifs
+    assert_eq!(t.resolve_name("len", p.fichier), Some(p.len_natif));
+    assert_eq!(t.resolve_name("projet_seul", p.methode), None);                        // ni le dossier, ni le projet…
+    assert_eq!(t.resolve_name("mot_de_la_base", p.methode), None);                     // …ni la base
+    assert_eq!(t.resolve_name("mot_de_la_base", p.projet), Some(p.mot_de_la_base));    // hors d'un fichier, la base reste au bout
+    assert_eq!(t.resolve_name("projet_seul", p.projet), Some(p.projet_seul));
+    // depuis un composé ancré dans la classe : son calque de départ est la classe, qui se voit
+    let (affectation, cible) = (p.t.intern("affectation").unwrap(), p.t.declare_role(p.python, "cible").unwrap());
+    let (ligne, _) = p.t.compound_in(p.classe, affectation, &[(cible, p.a_classe)], 1).unwrap();
+    let t = &p.t;
+    assert_eq!(t.resolve_name("a", ligne), Some(p.a_classe));
+    // un nom du fichier masque un natif
+    let len_local = p.t.intern_in_calque(p.fichier, "len", None).unwrap();
+    assert_eq!(p.t.resolve_name("len", p.methode), Some(len_local));
+    // les règles sont des données : une règle de plus, et la compréhension ne voit plus la classe
+    p.t.add_rule(p.classe_type, takalaya::reserved::INVISIBLE_DEPUIS, p.comprehension_type).unwrap();
+    assert_eq!(p.t.resolve_name("a", p.comprehension), Some(p.a_fichier));
+    assert_eq!(p.t.add_rule(p.fichier_type, takalaya::reserved::OCTET, p.natifs), Err(TakalayaError::NotARule(takalaya::reserved::OCTET)));
+    // la prose : aucun schéma, aucune règle — la remontée de D65 entière, puis la base
+    let (corpus_type, article_type, section_type) = (p.t.intern("corpus").unwrap(), p.t.intern("article").unwrap(), p.t.intern("section").unwrap());
+    let corpus = p.t.create_calque(None, corpus_type, "wikipedia").unwrap();
+    let article = p.t.create_calque(Some(corpus), article_type, "John Stafford").unwrap();
+    let section = p.t.create_calque(Some(article), section_type, "Early life").unwrap();
+    let john = p.t.intern_in_calque(article, "John Stafford", None).unwrap();
+    let corpus_name = p.t.intern_in_calque(corpus, "Stafford", None).unwrap();
+    assert_eq!(p.t.resolve_name("John Stafford", section), Some(john));
+    assert_eq!(p.t.resolve_name("Stafford", section), Some(corpus_name));
+    assert_eq!(p.t.resolve_name("mot_de_la_base", section), Some(p.mot_de_la_base));
+    // l'archive lit les mêmes règles
+    use takalaya::archive::ArchivedView;
+    let path = std::env::temp_dir().join(format!("takalaya_t11_21_{}.rkyv", std::process::id()));
+    p.t.save(&path).unwrap();
+    let archive = ArchivedView::open(&path).unwrap();
+    for calque in [p.projet, p.fichier, p.classe, p.methode, p.fonction, p.comprehension, p.natifs, ligne, corpus, article, section] {
+        for name in ["a", "len", "projet_seul", "mot_de_la_base", "John Stafford", "Stafford", "inconnu"] {
+            assert_eq!(archive.resolve_name(name, calque), p.t.resolve_name(name, calque), "{name} depuis #{calque}");
+        }
+    }
+    assert_eq!(archive.resolve_name("a", p.methode), Some(p.a_fichier));
+    drop(archive);
+    std::fs::remove_file(&path).ok();
+    let _ = (p.fonction_type, p.len_natif);
 }

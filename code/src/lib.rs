@@ -48,10 +48,11 @@ pub type LabelId = u32;
 
 pub const ALPHA: f64 = 0.75;
 
-/// Les 66 noms réservés, dans l'ordre de leurs ids : le premier reçoit l'id 1, le dernier l'id 66 (les 55 de l'étape 2 gardent leurs
-/// ids ; les 11 du noyau V3 suivent, D62). Chaque constante de `reserved.rs` vaut la position de son nom ici (KIND = 1 ↔ "kind",
-/// AXE = 55 ↔ "axe", DANS = 56 ↔ "dans", ORDONNE = 66 ↔ "ordonné").
-pub const RESERVED: [&str; 66] = [
+/// Les 69 noms réservés, dans l'ordre de leurs ids : le premier reçoit l'id 1, le dernier l'id 69 (les 55 de l'étape 2 gardent leurs
+/// ids ; les 11 du noyau V3 suivent, D62 ; puis les deux règles de portée, D75, et l'occurrence, D74). Chaque constante de
+/// `reserved.rs` vaut la position de son nom ici (KIND = 1 ↔ "kind", AXE = 55 ↔ "axe", DANS = 56 ↔ "dans", ORDONNE = 66 ↔
+/// "ordonné", OCTET = 69 ↔ "octet").
+pub const RESERVED: [&str; 69] = [
     // rôles 1..=20
     "kind",
     "assoc",
@@ -124,6 +125,10 @@ pub const RESERVED: [&str; 66] = [
     "vers",
     "unique",
     "ordonné",
+    // la portée réglée par le schéma 67..=68 (D75), l'occurrence 69 (D74)
+    "invisible_depuis",
+    "puis",
+    "octet",
 ];
 
 pub const QUALIFIERS: [NodeId; 5] = [ATTRIBUT, QUANT, VALEUR, CMP, CONTEXTE];
@@ -159,7 +164,7 @@ pub enum TakalayaError {
     Schema(#[from] schema::SchemaError),
     #[error("#{0} n'est pas un schéma")]
     NotASchema(NodeId),
-    #[error("#{0} n'est pas un rôle de règle (contient, accepte, vers, unique, ordonné)")]
+    #[error("#{0} n'est pas un rôle de règle (contient, accepte, vers, unique, ordonné, invisible_depuis, puis)")]
     NotARule(NodeId),
     // ── étape 11 : les versions, les étendues, le rendu (D69, D70) ──
     #[error("aucune version ouverte sous le numéro {0}")]
@@ -172,6 +177,9 @@ pub enum TakalayaError {
     NoText(NodeId),
     #[error("étendue #{node} [{start}, {end}) hors du texte, à l'envers, ou qui coupe un caractère")]
     BadSpan { node: NodeId, start: u32, end: u32 },
+    // ── D74 : les occurrences ──
+    #[error("#{node} est déjà l'occurrence de cette forme lue à l'octet {start}, avec une autre étendue")]
+    OccurrenceTaken { node: NodeId, start: u32 },
 }
 
 /// Ce que la nuit rapporte (étape 8) : le nombre d'alias fusionnés, d'arêtes ≈ écrites, de schémas, d'exceptions, de motifs posés.
@@ -229,13 +237,14 @@ impl Takalaya {
                 families,
                 kind: KIND,
                 anchor: DANS,
+                occurrence: OCTET,
             }),
             lang,
             alias: FxHashMap::default(),
             versions: FxHashMap::default(),
             next_version_id: 0,
         };
-        // les 66 réservés, ids 1..=66 dans l'ordre de RESERVED (pas notion_in : NOTION n'existe pas encore)
+        // les 69 réservés, ids 1..=69 dans l'ordre de RESERVED (pas notion_in : NOTION n'existe pas encore)
         for reserved_name in RESERVED {
             let node_id = takalaya.ids.next();
             takalaya.memory.touch(node_id);
@@ -244,7 +253,7 @@ impl Takalaya {
                 .bind(VOCABULARY, reserved_name, node_id)
                 .unwrap();
         }
-        // leurs natures, une fois les 66 créés : une arête exige que sa cible existe
+        // leurs natures, une fois les 69 créés : une arête exige que sa cible existe
         for node_id in 1..=RESERVED_COUNT {
             // `réservé` ne peut pas se déclarer lui-même : ce serait l'arête 21 → 21 (Reflexive)
             if node_id != RESERVE {

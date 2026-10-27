@@ -192,6 +192,8 @@ Les **noms** de l'API sont fixés (D20) parce que les tests les appellent. La
 ÉTAPE 11  les calques imbriqués (V3)    clé élargie (F6), calque = nœud (F1, F8), portée et rang (F2, F5), schémas et règles
           (11-calques-imbriques.md)     (F3, F4), versions posées et rendu (F10, F7), comptes par sous-arbre, archive, pont
                                         (F9, F11) — V3.md, D61–D73                                      ✅ (27 octobre 2026)
+                                        pas 7 : l'occurrence `octet` (D74), la portée réglée par le schéma
+                                        (D75), avant le branchement de l'analyseur Python               ✅ (27 octobre 2026)
 ```
 
 Chaque étape ne dépend que de ce qui est au-dessus. **On ne passe à la suivante que

@@ -582,12 +582,16 @@ impl ArchivedView {
     }
 
     /// resolve_name_in — Exemple : `resolve_name_in("en", "b", calcul)` rend #7001 ; une langue inconnue rend rien.
-    /// Ce qu'elle fait : la règle de `Takalaya::resolve_name_in` : `calque::resolve_scoped` avec la portée archivée, puis la base.
+    /// Ce qu'elle fait : la règle de `Takalaya::resolve_name_in` : `calque::resolve_scoped` avec la portée archivée et les règles de
+    /// portée lues dans le fichier (D75), puis la base si la recherche reste ouverte.
     pub fn resolve_name_in(&self, lang_name: &str, text: &str, from_node_id: NodeId) -> Option<NodeId> {
         let lang_id = self.lang_id(lang_name)?;
         let label_id = self.label_of(lang_id, text)?;
-        calque::resolve_scoped(self, from_node_id, &|calque_node_id| self.scoped_get(lang_id, label_id, calque_node_id))
-            .or_else(|| self.id_in(lang_id, text))
+        match calque::resolve_scoped(self, from_node_id, &|calque_node_id| self.scoped_get(lang_id, label_id, calque_node_id)) {
+            calque::Scoped::Found(node_id) => Some(node_id),
+            calque::Scoped::Closed => None,
+            calque::Scoped::Open => self.id_in(lang_id, text),
+        }
     }
 
     /// resolve_name — Exemple : `resolve_name("FORME_DATE", est_date)`. Ce qu'elle fait : `resolve_name_in` dans la langue des textes.

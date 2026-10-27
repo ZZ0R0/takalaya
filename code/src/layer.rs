@@ -194,7 +194,7 @@ impl Layer {
 /// ```compile_fail
 /// use takalaya::layer::{freeze, Layer};
 /// use takalaya::memory::{Families, Layout};
-/// let layout = Layout { families: Families { structure: 0, stats: 1, nature: 2, derived: 3 }, kind: 1, anchor: 56 };
+/// let layout = Layout { families: Families { structure: 0, stats: 1, nature: 2, derived: 3 }, kind: 1, anchor: 56, occurrence: 69 };
 /// let mut layer = Layer::new(layout);
 /// let frozen = freeze(layer);
 /// layer.adds.touch(5); // `layer` a été déplacé dans `freeze` : ne compile pas
@@ -379,14 +379,14 @@ impl<'a> Fold<'a> {
     /// dans la base et la partie dans un calque. On lit donc les chaînes dans toute la vue avant d'emprunter l'ouvert en mutable ;
     /// sinon E0502.
     /// Exemple : la partie (agent, `mouse{attribut: blue}`, id 70) donne (agent, 70) puis (agent, mouse).
-    /// Ce qu'elle fait : pour chaque (rôle, partie), sauf la partie d'ancrage (`layout.anchor`, D64) : la partie elle-même, puis sa
-    /// tête, puis la tête de sa tête, jusqu'à un nœud sans tête ; chaque nœud avec le rôle.
+    /// Ce qu'elle fait : pour chaque (rôle, partie), sauf les parties d'identité (`layout.projects`, D64, D74) : la partie elle-même,
+    /// puis sa tête, puis la tête de sa tête, jusqu'à un nœud sans tête ; chaque nœud avec le rôle.
     pub fn head_chains(&self, parts: &[(NodeId, NodeId)]) -> Vec<(NodeId, NodeId)> {
-        let anchor_role_node_id = self.base.layout().anchor;
+        let layout = self.base.layout();
         let mut chains: Vec<(NodeId, NodeId)> = Vec::new();
         for &(role_node_id, part_node_id) in parts {
-            if role_node_id == anchor_role_node_id {
-                continue; // la partie d'ancrage ne se projette pas (D64)
+            if !layout.projects(role_node_id) {
+                continue; // l'ancrage (D64) et l'octet d'une occurrence (D74) ne se projettent pas
             }
             let mut current_node_id = part_node_id;
             loop {

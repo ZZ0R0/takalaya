@@ -232,4 +232,34 @@ def test_calques():
     assert arch.render_source(dates) == expected and arch.subtree_weight(corpus, chat, agent, courir) == 2 and arch.calque_schema(fn) == python
     os.remove(p)
 
-for t in (t10_01, t10_02, t10_03, t10_04_scope, t10_05_walk, t10_10, test_archive, test_calques): t(); print(t.__name__, "ok")
+def test_occurrences_et_portee():
+    """D74, D75 à travers le pont : deux lectures de `n` dans `est_annee` sont deux occurrences, chacune son étendue ; le renommage par
+    une version avec le texte des occurrences neuves ; la classe sautée depuis sa méthode, les natifs après le fichier."""
+    m = tk.Takalaya("en", **FAMILIES)
+    texte = "def est_annee(texte: str) -> bool:\n    n = _entier(texte)\n    return n is not None and 1000 <= n <= 2100\n"
+    poc = m.create_calque(None, m.intern("projet"), "poc")
+    dates = m.create_calque(poc, m.intern("fichier"), "dates.py"); m.set_source(dates, texte)
+    est_annee = m.create_calque(dates, m.intern("fonction"), "est_annee")
+    nom, n, lecture, nombre = m.intern("nom"), m.intern("n"), m.intern("lecture"), m.intern("nombre")
+    nom_du_nom, contexte = m.role("attribut:nom"), m.role("attribut:contexte")
+    debuts = [texte.index("n is"), texte.index("<= n <=") + 3]
+    n1, n2 = (m.occurrence_in(est_annee, nom, [(nom_du_nom, n), (contexte, lecture)], dates, d, d + 1) for d in debuts)
+    assert n1 != n2 and m.span(n1) == (dates, debuts[0], debuts[0] + 1) and m.subtree_weight(est_annee, lecture, contexte, nom) == 2
+    v = m.open_version(dates)
+    for ancien in (n1, n2):
+        neuf, _ = m.version_compound_in(v, est_annee, nom, [(nom_du_nom, nombre), (contexte, lecture), (m.vocabulary_id("octet"), m.part(ancien, m.vocabulary_id("octet")))], 1)
+        m.version_set_text(v, neuf, "nombre"); m.version_replace(v, ancien, neuf)
+    attendu = texte.replace("return n is", "return nombre is").replace("<= n <=", "<= nombre <=")
+    assert m.render_source(dates, v) == attendu and m.render_source(dates) == texte
+    m.fold_into(v); assert m.source(dates) == attendu
+    # la portée réglée par le schéma
+    python = m.declare_schema("schéma:python")
+    fichier_t, classe_t, fonction_t, natifs_t = (m.declare_type(python, w) for w in ("fichier", "classe", "fonction", "natifs"))
+    natifs = m.create_calque(python, natifs_t, "python:natifs")
+    f = m.create_calque(poc, fichier_t, "m.py"); c = m.create_calque(f, classe_t, "C"); meth = m.create_calque(c, fonction_t, "methode")
+    a_f, a_c, len_n = m.intern_in_calque(f, "a"), m.intern_in_calque(c, "a"), m.intern_in_calque(natifs, "len")
+    assert m.resolve_name("a", meth) == a_c and m.resolve_name("len", meth) is None
+    m.add_rule(classe_t, m.vocabulary_id("invisible_depuis"), fonction_t); m.add_rule(fichier_t, m.vocabulary_id("puis"), natifs)
+    assert m.resolve_name("a", meth) == a_f and m.resolve_name("a", c) == a_c and m.resolve_name("len", meth) == len_n
+
+for t in (t10_01, t10_02, t10_03, t10_04_scope, t10_05_walk, t10_10, test_archive, test_calques, test_occurrences_et_portee): t(); print(t.__name__, "ok")

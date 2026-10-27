@@ -141,14 +141,15 @@ Le graphe ne contient que des entiers. Les noms sont dans `Symbols`, une table p
 périphérique) est une étiquette qui dénote deux nœuds, chacun avec son nombre d'emplois. Un composé n'a pas de nom : `render(61)`
 l'écrit à partir de son squelette, `build{agent: army, patient: dam}`.
 
-## 2.6 — Les 66 réservés
+## 2.6 — Les 69 réservés
 
-`new` crée en premier 66 nœuds, aux ids 1 à 66, dans un ordre fixe : les rôles de structure (`kind` = 1, `assoc`, `est` = 4,
+`new` crée en premier 69 nœuds, aux ids 1 à 69, dans un ordre fixe : les rôles de structure (`kind` = 1, `assoc`, `est` = 4,
 `temps`…), les natures (`notion` = 22, `rôle` = 28, `verbe` = 33…), les valeurs de portée (`non` = 36, `passé`, `tous`…), les
 comparateurs (`=`, `>`…), puis (depuis l'étape 11, D62) les 11 noms du noyau V3 : `dans` = 56, `type` = 57, `importe`, `rang`,
-`calque` = 60, `alias`, et les cinq rôles de règle `contient`, `accepte`, `vers`, `unique`, `ordonné` = 66. Leurs ids sont donc les
-mêmes dans toutes les bases, et le code les nomme par des constantes (`reserved.rs`). Le premier mot d'un texte reçoit l'id 67
-(56 jusqu'au 27 octobre 2026).
+`calque` = 60, `alias`, et les cinq rôles de règle `contient`, `accepte`, `vers`, `unique`, `ordonné` = 66 ; puis (D75, D74) les
+deux règles de portée `invisible_depuis` = 67, `puis` = 68, et le rôle d'occurrence `octet` = 69. Leurs ids sont donc les mêmes dans
+toutes les bases, et le code les nomme par des constantes (`reserved.rs`). Le premier mot d'un texte reçoit l'id 70 (56 jusqu'au
+27 octobre 2026, 67 le 27 octobre jusqu'au pas 7 de l'étape 11).
 
 ---
 
@@ -193,10 +194,10 @@ La construction suit dix étapes (`takalaya/roadmap/00` à `10`), chacune avec u
 | 8 — calques, nuit, échelle | mémoire courte en calques, consolidation nocturne, archive mmap qui porte toute la lecture, plusieurs archives lues comme une base (D60) | `layers.rs`, `night.rs`, `archived.rs` 20 | `✅` codée (25 octobre 2026 ; D60 le 26) |
 | 9 — l'export | voisinage et trace en JSON, copie déterministe | `export.rs` 5 | `✅` codée (25 octobre 2026) |
 | 10 — l'intégration | PMI en direct, familles libres, pont Python, bascule de Cortex | `pmi.rs` 2, `families.rs` 3, Python 6 | `✅` codée le 25 octobre 2026 sauf le pas 4 (la bascule du POC, côté Cortex : attend `poc/data` et spaCy) |
-| 11 — les calques imbriqués (V3) | clé élargie (rôle ≥ 2²⁴), calque = nœud, portée des noms, rang dans le rôle, schémas et règles, versions posées sur un calque, étendues et rendu, comptes par sous-arbre (`V3.md`, D61–D73) | `calques.rs` 20, Python `test_calques` | `✅` codée (27 octobre 2026) ; la bascule de Cortex sur le nouveau format reste à faire |
+| 11 — les calques imbriqués (V3) | clé élargie (rôle ≥ 2²⁴), calque = nœud, portée des noms, rang dans le rôle, schémas et règles, versions posées sur un calque, étendues et rendu, comptes par sous-arbre (`V3.md`, D61–D73) ; pas 7 : l'occurrence `octet` (D74), la portée réglée par le schéma (D75) | `calques.rs` 22, Python `test_calques`, `test_occurrences_et_portee` | `✅` codée (27 octobre 2026) ; la bascule de Cortex sur le nouveau format reste à faire |
 
 L'implémentation de référence passe 129 tests et 9 tests de performance. **Le code du dépôt, au 27 octobre 2026 (étape 11 comprise),
-passe 155 tests (`cargo test`), 10 tests de performance (`--release -- --ignored`) et 8 tests Python, avec `cargo clippy` sans
+passe 157 tests (`cargo test`), 10 tests de performance (`--release -- --ignored`) et 9 tests Python, avec `cargo clippy` sans
 avertissement, avec et sans `--features python`.**
 
 ## 4.1 — La proximité (étape 1, D21)

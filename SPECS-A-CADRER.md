@@ -1608,3 +1608,119 @@ entier rendu par `open_version(calque)` (ou `open_version(None)`), passé aux m�
 (`calque_parent`, `calque_path`, `calque_members`, `resolve_name`, `denotations`, `span`, `source`, `render_source`,
 `subtree_weight`). Une `SchemaError` lève `TakalayaError` avec le message de la règle (« rôle #95 refusé dans le calque #70 de type
 #71 »).
+
+# 11. Avant le branchement de l'analyseur Python (27 octobre 2026, au soir) — D74, D75
+
+> Deux défauts trouvés par l'analyseur Python de Cortex (`Cortex/docs/PLAN-AGENT.md` §10.9, points 1 et 2) en préparant la traduction
+> de ses opérations vers la V3. Le premier est tranché par l'utilisateur (« si les composés ne suffisent pas, on sépare pour garder
+> la granularité ») ; le second suit V3.md F4 (« comment un nom se résout » est une règle du schéma).
+
+## D74 — L'occurrence : une partie d'identité `octet` (réservé 69), qui ne se projette pas `✅` · codé (27 octobre 2026)
+
+**Le défaut, sur un cas réel.** `est_annee` (`poc/ingestion/dates.py`, lignes 55 à 57) :
+
+```python
+def est_annee(texte: str) -> bool:
+    n = _entier(texte)
+    return n is not None and 1000 <= n <= 2100
+```
+
+`n` est écrit à l'octet 4150 du fichier et lu aux octets 4180 et 4206. L'analyseur écrit chaque lecture comme un nœud `nom` dont
+les attributs sont le nom `n` et le contexte `lecture`. Traduite par `compound_in(est_annee, nom, [(attribut:nom, n),
+(attribut:contexte, lecture)], 1)`, la seconde lecture rend le nœud de la première (le hash-consing, D42 : même tête, mêmes parties,
+même calque) ; la colonne des étendues garde une étendue par nœud (D70) : la seconde écrase la première. Le rendu et le renommage ne
+savent plus qu'un seul des deux `n` existe. Sur `poc/` entier (180 fichiers, mesuré par l'analyseur) : 151 590 nœuds sur 316 920
+(47,8 %) ont la forme d'un autre nœud du même calque — 97 302 occurrences de noms, 26 546 littéraux, 3 481 appels.
+
+**La règle.**
+1. Un composé **lu dans un texte** s'écrit par `occurrence_in(calque, tête, parties, fichier, début, fin)` : ses parties, plus la
+   partie `(octet, N)` où N est le nombre de l'octet de début (`number("4180")`, D45 : un nombre est un nœud). Deux lectures = deux
+   squelettes = deux nœuds, chacun avec son étendue, posée par `occurrence_in`.
+2. La partie `octet` **ne se projette pas** : `Layout` gagne le champ `occurrence` (= 69), et `Layout::projects(rôle)` est faux pour
+   l'ancrage (`dans`, D64) et pour l'occurrence. Les trois projections le lisent : `Memory::project` (l'écriture), `Fold::head_chains`
+   (l'écriture dans une version), `calque::projection_of` (les comptes par sous-arbre, D72). Le profil reste un compte **par forme** :
+   `subtree_weight(est_annee, lecture, attribut:contexte, nom) = 2` (« `n` lu 2 fois ») ; aucun lien `4180 →octet→ nom`.
+3. `matching` sur la forme **sans** `octet` rend toutes les occurrences (la subsomption, D47 : `matching(nom, {attribut:nom: n,
+   attribut:contexte: lecture})` rend les deux lectures) ; `find` avec l'octet rend exactement une occurrence.
+4. Un nœud qui ne vient pas d'un texte — une variable (le symbole `n` d'`est_annee`), un natif, un type de schéma — s'écrit sans
+   octet : il reste un par forme (le hash-consing est intact là où il sert).
+5. Relire la même occurrence (même forme, même octet, même étendue) rend le même nœud, compté une fois de plus. La même forme au même
+   octet avec une autre étendue est refusée : `OccurrenceTaken { node, start }`, sans rien écrire (voir la limite ci-dessous).
+
+**Le nom et l'emplacement : un réservé, nommé « octet ».**
+- *Réservé plutôt que rôle d'un schéma*, pour la raison de D62 : `memory/` (la projection), `layer.rs` (`head_chains`), `calque.rs`
+  (`projection_of`), l'archive et la nuit doivent sauter cette partie sans chercher un nom ; un rôle de schéma aurait un id par
+  schéma, et `Layout` (fixé à la création de la base) ne pourrait pas le connaître. La prose en a le même besoin : un article qui dit
+  deux fois « He was born in Paris. » a deux phrases de même forme, à deux octets.
+- *« octet » plutôt que « début »* : `schéma:python` a déjà un rôle `début` (la borne basse d'une tranche, `ast.Slice.lower`,
+  `TABLE_AST` de `poc/code_python/schema.py`) : `tranche{début: <expr>, début: 4180}` afficherait deux parties « début » ; la base
+  `2wiki-contextes.rkyv` de Cortex a un mot `debut` (id 47 658). « octet » n'est pris ni dans l'un ni dans l'autre, et dit ce que
+  vaut la partie : un octet du texte, pas un caractère, pas une ligne.
+- Les ids : `octet` = 69, après les deux règles de D75 (67, 68). Le premier mot d'une base neuve reçoit 70 (67 avant) ; les rôles
+  réservés passent de 33 à 36 ; T2.1, T2.6, T8.22 suivent ; la référence de T9.4 (dossier temporaire) est supprimée, la copie
+  déterministe ayant changé.
+
+**Ce que ça change pour les versions : le texte d'une occurrence neuve.** Renommer `n` en `nombre` crée, dans une version posée sur
+`dates.py`, une occurrence neuve par occurrence ancienne : `nom{attribut:nom: nombre, attribut:contexte: lecture, octet: 4180}`. Elle
+n'a pas de nom (son nom de variable est une partie) ni d'étendue (elle n'est pas encore dans le texte) : `render_source` la refusait
+(`NoText`, D70). `version_set_text(v, nœud, "nombre")` donne ce texte dans la version (jeté par `rewind_version`, gelé par
+`commit_version`) ; `render_source` et `fold_into` le recopient ; après `fold_into`, chaque occurrence neuve a sa propre étendue
+(4150 → (4150, 4156), 4180 → (4185, 4191), 4206 → (4216, 4222) : décalées de 5 octets par renommage qui les précède), et son texte
+se lit par l'étendue. takalaya n'écrit toujours pas de Python : Cortex donne le texte.
+
+**La limite.** L'octet est l'octet de **naissance** : après `fold_into`, l'étendue d'une occurrence bouge, sa partie `octet` non. Une
+occurrence neuve de même forme écrite plus tard à l'octet de naissance d'une occurrence déplacée est refusée (`OccurrenceTaken`)
+plutôt que fusionnée en silence. Après `fold_into`, l'occurrence remplacée reste dans la base sans étendue, et les composés qui la
+contiennent (la comparaison `n is not None`) la visent toujours : D70 réécrit le texte, pas l'arbre. Reconstruire les parents dans la
+version est à Cortex.
+
+**Test** : T11.20 (le défaut montré par `compound_in`, deux lectures = deux nœuds et deux étendues, compte par forme 2, l'octet non
+projeté, `matching` par la forme, `OccurrenceTaken` et `BadSpan` sans rien allouer, le renommage par une version : rendu, `rewind`,
+`fold_into` et les trois étendues neuves) ; Python `test_occurrences_et_portee`.
+
+## D75 — La portée réglée par le schéma : `invisible_depuis` (67) et `puis` (68) `✅` · codé (27 octobre 2026)
+
+**Le défaut, sur un cas réel.** `resolve_name` (D65) remontait tout le chemin des calques, avec leurs importés, puis la base. Python
+ne fait pas ça, sur deux points :
+1. *Une classe n'est pas vue depuis ses méthodes.* `poc/ingestion/lecteur_paragraphe.py` : la classe `Schema` a une méthode `hacher`
+   (ligne 170) dont le corps appelle `hacher(jeton)` (ligne 173) — la fonction `hacher` importée en tête du fichier (ligne 50, `from
+   ingestion.lecteur import … hacher`). Python lit ce `hacher` dans le fichier : la portée de la classe est sautée. D65 rendait la
+   méthode `Schema.hacher` elle-même (la classe est un étage du chemin, et `hacher` y est nommé).
+2. *Après le fichier viennent les natifs, puis rien.* `len` lu dans une fonction est le natif de Python ; le dossier, le projet et la
+   base ne sont pas des portées de Python. D65 ne trouvait pas `len` (le calque `python:natifs` n'est pas un ancêtre du fichier) et
+   rendait, pour un nom absent, un mot de la base de même chaîne.
+
+**La règle : deux sortes de règle de plus, des données du schéma** (V3 F4 : « comment un nom se résout »). Ce sont des arêtes de la
+famille nature entre nœuds du schéma, écrites par `add_rule` comme les cinq de D68 (`is_rule_role` couvre 62 à 68) :
+- `T →invisible_depuis→ U` : quand la recherche part d'un calque de type U, un calque de type T **au-dessus** du calque de départ est
+  sauté (sa portée propre et ses importés). Le calque de départ est le premier calque du chemin du nœud de départ : un composé ancré
+  dans une classe part de la classe, qui se voit elle-même.
+- `T →puis→ C` : quand la remontée atteint un calque de type T (après sa portée et ses importés), elle regarde la portée de C (et de
+  ses importés), puis **s'arrête** : ni les parents de T, ni la base. `resolve_scoped` rend alors `Closed`, et `resolve_name` rend
+  rien au lieu de regarder la base.
+
+Pour Python, le traducteur de Cortex (`poc/code_python/vers_v3.py`) écrit, depuis les règles de l'analyseur
+(`invisible_depuis_l_interieur {classe}`, `arret {fichier, puis: python:natifs}`) : `classe →invisible_depuis→ fonction`, `lambda`,
+`compréhension`, `classe` (tout calque qu'une classe peut contenir) et `fichier →puis→ python:natifs`. Le calque `python:natifs` est
+rangé **dans le calque `schéma:python`** : la règle ne vise que des nœuds du schéma, et les natifs sont ceux du langage, pas d'un
+projet (deux projets dans une base partagent les mêmes natifs).
+
+**Ce qui reste du côté de l'analyseur, et pourquoi.** Les autres règles de portée de Python ne demandent rien à `resolve_name` :
+`evalue_dans_l_englobant` (décorateurs, défauts, annotations, bases, source de la première clause d'une compréhension) — l'analyseur
+ancre ces occurrences dans le calque englobant (`analyseur.py`, `dans = lambda partie: calque if partie in regle else fonction`),
+donc la recherche partie de leur calque est juste ; `global` et `nonlocal` — la dénotation est écrite dans le calque qui déclare
+(D65) ; `implicite` (`__name__` d'un module) — l'analyseur crée une variable dénotée dans le fichier ; `lie_dans_l_englobant` (le `:=`
+dans une compréhension) — la dénotation est écrite dans la fonction englobante.
+
+**Pourquoi des réservés.** takalaya lit ces règles (il ne les écrit jamais) : comme pour D68, il doit connaître le nom de chaque sorte
+de règle sans le chercher (D62). La lecture est générique sur le trait `Read` : la base et l'archive lisent les mêmes règles.
+
+**La prose est inchangée.** Un calque sans type, ou dont le type ne porte aucune de ces règles (un article, une section), remonte tout
+son chemin puis la base, comme en D65.
+
+**Exemple** (T11.21). `m.py` contient `class C` (où `a` est nommé) et `methode` dedans ; `a` est aussi nommé dans `m.py` ; `len` dans
+`python:natifs`. Sans règle : `resolve_name("a", methode) = a de C`, `resolve_name("len", methode) = rien`. Avec `classe
+→invisible_depuis→ fonction` et `fichier →puis→ python:natifs` : `resolve_name("a", methode) = a de m.py`, `resolve_name("a", C) =
+a de C`, `resolve_name("len", methode) = len`, un nom du projet seul ou de la base vu depuis `methode` = rien ; depuis le projet, la
+base reste au bout. Ajouter `classe →invisible_depuis→ compréhension` fait passer `resolve_name("a", <listcomp> de C)` du `a` de C au
+`a` de `m.py` : la règle est une donnée.

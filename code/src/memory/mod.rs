@@ -71,12 +71,26 @@ impl Families {
 /// reçoit sa disposition à sa création, comme sa langue (D55).
 /// `anchor` (étape 11) : le rôle de la partie qui ancre un composé dans un calque (le réservé « dans », 56). Cette partie fait
 /// l'identité du composé (deux `retour{valeur: 0}` dans deux fonctions sont deux nœuds) mais ne se projette pas : `project` la saute.
+/// `occurrence` (D74) : le rôle de la partie qui distingue deux occurrences de la même forme dans le même calque (le réservé
+/// « octet », 69 : l'octet où l'occurrence commence dans son texte). Elle fait l'identité et ne se projette pas, comme l'ancrage :
+/// les deux `n` lus dans `est_annee` sont deux nœuds, et le profil compte toujours « `n` lu 2 fois ».
 /// 0 veut dire « aucun » (l'id 0 n'est jamais un nœud).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Archive, Serialize, Deserialize)]
 pub struct Layout {
     pub families: Families,
     pub kind: NodeId,
     pub anchor: NodeId,
+    pub occurrence: NodeId,
+}
+
+impl Layout {
+    /// projects — À quoi ça sert : la règle commune des trois projections (`Memory::project`, `Fold::head_chains`,
+    /// `calque::projection_of`) : une partie d'identité (l'ancrage `dans`, l'occurrence `octet`) n'écrit rien dans le profil.
+    /// Exemple : `projects(agent)` vrai ; `projects(DANS)` faux ; `projects(OCTET)` faux.
+    /// Ce qu'elle fait : vrai si le rôle n'est ni `anchor` ni `occurrence`.
+    pub fn projects(&self, role_node_id: NodeId) -> bool {
+        role_node_id != self.anchor && role_node_id != self.occurrence
+    }
 }
 
 #[derive(Archive, Serialize, Deserialize)]

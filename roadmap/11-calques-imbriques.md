@@ -2,7 +2,8 @@
 
 > **D'où vient cette étape.** La conception est `../V3.md` (features F1 à F12), validée en entier par l'utilisateur le 27 octobre
 > 2026 au soir. Ce fichier est la marche à suivre : quoi construire, dans quel fichier, avec quelle signature, quels tests. Les
-> choix de réalisation que V3.md laissait ouverts sont les décisions D61 à D73 de `../SPECS-A-CADRER.md` (partie 10). Codée par
+> choix de réalisation que V3.md laissait ouverts sont les décisions D61 à D73 de `../SPECS-A-CADRER.md` (partie 10), puis D74 et
+> D75 (partie 11, le pas 7 : avant le branchement de l'analyseur Python). Codée par
 > l'assistant (décision de l'utilisateur du 25 octobre 2026 : l'assistant finit takalaya).
 >
 > **Lecture des « Vert quand ».** Comme aux étapes 1 à 10 : les tests jouent Cortex — ils résolvent leurs chaînes (`intern`,
@@ -47,6 +48,7 @@ Dans le code, `Layer` et `View` gardent leur nom (ce sont des versions) ; tout c
 | `lib.rs` | `Version` : une pile de `Layer` posée sur un calque ; `open_version`, `commit_version`, `rewind_version`, `fold_into` | 5 |
 | `archive.rs`, `memory/archived.rs` | les mêmes lectures de calque sur l'archive (D60) | 6 |
 | `python.rs` | le pont des calques, des schémas et des versions | 6 |
+| `reserved.rs`, `memory/mod.rs`, `version.rs`, `calque.rs` | `octet` (69) et `Layout.occurrence`, `occurrence_in`, `version_set_text` (D74) ; les règles de portée `invisible_depuis` (67), `puis` (68) lues par `resolve_name` (D75) | 7 |
 
 ---
 
@@ -470,10 +472,51 @@ lectures (`ArchivedView` : `calque_parent`, `calque_path`, `calque_members`, `re
 
 ---
 
+## Pas 7 — avant le branchement de l'analyseur Python : l'occurrence (D74), la portée réglée par le schéma (D75)
+
+> **Codé le 27 octobre 2026 au soir.** Deux défauts trouvés par l'analyseur Python de Cortex (`Cortex/docs/PLAN-AGENT.md` §10.9) :
+> `reserved.rs` : trois réservés de plus, `invisible_depuis` 67, `puis` 68 (règles), `octet` 69 (rôle) ; `memory/mod.rs` :
+> `Layout.occurrence`, `Layout::projects` (lu par `project`, `head_chains`, `projection_of`) ; `version.rs` : `occurrence_in`,
+> `version_set_text` (le texte d'une occurrence neuve d'une version, lu par `render_source` et `fold_into`) ; `calque.rs` :
+> `resolve_scoped` lit les règles de portée du schéma et rend `Scoped::{Found, Closed, Open}` (la base n'est regardée que sur
+> `Open`), pour la façade comme pour l'archive ; `python.rs` : `occurrence_in`, `version_set_text`. T11.20, T11.21 et
+> `test_occurrences_et_portee` (Python) verts.
+
+**D74, l'occurrence.** Deux lectures de `n` dans `est_annee` (octets 4180 et 4206 de `dates.py`) sont deux nœuds :
+
+```rust
+// dans impl Takalaya (version.rs)
+/// occurrence_in — Exemple : `occurrence_in(est_annee, nom, &[(nom_du_nom, n), (contexte, lecture)], dates, 4180, 4181)` rend #n1 ;
+/// `…, 4206, 4207)` rend #n2 ≠ #n1, chacun son étendue ; `subtree_weight(est_annee, lecture, contexte, nom) = 2`.
+/// Ce qu'elle fait : les parties plus `(OCTET, number("4180"))`, `compound_in`, l'étendue d'un composé neuf.
+pub fn occurrence_in(&mut self, calque_node_id: NodeId, head_node_id: NodeId, parts: &[(NodeId, NodeId)], file_calque_node_id: NodeId, start: u32, end: u32) -> Result<NodeId, TakalayaError>
+/// version_set_text — Exemple : `version_set_text(v, nombre1, "nombre")` : le texte que l'occurrence neuve écrit au rendu.
+pub fn version_set_text(&mut self, version_id: VersionId, node_id: NodeId, text: &str) -> Result<(), TakalayaError>
+```
+
+**D75, la portée.** `classe →invisible_depuis→ fonction` et `fichier →puis→ python:natifs`, écrits par `add_rule` ; `resolve_name`
+les lit à travers le trait `Read`. Sans règle (la prose), rien ne change.
+
+**Validation.**
+- **T11.20** — l'occurrence : sans octet, deux lectures fusionnent (le défaut) ; avec, deux nœuds, deux étendues ; le compte par
+  forme vaut 2 ; l'octet ne se projette pas ; `matching` par la forme rend les occurrences ; relire = le même nœud ; `OccurrenceTaken`
+  et `BadSpan` sans rien allouer ; renommer `n` en `nombre` par une version : le rendu, `rewind_version` (le fichier d'origine),
+  `fold_into` (trois étendues neuves, décalées de 5 octets par renommage précédent).
+- **T11.21** — la portée : sans règle, D65 ; avec, la méthode ne voit pas la classe, la classe se voit, `len` vient des natifs, ni le
+  projet ni la base après le fichier, la base au bout hors d'un fichier ; un nom du fichier masque un natif ; une règle ajoutée change
+  la résolution ; la prose inchangée ; l'archive rend les mêmes résolutions.
+- **`test_occurrences_et_portee`** (Python) — les deux mêmes, par le pont.
+
+---
+
 ## Fin d'étape
 
 - [x] `cargo test` entier : 155 verts, 10 ignorés (les tests de performance, verts en release) ; `cargo clippy` 0 avec et sans
       `--features python` ; `test_takalaya.py` 8/8 — le 27 octobre 2026.
+- [x] Pas 7 (D74, D75) : `cargo test` 157 verts, 10 ignorés ; clippy 0 avec et sans `--features python` ; `test_takalaya.py` 9/9 ;
+      tests de performance refaits en alternance avec le binaire d'avant le pas 7 (même charge, trois passes, médianes : T1.18 1,70 s
+      avant / 1,80 s après, T8.19 2,43 / 2,48 s, T10.9 211 / 217 ms, T8.7 pli 2,1× / 2,1×, T5.7 44 / 35 µs — dans le bruit de ±10 %,
+      charge 9 à 13) — le 27 octobre 2026 au soir.
 - [x] D61 à D73 dans `SPECS-A-CADRER.md`, avec les mesures avant / après de D61 (trois binaires en alternance).
 - [ ] La bascule de Cortex (les `.rkyv` d'avant le pas 1 ne se relisent plus ; le module V3 n'est pas installé dans `Cortex/.venv`) :
       à faire au moment convenu avec l'utilisateur — un entraînement tournait sur les bases actuelles le 27 octobre au soir.

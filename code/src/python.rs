@@ -758,6 +758,16 @@ impl PyTakalaya {
     fn version_replace(&mut self, version: u32, old: u32, new: u32) -> PyResult<()> {
         Ok(self.0.version_replace(version, old, new)?)
     }
+    /// version_set_text — Exemple : `m.version_set_text(v, nombre1, "nombre")` (D74 : le texte d'une occurrence neuve de la version).
+    /// Ce qu'elle fait : la façade.
+    fn version_set_text(&mut self, version: u32, node: u32, text: &str) -> PyResult<()> {
+        Ok(self.0.version_set_text(version, node, text)?)
+    }
+    /// occurrence_in — Exemple : `m.occurrence_in(est_annee, nom, [(nom_du_nom, n)], dates, 10412, 10413)` rend l'id de cette
+    /// occurrence (D74 : la partie `octet` la sépare des autres occurrences de la même forme). Ce qu'elle fait : la façade.
+    fn occurrence_in(&mut self, calque: u32, head: u32, parts: Vec<(u32, u32)>, file_calque: u32, start: u32, end: u32) -> PyResult<u32> {
+        Ok(self.0.occurrence_in(calque, head, &parts, file_calque, start, end)?)
+    }
     /// commit_version — Ce qu'elle fait : la façade.
     fn commit_version(&mut self, version: u32) -> PyResult<()> {
         Ok(self.0.commit_version(version)?)

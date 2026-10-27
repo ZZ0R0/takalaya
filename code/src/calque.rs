@@ -12,7 +12,7 @@
 //! la partie `dans` d'un composé ancré (famille structure, D64). La façade (`impl Takalaya`, en bas) écrit et vérifie.
 use crate::layer::Read;
 use crate::memory::MemoryError;
-use crate::reserved::{CALQUE, DANS, EST, IMPORTE, KIND, NOTION, RANG, ROLE, TYPE, VOCABULARY};
+use crate::reserved::{CALQUE, DANS, EST, IMPORTE, INVISIBLE_DEPUIS, KIND, NOTION, PUIS, RANG, ROLE, TYPE, VOCABULARY};
 use crate::symbols::SymbolError;
 use crate::{Count, LangId, NodeId, Takalaya, TakalayaError};
 
@@ -175,24 +175,74 @@ pub fn imports_of<R: Read + ?Sized>(reader: &R, calque_node_id: NodeId) -> Vec<N
     imported_node_ids
 }
 
-/// resolve_scoped — À quoi ça sert (pas 3, D65) : la portée lexicale, sans la base : le premier étage qui connaît le nom.
-/// Exemple : `resolve_scoped(m, est_date, &|c| portée(c, "FORME_DATE"))` rend la constante de `dates.py` (trouvée au deuxième
-/// étage) ; depuis `ecrire_operation` après `import_calque(vers, dates)`, `est_date` se trouve par l'import de `vers`.
-/// Ce qu'elle fait : pour chaque calque du chemin (`path`), du départ vers la racine : `lookup(calque)` ; puis `lookup` de chacun de
-/// ses importés (`imports_of`) — un importé n'apporte que sa portée propre, pas celle de ses parents ; le premier trouvé gagne.
-/// `lookup` est la portée d'UN calque, lue dans `Symbols` (natif ou archivé : l'appelant la fournit).
-pub fn resolve_scoped<R: Read + ?Sized>(reader: &R, from_node_id: NodeId, lookup: &dyn Fn(NodeId) -> Option<NodeId>) -> Option<NodeId> {
-    for calque_node_id in path(reader, from_node_id) {
-        if let Some(node_id) = lookup(calque_node_id) {
-            return Some(node_id);
+/// Ce que la remontée de la portée a trouvé (D65, D75) : un nœud ; rien, et une règle `puis` a fermé la recherche (la base n'est pas
+/// regardée : un nom inconnu d'un fichier Python n'est pas un mot de la prose) ; rien, et la recherche reste ouverte sur la base.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scoped {
+    Found(NodeId),
+    Closed,
+    Open,
+}
+
+/// scope_rule_targets — Ce qu'elle fait : les cibles d'une règle de portée (`invisible_depuis`, `puis`) posée sur un type, lues dans la
+/// tranche (nature, règle), triées par id.
+fn scope_rule_targets<R: Read + ?Sized>(reader: &R, type_node_id: NodeId, rule_role_node_id: NodeId) -> Vec<NodeId> {
+    let mut targets: Vec<NodeId> =
+        reader.links_of_family(type_node_id, reader.layout().families.nature, rule_role_node_id).into_iter().map(|(node_id, _)| node_id).collect();
+    targets.sort_unstable();
+    targets
+}
+
+/// lookup_with_imports — Ce qu'elle fait : la portée propre d'un calque, puis celle de chacun de ses importés (`imports_of`) ; le
+/// premier trouvé.
+fn lookup_with_imports<R: Read + ?Sized>(reader: &R, calque_node_id: NodeId, lookup: &dyn Fn(NodeId) -> Option<NodeId>) -> Option<NodeId> {
+    lookup(calque_node_id).or_else(|| imports_of(reader, calque_node_id).into_iter().find_map(lookup))
+}
+
+/// resolve_scoped — À quoi ça sert (pas 3, D65 ; D75) : la portée lexicale, sans la base : le premier étage qui connaît le nom, en
+/// suivant les règles de portée que le schéma du corpus écrit comme données. La prose n'a pas de règle : elle remonte tout le chemin.
+/// Exemple : `resolve_scoped(m, est_date, &|c| portée(c, "FORME_DATE"))` rend `Found` de la constante de `dates.py` (deuxième étage) ;
+/// depuis `ecrire_operation` après `import_calque(vers, dates)`, `est_date` se trouve par l'import de `vers`. Avec les règles de
+/// `schéma:python` (`classe →invisible_depuis→ fonction`, `fichier →puis→ python:natifs`) : un `a` lu dans une méthode saute le `a`
+/// de la classe et rend celui du fichier ; `len` lu dans une fonction rend le natif ; un nom absent du fichier et des natifs rend
+/// `Closed` (ni le dossier, ni le projet, ni la base).
+/// Ce qu'elle fait :
+///   1. le chemin (`path`) ; le calque de départ = le premier nœud du chemin qui est un calque, et son type `D` (`type_of`) ;
+///   2. pour chaque nœud du chemin, du départ vers la racine : s'il est un calque AU-DESSUS du calque de départ et que son type porte
+///      `→invisible_depuis→ D`, sa portée et ses importés sont sautés ; sinon, la portée propre, puis celle de chaque importé (un
+///      importé n'apporte que sa portée propre, pas celle de ses parents) ; le premier trouvé gagne (`Found`) ;
+///   3. si ce calque a un type qui porte `→puis→ C` (une ou plusieurs cibles, par id croissant) : la portée de chaque C et de ses
+///      importés ; trouvé, `Found` ; sinon `Closed` — la remontée s'arrête là ;
+///   4. au bout du chemin, `Open` (l'appelant regarde la base).
+///
+/// `lookup` est la portée d'UN calque, lue dans `Symbols` (natif ou archivé : l'appelant la fournit) ; les règles sont lues à travers
+/// le trait `Read` (la base, une version, l'archive).
+pub fn resolve_scoped<R: Read + ?Sized>(reader: &R, from_node_id: NodeId, lookup: &dyn Fn(NodeId) -> Option<NodeId>) -> Scoped {
+    let chain = path(reader, from_node_id);
+    let start = chain.iter().position(|&node_id| is_calque(reader, node_id));
+    let start_type_node_id = start.and_then(|start_index| type_of(reader, chain[start_index]));
+    for (index, &calque_node_id) in chain.iter().enumerate() {
+        let calque_type_node_id = if is_calque(reader, calque_node_id) { type_of(reader, calque_node_id) } else { None };
+        let hidden = match (start, start_type_node_id, calque_type_node_id) {
+            (Some(start_index), Some(start_type_node_id), Some(calque_type_node_id)) if index > start_index => {
+                scope_rule_targets(reader, calque_type_node_id, INVISIBLE_DEPUIS).contains(&start_type_node_id)
+            }
+            _ => false,
+        };
+        if !hidden && let Some(node_id) = lookup_with_imports(reader, calque_node_id, lookup) {
+            return Scoped::Found(node_id);
         }
-        for imported_node_id in imports_of(reader, calque_node_id) {
-            if let Some(node_id) = lookup(imported_node_id) {
-                return Some(node_id);
+        if let Some(calque_type_node_id) = calque_type_node_id {
+            let then_node_ids = scope_rule_targets(reader, calque_type_node_id, PUIS);
+            if !then_node_ids.is_empty() {
+                return match then_node_ids.into_iter().find_map(|then_node_id| lookup_with_imports(reader, then_node_id, lookup)) {
+                    Some(node_id) => Scoped::Found(node_id),
+                    None => Scoped::Closed,
+                };
             }
         }
     }
-    None
+    Scoped::Open
 }
 
 /// matching_any — À quoi ça sert (pas 3, D66) : la subsomption avec des ALTERNATIVES, sur n'importe quel lecteur : chaque contrainte
@@ -317,16 +367,18 @@ pub fn subtree_compounds<R: Read + ?Sized>(reader: &R, calque_node_id: NodeId) -
 
 /// projection_of — À quoi ça sert (F9) : ce que la projection d'un composé écrit dans le profil (D44), sans l'écrire : la règle de
 /// `Memory::project`, lue à travers n'importe quel lecteur.
-/// Exemple : `courir{agent: chat, dans: A}` lu 1 fois rend `[(chat, agent, courir, 1)]` ; la partie d'ancrage ne donne rien.
-/// Ce qu'elle fait : la tête et le compte du composé ; pour chaque (rôle, partie) sauf l'ancrage (`layout.anchor`) : la partie, puis sa
-/// tête, la tête de sa tête…, chaque nœud différent de la tête du composé donnant (nœud, rôle, tête, compte).
+/// Exemple : `courir{agent: chat, dans: A}` lu 1 fois rend `[(chat, agent, courir, 1)]` ; la partie d'ancrage ne donne rien, ni
+/// l'octet d'une occurrence (D74).
+/// Ce qu'elle fait : la tête et le compte du composé ; pour chaque (rôle, partie) sauf les parties d'identité (`layout.projects` :
+/// l'ancrage, l'octet d'une occurrence) : la partie, puis sa tête, la tête de sa tête…, chaque nœud différent de la tête du composé
+/// donnant (nœud, rôle, tête, compte).
 pub fn projection_of<R: Read + ?Sized>(reader: &R, compound_node_id: NodeId) -> Vec<(NodeId, NodeId, NodeId, Count)> {
     let Some(head_node_id) = reader.head(compound_node_id) else { return Vec::new() };
     let count = reader.compound_count(compound_node_id).unwrap_or(0);
-    let anchor_role_node_id = reader.layout().anchor;
+    let layout = reader.layout();
     let mut projected = Vec::new();
     for (role_node_id, part_node_id) in reader.parts(compound_node_id) {
-        if role_node_id == anchor_role_node_id {
+        if !layout.projects(role_node_id) {
             continue;
         }
         let mut current_node_id = part_node_id;
@@ -608,7 +660,8 @@ impl Takalaya {
     /// Exemple : `resolve_name_in("en", "b", calcul)` rend #7001 ; `resolve_name_in("vocabulaire", "valeur", schéma:python)` rend la
     /// `valeur` de Python (pas 4) ; une langue inconnue rend rien, sans la créer.
     /// Ce qu'elle fait : la langue (rien si elle est inconnue) ; l'étiquette (rien si elle manque) ; `resolve_scoped` avec la portée de
-    /// `Symbols` ; si aucun étage ne connaît le nom, la base (`id_in`).
+    /// `Symbols` et les règles de portée du schéma (D75) ; si aucun étage ne connaît le nom et qu'aucune règle `puis` n'a fermé la
+    /// recherche, la base (`id_in`).
     pub fn resolve_name_in(&self, lang_name: &str, text: &str, from_node_id: NodeId) -> Option<NodeId> {
         let lang_id = self.symbols.lang_id(lang_name)?;
         self.resolve_name_lang(lang_id, text, from_node_id)
@@ -618,8 +671,11 @@ impl Takalaya {
     /// vocabulaire, `VOCABULARY`).
     pub(crate) fn resolve_name_lang(&self, lang_id: LangId, text: &str, from_node_id: NodeId) -> Option<NodeId> {
         let label_id = self.symbols.label_of(lang_id, text)?;
-        resolve_scoped(&self.memory, from_node_id, &|calque_node_id| self.symbols.scoped_get(lang_id, label_id, calque_node_id))
-            .or_else(|| self.symbols.id_in(lang_id, text))
+        match resolve_scoped(&self.memory, from_node_id, &|calque_node_id| self.symbols.scoped_get(lang_id, label_id, calque_node_id)) {
+            Scoped::Found(node_id) => Some(node_id),
+            Scoped::Closed => None,
+            Scoped::Open => self.symbols.id_in(lang_id, text),
+        }
     }
 
     /// resolve_name — À quoi ça sert : `resolve_name_in` dans la langue des textes. Le nom n'est pas `resolve` : `resolve(id)` est
