@@ -244,3 +244,153 @@ fn t11_06b_snapshot_keeps_calques() {
     assert_eq!(back.id("est_date"), None);                                           // toujours un nom de portée, pas de la base
     assert!(back.is(est_date, CALQUE));
 }
+
+// ═══════════════════════════════ pas 3 — F2 la portée, F5 le rang (D65, D66) ═══════════════════════════════
+
+/// Le module `calc.py` de V3 F2 : deux fonctions, chacune avec ses variables `a` et `b`, et la ligne `b = a * 2` dans chacune.
+struct DeuxB {
+    p: Projet,
+    calc: NodeId,
+    calcul: NodeId,
+    double: NodeId,
+    b1: NodeId,
+    b2: NodeId,
+    a1: NodeId,
+    a2: NodeId,
+    line1: NodeId,
+    line2: NodeId,
+    fois1: NodeId,
+    fois2: NodeId,
+    affecter: NodeId,
+    fois: NodeId,
+    cible: NodeId,
+    value: NodeId,
+    gauche: NodeId,
+    droite: NodeId,
+    two: NodeId,
+}
+
+fn deux_b() -> DeuxB {
+    let mut p = projet();
+    let calc = p.t.create_calque(Some(p.poc), p.python_fichier, "calc.py").unwrap();
+    let calcul = p.t.create_calque(Some(calc), p.python_fonction, "calcul").unwrap();
+    let double = p.t.create_calque(Some(calc), p.python_fonction, "double").unwrap();
+    let variable = p.variable;
+    let (b1, a1) = (p.t.intern_in_calque(calcul, "b", Some(variable)).unwrap(), p.t.intern_in_calque(calcul, "a", Some(variable)).unwrap());
+    let (b2, a2) = (p.t.intern_in_calque(double, "b", Some(variable)).unwrap(), p.t.intern_in_calque(double, "a", Some(variable)).unwrap());
+    let (affecter, fois, two) = (p.t.intern("affecter").unwrap(), p.t.intern("fois").unwrap(), p.t.number("2").unwrap());
+    let (cible, value, gauche, droite) = (p.t.role("cible").unwrap(), p.t.role("value").unwrap(), p.t.role("gauche").unwrap(), p.t.role("droite").unwrap());
+    let (fois1, _) = p.t.compound_in(calcul, fois, &[(gauche, a1), (droite, two)], 1).unwrap();
+    let (line1, _) = p.t.compound_in(calcul, affecter, &[(cible, b1), (value, fois1)], 1).unwrap();
+    let (fois2, _) = p.t.compound_in(double, fois, &[(gauche, a2), (droite, two)], 1).unwrap();
+    let (line2, _) = p.t.compound_in(double, affecter, &[(cible, b2), (value, fois2)], 1).unwrap();
+    DeuxB { p, calc, calcul, double, b1, b2, a1, a2, line1, line2, fois1, fois2, affecter, fois, cible, value, gauche, droite, two }
+}
+
+/// T11.7 — les deux `b` (V3 F2) : un nom résolu par portée ; « où b est-elle modifiée ? » posé dans `calcul` ne voit que sa ligne ;
+/// la forme par étiquettes retrouve les deux lignes.
+#[test]
+fn t11_07_two_b() {
+    let d = deux_b();
+    let t = &d.p.t;
+    assert!(d.b1 != d.b2 && d.a1 != d.a2);
+    assert_eq!(t.resolve_name("b", d.calcul), Some(d.b1));
+    assert_eq!(t.resolve_name("b", d.double), Some(d.b2));
+    assert_eq!(t.resolve_name("b", d.calc), None);                                   // le module n'a pas de `b`
+    assert_eq!(t.resolve_name("b", d.line1), Some(d.b1));                            // depuis une ligne : sa fonction d'abord
+    // « où b est-elle modifiée ? », posé dans calcul
+    let b_here = t.resolve_name("b", d.calcul).unwrap();
+    assert_eq!(t.matching(Some(d.affecter), &[(d.cible, b_here)], &[], &[]), vec![d.line1]);
+    // la forme par étiquettes : affecter{cible: «b», valeur: fois{gauche: «a», droite: 2}}
+    let labelled = |text: &str| -> Vec<NodeId> { t.denotations(text).into_iter().map(|(_, node_id)| node_id).collect() };
+    assert_eq!(t.denotations("b"), vec![(d.calcul, d.b1), (d.double, d.b2)]);
+    let mut inner = t.matching_any(&[d.fois], &[(vec![d.gauche], labelled("a")), (vec![d.droite], vec![d.two])], &[]);
+    inner.sort();
+    assert_eq!(inner, vec![d.fois1, d.fois2]);
+    let mut lines = t.matching_any(&[d.affecter], &[(vec![d.cible], labelled("b")), (vec![d.value], inner)], &[]);
+    lines.sort();
+    assert_eq!(lines, vec![d.line1, d.line2]);
+    assert_eq!(t.calque_members(d.calcul, Some(d.p.variable)), {
+        let mut v = vec![d.b1, d.a1];
+        v.sort();
+        v
+    });
+}
+
+/// T11.8 — la résolution : `FORME_DATE` depuis `est_date` (le nom est dans `dates.py`) ; un nom importé ; un importé n'apporte pas
+/// les noms de son parent ; la base en dernier ; un nom local masque la base ; un nom absent rend rien ; la base ne voit pas les noms
+/// de portée ; une portée ne rebat pas ses noms.
+#[test]
+fn t11_08_resolution() {
+    let mut d = deux_b();
+    let t = &mut d.p.t;
+    let forme = t.intern_in_calque(d.p.dates, "FORME_DATE", Some(d.p.variable)).unwrap();
+    assert_eq!(t.intern_in_calque(d.p.dates, "FORME_DATE", None).unwrap(), forme);    // le même nom, le même nœud
+    assert_eq!(t.resolve_name("FORME_DATE", d.p.est_date), Some(forme));
+    assert_eq!(t.resolve_name("FORME_DATE", d.p.ecrire), None);                      // pas importé
+    // from dates import est_date
+    assert_eq!(t.resolve_name("est_date", d.p.ecrire), None);
+    t.import_calque(d.p.vers, d.p.dates).unwrap();
+    assert_eq!(t.resolve_name("est_date", d.p.ecrire), Some(d.p.est_date));
+    assert_eq!(t.resolve_name("FORME_DATE", d.p.ecrire), Some(forme));
+    // un importé n'apporte pas ses parents : `util.py` est nommé dans `lib`, pas dans `util.py`
+    let projet_type = t.id("projet").unwrap();
+    let lib = t.create_calque(None, projet_type, "lib").unwrap();
+    let util = t.create_calque(Some(lib), d.p.python_fichier, "util.py").unwrap();
+    let helper = t.create_calque(Some(util), d.p.python_fonction, "helper").unwrap();
+    t.import_calque(d.p.vers, util).unwrap();
+    assert_eq!(t.resolve_name("helper", d.p.ecrire), Some(helper));
+    assert_eq!(t.resolve_name("util.py", d.p.ecrire), None);
+    // la base en dernier, et un nom local la masque
+    let re_global = t.intern("re").unwrap();
+    assert_eq!(t.resolve_name("re", d.p.est_date), Some(re_global));
+    let re_local = t.intern_in_calque(d.p.dates, "re", None).unwrap();
+    assert_eq!(t.resolve_name("re", d.p.est_date), Some(re_local));
+    assert_eq!(t.resolve_name("re", d.p.autre), Some(re_local));
+    assert_eq!(t.resolve_name("re", d.calcul), Some(re_global));
+    assert_eq!(t.resolve_name("inconnu", d.p.est_date), None);
+    // la base ne voit pas les noms de portée ; le nom d'un nœud, si
+    assert_eq!(t.candidates("en", "b"), &[]);
+    assert_eq!(t.id("b"), None);
+    assert_eq!(t.name(d.b1), Some("b"));
+    assert_eq!(t.render(d.line1), "affecter{dans: calcul, cible: b, value: fois{dans: calcul, gauche: a, droite: 2}}");
+    // une portée ne rebat pas ses noms
+    assert_eq!(
+        t.denote_in_calque(d.calcul, "b", d.b2),
+        Err(TakalayaError::Symbol(takalaya::symbols::SymbolError::ScopeTaken { text: "b".into(), calque: d.calcul, existing: d.b1 }))
+    );
+    t.denote_in_calque(d.calcul, "b", d.b1).unwrap();                                // le même : rien ne change
+    t.denote_in_calque(d.calcul, "b_alias", d.b1).unwrap();                          // un second nom pour le même nœud
+    assert_eq!(t.resolve_name("b_alias", d.line1), Some(d.b1));
+    assert_eq!(t.resolve_name_in("en", "b", d.calcul), Some(d.b1));
+    assert_eq!(t.resolve_name_in("ja", "b", d.calcul), None);
+}
+
+/// T11.9 — le rang (V3 F5) : f(a, b) ≠ f(b, a) ; `matching` sur le rôle général trouve tous les rangs ; sur un rang, seulement lui.
+#[test]
+fn t11_09_ranks() {
+    let mut t = Takalaya::new("en", FAMILIES);
+    let (f, a, b, appel) = (t.intern("f").unwrap(), t.intern("a").unwrap(), t.intern("b").unwrap(), t.intern("appel").unwrap());
+    let (fonction, argument) = (t.role("fonction").unwrap(), t.role("argument").unwrap());
+    let (arg1, arg2) = (t.ranked_role(argument, 1).unwrap(), t.ranked_role(argument, 2).unwrap());
+    assert_eq!(t.ranked_role(argument, 2).unwrap(), arg2);                           // idempotent
+    assert_eq!(t.name(arg2), Some("argument#2"));
+    assert_eq!(t.numeric(arg2), Some(2.0));
+    assert!(t.is(arg2, takalaya::reserved::ROLE));
+    assert_eq!(t.general_role(arg2), argument);
+    assert_eq!(t.general_role(fonction), fonction);
+    assert_eq!(t.ranks_of(argument), vec![arg1, arg2]);
+    let (c1, _) = t.compound(appel, &[(fonction, f), (arg1, a), (arg2, b)], 1).unwrap();
+    let (c2, _) = t.compound(appel, &[(fonction, f), (arg1, b), (arg2, a)], 1).unwrap();
+    assert_ne!(c1, c2);                                                              // f(a, b) ≠ f(b, a)
+    let sorted = |mut v: Vec<NodeId>| { v.sort(); v };
+    assert_eq!(sorted(t.matching(Some(appel), &[(argument, a)], &[], &[])), vec![c1, c2]);
+    assert_eq!(t.matching(Some(appel), &[(arg1, a)], &[], &[]), vec![c1]);
+    assert_eq!(t.matching(Some(appel), &[(argument, a), (arg2, a)], &[], &[]), vec![c2]);
+    assert_eq!(t.matching(Some(appel), &[(fonction, f)], &[(argument, b)], &[]), Vec::<NodeId>::new());
+    assert_eq!(t.matching(Some(appel), &[(fonction, f)], &[(arg1, b)], &[]), vec![c1]);
+    assert_eq!(t.callers(a, argument), vec![(c1, None), (c2, None)]);
+    assert_eq!(t.callers(a, arg2), vec![(c2, None)]);
+    assert_eq!(t.render(c1), "appel{fonction: f, argument#1: a, argument#2: b}");
+    assert_eq!(t.ranked_role(999_999, 1), Err(TakalayaError::Memory(MemoryError::NENode)));
+}

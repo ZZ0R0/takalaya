@@ -1442,7 +1442,7 @@ arêtes), et la marge de chaque tête monterait d'une unité par phrase lue, ce 
 **Exemple.** `compound_in(calcul, retour, &[(valeur, n0)], 1)` → #80 ; `compound_in(double, retour, &[(valeur, n0)], 1)` → #81 ;
 `compound(retour, &[(valeur, n0)], 1)` → #82 (le composé de la base, sans calque) ; `weight(n0, valeur, retour) = 3`.
 
-## D65 — La portée : une dénotation écrite dans un calque, résolue en remontant `✅` (F2)
+## D65 — La portée : une dénotation écrite dans un calque, résolue en remontant `✅` (F2) · codé (pas 3, 27 octobre 2026)
 
 **L'index**, dans `Symbols` (la couche des noms, D33), append-only comme le reste de `Symbols` :
 `scoped: (langue, étiquette, calque) → nœud` et `scoped_by_label: (langue, étiquette) → [(calque, nœud)]`. Une dénotation de portée
@@ -1455,6 +1455,10 @@ propre, puis la portée propre de chacun de ses importés (`importe→`, par id 
 `from dates import est_date` n'apporte pas le projet) ; après la racine, la base (`id_in`). Une recherche par étage : 5 étages pour
 une variable de méthode. Le nom de la fonction est `resolve_name` : `resolve(id)` existe (l'alias du jour, D49), Cortex l'appelle.
 
+**Le tampon dans un calque** (codé au pas 3) : `intern_in_calque(calque, nom, type)` rend le nœud que ce nom désigne dans la portée
+propre du calque, ou le crée (nature `notion`, `dans→ calque`, `type→ type`) — c'est ainsi qu'on écrit une variable d'une fonction
+ou une personne d'un article. `denote_in_calque` donne un second nom à un nœud existant.
+
 **`global` et `nonlocal` de Python** ne demandent rien à takalaya : l'analyseur de Cortex écrit la dénotation dans la portée du
 module (ou de la fonction englobante) au lieu de la fonction.
 
@@ -1462,7 +1466,7 @@ module (ou de la fonction englobante) au lieu de la fonction.
 `resolve_name("b", double) = 7002`, `resolve_name("b", module) = rien`, `candidates("en", "b") = []`, `name(7001) = "b"`,
 `denotations("b") = [(calcul, 7001), (double, 7002)]`.
 
-## D66 — Le rang dans le rôle `✅` (F5)
+## D66 — Le rang dans le rôle `✅` (F5) · codé (pas 3, 27 octobre 2026)
 
 **La règle.** `ranked_role(argument, 2)` crée (une fois) le rôle `argument#2` : un nœud nommé « argument#2 » (dans la portée du
 schéma d'`argument` s'il en a un, sinon dans le vocabulaire), `est→ rôle`, `rang→ argument` (famille nature), `dans→ schéma` s'il y

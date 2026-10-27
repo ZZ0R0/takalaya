@@ -807,8 +807,11 @@ impl Takalaya {
     }
 
     /// matching — À quoi ça sert : chercher les composés qui contiennent au moins les parties demandées (la subsomption, pas 8).
-    /// Exemple : `matching(Some(56), &[(60, 58)], &[], &[])` rendra `[61, 64]` au pas 8 ; à ce pas, l'appeler arrête le test.
-    /// Ce qu'elle fait, À CE PAS : rien (`todo!()`) ; son corps s'écrit au pas 8, §8.2.
+    /// Exemple : `matching(Some(build), &[(patient, dam)], &[], &[])` rend `[61, 64]` ; étape 11 (D66) : `matching(Some(appel),
+    /// &[(argument, a)], …)` rend aussi les appels où `a` est `argument#1` ou `argument#2`.
+    /// Ce qu'elle fait : les contraintes (structure, kind, tête), (structure, rôle, partie), (nature, est, nature) ; si un rôle demandé
+    /// ou interdit a des rangs, chaque contrainte devient une alternative (`calque::matching_any`, le rôle et ses rangs) ; sinon
+    /// `Memory::matching` ; triés par compte décroissant.
     pub fn matching(
         &self,
         head_node_id: Option<NodeId>,
@@ -817,17 +820,33 @@ impl Takalaya {
         natures: &[NodeId],
     ) -> Vec<NodeId> {
         let families = self.families();
-        let mut constraints: Vec<(u8, NodeId, NodeId)> = Vec::new();
-        if let Some(head_node_id) = head_node_id {
-            constraints.push((families.structure, KIND, head_node_id));
-        }
-        for &(role_node_id, part_node_id) in parts {
-            constraints.push((families.structure, role_node_id, part_node_id));
-        }
-        for &nature_node_id in natures {
-            constraints.push((families.nature, EST, nature_node_id));
-        }
-        let mut results = self.memory.matching(&constraints, forbidden);
+        // étape 11 (D66) : un rôle qui a des rangs vaut lui-même et tous ses rangs ; sans rang nulle part, la voie de l'étape 2
+        let has_ranks = |role_node_id: NodeId| !calque::ranks_of(&self.memory, role_node_id).is_empty();
+        let mut results = if parts.iter().chain(forbidden).any(|&(role_node_id, _)| has_ranks(role_node_id)) {
+            let mut constraints: Vec<(u8, Vec<NodeId>, Vec<NodeId>)> = Vec::new();
+            if let Some(head_node_id) = head_node_id {
+                constraints.push((families.structure, vec![KIND], vec![head_node_id]));
+            }
+            for &(role_node_id, part_node_id) in parts {
+                constraints.push((families.structure, calque::with_ranks(&self.memory, role_node_id), vec![part_node_id]));
+            }
+            for &nature_node_id in natures {
+                constraints.push((families.nature, vec![EST], vec![nature_node_id]));
+            }
+            calque::matching_any(&self.memory, &constraints, &calque::expand_forbidden(&self.memory, forbidden))
+        } else {
+            let mut constraints: Vec<(u8, NodeId, NodeId)> = Vec::new();
+            if let Some(head_node_id) = head_node_id {
+                constraints.push((families.structure, KIND, head_node_id));
+            }
+            for &(role_node_id, part_node_id) in parts {
+                constraints.push((families.structure, role_node_id, part_node_id));
+            }
+            for &nature_node_id in natures {
+                constraints.push((families.nature, EST, nature_node_id));
+            }
+            self.memory.matching(&constraints, forbidden)
+        };
         results.sort_by_key(|&compound_node_id| {
             std::cmp::Reverse(self.memory.compound_count(compound_node_id).unwrap_or(0))
         });

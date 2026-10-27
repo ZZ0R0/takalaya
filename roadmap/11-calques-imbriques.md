@@ -211,6 +211,11 @@ pub fn callers(&self, target_node_id: NodeId, role_node_id: NodeId) -> Vec<(Node
 
 ## Pas 3 — F2 la portée, F5 le rang (`symbols.rs`, `calque.rs`)
 
+> **Codé le 27 octobre 2026.** `calque.rs` : `imports_of`, `resolve_scoped`, `matching_any` (générique sur `Read`),
+> `expand_forbidden` ; façade : `intern_in_calque`, `denote_in_calque`, `import_calque`, `resolve_name`, `resolve_name_in`,
+> `denotations`, `denotations_in`, `ranked_role`, `general_role`, `ranks_of`, `matching_any` ; `Takalaya::matching` développe un rôle
+> qui a des rangs. T11.7 à T11.9 verts. Les mêmes lectures sur l'archive viennent au pas 6.
+
 **La portée, sur un cas.** Deux fonctions ont chacune une variable `b` :
 
 ```

@@ -12,8 +12,9 @@
 //! la partie `dans` d'un composé ancré (famille structure, D64). La façade (`impl Takalaya`, en bas) écrit et vérifie.
 use crate::layer::Read;
 use crate::memory::MemoryError;
-use crate::reserved::{CALQUE, DANS, EST, RANG, TYPE};
-use crate::{Count, NodeId, Takalaya, TakalayaError};
+use crate::reserved::{CALQUE, DANS, EST, IMPORTE, KIND, NOTION, RANG, ROLE, TYPE, VOCABULARY};
+use crate::symbols::SymbolError;
+use crate::{Count, LangId, NodeId, Takalaya, TakalayaError};
 
 /// La garde de `path` : un arbre de calques plus profond n'existe pas (un module, une classe, une méthode, un bloc : 5 étages).
 const PATH_GUARD: usize = 4_096;
@@ -158,6 +159,98 @@ pub fn with_ranks<R: Read + ?Sized>(reader: &R, role_node_id: NodeId) -> Vec<Nod
     let mut role_node_ids = vec![role_node_id];
     role_node_ids.extend(ranks_of(reader, role_node_id));
     role_node_ids
+}
+
+/// imports_of — À quoi ça sert (pas 3, D65) : les calques qu'un calque importe (`importe→`), dans l'ordre des ids : l'ordre où leurs
+/// portées sont regardées.
+/// Exemple : après `import_calque(vers, dates)`, `imports_of(m, vers)` rend `[dates]`.
+/// Ce qu'elle fait : les cibles de la tranche (nature, `importe`), triées.
+pub fn imports_of<R: Read + ?Sized>(reader: &R, calque_node_id: NodeId) -> Vec<NodeId> {
+    let mut imported_node_ids: Vec<NodeId> =
+        reader.links_of_family(calque_node_id, reader.layout().families.nature, IMPORTE).into_iter().map(|(node_id, _)| node_id).collect();
+    imported_node_ids.sort_unstable();
+    imported_node_ids
+}
+
+/// resolve_scoped — À quoi ça sert (pas 3, D65) : la portée lexicale, sans la base : le premier étage qui connaît le nom.
+/// Exemple : `resolve_scoped(m, est_date, &|c| portée(c, "FORME_DATE"))` rend la constante de `dates.py` (trouvée au deuxième
+/// étage) ; depuis `ecrire_operation` après `import_calque(vers, dates)`, `est_date` se trouve par l'import de `vers`.
+/// Ce qu'elle fait : pour chaque calque du chemin (`path`), du départ vers la racine : `lookup(calque)` ; puis `lookup` de chacun de
+/// ses importés (`imports_of`) — un importé n'apporte que sa portée propre, pas celle de ses parents ; le premier trouvé gagne.
+/// `lookup` est la portée d'UN calque, lue dans `Symbols` (natif ou archivé : l'appelant la fournit).
+pub fn resolve_scoped<R: Read + ?Sized>(reader: &R, from_node_id: NodeId, lookup: &dyn Fn(NodeId) -> Option<NodeId>) -> Option<NodeId> {
+    for calque_node_id in path(reader, from_node_id) {
+        if let Some(node_id) = lookup(calque_node_id) {
+            return Some(node_id);
+        }
+        for imported_node_id in imports_of(reader, calque_node_id) {
+            if let Some(node_id) = lookup(imported_node_id) {
+                return Some(node_id);
+            }
+        }
+    }
+    None
+}
+
+/// matching_any — À quoi ça sert (pas 3, D66) : la subsomption avec des ALTERNATIVES, sur n'importe quel lecteur : chaque contrainte
+/// est (famille, rôles, nœuds) et vaut « le candidat a une arête (famille, r, n) pour un r et un n de ces listes ». C'est ce qui
+/// permet qu'un rôle général vaille tous ses rangs, et la forme « par étiquettes » (les nœuds = toutes les dénotations d'un nom).
+/// Exemple : `matching_any(m, &[(0, vec![kind], vec![appel]), (0, vec![argument, argument#1, argument#2], vec![a])], &[])` rend
+/// les deux appels de T11.9.
+/// Ce qu'elle fait : l'algorithme de `Memory::matching` (roadmap 02 §8.2) : 1. rien sans contrainte ; 2. les candidats de chaque
+/// contrainte : pour chaque nœud n (et, dans la famille des structures, chaque groupe dont n est la tête : `occurrences(n, kind)`),
+/// pour chaque rôle r, les sources de la tranche (famille, r) de n ; triés, sans doublon ; 3. l'intersection, depuis la liste la plus
+/// courte ; 4. les candidats qui ont une paire interdite (`forbidden`, lue dans la famille des structures) sont écartés.
+pub fn matching_any<R: Read + ?Sized>(reader: &R, constraints: &[(u8, Vec<NodeId>, Vec<NodeId>)], forbidden: &[(NodeId, NodeId)]) -> Vec<NodeId> {
+    if constraints.is_empty() {
+        return Vec::new();
+    }
+    let layout = reader.layout();
+    let mut candidate_sets: Vec<Vec<NodeId>> = constraints
+        .iter()
+        .map(|(family, role_node_ids, node_ids)| {
+            let mut candidates: Vec<NodeId> = Vec::new();
+            for &node_id in node_ids {
+                let mut targets = vec![node_id];
+                if *family == layout.families.structure {
+                    targets.extend(reader.occurrences(node_id, layout.kind));
+                }
+                for &target_node_id in &targets {
+                    for &role_node_id in role_node_ids {
+                        candidates.extend(reader.sources_of_family(target_node_id, *family, role_node_id));
+                    }
+                }
+            }
+            candidates.sort_unstable();
+            candidates.dedup();
+            candidates
+        })
+        .collect();
+    candidate_sets.sort_by_key(|candidates| candidates.len());
+    let (smallest_set, other_sets) = candidate_sets.split_first().unwrap();
+    smallest_set
+        .iter()
+        .copied()
+        .filter(|candidate_node_id| other_sets.iter().all(|candidates| candidates.binary_search(candidate_node_id).is_ok()))
+        .filter(|&candidate_node_id| {
+            !forbidden.iter().any(|&(role_node_id, part_node_id)| {
+                reader
+                    .links_of_family(candidate_node_id, layout.families.structure, role_node_id)
+                    .iter()
+                    .any(|&(target_node_id, _)| target_node_id == part_node_id)
+            })
+        })
+        .collect()
+}
+
+/// expand_forbidden — À quoi ça sert (pas 3, D66) : une paire interdite sur un rôle général interdit aussi ses rangs.
+/// Exemple : `[(argument, b)]` devient `[(argument, b), (argument#1, b), (argument#2, b)]`.
+/// Ce qu'elle fait : pour chaque paire, une paire par rôle de `with_ranks`.
+pub fn expand_forbidden<R: Read + ?Sized>(reader: &R, forbidden: &[(NodeId, NodeId)]) -> Vec<(NodeId, NodeId)> {
+    forbidden
+        .iter()
+        .flat_map(|&(role_node_id, part_node_id)| with_ranks(reader, role_node_id).into_iter().map(move |any_role_node_id| (any_role_node_id, part_node_id)))
+        .collect()
 }
 
 // ═══════════════════════════════ la façade : écrire et lire les calques ═══════════════════════════════
@@ -333,5 +426,194 @@ impl Takalaya {
         occurrence_node_ids.sort_unstable();
         occurrence_node_ids.dedup();
         occurrence_node_ids.into_iter().map(|occurrence_node_id| (occurrence_node_id, parent(&self.memory, occurrence_node_id))).collect()
+    }
+
+    // ════ pas 3 : la portée (F2, D65) ════
+
+    /// intern_in_calque — À quoi ça sert : le tampon, dans un calque : le nœud qu'un nom désigne DANS ce calque, créé s'il manque. Une
+    /// variable d'une fonction, une personne d'un article (« John Stafford » dans l'article de John Stafford).
+    /// Exemple : `intern_in_calque(calcul, "b", Some(variable))` rend #7001 ; le même appel rend #7001 encore ;
+    /// `intern_in_calque(double, "b", …)` rend un autre nœud, #7002 ; `id("b")` rend rien (la base ne voit pas ces noms).
+    /// Ce qu'elle fait : 1. `check_calque`, le nom non vide ; 2. si le calque a déjà ce nom dans sa portée propre, rend son nœud (en
+    /// lui ajoutant le type demandé) ; 3. sinon : le type doit exister et le schéma du calque doit permettre de l'y ranger (pas 4) ;
+    /// un id neuf, `touch`, nature `notion`, le nom dans la portée du calque (langue des textes), `dans→ calque`, `type→ type`.
+    pub fn intern_in_calque(&mut self, calque_node_id: NodeId, text: &str, type_node_id: Option<NodeId>) -> Result<NodeId, TakalayaError> {
+        self.check_calque(calque_node_id)?;
+        if text.is_empty() {
+            return Err(SymbolError::EmptyName.into());
+        }
+        if type_node_id.is_some_and(|type_node_id| !self.memory.exists(type_node_id)) {
+            return Err(MemoryError::NENode.into());
+        }
+        if let Some(label_id) = self.symbols.label_of(self.lang, text)
+            && let Some(existing_node_id) = self.symbols.scoped_get(self.lang, label_id, calque_node_id)
+        {
+            if let Some(type_node_id) = type_node_id {
+                self.link_fact(existing_node_id, TYPE, type_node_id)?;
+            }
+            return Ok(existing_node_id);
+        }
+        if let Some(type_node_id) = type_node_id {
+            self.check_contains(calque_node_id, type_node_id)?;
+        }
+        let node_id = self.ids.next();
+        self.memory.touch(node_id);
+        self.declare(node_id, NOTION)?;
+        self.symbols.denote_scoped(self.lang, text, calque_node_id, node_id)?;
+        self.link_fact(node_id, DANS, calque_node_id)?;
+        if let Some(type_node_id) = type_node_id {
+            self.link_fact(node_id, TYPE, type_node_id)?;
+        }
+        Ok(node_id)
+    }
+
+    /// denote_in_calque — À quoi ça sert : écrire « dans ce calque, ce nom désigne ce nœud » pour un nœud qui existe déjà (un second
+    /// nom, un nom importé sous un autre nom : `from dates import est_date as ed`).
+    /// Exemple : `denote_in_calque(calcul, "b_alias", b1)` ; `denote_in_calque(calcul, "b", b2)` rend `Err(Symbol(ScopeTaken { text:
+    /// "b", calque: calcul, existing: b1 }))` ; le même nom vers le même nœud ne change rien.
+    /// Ce qu'elle fait : `check_calque` ; le nœud doit exister ; `Symbols::denote_scoped` dans la langue des textes.
+    pub fn denote_in_calque(&mut self, calque_node_id: NodeId, text: &str, node_id: NodeId) -> Result<(), TakalayaError> {
+        self.check_calque(calque_node_id)?;
+        if !self.memory.exists(node_id) {
+            return Err(MemoryError::NENode.into());
+        }
+        self.symbols.denote_scoped(self.lang, text, calque_node_id, node_id)?;
+        Ok(())
+    }
+
+    /// import_calque — À quoi ça sert : `from dates import …` : le calque voit aussi les noms de la portée propre de l'importé, après
+    /// les siens et avant ceux de son parent.
+    /// Exemple : `import_calque(vers, dates)` : `resolve_name("est_date", ecrire_operation)` rend `est_date`. Refus : un des deux qui
+    /// n'est pas un calque (`NotACalque`), un calque qui s'importe lui-même (`Memory(Reflexive)`).
+    /// Ce qu'elle fait : `check_calque` des deux ; `link_fact(calque, IMPORTE, importé)`.
+    pub fn import_calque(&mut self, calque_node_id: NodeId, imported_calque_node_id: NodeId) -> Result<(), TakalayaError> {
+        self.check_calque(calque_node_id)?;
+        self.check_calque(imported_calque_node_id)?;
+        self.link_fact(calque_node_id, IMPORTE, imported_calque_node_id)
+    }
+
+    /// resolve_name_in — À quoi ça sert : la portée lexicale dans une langue nommée : le nœud qu'un nom désigne, vu depuis un calque.
+    /// Exemple : `resolve_name_in("en", "b", calcul)` rend #7001 ; `resolve_name_in("vocabulaire", "valeur", schéma:python)` rend la
+    /// `valeur` de Python (pas 4) ; une langue inconnue rend rien, sans la créer.
+    /// Ce qu'elle fait : la langue (rien si elle est inconnue) ; l'étiquette (rien si elle manque) ; `resolve_scoped` avec la portée de
+    /// `Symbols` ; si aucun étage ne connaît le nom, la base (`id_in`).
+    pub fn resolve_name_in(&self, lang_name: &str, text: &str, from_node_id: NodeId) -> Option<NodeId> {
+        let lang_id = self.symbols.lang_id(lang_name)?;
+        self.resolve_name_lang(lang_id, text, from_node_id)
+    }
+
+    /// resolve_name_lang — Ce qu'elle fait : `resolve_name_in` avec la langue déjà en numéro (les schémas résolvent dans le
+    /// vocabulaire, `VOCABULARY`).
+    pub(crate) fn resolve_name_lang(&self, lang_id: LangId, text: &str, from_node_id: NodeId) -> Option<NodeId> {
+        let label_id = self.symbols.label_of(lang_id, text)?;
+        resolve_scoped(&self.memory, from_node_id, &|calque_node_id| self.symbols.scoped_get(lang_id, label_id, calque_node_id))
+            .or_else(|| self.symbols.id_in(lang_id, text))
+    }
+
+    /// resolve_name — À quoi ça sert : `resolve_name_in` dans la langue des textes. Le nom n'est pas `resolve` : `resolve(id)` est
+    /// l'alias du jour (D49), que Cortex appelle déjà.
+    /// Exemple : `resolve_name("FORME_DATE", est_date)` rend la constante de `dates.py` ; `resolve_name("inconnu", est_date)` rend rien.
+    /// Ce qu'elle fait : `resolve_name_lang(self.lang, …)`.
+    pub fn resolve_name(&self, text: &str, from_node_id: NodeId) -> Option<NodeId> {
+        self.resolve_name_lang(self.lang, text, from_node_id)
+    }
+
+    /// denotations_in — À quoi ça sert : toutes les dénotations de portée d'un nom, tous calques, dans une langue nommée : la forme « par
+    /// étiquettes » de `matching_any` (V3 F2 : « affecter{cible: «b»} » retrouve les deux `b`).
+    /// Exemple : `denotations_in("en", "b")` rend `[(calcul, #7001), (double, #7002)]`.
+    /// Ce qu'elle fait : la langue et l'étiquette (liste vide si l'une manque) ; `Symbols::scoped_of`, triée par (calque, nœud).
+    pub fn denotations_in(&self, lang_name: &str, text: &str) -> Vec<(NodeId, NodeId)> {
+        let Some(lang_id) = self.symbols.lang_id(lang_name) else { return Vec::new() };
+        let Some(label_id) = self.symbols.label_of(lang_id, text) else { return Vec::new() };
+        let mut entries = self.symbols.scoped_of(lang_id, label_id).to_vec();
+        entries.sort_unstable();
+        entries
+    }
+
+    /// denotations — Exemple : `denotations("b")` rend `[(calcul, #7001), (double, #7002)]`. Ce qu'elle fait : `denotations_in` dans
+    /// la langue des textes.
+    pub fn denotations(&self, text: &str) -> Vec<(NodeId, NodeId)> {
+        self.denotations_in(self.text_lang(), text)
+    }
+
+    // ════ pas 3 : le rang (F5, D66) ════
+
+    /// ranked_role — À quoi ça sert : le rôle d'une partie ORDONNÉE : `argument#2` pour le deuxième argument d'un appel. Le squelette
+    /// reste trié (le hash-consing ne change pas) : l'ordre est dans les clés, donc `f(a, b)` et `f(b, a)` sont deux composés.
+    /// Exemple : `ranked_role(argument, 2)` rend `argument#2`, créé au premier appel, le même ensuite ; `name` rend « argument#2 »,
+    /// `numeric` rend 2,0, `general_role` rend `argument`. Refus : un rôle inexistant (`Memory(NENode)`).
+    /// Ce qu'elle fait : 1. le rôle général (`general_role` : `ranked_role(argument#1, 2)` donne aussi `argument#2`) ; 2. parmi ses
+    /// rangs, celui dont la valeur est ce rang, s'il existe ; 3. sinon : le nom « général#rang » ; un id neuf, `touch` ; le nom dans
+    /// la portée du schéma du rôle (le calque qui le contient, pas 4) avec `dans→ schéma`, ou dans le vocabulaire s'il n'en a pas ;
+    /// natures `notion` et `rôle` ; `rang→ général` ; la valeur du rang dans la colonne des nombres.
+    pub fn ranked_role(&mut self, role_node_id: NodeId, rank: u32) -> Result<NodeId, TakalayaError> {
+        if !self.memory.exists(role_node_id) {
+            return Err(MemoryError::NENode.into());
+        }
+        let general_node_id = general_role(&self.memory, role_node_id);
+        if let Some(existing_node_id) =
+            ranks_of(&self.memory, general_node_id).into_iter().find(|&rank_node_id| self.memory.numeric(rank_node_id) == Some(rank as f64))
+        {
+            return Ok(existing_node_id);
+        }
+        let general_name = self.name(general_node_id).map(str::to_string).unwrap_or_else(|| format!("#{general_node_id}"));
+        let rank_name = format!("{general_name}#{rank}");
+        let schema_node_id = parent(&self.memory, general_node_id).filter(|&calque_node_id| is_calque(&self.memory, calque_node_id));
+        if let Some(schema_node_id) = schema_node_id
+            && let Some(label_id) = self.symbols.label_of(VOCABULARY, &rank_name)
+            && let Some(existing) = self.symbols.scoped_get(VOCABULARY, label_id, schema_node_id)
+        {
+            return Err(SymbolError::ScopeTaken { text: rank_name, calque: schema_node_id, existing }.into());
+        }
+        let rank_node_id = self.ids.next();
+        self.memory.touch(rank_node_id);
+        match schema_node_id {
+            Some(schema_node_id) => {
+                self.symbols.denote_scoped(VOCABULARY, &rank_name, schema_node_id, rank_node_id)?;
+                self.link_fact(rank_node_id, DANS, schema_node_id)?;
+            }
+            None => {
+                self.symbols.bind(VOCABULARY, &rank_name, rank_node_id)?;
+            }
+        }
+        self.declare(rank_node_id, NOTION)?;
+        self.declare(rank_node_id, ROLE)?;
+        self.link_fact(rank_node_id, RANG, general_node_id)?;
+        self.memory.set_numeric(rank_node_id, rank as f64);
+        Ok(rank_node_id)
+    }
+
+    /// general_role — Exemple : `general_role(argument#2)` rend `argument`. Ce qu'elle fait : `general_role(&self.memory, …)`.
+    pub fn general_role(&self, role_node_id: NodeId) -> NodeId {
+        general_role(&self.memory, role_node_id)
+    }
+
+    /// ranks_of — Exemple : `ranks_of(argument)` rend `[argument#1, argument#2]`. Ce qu'elle fait : `ranks_of(&self.memory, …)`, trié.
+    pub fn ranks_of(&self, role_node_id: NodeId) -> Vec<NodeId> {
+        let mut rank_node_ids = ranks_of(&self.memory, role_node_id);
+        rank_node_ids.sort_unstable();
+        rank_node_ids
+    }
+
+    /// matching_any — À quoi ça sert : la subsomption avec des alternatives (D66) : chaque partie demandée est (rôles, nœuds) — une
+    /// seule paire doit tenir ; un rôle général vaut tous ses rangs ; plusieurs têtes possibles. C'est la forme « par étiquettes ».
+    /// Exemple : `matching_any(&[affecter], &[(vec![cible], denotations("b") en nœuds), (vec![valeur], les fois trouvés)], &[])` rend
+    /// les deux lignes `b = a * 2` de T11.7 ; sans tête (`&[]`), toute tête convient.
+    /// Ce qu'elle fait : les contraintes : les têtes en (structure, [kind], têtes) si la liste n'est pas vide ; chaque partie en
+    /// (structure, ses rôles et leurs rangs, ses nœuds) ; les interdits développés (`expand_forbidden`) ; `matching_any` sur la base ;
+    /// triés par compte décroissant (comme `matching`).
+    pub fn matching_any(&self, head_node_ids: &[NodeId], parts: &[(Vec<NodeId>, Vec<NodeId>)], forbidden: &[(NodeId, NodeId)]) -> Vec<NodeId> {
+        let structure_family = self.families().structure;
+        let mut constraints: Vec<(u8, Vec<NodeId>, Vec<NodeId>)> = Vec::new();
+        if !head_node_ids.is_empty() {
+            constraints.push((structure_family, vec![KIND], head_node_ids.to_vec()));
+        }
+        for (role_node_ids, node_ids) in parts {
+            let expanded_role_node_ids: Vec<NodeId> = role_node_ids.iter().flat_map(|&role_node_id| with_ranks(&self.memory, role_node_id)).collect();
+            constraints.push((structure_family, expanded_role_node_ids, node_ids.clone()));
+        }
+        let mut results = matching_any(&self.memory, &constraints, &expand_forbidden(&self.memory, forbidden));
+        results.sort_by_key(|&compound_node_id| std::cmp::Reverse(self.memory.compound_count(compound_node_id).unwrap_or(0)));
+        results
     }
 }
