@@ -180,6 +180,9 @@ pub enum TakalayaError {
     // ── D74 : les occurrences ──
     #[error("#{node} est déjà l'occurrence de cette forme lue à l'octet {start}, avec une autre étendue")]
     OccurrenceTaken { node: NodeId, start: u32 },
+    // ── D76 : un nom de schéma porté par un type ET un rôle, cherché sans dire la nature ──
+    #[error("le nom « {text} » désigne plusieurs nœuds dans le calque #{calque} ({candidates:?}) : dire la nature cherchée (type ou rôle)")]
+    AmbiguousName { text: String, calque: NodeId, candidates: Vec<NodeId> },
 }
 
 /// Ce que la nuit rapporte (étape 8) : le nombre d'alias fusionnés, d'arêtes ≈ écrites, de schémas, d'exceptions, de motifs posés.

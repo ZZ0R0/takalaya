@@ -517,6 +517,31 @@ le texte et les étendues neuves.
 
 ---
 
+## Pas 8 — Après le branchement : la nature dans l'identité (D76), la règle réflexive (D77), l'arbre après `fold_into` (D78)
+
+**D76, la nature fait partie de l'identité d'une entrée de schéma.** `declare_type(S, "paramètre")` et `declare_role(S, "paramètre")`
+rendent deux nœuds, tous deux `dans→ S` ; la portée de S garde les deux sous le même nom (`Symbols::scoped_homonyms`) ; les lectures
+par nom disent la nature (`schema_type`, `schema_role`, `resolve_name_as`) ; sans nature, deux candidats rendent `AmbiguousName`.
+
+```rust
+/// schema_type — Exemple : `schema_type(python, "paramètre")` rend le type ; `schema_role(python, "paramètre")` le rôle.
+pub fn schema_type(&self, schema_node_id: NodeId, name: &str) -> Option<NodeId>
+pub fn schema_role(&self, schema_node_id: NodeId, name: &str) -> Option<NodeId>
+/// resolve_name_as — la remontée de la portée, chaque étage filtré par la nature cherchée.
+pub fn resolve_name_as(&self, lang_name: &str, text: &str, from_node_id: NodeId, nature_node_id: NodeId) -> Option<NodeId>
+/// resolve_name_in — désormais `Result` : deux homonymes sans nature → `Err(AmbiguousName { text, calque, candidates })`.
+pub fn resolve_name_in(&self, lang_name: &str, text: &str, from_node_id: NodeId) -> Result<Option<NodeId>, TakalayaError>
+```
+
+**Validation.**
+- **T11.22** — le type et le rôle `paramètre` : deux nœuds, chacun retrouvé par sa nature, `AmbiguousName` sans nature ; `def
+  est_date(base: str)` (`base` typé par le type, visé par le rôle `paramètre#1`) ; la règle du type et celle du rôle ne se mélangent
+  pas ; un rôle écrit à la main sous le nom d'un rang le prend ; la copie déterministe, `save`/`load` et l'archive gardent les deux.
+- **`test_calques`** (Python) — les deux entrées et l'erreur levée.
+- **Cortex** `test_un_type_et_un_role_de_meme_nom` — les six noms de `schéma:python`, `rôle:` retiré de `vers_v3.py`.
+
+---
+
 ## Fin d'étape
 
 - [x] `cargo test` entier : 155 verts, 10 ignorés (les tests de performance, verts en release) ; `cargo clippy` 0 avec et sans

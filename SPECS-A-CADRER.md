@@ -1745,3 +1745,59 @@ une arête réflexive, refusée. Or la règle `contient` d'un type, si elle exis
 contient lui-même ne peut donc pas avoir de règle `contient` du tout. Le traducteur ne l'écrit pas pour six types de Python (dossier,
 fichier, classe, fonction, lambda, compréhension) : rien n'est vérifié sur ce qu'ils contiennent. Deux sorties possibles, non
 tranchées : la cible `calque` (comme ci-dessus, mais elle permettrait tout calque), ou une exception à D13 pour les arêtes de règle.
+
+# 12. Après le branchement de l'analyseur Python (27 octobre 2026, dans la nuit) — D76 à D78
+
+> Trois défauts trouvés en branchant l'analyseur Python de Cortex sur la V3 (`Cortex/docs/PLAN-AGENT.md` §10.10, « ce qui reste »,
+> points 1 à 3). Décisions de l'utilisateur (27 octobre 2026) : « il faudra préciser / affiner le code pour gagner en granularité dans
+> tous les cas » ; « il faut dans tous les cas qu'on puisse imbriquer des nœuds / calques de différents types les uns dans les autres,
+> y compris un nœud de type fonction dans un nœud de type fonction » ; pour D76 : « la nature (type ou rôle) fait partie de l'identité
+> d'une entrée du schéma ; il manque seulement cette précision dans le code » (pas de sous-calques `types` / `rôles`).
+
+## D76 — La nature fait partie de l'identité d'une entrée de schéma `✅` · codé (27 octobre 2026)
+
+**Le défaut, sur un cas réel.** L'analyseur de Cortex écrit `paramètre` deux fois dans `schéma:python` : le TYPE `paramètre` (le nœud
+d'un paramètre, `ast.arg` : dans `def est_date(base: str)`, le nœud `base`, qui porte l'attribut `nom: base` et l'annotation `str`) et
+le RÔLE `paramètre` (la partie de la fonction qui le vise : `est_date →paramètre#1→ base`). `declare_in_schema` cherchait le nom dans la
+portée de S — une table (langue, étiquette, calque) → UN nœud — et rendait le nœud trouvé sans regarder sa nature : `declare_role(S,
+"paramètre")` après `declare_type(S, "paramètre")` rendait le type. Six noms en souffrent dans `schéma:python` : cas, commentaire,
+fonction, gestionnaire, nom, paramètre ; `vers_v3.py` contournait en nommant le rôle `rôle:paramètre`.
+
+**La règle.**
+1. Une entrée de schéma est un (nom, nature) : `declare_type(S, nom)` ne rend un nœud existant que s'il a ce nom ET `est→ type` ;
+   `declare_role(S, nom)` que s'il a ce nom ET `est→ rôle` (comme `declare_schema` ne rend que ce qui `is_schema`). Sinon un nœud neuf,
+   `dans→ S`, nommé dans la portée de S. Le type `paramètre` et le rôle `paramètre` sont deux nœuds, tous deux `dans→ S` (D67 ne
+   change pas : pas de sous-calque).
+2. **La portée garde les deux** : `Symbols` gagne `scoped_homonyms : (langue, étiquette, calque) → [nœuds]`, la liste complète quand
+   un nom désigne plusieurs nœuds dans un calque (le premier, celui de `scoped`, compris). `denote_scoped_homonym` y ajoute un nœud ;
+   seule la façade l'appelle, depuis `declare_in_schema` et `ranked_role`, dans la table du vocabulaire. `denote_scoped` (une variable
+   d'une fonction, un calque dans son parent) refuse toujours un second nœud (`ScopeTaken`). `scoped_candidates` rend tous les nœuds
+   d'un nom dans un calque ; `scoped_get` ne rend un nœud que s'il est seul.
+3. **Chaque lecture par nom dit la nature cherchée** : `schema_type(S, nom)`, `schema_role(S, nom)` (la portée propre de S, filtrée
+   par la nature) ; `resolve_name_as(langue, nom, depuis, nature)` (la remontée de D65 / D75, chaque étage filtré par la nature, puis
+   la base si elle a cette nature) ; `ranked_role` cherche un RÔLE du nom « général#rang » (un rôle écrit à la main sous ce nom prend
+   le nom : `ScopeTaken` ; un type de ce nom le partage). La vérification des règles (D68) lit des ids, jamais des noms : une partie est
+   un rôle par son arête `est→ rôle`, la tête d'un composé ou la cible d'un `type→` est un type par `est→ type` — rien à préciser là.
+4. **Sans nature, deux candidats sont refusés** : `resolve_name_in("vocabulaire", "paramètre", S)` rend `Err(AmbiguousName { text,
+   calque, candidates })` (nouvelle variante de `TakalayaError` ; `resolve_name_in` rend désormais `Result<Option<NodeId>, _>`, l'archive
+   aussi ; le pont Python lève `TakalayaError`). `resolve_name` (la langue des textes) garde `Option` : un homonyme ne s'écrit que dans
+   la table du vocabulaire, la recherche y est sans ambiguïté par construction.
+5. La copie déterministe (étape 9) exporte toutes les dénotations de portée (`scoped_by_label`) et rejoue un nom pris deux fois comme
+   homonyme ; la fusion d'alias de la nuit (`Symbols::redirect`) redirige les homonymes ; l'archive lit `scoped_homonyms`.
+
+**Pourquoi une liste d'homonymes et pas une clé enrichie de la nature.** `Symbols` ne connaît pas les natures (D33 : chaque couche ses
+invariants ; la nature est une arête de `memory/`) ; une clé (langue, étiquette, calque, nature) obligerait chaque recherche de portée
+— 113 175 occurrences de noms résolues sur poc/ — à dire une nature, alors que les homonymes n'existent que dans un schéma. La liste
+n'est lue que si le nom est pris : le cas courant (un nom, un nœud) ne change pas (le traducteur de Cortex : 5,3 s avant, 5,4 s après,
+trois passes chacun ; 432 197 ids dans les deux, les deux sous-calques un moment essayés ayant été retirés).
+
+**Exemple** (T11.22). `declare_type(python, "paramètre")` → #T, `declare_role(python, "paramètre")` → #R ≠ #T, tous deux `dans→
+python`, `name` « paramètre » ; `schema_type(python, "paramètre") = T`, `schema_role(…) = R` ; `resolve_name_in("vocabulaire",
+"paramètre", python) = Err(AmbiguousName { candidates: [T, R] })`. `def est_date(base: str)` : `base` a `type→ T`, `définition{R#1:
+base}` passe ; la règle du rôle `R →vers→ T` refuse `définition{R#1: x}` pour une variable `x` (`WrongTarget`) ; la règle du type
+`T →accepte→ nom` refuse `T{annotation: base}` (`RoleNotAccepted`) ; aucune n'apparaît sur l'autre nœud. Avant D76, les deux règles
+étaient sur un seul nœud, et `paramètre →vers→ paramètre` une arête réflexive (D13).
+
+**Mesuré par le branchement** : `vers_v3.py` déclare les six noms en commun sous leur nom (`rôle:` retiré) ; les 873 682 opérations
+passent, 0 erreur ; aller-retour 181 / 181 ; portée 0 désaccord ; 300 / 300 questions (`poc/tests/test_code_python_v3.py`,
+`test_un_type_et_un_role_de_meme_nom`).

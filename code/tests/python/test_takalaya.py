@@ -194,6 +194,11 @@ def test_calques():
     python = m.declare_schema("schéma:python")
     typed = m.declare_type(python, "python_fonction")
     parametre = m.declare_role(python, "paramètre")
+    parametre_t = m.declare_type(python, "paramètre")                    # D76 : un type et un rôle de même nom, deux nœuds
+    assert parametre_t != parametre and m.schema_role(python, "paramètre") == parametre and m.schema_type(python, "paramètre") == parametre_t
+    assert m.resolve_name_as("vocabulaire", "paramètre", python, m.vocabulary_id("type")) == parametre_t
+    try: m.resolve_name_in("vocabulaire", "paramètre", python); raise AssertionError("aucune exception")
+    except tk.TakalayaError as error: assert "plusieurs nœuds" in str(error), error
     prose = m.prose_schema(); article_t = m.declare_type(prose, "prose_article")
     corpus = m.create_calque(None, m.intern("corpus"), "wikipedia")
     article = m.create_calque(corpus, article_t, "John Stafford")

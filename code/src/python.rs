@@ -681,9 +681,28 @@ impl PyTakalaya {
     fn resolve_name(&self, text: &str, from_calque: u32) -> Option<u32> {
         self.0.resolve_name(text, from_calque)
     }
-    /// resolve_name_in — Exemple : `m.resolve_name_in("vocabulaire", "valeur", python)`. Ce qu'elle fait : la façade.
-    fn resolve_name_in(&self, lang_name: &str, text: &str, from_calque: u32) -> Option<u32> {
-        self.0.resolve_name_in(lang_name, text, from_calque)
+    /// resolve_name_in — Exemple : `m.resolve_name_in("vocabulaire", "valeur", python)`. Ce qu'elle fait : la façade ; un nom porté
+    /// par un type et un rôle du même schéma lève `TakalayaError` (D76 : `resolve_name_as` dit la nature).
+    fn resolve_name_in(&self, lang_name: &str, text: &str, from_calque: u32) -> PyResult<Option<u32>> {
+        Ok(self.0.resolve_name_in(lang_name, text, from_calque)?)
+    }
+    /// resolve_name_as — Exemple (D76) : `m.resolve_name_as("vocabulaire", "paramètre", python, m.vocabulary_id("type"))`. Ce qu'elle
+    /// fait : la façade.
+    fn resolve_name_as(&self, lang_name: &str, text: &str, from_calque: u32, nature: u32) -> Option<u32> {
+        self.0.resolve_name_as(lang_name, text, from_calque, nature)
+    }
+    /// schema_type — Exemple (D76) : `m.schema_type(python, "paramètre")` rend le type, `m.schema_role(python, "paramètre")` le rôle :
+    /// deux nœuds. Ce qu'elle fait : la façade.
+    fn schema_type(&self, schema: u32, name: &str) -> Option<u32> {
+        self.0.schema_type(schema, name)
+    }
+    /// schema_role — Ce qu'elle fait : la façade.
+    fn schema_role(&self, schema: u32, name: &str) -> Option<u32> {
+        self.0.schema_role(schema, name)
+    }
+    /// schema_members — Exemple : `m.schema_members(python, m.vocabulary_id("rôle"))`. Ce qu'elle fait : la façade.
+    fn schema_members(&self, schema: u32, nature: u32) -> Vec<u32> {
+        self.0.schema_members(schema, nature)
     }
     /// denotations — Exemple : `m.denotations("b")` rend `[(calcul, b1), (double, b2)]`. Ce qu'elle fait : la façade.
     fn denotations(&self, text: &str) -> Vec<(u32, u32)> {
@@ -1076,8 +1095,11 @@ impl PyArchive {
     fn resolve_name(&self, text: &str, from_calque: u32) -> Option<u32> {
         self.0.resolve_name(text, from_calque)
     }
-    fn resolve_name_in(&self, lang_name: &str, text: &str, from_calque: u32) -> Option<u32> {
-        self.0.resolve_name_in(lang_name, text, from_calque)
+    fn resolve_name_in(&self, lang_name: &str, text: &str, from_calque: u32) -> PyResult<Option<u32>> {
+        Ok(self.0.resolve_name_in(lang_name, text, from_calque)?)
+    }
+    fn resolve_name_as(&self, lang_name: &str, text: &str, from_calque: u32, nature: u32) -> Option<u32> {
+        self.0.resolve_name_as(lang_name, text, from_calque, nature)
     }
     fn denotations(&self, text: &str) -> Vec<(u32, u32)> {
         self.0.denotations(text)

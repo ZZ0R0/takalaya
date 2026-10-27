@@ -362,8 +362,8 @@ fn t11_08_resolution() {
     t.denote_in_calque(d.calcul, "b", d.b1).unwrap();                                // le même : rien ne change
     t.denote_in_calque(d.calcul, "b_alias", d.b1).unwrap();                          // un second nom pour le même nœud
     assert_eq!(t.resolve_name("b_alias", d.line1), Some(d.b1));
-    assert_eq!(t.resolve_name_in("en", "b", d.calcul), Some(d.b1));
-    assert_eq!(t.resolve_name_in("ja", "b", d.calcul), None);
+    assert_eq!(t.resolve_name_in("en", "b", d.calcul), Ok(Some(d.b1)));
+    assert_eq!(t.resolve_name_in("ja", "b", d.calcul), Ok(None));
 }
 
 /// T11.9 — le rang (V3 F5) : f(a, b) ≠ f(b, a) ; `matching` sur le rôle général trouve tous les rangs ; sur un rang, seulement lui.
@@ -522,8 +522,8 @@ fn t11_12_two_vocabularies() {
     let py_valeur = s.t.declare_role(s.python, "valeur").unwrap();
     assert_ne!(py_valeur, VALEUR);
     assert_eq!(s.t.declare_role(s.python, "valeur").unwrap(), py_valeur);           // idempotent
-    assert_eq!(s.t.resolve_name_in("vocabulaire", "valeur", s.python), Some(py_valeur));
-    assert_eq!(s.t.resolve_name_in("vocabulaire", "valeur", s.prose), Some(VALEUR));  // la base : le réservé
+    assert_eq!(s.t.resolve_name_in("vocabulaire", "valeur", s.python), Ok(Some(py_valeur)));
+    assert_eq!(s.t.resolve_name_in("vocabulaire", "valeur", s.prose), Ok(Some(VALEUR)));  // la base : le réservé
     assert_eq!(s.t.vocabulary_id("valeur"), Some(VALEUR));
     assert_eq!(s.t.prose_schema().unwrap(), s.prose);                                // idempotent
     let members = s.t.calque_members(s.prose, None);
@@ -1128,4 +1128,103 @@ fn t11_21_scope_rules() {
     drop(archive);
     std::fs::remove_file(&path).ok();
     let _ = (p.fonction_type, p.len_natif);
+}
+
+// ═══════════════════════════════ D76 — un type et un rôle de même nom ═══════════════════════════════
+
+/// T11.22 — D76 : la nature fait partie de l'identité d'une entrée de schéma. Le type `paramètre` (le nœud d'un paramètre,
+/// `ast.arg`) et le rôle `paramètre` (la partie d'une fonction qui le vise) sont deux nœuds de `schéma:python`, sous le même nom ;
+/// dans `def est_date(base: str)`, le nœud `base` a `type→ paramètre (type)` et la fonction le vise par `paramètre#1 (rôle)` ; une
+/// règle sur le type et une règle sur le rôle ne se mélangent pas (avant D76 ce n'était qu'un nœud, et `paramètre →vers→ paramètre`
+/// une arête réflexive) ; une recherche par nom sans nature est refusée (`AmbiguousName`) ; la copie, la sauvegarde et l'archive gardent
+/// les deux.
+#[test]
+fn t11_22_type_and_role_of_the_same_name() {
+    use takalaya::reserved::{ACCEPTE, ROLE, TYPE, VERS};
+    use takalaya::schema::SchemaError;
+    let mut t = Takalaya::new("en", FAMILIES);
+    let python = t.declare_schema("schéma:python").unwrap();
+    let parametre_type = t.declare_type(python, "paramètre").unwrap();
+    let parametre_role = t.declare_role(python, "paramètre").unwrap();
+    assert_ne!(parametre_type, parametre_role);                                       // avant D76 : declare_role rendait le type
+    assert_eq!(t.declare_type(python, "paramètre").unwrap(), parametre_type);         // la même entrée (même nom, même nature)
+    assert_eq!(t.declare_role(python, "paramètre").unwrap(), parametre_role);
+    assert_eq!((t.calque_parent(parametre_type), t.calque_parent(parametre_role)), (Some(python), Some(python)));
+    assert_eq!((t.schema_type(python, "paramètre"), t.schema_role(python, "paramètre")), (Some(parametre_type), Some(parametre_role)));
+    assert_eq!(t.name(parametre_type), Some("paramètre"));
+    assert_eq!(t.name(parametre_role), Some("paramètre"));
+    assert!(t.is(parametre_type, TYPE) && !t.is(parametre_type, ROLE));
+    assert!(t.is(parametre_role, ROLE) && !t.is(parametre_role, TYPE));
+    assert_eq!(t.schema_members(python, TYPE), vec![parametre_type]);
+    assert_eq!(t.schema_members(python, ROLE), vec![parametre_role]);
+    // la recherche par nom dit la nature ; sans nature, deux candidats : refusé, pas choisi
+    assert_eq!(t.resolve_name_as("vocabulaire", "paramètre", python, TYPE), Some(parametre_type));
+    assert_eq!(t.resolve_name_as("vocabulaire", "paramètre", python, ROLE), Some(parametre_role));
+    assert_eq!(t.resolve_name_in("vocabulaire", "paramètre", python),
+        Err(TakalayaError::AmbiguousName { text: "paramètre".into(), calque: python, candidates: vec![parametre_type, parametre_role] }));
+    let mut denotations = t.denotations_in("vocabulaire", "paramètre");
+    denotations.sort();
+    assert_eq!(denotations, vec![(python, parametre_type), (python, parametre_role)]);
+    // une seule entrée de ce nom : la recherche sans nature passe
+    let retour = t.declare_role(python, "retour").unwrap();
+    assert_eq!(t.resolve_name_in("vocabulaire", "retour", python), Ok(Some(retour)));
+    assert_eq!(t.schema_type(python, "retour"), None);
+    // le rang suit son rôle : `paramètre#1` est un rôle, nommé dans S ; un TYPE `paramètre#1` peut partager le nom, pas un autre rôle
+    let parametre_1 = t.ranked_role(parametre_role, 1).unwrap();
+    assert_eq!(t.schema_role(python, "paramètre#1"), Some(parametre_1));
+    assert_eq!(t.general_role(parametre_1), parametre_role);
+    let faux_rang = t.declare_role(python, "paramètre#2").unwrap();                   // un rôle écrit à la main sous ce nom
+    assert!(matches!(t.ranked_role(parametre_role, 2), Err(TakalayaError::Symbol(takalaya::symbols::SymbolError::ScopeTaken { existing, .. })) if existing == faux_rang));
+    // def est_date(base: str) : le nœud `base` est un paramètre (le type) ; la fonction le vise par paramètre#1 (le rôle)
+    let (fichier_type, fonction_type, variable_type, nom_role, annotation_role, definition_type) = (
+        t.declare_type(python, "fichier").unwrap(),
+        t.declare_type(python, "fonction").unwrap(),
+        t.declare_type(python, "variable").unwrap(),
+        t.declare_role(python, "nom").unwrap(),
+        t.declare_role(python, "annotation").unwrap(),
+        t.declare_type(python, "définition").unwrap(),
+    );
+    let projet_type = t.intern("projet").unwrap();
+    let poc = t.create_calque(None, projet_type, "poc").unwrap();
+    let dates = t.create_calque(Some(poc), fichier_type, "ingestion/dates.py").unwrap();
+    let est_date = t.create_calque(Some(dates), fonction_type, "est_date").unwrap();
+    let base = t.intern_in_calque(est_date, "base", Some(parametre_type)).unwrap();
+    let x = t.intern_in_calque(est_date, "x", Some(variable_type)).unwrap();
+    assert_eq!(t.calque_type(base), Some(parametre_type));
+    // les règles : sur le TYPE paramètre (ce qu'un nœud paramètre accepte), sur le RÔLE paramètre (vers quoi la partie pointe)
+    t.add_rule(parametre_type, ACCEPTE, nom_role).unwrap();
+    t.add_rule(parametre_role, VERS, parametre_type).unwrap();
+    let (definition, _) = t.compound_in(dates, definition_type, &[(parametre_1, base)], 1).unwrap();
+    assert_eq!(t.part(definition, parametre_1), Some(base));
+    assert_eq!(t.compound_in(dates, definition_type, &[(parametre_1, x)], 1),
+        Err(TakalayaError::Schema(SchemaError::WrongTarget { role: parametre_role, target: x })));      // la règle du rôle
+    let (nom_du_parametre, _) = t.compound_in(est_date, parametre_type, &[(nom_role, base)], 1).unwrap();
+    assert_eq!(t.calque_type(nom_du_parametre), Some(parametre_type));
+    assert_eq!(t.compound_in(est_date, parametre_type, &[(annotation_role, base)], 1),
+        Err(TakalayaError::Schema(SchemaError::RoleNotAccepted { head_type: parametre_type, role: annotation_role })));  // celle du type
+    assert!(t.links_in_family(parametre_role, FAMILIES.nature, ACCEPTE).is_empty());
+    assert!(t.links_in_family(parametre_type, FAMILIES.nature, VERS).is_empty());
+    // le type `paramètre` n'est pas un rôle : en partie d'un composé, refusé
+    assert_eq!(t.compound_in(est_date, definition_type, &[(parametre_type, base)], 1),
+        Err(TakalayaError::Schema(SchemaError::RoleNotAllowed { calque: est_date, role: parametre_type, calque_type: fonction_type })));
+    // la copie déterministe, la sauvegarde et l'archive gardent les deux entrées
+    let snapshot_path = std::env::temp_dir().join(format!("takalaya_t11_22_{}.json", std::process::id()));
+    t.export_snapshot(&snapshot_path).unwrap();
+    let copy = Takalaya::import_snapshot(&snapshot_path).unwrap();
+    let copy_python = copy.vocabulary_id("schéma:python").unwrap();
+    let (copy_type, copy_role) = (copy.schema_type(copy_python, "paramètre").unwrap(), copy.schema_role(copy_python, "paramètre").unwrap());
+    assert!(copy_type != copy_role && copy.is(copy_type, TYPE) && copy.is(copy_role, ROLE));
+    std::fs::remove_file(&snapshot_path).ok();
+    let path = std::env::temp_dir().join(format!("takalaya_t11_22_{}.rkyv", std::process::id()));
+    t.save(&path).unwrap();
+    let loaded = Takalaya::load(&path).unwrap();
+    assert_eq!((loaded.schema_type(python, "paramètre"), loaded.schema_role(python, "paramètre")), (Some(parametre_type), Some(parametre_role)));
+    let archive = takalaya::archive::ArchivedView::open(&path).unwrap();
+    assert_eq!(archive.calque_schema(est_date), Some(python));
+    assert_eq!(archive.resolve_name_as("vocabulaire", "paramètre", python, ROLE), Some(parametre_role));
+    assert_eq!(archive.resolve_name_as("vocabulaire", "paramètre", python, TYPE), Some(parametre_type));
+    assert!(matches!(archive.resolve_name_in("vocabulaire", "paramètre", python), Err(TakalayaError::AmbiguousName { .. })));
+    assert_eq!(archive.resolve_name("base", est_date), Some(base));
+    drop(archive);
+    std::fs::remove_file(&path).ok();
 }

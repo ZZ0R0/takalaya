@@ -42,6 +42,9 @@ pub struct Symbols {
     // ── étape 11 (D65) : la portée — une dénotation écrite DANS un calque, absente de `denotes` (la base ne la voit pas) ──
     pub(crate) scoped: FxHashMap<(LangId, LabelId, NodeId), NodeId>, // (langue, étiquette, calque) → le nœud désigné
     pub(crate) scoped_by_label: FxHashMap<(LangId, LabelId), Vec<(NodeId, NodeId)>>, // (langue, étiquette) → [(calque, nœud)]
+    // ── D76 : les homonymes d'un calque — un nom qui y désigne PLUSIEURS nœuds (le type `paramètre` et le rôle `paramètre` d'un
+    //    schéma, que la façade distingue par leur nature) ; la liste complète, le premier (celui de `scoped`) compris ──
+    pub(crate) scoped_homonyms: FxHashMap<(LangId, LabelId, NodeId), Vec<NodeId>>,
 }
 
 /// levenshtein — À quoi ça sert : la distance d'édition entre deux chaînes : le nombre minimal de lettres à insérer, supprimer ou
@@ -161,11 +164,56 @@ impl Symbols {
         Ok(label_id)
     }
 
-    /// scoped_get — À quoi ça sert : un étage de la résolution d'un nom : ce que l'étiquette désigne dans CE calque seulement.
-    /// Exemple : `scoped_get(1, b, calcul)` rend `Some(7001)` ; `scoped_get(1, b, module)` rend rien (le module n'a pas de `b`).
-    /// Ce qu'elle fait : rend `self.scoped.get(&(lang_id, label_id, calque_node_id)).copied()`.
+    /// denote_scoped_homonym — À quoi ça sert (D76) : écrire un SECOND nœud sous un nom déjà pris dans un calque. Symbols ne sait pas
+    /// pourquoi deux nœuds peuvent partager un nom : la façade ne l'appelle que pour deux entrées d'un schéma de natures différentes
+    /// (le type `paramètre`, le rôle `paramètre`), dans la table du vocabulaire.
+    /// Exemple : `denote_scoped(0, "paramètre", python, 120)` puis `denote_scoped_homonym(0, "paramètre", python, 121)` :
+    /// `scoped_candidates(0, label, python)` rend `[120, 121]` ; le même appel encore ne change rien.
+    /// Ce qu'elle fait : si le nom n'est pas encore pris dans ce calque, `denote_scoped` ; sinon, si le nœud n'est pas déjà parmi les
+    /// candidats : la liste des homonymes (créée avec le premier), le nœud ajouté, `scoped_by_label` et `of_notion` comme
+    /// `denote_scoped` ; rend l'étiquette.
+    pub fn denote_scoped_homonym(&mut self, lang_id: LangId, text: &str, calque_node_id: NodeId, node_id: NodeId) -> Result<LabelId, SymbolError> {
+        let label_id = self.label_or_create(lang_id, text)?;
+        let key = (lang_id, label_id, calque_node_id);
+        let Some(&first_node_id) = self.scoped.get(&key) else {
+            return self.denote_scoped(lang_id, text, calque_node_id, node_id);
+        };
+        let homonyms = self.scoped_homonyms.entry(key).or_insert_with(|| vec![first_node_id]);
+        if homonyms.contains(&node_id) {
+            return Ok(label_id);
+        }
+        homonyms.push(node_id);
+        self.scoped_by_label.entry((lang_id, label_id)).or_default().push((calque_node_id, node_id));
+        let labels = self.of_notion.entry(node_id).or_default();
+        if !labels.contains(&(lang_id, label_id)) {
+            labels.push((lang_id, label_id));
+        }
+        Ok(label_id)
+    }
+
+    /// scoped_get — À quoi ça sert : un étage de la résolution d'un nom : ce que l'étiquette désigne dans CE calque seulement, quand
+    /// elle n'y désigne qu'un nœud.
+    /// Exemple : `scoped_get(1, b, calcul)` rend `Some(7001)` ; `scoped_get(1, b, module)` rend rien (le module n'a pas de `b`) ; dans
+    /// un schéma où « paramètre » est un type et un rôle, rien : c'est `scoped_candidates` qu'il faut lire (D76, pas de choix muet).
+    /// Ce qu'elle fait : rien si le nom a des homonymes dans ce calque ; sinon `self.scoped.get(…)`.
     pub fn scoped_get(&self, lang_id: LangId, label_id: LabelId, calque_node_id: NodeId) -> Option<NodeId> {
-        self.scoped.get(&(lang_id, label_id, calque_node_id)).copied()
+        let key = (lang_id, label_id, calque_node_id);
+        if self.scoped_homonyms.contains_key(&key) {
+            return None;
+        }
+        self.scoped.get(&key).copied()
+    }
+
+    /// scoped_candidates — À quoi ça sert (D76) : tous les nœuds qu'un nom désigne dans CE calque : zéro, un, ou plusieurs homonymes.
+    /// Exemple : `scoped_candidates(0, paramètre, python)` rend `[type paramètre, rôle paramètre]` ; `scoped_candidates(1, b, calcul)`
+    /// rend `[7001]`.
+    /// Ce qu'elle fait : la liste des homonymes s'il y en a ; sinon le nœud de `scoped`, ou la liste vide.
+    pub fn scoped_candidates(&self, lang_id: LangId, label_id: LabelId, calque_node_id: NodeId) -> Vec<NodeId> {
+        let key = (lang_id, label_id, calque_node_id);
+        if let Some(homonyms) = self.scoped_homonyms.get(&key) {
+            return homonyms.clone();
+        }
+        self.scoped.get(&key).copied().into_iter().collect()
     }
 
     /// scoped_of — À quoi ça sert : toutes les dénotations de portée d'une étiquette, tous calques : la forme « par étiquettes » de
@@ -400,6 +448,20 @@ impl Symbols {
             }
             entries.dedup();
         }
+        self.scoped_homonyms = self
+            .scoped_homonyms
+            .iter()
+            .map(|(&(lang_id, label_id, calque_node_id), node_ids)| {
+                let mut resolved: Vec<NodeId> = Vec::with_capacity(node_ids.len());
+                for &node_id in node_ids {
+                    if !resolved.contains(&resolve(node_id)) {
+                        resolved.push(resolve(node_id));
+                    }
+                }
+                ((lang_id, label_id, resolve(calque_node_id)), resolved)
+            })
+            .filter(|(_, node_ids)| node_ids.len() > 1)
+            .collect();
     }
 }
 

@@ -550,6 +550,18 @@ impl ArchivedView {
             .map(|node_id| node_id.to_native())
     }
 
+    /// scoped_candidates — Ce qu'elle fait (D76) : tous les nœuds qu'un nom désigne dans un calque, lus dans l'archive : la liste des
+    /// homonymes s'il y en a, sinon le nœud de `scoped`.
+    fn scoped_candidates(&self, lang_id: LangId, label_id: u32, calque_node_id: NodeId) -> Vec<NodeId> {
+        let homonyms = self.symbols().scoped_homonyms.get_with(&(lang_id, label_id, calque_node_id), |query, archived| {
+            archived.0.to_native() == query.0 && archived.1.to_native() == query.1 && archived.2.to_native() == query.2
+        });
+        match homonyms {
+            Some(node_ids) => node_ids.iter().map(|node_id| node_id.to_native()).collect(),
+            None => self.scoped_get(lang_id, label_id, calque_node_id).into_iter().collect(),
+        }
+    }
+
     /// calque_parent — Exemple : `calque_parent(est_date)` rend `Some(dates)`, lu dans le fichier. Ce qu'elle fait : `calque::parent`.
     pub fn calque_parent(&self, node_id: NodeId) -> Option<NodeId> {
         calque::parent(self, node_id)
@@ -581,22 +593,47 @@ impl ArchivedView {
         crate::schema::schema_of(self, calque_node_id).map(|(_, schema_node_id)| schema_node_id)
     }
 
-    /// resolve_name_in — Exemple : `resolve_name_in("en", "b", calcul)` rend #7001 ; une langue inconnue rend rien.
-    /// Ce qu'elle fait : la règle de `Takalaya::resolve_name_in` : `calque::resolve_scoped` avec la portée archivée et les règles de
-    /// portée lues dans le fichier (D75), puis la base si la recherche reste ouverte.
-    pub fn resolve_name_in(&self, lang_name: &str, text: &str, from_node_id: NodeId) -> Option<NodeId> {
+    /// resolve_name_in — Exemple : `resolve_name_in("en", "b", calcul)` rend `Ok(Some(#7001))` ; une langue inconnue rend `Ok(None)` ;
+    /// un nom de schéma porté par un type et un rôle, `Err(AmbiguousName)` (D76).
+    /// Ce qu'elle fait : la règle de `Takalaya::resolve_name_in` : `calque::resolve_scoped` avec la portée archivée (tous les candidats
+    /// de chaque étage) et les règles de portée lues dans le fichier (D75), puis la base si la recherche reste ouverte.
+    pub fn resolve_name_in(&self, lang_name: &str, text: &str, from_node_id: NodeId) -> Result<Option<NodeId>, crate::TakalayaError> {
+        let Some(lang_id) = self.lang_id(lang_name) else { return Ok(None) };
+        self.resolve_name_lang(lang_id, text, from_node_id, None)
+    }
+
+    /// resolve_name_as — Exemple (D76) : `resolve_name_as("vocabulaire", "paramètre", python, TYPE)` rend le type. Ce qu'elle fait : la
+    /// règle de `Takalaya::resolve_name_as`, lue dans l'archive.
+    pub fn resolve_name_as(&self, lang_name: &str, text: &str, from_node_id: NodeId, nature_node_id: NodeId) -> Option<NodeId> {
         let lang_id = self.lang_id(lang_name)?;
-        let label_id = self.label_of(lang_id, text)?;
-        match calque::resolve_scoped(self, from_node_id, &|calque_node_id| self.scoped_get(lang_id, label_id, calque_node_id)) {
-            calque::Scoped::Found(node_id) => Some(node_id),
-            calque::Scoped::Closed => None,
-            calque::Scoped::Open => self.id_in(lang_id, text),
+        self.resolve_name_lang(lang_id, text, from_node_id, Some(nature_node_id)).ok().flatten()
+    }
+
+    /// resolve_name_lang — Ce qu'elle fait : la résolution de la façade (`Takalaya::resolve_name_lang`), sur l'archive.
+    fn resolve_name_lang(&self, lang_id: LangId, text: &str, from_node_id: NodeId, nature_node_id: Option<NodeId>) -> Result<Option<NodeId>, crate::TakalayaError> {
+        let Some(label_id) = self.label_of(lang_id, text) else { return Ok(None) };
+        let has_nature = |node_id: NodeId| nature_node_id.is_none_or(|nature_node_id| calque::has_nature_edge(self, node_id, nature_node_id));
+        let lookup = |calque_node_id: NodeId| -> calque::Lookup {
+            let mut candidates = self.scoped_candidates(lang_id, label_id, calque_node_id);
+            candidates.retain(|&node_id| has_nature(node_id));
+            calque::Lookup::from_candidates(candidates)
+        };
+        match calque::resolve_scoped(self, from_node_id, &lookup) {
+            calque::Scoped::Found(node_id) => Ok(Some(node_id)),
+            calque::Scoped::Closed => Ok(None),
+            calque::Scoped::Open => Ok(self.id_in(lang_id, text).filter(|&node_id| has_nature(node_id))),
+            calque::Scoped::Ambiguous { calque, candidates } => {
+                Err(crate::TakalayaError::AmbiguousName { text: text.to_string(), calque, candidates })
+            }
         }
     }
 
-    /// resolve_name — Exemple : `resolve_name("FORME_DATE", est_date)`. Ce qu'elle fait : `resolve_name_in` dans la langue des textes.
+    /// resolve_name — Exemple : `resolve_name("FORME_DATE", est_date)`. Ce qu'elle fait : `resolve_name_in` dans la langue des textes,
+    /// où un homonyme de portée ne s'écrit jamais (D76).
     pub fn resolve_name(&self, text: &str, from_node_id: NodeId) -> Option<NodeId> {
-        self.resolve_name_in(self.text_lang(), text, from_node_id)
+        let lang_id = self.lang_id(self.text_lang())?;
+        self.resolve_name_lang(lang_id, text, from_node_id, None)
+            .expect("D76 : les homonymes de portée ne s'écrivent que dans la table du vocabulaire, jamais dans la langue des textes")
     }
 
     /// denotations_in — Exemple : `denotations_in("en", "b")` rend `[(calcul, #7001), (double, #7002)]`. Ce qu'elle fait : la liste

@@ -170,7 +170,7 @@ impl Takalaya {
     ///      toute autre arête (comptée, nature, dérivée, ou d'une famille libre) → un quintuplet dans `edges` ; les tables entrantes
     ///      ne sont jamais lues (ce sont des miroirs) ; les trois listes triées ;
     ///   3. `numbers` : chaque nœud qui a une valeur numérique, avec elle, trié par id ;
-    ///   4. `scoped` (étape 11) : chaque dénotation de portée en (langue, chaîne, calque, nœud), triées ;
+    ///   4. `scoped` (étape 11) : chaque dénotation de portée en (langue, chaîne, calque, nœud), homonymes compris (D76), triées ;
     ///   5. `langs`, `text_lang`, `families` ; rend la `Snapshot`.
     pub fn snapshot(&self) -> Snapshot {
         let mut labels: Vec<SnapshotLabel> = Vec::new();
@@ -206,9 +206,12 @@ impl Takalaya {
         numbers.sort_by_key(|&(node_id, _)| node_id);
         let mut scoped: Vec<(u16, String, u32, u32)> = self
             .symbols
-            .scoped
+            .scoped_by_label
             .iter()
-            .map(|(&(lang_id, label_id, calque_node_id), &node_id)| {
+            .flat_map(|(&(lang_id, label_id), entries)| {
+                entries.iter().map(move |&(calque_node_id, node_id)| (lang_id, label_id, calque_node_id, node_id))
+            })
+            .map(|(lang_id, label_id, calque_node_id, node_id)| {
                 (lang_id, self.symbols.label_text(lang_id, label_id).to_string(), calque_node_id, node_id)
             })
             .collect();
@@ -332,7 +335,8 @@ impl Takalaya {
         // 5 (étape 11). les dénotations de portée
         for (lang_index, text, old_calque_node_id, old_node_id) in &snapshot.scoped {
             let lang_id = takalaya.symbols.lang_id_or_create(&snapshot.langs[*lang_index as usize]);
-            takalaya.symbols.denote_scoped(lang_id, text, id_map[old_calque_node_id], id_map[old_node_id])?;
+            // D76 : un nom pris deux fois dans un calque (le type et le rôle `paramètre` d'un schéma) est rejoué comme homonyme
+            takalaya.symbols.denote_scoped_homonym(lang_id, text, id_map[old_calque_node_id], id_map[old_node_id])?;
         }
         // 6. les autres arêtes : une nature (`est`) se déclare ; toute autre (comptée, dérivée, libre, et les faits de la famille
         //    nature d'un autre rôle : `dans`, `type`, `rang`… de l'étape 11) reçoit ce qui lui manque

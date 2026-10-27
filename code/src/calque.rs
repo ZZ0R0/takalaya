@@ -175,13 +175,37 @@ pub fn imports_of<R: Read + ?Sized>(reader: &R, calque_node_id: NodeId) -> Vec<N
     imported_node_ids
 }
 
-/// Ce que la remontée de la portée a trouvé (D65, D75) : un nœud ; rien, et une règle `puis` a fermé la recherche (la base n'est pas
-/// regardée : un nom inconnu d'un fichier Python n'est pas un mot de la prose) ; rien, et la recherche reste ouverte sur la base.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Ce que la remontée de la portée a trouvé (D65, D75, D76) : un nœud ; rien, et une règle `puis` a fermé la recherche (la base n'est
+/// pas regardée : un nom inconnu d'un fichier Python n'est pas un mot de la prose) ; rien, et la recherche reste ouverte sur la base ;
+/// ou plusieurs nœuds de même nom dans le premier calque qui le connaît (le type et le rôle `paramètre` d'un schéma, cherchés sans
+/// dire la nature) : refusé, jamais choisi en silence.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Scoped {
     Found(NodeId),
     Closed,
     Open,
+    Ambiguous { calque: NodeId, candidates: Vec<NodeId> },
+}
+
+/// Ce qu'un nom désigne dans UN calque (D76) : rien, un nœud, ou plusieurs homonymes. La forme sans allocation du cas courant (un ou
+/// aucun) : `lookup` est appelée à chaque étage de chaque résolution.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Lookup {
+    None,
+    One(NodeId),
+    Many(Vec<NodeId>),
+}
+
+impl Lookup {
+    /// from_candidates — À quoi ça sert (D76) : ranger une liste de candidats. Exemple : `[]` → `None`, `[7001]` → `One(7001)`,
+    /// `[120, 121]` → `Many([120, 121])`. Ce qu'elle fait : selon la longueur.
+    pub fn from_candidates(mut candidates: Vec<NodeId>) -> Lookup {
+        match candidates.len() {
+            0 => Lookup::None,
+            1 => Lookup::One(candidates.pop().unwrap()),
+            _ => Lookup::Many(candidates),
+        }
+    }
 }
 
 /// scope_rule_targets — Ce qu'elle fait : les cibles d'une règle de portée (`invisible_depuis`, `puis`) posée sur un type, lues dans la
@@ -194,9 +218,28 @@ fn scope_rule_targets<R: Read + ?Sized>(reader: &R, type_node_id: NodeId, rule_r
 }
 
 /// lookup_with_imports — Ce qu'elle fait : la portée propre d'un calque, puis celle de chacun de ses importés (`imports_of`) ; le
-/// premier trouvé.
-fn lookup_with_imports<R: Read + ?Sized>(reader: &R, calque_node_id: NodeId, lookup: &dyn Fn(NodeId) -> Option<NodeId>) -> Option<NodeId> {
-    lookup(calque_node_id).or_else(|| imports_of(reader, calque_node_id).into_iter().find_map(lookup))
+/// premier qui connaît le nom (un nœud, ou des homonymes) gagne.
+fn lookup_with_imports<R: Read + ?Sized>(reader: &R, calque_node_id: NodeId, lookup: &dyn Fn(NodeId) -> Lookup) -> (NodeId, Lookup) {
+    let own = lookup(calque_node_id);
+    if own != Lookup::None {
+        return (calque_node_id, own);
+    }
+    for imported_node_id in imports_of(reader, calque_node_id) {
+        let found = lookup(imported_node_id);
+        if found != Lookup::None {
+            return (imported_node_id, found);
+        }
+    }
+    (calque_node_id, Lookup::None)
+}
+
+/// scoped_from — Ce qu'elle fait : ce qu'un étage trouvé rend : `Found` pour un nœud, `Ambiguous` pour des homonymes (D76).
+fn scoped_from(calque_node_id: NodeId, found: Lookup) -> Option<Scoped> {
+    match found {
+        Lookup::None => None,
+        Lookup::One(node_id) => Some(Scoped::Found(node_id)),
+        Lookup::Many(candidates) => Some(Scoped::Ambiguous { calque: calque_node_id, candidates }),
+    }
 }
 
 /// resolve_scoped — À quoi ça sert (pas 3, D65 ; D75) : la portée lexicale, sans la base : le premier étage qui connaît le nom, en
@@ -217,9 +260,12 @@ fn lookup_with_imports<R: Read + ?Sized>(reader: &R, calque_node_id: NodeId, loo
 ///      importés ; trouvé, `Found` ; sinon `Closed` — la remontée s'arrête là ;
 ///   4. au bout du chemin, `Open` (l'appelant regarde la base).
 ///
+/// Un étage qui connaît le nom sous plusieurs nœuds (D76 : le type et le rôle `paramètre` d'un schéma) rend `Ambiguous` : la recherche
+/// s'arrête là, sans choisir. Chercher en disant la nature (`resolve_name_as`) filtre les candidats avant (`lookup`).
+///
 /// `lookup` est la portée d'UN calque, lue dans `Symbols` (natif ou archivé : l'appelant la fournit) ; les règles sont lues à travers
 /// le trait `Read` (la base, une version, l'archive).
-pub fn resolve_scoped<R: Read + ?Sized>(reader: &R, from_node_id: NodeId, lookup: &dyn Fn(NodeId) -> Option<NodeId>) -> Scoped {
+pub fn resolve_scoped<R: Read + ?Sized>(reader: &R, from_node_id: NodeId, lookup: &dyn Fn(NodeId) -> Lookup) -> Scoped {
     let chain = path(reader, from_node_id);
     let start = chain.iter().position(|&node_id| is_calque(reader, node_id));
     let start_type_node_id = start.and_then(|start_index| type_of(reader, chain[start_index]));
@@ -232,16 +278,22 @@ pub fn resolve_scoped<R: Read + ?Sized>(reader: &R, from_node_id: NodeId, lookup
             }
             _ => false,
         };
-        if !hidden && let Some(node_id) = lookup_with_imports(reader, calque_node_id, lookup) {
-            return Scoped::Found(node_id);
+        if !hidden {
+            let (where_node_id, found) = lookup_with_imports(reader, calque_node_id, lookup);
+            if let Some(scoped) = scoped_from(where_node_id, found) {
+                return scoped;
+            }
         }
         if let Some(calque_type_node_id) = calque_type_node_id {
             let then_node_ids = scope_rule_targets(reader, calque_type_node_id, PUIS);
             if !then_node_ids.is_empty() {
-                return match then_node_ids.into_iter().find_map(|then_node_id| lookup_with_imports(reader, then_node_id, lookup)) {
-                    Some(node_id) => Scoped::Found(node_id),
-                    None => Scoped::Closed,
-                };
+                for then_node_id in then_node_ids {
+                    let (where_node_id, found) = lookup_with_imports(reader, then_node_id, lookup);
+                    if let Some(scoped) = scoped_from(where_node_id, found) {
+                        return scoped;
+                    }
+                }
+                return Scoped::Closed;
             }
         }
     }
@@ -660,33 +712,60 @@ impl Takalaya {
     }
 
     /// resolve_name_in — À quoi ça sert : la portée lexicale dans une langue nommée : le nœud qu'un nom désigne, vu depuis un calque.
-    /// Exemple : `resolve_name_in("en", "b", calcul)` rend #7001 ; `resolve_name_in("vocabulaire", "valeur", schéma:python)` rend la
-    /// `valeur` de Python (pas 4) ; une langue inconnue rend rien, sans la créer.
+    /// Exemple : `resolve_name_in("en", "b", calcul)` rend `Ok(Some(#7001))` ; `resolve_name_in("vocabulaire", "valeur", schéma:python)`
+    /// rend la `valeur` de Python (pas 4) ; une langue inconnue rend `Ok(None)`, sans la créer ; `resolve_name_in("vocabulaire",
+    /// "paramètre", schéma:python)`, où le nom est un type ET un rôle, rend `Err(AmbiguousName { … })` (D76 : `resolve_name_as` dit la
+    /// nature).
     /// Ce qu'elle fait : la langue (rien si elle est inconnue) ; l'étiquette (rien si elle manque) ; `resolve_scoped` avec la portée de
-    /// `Symbols` et les règles de portée du schéma (D75) ; si aucun étage ne connaît le nom et qu'aucune règle `puis` n'a fermé la
-    /// recherche, la base (`id_in`).
-    pub fn resolve_name_in(&self, lang_name: &str, text: &str, from_node_id: NodeId) -> Option<NodeId> {
+    /// `Symbols` (tous les candidats de chaque étage) et les règles de portée du schéma (D75) ; si aucun étage ne connaît le nom et
+    /// qu'aucune règle `puis` n'a fermé la recherche, la base (`id_in`).
+    pub fn resolve_name_in(&self, lang_name: &str, text: &str, from_node_id: NodeId) -> Result<Option<NodeId>, TakalayaError> {
+        let Some(lang_id) = self.symbols.lang_id(lang_name) else { return Ok(None) };
+        self.resolve_name_lang(lang_id, text, from_node_id, None)
+    }
+
+    /// resolve_name_as — À quoi ça sert (D76) : la portée lexicale en disant la nature cherchée : dans `schéma:python`, « paramètre »
+    /// nomme un type et un rôle ; la cible d'un `type→` cherche un type, une partie d'un composé cherche un rôle.
+    /// Exemple : `resolve_name_as("vocabulaire", "paramètre", python, TYPE)` rend le type, `…, ROLE)` le rôle ; un nom sans nœud de
+    /// cette nature à un étage passe à l'étage suivant.
+    /// Ce qu'elle fait : `resolve_scoped` où chaque étage ne garde que les candidats qui ont `est→ nature` ; puis la base (`id_in`),
+    /// gardée si elle a cette nature.
+    pub fn resolve_name_as(&self, lang_name: &str, text: &str, from_node_id: NodeId, nature_node_id: NodeId) -> Option<NodeId> {
         let lang_id = self.symbols.lang_id(lang_name)?;
-        self.resolve_name_lang(lang_id, text, from_node_id)
+        self.resolve_name_lang(lang_id, text, from_node_id, Some(nature_node_id)).ok().flatten()
     }
 
     /// resolve_name_lang — Ce qu'elle fait : `resolve_name_in` avec la langue déjà en numéro (les schémas résolvent dans le
-    /// vocabulaire, `VOCABULARY`).
-    pub(crate) fn resolve_name_lang(&self, lang_id: LangId, text: &str, from_node_id: NodeId) -> Option<NodeId> {
-        let label_id = self.symbols.label_of(lang_id, text)?;
-        match resolve_scoped(&self.memory, from_node_id, &|calque_node_id| self.symbols.scoped_get(lang_id, label_id, calque_node_id)) {
-            Scoped::Found(node_id) => Some(node_id),
-            Scoped::Closed => None,
-            Scoped::Open => self.symbols.id_in(lang_id, text),
+    /// vocabulaire, `VOCABULARY`), la nature cherchée en option : chaque étage lit `scoped_candidates`, filtrés par la nature si elle est
+    /// donnée ; des homonymes restants rendent `AmbiguousName` (jamais un choix muet).
+    pub(crate) fn resolve_name_lang(&self, lang_id: LangId, text: &str, from_node_id: NodeId, nature_node_id: Option<NodeId>) -> Result<Option<NodeId>, TakalayaError> {
+        let Some(label_id) = self.symbols.label_of(lang_id, text) else { return Ok(None) };
+        let lookup = |calque_node_id: NodeId| -> Lookup {
+            let mut candidates = self.symbols.scoped_candidates(lang_id, label_id, calque_node_id);
+            if let Some(nature_node_id) = nature_node_id {
+                candidates.retain(|&node_id| has_nature_edge(&self.memory, node_id, nature_node_id));
+            }
+            Lookup::from_candidates(candidates)
+        };
+        match resolve_scoped(&self.memory, from_node_id, &lookup) {
+            Scoped::Found(node_id) => Ok(Some(node_id)),
+            Scoped::Closed => Ok(None),
+            Scoped::Open => Ok(self
+                .symbols
+                .id_in(lang_id, text)
+                .filter(|&node_id| nature_node_id.is_none_or(|nature_node_id| has_nature_edge(&self.memory, node_id, nature_node_id)))),
+            Scoped::Ambiguous { calque, candidates } => Err(TakalayaError::AmbiguousName { text: text.to_string(), calque, candidates }),
         }
     }
 
     /// resolve_name — À quoi ça sert : `resolve_name_in` dans la langue des textes. Le nom n'est pas `resolve` : `resolve(id)` est
     /// l'alias du jour (D49), que Cortex appelle déjà.
     /// Exemple : `resolve_name("FORME_DATE", est_date)` rend la constante de `dates.py` ; `resolve_name("inconnu", est_date)` rend rien.
-    /// Ce qu'elle fait : `resolve_name_lang(self.lang, …)`.
+    /// Ce qu'elle fait : `resolve_name_lang(self.lang, …)`. Un homonyme de portée ne s'écrit que dans la table du vocabulaire (D76 :
+    /// `declare_type`, `declare_role`) : dans la langue des textes, la recherche ne peut pas être ambiguë.
     pub fn resolve_name(&self, text: &str, from_node_id: NodeId) -> Option<NodeId> {
-        self.resolve_name_lang(self.lang, text, from_node_id)
+        self.resolve_name_lang(self.lang, text, from_node_id, None)
+            .expect("D76 : les homonymes de portée ne s'écrivent que dans la table du vocabulaire, jamais dans la langue des textes")
     }
 
     /// denotations_in — À quoi ça sert : toutes les dénotations de portée d'un nom, tous calques, dans une langue nommée : la forme « par
@@ -714,7 +793,8 @@ impl Takalaya {
     /// Exemple : `ranked_role(argument, 2)` rend `argument#2`, créé au premier appel, le même ensuite ; `name` rend « argument#2 »,
     /// `numeric` rend 2,0, `general_role` rend `argument`. Refus : un rôle inexistant (`Memory(NENode)`).
     /// Ce qu'elle fait : 1. le rôle général (`general_role` : `ranked_role(argument#1, 2)` donne aussi `argument#2`) ; 2. parmi ses
-    /// rangs, celui dont la valeur est ce rang, s'il existe ; 3. sinon : le nom « général#rang » ; un id neuf, `touch` ; le nom dans
+    /// rangs, celui dont la valeur est ce rang, s'il existe ; 3. sinon : le nom « général#rang » (refusé, `ScopeTaken`, si un autre
+    /// RÔLE le porte déjà dans le schéma ; partagé, en homonyme, avec un type de ce nom — D76) ; un id neuf, `touch` ; le nom dans
     /// la portée du schéma du rôle (le calque qui le contient, pas 4) avec `dans→ schéma`, ou dans le vocabulaire s'il n'en a pas ;
     /// natures `notion` et `rôle` ; `rang→ général` ; la valeur du rang dans la colonne des nombres.
     pub fn ranked_role(&mut self, role_node_id: NodeId, rank: u32) -> Result<NodeId, TakalayaError> {
@@ -732,15 +812,20 @@ impl Takalaya {
         let schema_node_id = parent(&self.memory, general_node_id).filter(|&calque_node_id| is_calque(&self.memory, calque_node_id));
         if let Some(schema_node_id) = schema_node_id
             && let Some(label_id) = self.symbols.label_of(VOCABULARY, &rank_name)
-            && let Some(existing) = self.symbols.scoped_get(VOCABULARY, label_id, schema_node_id)
+            && let Some(existing) = self
+                .symbols
+                .scoped_candidates(VOCABULARY, label_id, schema_node_id)
+                .into_iter()
+                .find(|&node_id| has_nature_edge(&self.memory, node_id, ROLE))
         {
+            // D76 : un RÔLE de ce nom (qui n'est pas ce rang) prend le nom ; un type de ce nom le partage (homonyme)
             return Err(SymbolError::ScopeTaken { text: rank_name, calque: schema_node_id, existing }.into());
         }
         let rank_node_id = self.ids.next();
         self.memory.touch(rank_node_id);
         match schema_node_id {
             Some(schema_node_id) => {
-                self.symbols.denote_scoped(VOCABULARY, &rank_name, schema_node_id, rank_node_id)?;
+                self.symbols.denote_scoped_homonym(VOCABULARY, &rank_name, schema_node_id, rank_node_id)?;
                 self.link_fact(rank_node_id, DANS, schema_node_id)?;
             }
             None => {

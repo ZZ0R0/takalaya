@@ -5,6 +5,11 @@
 //! des dénotations de portée dans S, dans la table du vocabulaire : `valeur` de `schéma:python` (la droite d'une affectation) et
 //! `valeur` de la prose (le réservé 16) sont deux nœuds. Le schéma d'un calque est le calque qui contient son type.
 //!
+//! **La nature fait partie de l'identité d'une entrée** (D76) : le type `paramètre` (le nœud d'un paramètre, `ast.arg`) et le rôle
+//! `paramètre` (la partie d'une fonction qui le vise) sont deux entrées de S, deux nœuds, sous le même nom ; la portée de S les garde
+//! tous les deux (`Symbols::denote_scoped_homonym`). Une lecture par nom dit la nature cherchée (`schema_type`, `schema_role`,
+//! `resolve_name_as`) ; sans nature, deux candidats sont refusés (`AmbiguousName`), jamais départagés en silence.
+//!
 //! **Les règles** sont des arêtes de la famille nature entre nœuds du schéma, avec cinq rôles du noyau (D62) : `T →contient→ U`,
 //! `H →accepte→ R`, `H →unique→ R`, `H →ordonné→ R`, `R →vers→ U`. takalaya les stocke et les vérifie à l'écriture ; il n'en écrit
 //! aucune. La vérification est **générique sur le trait `Read`** : une règle écrite dans une version ne vaut que dans cette version
@@ -202,17 +207,40 @@ impl Takalaya {
         self.create_calque_in(None, SCHEMA, name, VOCABULARY)
     }
 
-    /// declare_in_schema — Ce qu'elle fait : le pas commun de `declare_type` et `declare_role` : le nom dans la portée propre de S
-    /// (table du vocabulaire) s'il existe, rendu ; sinon un nœud neuf, natures `notion` et celle demandée, `dans→ S`, le nom dans la
-    /// portée de S.
+    /// schema_entry — À quoi ça sert (D76) : l'entrée d'un schéma qui porte ce nom ET cette nature : `schema_entry(python,
+    /// "paramètre", TYPE)` rend le type, `…, ROLE)` le rôle.
+    /// Ce qu'elle fait : les candidats de la portée propre de S (table du vocabulaire, `scoped_candidates`), gardé celui qui a `est→
+    /// nature` (au plus un : `declare_in_schema` n'en écrit pas deux de même nature).
+    pub fn schema_entry(&self, schema_node_id: NodeId, name: &str, nature_node_id: NodeId) -> Option<NodeId> {
+        let label_id = self.symbols.label_of(VOCABULARY, name)?;
+        self.symbols
+            .scoped_candidates(VOCABULARY, label_id, schema_node_id)
+            .into_iter()
+            .find(|&node_id| has_nature_edge(&self.memory, node_id, nature_node_id))
+    }
+
+    /// schema_type — Exemple (D76) : `schema_type(python, "paramètre")` rend le type `paramètre`. Ce qu'elle fait : `schema_entry(…,
+    /// TYPE)`.
+    pub fn schema_type(&self, schema_node_id: NodeId, name: &str) -> Option<NodeId> {
+        self.schema_entry(schema_node_id, name, TYPE)
+    }
+
+    /// schema_role — Exemple (D76) : `schema_role(python, "paramètre")` rend le rôle `paramètre`, un autre nœud que le type ;
+    /// `schema_role(python, "argument#2")` rend le rôle de rang. Ce qu'elle fait : `schema_entry(…, ROLE)`.
+    pub fn schema_role(&self, schema_node_id: NodeId, name: &str) -> Option<NodeId> {
+        self.schema_entry(schema_node_id, name, ROLE)
+    }
+
+    /// declare_in_schema — Ce qu'elle fait : le pas commun de `declare_type` et `declare_role` : l'entrée de S de ce nom ET de cette
+    /// nature (`schema_entry`) si elle existe, rendue ; sinon un nœud neuf, natures `notion` et celle demandée, `dans→ S`, le nom dans la
+    /// portée de S — en homonyme (`denote_scoped_homonym`) si une entrée d'une autre nature porte déjà ce nom (D76 : le type et le rôle
+    /// `paramètre`, deux nœuds).
     fn declare_in_schema(&mut self, schema_node_id: NodeId, name: &str, nature_node_id: NodeId) -> Result<NodeId, TakalayaError> {
         self.check_schema(schema_node_id)?;
         if name.is_empty() {
             return Err(SymbolError::EmptyName.into());
         }
-        if let Some(label_id) = self.symbols.label_of(VOCABULARY, name)
-            && let Some(existing_node_id) = self.symbols.scoped_get(VOCABULARY, label_id, schema_node_id)
-        {
+        if let Some(existing_node_id) = self.schema_entry(schema_node_id, name, nature_node_id) {
             return Ok(existing_node_id);
         }
         let node_id = self.ids.next();
@@ -220,21 +248,23 @@ impl Takalaya {
         self.declare(node_id, NOTION)?;
         self.declare(node_id, nature_node_id)?;
         self.link_fact(node_id, DANS, schema_node_id)?;
-        self.symbols.denote_scoped(VOCABULARY, name, schema_node_id, node_id)?;
+        self.symbols.denote_scoped_homonym(VOCABULARY, name, schema_node_id, node_id)?;
         Ok(node_id)
     }
 
     /// declare_type — À quoi ça sert : un type du vocabulaire d'un corpus (D67) : `fonction`, `classe`, `variable` pour Python ;
     /// `personne`, `lieu` pour la prose.
-    /// Exemple : `declare_type(python, "python_fonction")` rend T, le même au second appel ; `resolve_name_in("vocabulaire",
-    /// "python_fonction", python)` rend T. Refus : un nœud qui n'est pas un schéma (`NotASchema`).
+    /// Exemple : `declare_type(python, "python_fonction")` rend T, le même au second appel ; `schema_type(python, "python_fonction")`
+    /// rend T ; `declare_type(python, "paramètre")` après `declare_role(python, "paramètre")` rend un nœud neuf (D76). Refus : un nœud
+    /// qui n'est pas un schéma (`NotASchema`).
     /// Ce qu'elle fait : `declare_in_schema(S, nom, TYPE)` (57 sert de nature « est un type »).
     pub fn declare_type(&mut self, schema_node_id: NodeId, name: &str) -> Result<NodeId, TakalayaError> {
         self.declare_in_schema(schema_node_id, name, TYPE)
     }
 
     /// declare_role — À quoi ça sert : un rôle du vocabulaire d'un corpus : `paramètre`, `retour`, `cible`, `valeur` pour Python.
-    /// Exemple : `declare_role(python, "valeur")` rend un nœud différent du réservé `VALEUR` (16) : deux corpus, deux `valeur`.
+    /// Exemple : `declare_role(python, "valeur")` rend un nœud différent du réservé `VALEUR` (16) : deux corpus, deux `valeur` ;
+    /// `declare_role(python, "paramètre")` rend un autre nœud que `declare_type(python, "paramètre")` (D76).
     /// Ce qu'elle fait : `declare_in_schema(S, nom, ROLE)`.
     pub fn declare_role(&mut self, schema_node_id: NodeId, name: &str) -> Result<NodeId, TakalayaError> {
         self.declare_in_schema(schema_node_id, name, ROLE)
