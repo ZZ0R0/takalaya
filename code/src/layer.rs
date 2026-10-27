@@ -845,7 +845,8 @@ pub fn consolidate(layout: Layout, layers: &[Arc<Layer>]) -> Result<Layer, Memor
 ///      `alias` vers l'existant (s'ils diffèrent) et `bump_raw` sur l'existant ; sinon faire exister le composé, ses parties et ses
 ///      rôles, et `insert_compound_raw`.
 ///   2. Ses autres arêtes d'ajout (tout sauf la famille des structures, lue une fois avant la boucle) : source et cible traduites,
-///      sautée si elles deviennent égales, les trois nœuds existants, `link_raw`.
+///      sautée si elles DEVIENNENT égales par la traduction (une règle réflexive, D77, passe telle quelle), les trois nœuds existants,
+///      `link_raw`.
 ///   3. Ses arêtes de remplacement : pareil avec `set_raw`.
 pub fn consolidate_into_base(base: &Memory, layers: &[Arc<Layer>]) -> Result<(Memory, FxHashMap<NodeId, NodeId>), MemoryError> {
     let mut merged_memory = base.clone_all();
@@ -891,8 +892,8 @@ pub fn consolidate_into_base(base: &Memory, layers: &[Arc<Layer>]) -> Result<(Me
                     continue;
                 }
                 let (source_node_id, target_node_id) = (translate(&alias, node_id), translate(&alias, key.node));
-                if source_node_id == target_node_id {
-                    continue;
+                if source_node_id == target_node_id && node_id != key.node {
+                    continue; // réflexive par la fusion de deux composés ; une règle réflexive écrite telle quelle passe (D77)
                 }
                 merged_memory.touch(source_node_id);
                 merged_memory.touch(target_node_id);

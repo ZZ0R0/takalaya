@@ -1095,11 +1095,12 @@ fn t11_21_scope_rules() {
     // les règles sont des données : une règle de plus, et la compréhension ne voit plus la classe
     p.t.add_rule(p.classe_type, takalaya::reserved::INVISIBLE_DEPUIS, p.comprehension_type).unwrap();
     assert_eq!(p.t.resolve_name("a", p.comprehension), Some(p.a_fichier));
-    // une classe dans la classe : `classe →invisible_depuis→ classe` serait une arête réflexive (D13) ; la cible `calque` (la nature)
-    // dit « depuis tout calque contenu »
+    // une classe dans la classe : `classe →invisible_depuis→ classe` est une règle réflexive, permise depuis D77 ; la cible `calque`
+    // (la nature) dit « depuis tout calque contenu »
     let interne = p.t.create_calque(Some(p.classe), p.classe_type, "Interne").unwrap();
     assert_eq!(p.t.resolve_name("a", interne), Some(p.a_classe));
-    assert_eq!(p.t.add_rule(p.classe_type, takalaya::reserved::INVISIBLE_DEPUIS, p.classe_type), Err(TakalayaError::Memory(MemoryError::Reflexive)));
+    p.t.add_rule(p.classe_type, takalaya::reserved::INVISIBLE_DEPUIS, p.classe_type).unwrap();
+    assert_eq!(p.t.resolve_name("a", interne), Some(p.a_fichier));
     p.t.add_rule(p.classe_type, takalaya::reserved::INVISIBLE_DEPUIS, CALQUE).unwrap();
     assert_eq!(p.t.resolve_name("a", interne), Some(p.a_fichier));
     assert_eq!(p.t.resolve_name("a", p.classe), Some(p.a_classe));                     // la classe se voit toujours elle-même
@@ -1227,4 +1228,103 @@ fn t11_22_type_and_role_of_the_same_name() {
     assert_eq!(archive.resolve_name("base", est_date), Some(base));
     drop(archive);
     std::fs::remove_file(&path).ok();
+}
+
+// ═══════════════════════════════ D77 — la règle réflexive ═══════════════════════════════
+
+/// T11.23 — D77 : une règle peut être réflexive. `dossier →contient→ dossier`, `fonction →contient→ fonction` s'écrivent ; avec les
+/// règles `contient` complètes, une fonction dans une fonction passe, un dossier dans une fonction est refusé (`TypeNotContained`) ; un
+/// lien compté réflexif reste refusé (D13 : « math va avec math ») ; la règle survit à une version consolidée, à la nuit (la fusion
+/// d'alias), à la sauvegarde, à l'archive et à la copie déterministe.
+#[test]
+fn t11_23_reflexive_rules() {
+    use takalaya::reserved::{ASSOC, CONTIENT, INVISIBLE_DEPUIS};
+    use takalaya::schema::SchemaError;
+    let mut t = Takalaya::new("en", FAMILIES);
+    let python = t.declare_schema("schéma:python").unwrap();
+    let [projet, dossier, fichier, classe, fonction, variable] =
+        ["projet", "dossier", "fichier", "classe", "fonction", "variable"].map(|name| t.declare_type(python, name).unwrap());
+    // les règles `contient` complètes, réflexives comprises
+    for (container, contained) in [
+        (projet, vec![dossier, fichier]),
+        (dossier, vec![dossier, fichier]),
+        (fichier, vec![classe, fonction, variable]),
+        (classe, vec![classe, fonction, variable]),
+        (fonction, vec![classe, fonction, variable]),
+    ] {
+        for member in contained {
+            t.add_rule(container, CONTIENT, member).unwrap();
+        }
+    }
+    assert_eq!(t.links_in_family(fonction, FAMILIES.nature, CONTIENT).len(), 3);
+    assert_eq!(t.weight_in_family(dossier, FAMILIES.nature, CONTIENT, dossier), Some(1));
+    t.add_rule(dossier, CONTIENT, dossier).unwrap();                                   // deux fois : rien ne change
+    assert_eq!(t.weight_in_family(dossier, FAMILIES.nature, CONTIENT, dossier), Some(1));
+    // l'imbrication : poc/ingestion/dates.py, une fonction dans une fonction, une classe dans une classe
+    let poc = t.create_calque(None, projet, "poc").unwrap();
+    let ingestion = t.create_calque(Some(poc), dossier, "ingestion").unwrap();
+    let regles = t.create_calque(Some(ingestion), dossier, "regles").unwrap();
+    let dates = t.create_calque(Some(regles), fichier, "dates.py").unwrap();
+    let englobante = t.create_calque(Some(dates), fonction, "englobante").unwrap();
+    let interne = t.create_calque(Some(englobante), fonction, "interne").unwrap();
+    let encore = t.create_calque(Some(interne), fonction, "encore_dedans").unwrap();
+    let schema_classe = t.create_calque(Some(dates), classe, "Schema").unwrap();
+    t.create_calque(Some(schema_classe), classe, "Interne").unwrap();
+    assert_eq!(t.calque_path(encore), vec![encore, interne, englobante, dates, regles, ingestion, poc]);
+    // ce qui n'est pas permis est refusé, sans rien allouer
+    let before = t.allocated();
+    assert_eq!(t.create_calque(Some(englobante), dossier, "intrus"),
+        Err(TakalayaError::Schema(SchemaError::TypeNotContained { container_type: fonction, member_type: dossier })));
+    assert_eq!(t.create_calque(Some(ingestion), fonction, "hors_fichier"),
+        Err(TakalayaError::Schema(SchemaError::TypeNotContained { container_type: dossier, member_type: fonction })));
+    assert_eq!(t.create_calque(Some(dates), dossier, "dossier_dans_un_fichier"),
+        Err(TakalayaError::Schema(SchemaError::TypeNotContained { container_type: fichier, member_type: dossier })));
+    assert_eq!(t.allocated(), before);
+    // un lien compté réflexif reste refusé (D13)
+    let math = t.intern("math").unwrap();
+    assert_eq!(t.accumulate(math, ASSOC, math, 1), Err(TakalayaError::Memory(MemoryError::Reflexive)));
+    assert_eq!(t.add_rule(math, ASSOC, math), Err(TakalayaError::NotARule(ASSOC)));
+    // une règle réflexive écrite dans une version ne vaut que dans la version, puis passe dans la base par fold_into
+    let v = t.open_version(None).unwrap();
+    t.version_fact(v, classe, INVISIBLE_DEPUIS, classe).unwrap();
+    assert!(t.version_reader(v).unwrap().links_of_family(classe, FAMILIES.nature, INVISIBLE_DEPUIS).contains(&(classe, 1)));
+    assert!(t.links_in_family(classe, FAMILIES.nature, INVISIBLE_DEPUIS).is_empty());
+    t.fold_into(v).unwrap();
+    assert_eq!(t.links_in_family(classe, FAMILIES.nature, INVISIBLE_DEPUIS), vec![(classe, 1)]);
+    let w = t.open_version(None).unwrap();
+    assert_eq!(t.version_accumulate(w, math, ASSOC, math, 1), Err(TakalayaError::Memory(MemoryError::Reflexive)));
+    t.drop_version(w).unwrap();
+    // la nuit (la fusion d'alias rebâtit la base) garde les règles réflexives
+    let (auto, voiture) = (t.intern("auto").unwrap(), t.intern("voiture").unwrap());
+    for (index, word) in ["roue", "moteur", "volant", "siège", "phare", "frein", "portière", "coffre", "pneu", "essence", "route", "garage"].iter().enumerate() {
+        let neighbour = t.intern(word).unwrap();
+        t.accumulate(auto, ASSOC, neighbour, 10 - index as u32 / 2).unwrap();
+        t.accumulate(voiture, ASSOC, neighbour, 10 - index as u32 / 2).unwrap();
+    }
+    let report = t.night();
+    assert!(report.aliases >= 1, "{report:?}");                                       // la base a bien été rebâtie par merge_aliases
+    assert_eq!(t.weight_in_family(fonction, FAMILIES.nature, CONTIENT, fonction), Some(1));
+    assert_eq!(t.weight_in_family(dossier, FAMILIES.nature, CONTIENT, dossier), Some(1));
+    assert_eq!(t.create_calque(Some(interne), dossier, "intrus"),
+        Err(TakalayaError::Schema(SchemaError::TypeNotContained { container_type: fonction, member_type: dossier })));
+    // la sauvegarde, l'archive, la copie déterministe
+    let path = std::env::temp_dir().join(format!("takalaya_t11_23_{}.rkyv", std::process::id()));
+    t.save(&path).unwrap();
+    let mut loaded = Takalaya::load(&path).unwrap();
+    assert_eq!(loaded.weight_in_family(fonction, FAMILIES.nature, CONTIENT, fonction), Some(1));
+    assert!(loaded.create_calque(Some(interne), fonction, "troisieme").is_ok());
+    let archive = takalaya::archive::ArchivedView::open(&path).unwrap();
+    assert!(takalaya::calque::is_calque(&archive, interne));
+    assert_eq!(takalaya::schema::check_contains_rule(&archive, interne, dossier),
+        Err(SchemaError::TypeNotContained { container_type: fonction, member_type: dossier }));
+    assert_eq!(takalaya::schema::check_contains_rule(&archive, interne, fonction), Ok(()));
+    drop(archive);
+    std::fs::remove_file(&path).ok();
+    let snapshot_path = std::env::temp_dir().join(format!("takalaya_t11_23_{}.json", std::process::id()));
+    t.export_snapshot(&snapshot_path).unwrap();
+    let copy = Takalaya::import_snapshot(&snapshot_path).unwrap();
+    let copy_python = copy.vocabulary_id("schéma:python").unwrap();
+    let copy_fonction = copy.schema_type(copy_python, "fonction").unwrap();
+    assert_eq!(copy.weight_in_family(copy_fonction, FAMILIES.nature, CONTIENT, copy_fonction), Some(1));
+    std::fs::remove_file(&snapshot_path).ok();
 }

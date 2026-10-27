@@ -533,7 +533,16 @@ pub fn resolve_name_as(&self, lang_name: &str, text: &str, from_node_id: NodeId,
 pub fn resolve_name_in(&self, lang_name: &str, text: &str, from_node_id: NodeId) -> Result<Option<NodeId>, TakalayaError>
 ```
 
+**D77, la règle réflexive.** Les arêtes des sept rôles de règle peuvent être réflexives (famille nature, `Memory::link_self_allowed`,
+appelé par `add_rule`, `version_fact` et la copie déterministe) ; le rejeu (`link_raw`, `set_raw`) ne revérifie pas D13 et ne saute
+qu'une arête devenue réflexive par une fusion d'ids. Tout autre lien réflexif reste refusé.
+
 **Validation.**
+- **T11.23** — `dossier →contient→ dossier`, `fonction →contient→ fonction` : l'imbrication `poc/ingestion/regles/dates.py/englobante/
+  interne/encore_dedans` passe ; un dossier dans une fonction, une fonction dans un dossier, un dossier dans un fichier : refusés sans
+  rien allouer ; `accumulate(math, assoc, math)` toujours refusé ; la règle passe une version, la nuit (fusion d'alias), `save`/`load`,
+  l'archive, la copie déterministe. T11.21 : `classe →invisible_depuis→ classe` s'écrit.
+- **Cortex** `test_les_regles_contient_completes` — 285 règles `contient`, les cinq réflexives, un dossier refusé dans `est_date`.
 - **T11.22** — le type et le rôle `paramètre` : deux nœuds, chacun retrouvé par sa nature, `AmbiguousName` sans nature ; `def
   est_date(base: str)` (`base` typé par le type, visé par le rôle `paramètre#1`) ; la règle du type et celle du rôle ne se mélangent
   pas ; un rôle écrit à la main sous le nom d'un rang le prend ; la copie déterministe, `save`/`load` et l'archive gardent les deux.

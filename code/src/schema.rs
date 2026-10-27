@@ -292,7 +292,10 @@ impl Takalaya {
     /// nœuds, avec un des cinq rôles de règle.
     /// Exemple : `add_rule(appel, UNIQUE, fonction)`, `add_rule(fonction, VERS, python_fonction)`,
     /// `add_rule(python_fichier, CONTIENT, variable)`. Refus : un autre rôle (`NotARule(rôle)`), un nœud inexistant (`NENode`).
-    /// Ce qu'elle fait : `is_rule_role` ; les deux nœuds doivent exister ; `link_fact`.
+    /// Une règle peut être réflexive (D77) : `add_rule(dossier, CONTIENT, dossier)` (un dossier contient des dossiers),
+    /// `add_rule(fonction, CONTIENT, fonction)` (une fonction définie dans une fonction), `add_rule(classe, INVISIBLE_DEPUIS, classe)`.
+    /// Ce qu'elle fait : `is_rule_role` ; les deux nœuds doivent exister ; si l'arête manque dans la famille nature,
+    /// `Memory::link_self_allowed` (compte 1) : l'exception à D13, réservée aux sept rôles de règle.
     pub fn add_rule(&mut self, source_node_id: NodeId, rule_role_node_id: NodeId, target_node_id: NodeId) -> Result<(), TakalayaError> {
         if !is_rule_role(rule_role_node_id) {
             return Err(TakalayaError::NotARule(rule_role_node_id));
@@ -300,7 +303,11 @@ impl Takalaya {
         if !self.memory.exists(source_node_id) || !self.memory.exists(target_node_id) {
             return Err(MemoryError::NENode.into());
         }
-        self.link_fact(source_node_id, rule_role_node_id, target_node_id)
+        let nature_family = self.families().nature;
+        if !self.memory.has(source_node_id, nature_family, rule_role_node_id, target_node_id) {
+            self.memory.link_self_allowed(source_node_id, nature_family, rule_role_node_id, target_node_id, 1)?;
+        }
+        Ok(())
     }
 
     /// prose_schema — À quoi ça sert : le schéma de la prose, `schéma:prose`, qui adopte les 42 réservés de la langue naturelle
