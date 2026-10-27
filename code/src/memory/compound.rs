@@ -378,7 +378,8 @@ impl Memory {
     ///
     /// Ce qu'elle fait :
     ///   1. prend la tête du composé (sinon `NENode`) ;
-    ///   2. pour chaque (rôle, partie) de `self.parts(id)` :
+    ///   2. pour chaque (rôle, partie) de `self.parts(id)`, sauf la partie d'ancrage (`rôle == self.layout.anchor`, étape 11, D64 :
+    ///      elle fait l'identité du composé, pas le profil) :
     ///      a. `let mut current = partie;`
     ///      b. en boucle : si `current != tête`, écrit `self.link(current, self.layout.families.stats, rôle, tête, count)?` ;
     ///      puis, si `current` a une tête (`self.head(current)`), `current` devient cette tête et on recommence ;
@@ -393,6 +394,9 @@ impl Memory {
         let head = self.head(compound_node_id).ok_or(MemoryError::NENode)?;
         let parts = self.parts(compound_node_id);
         for (role, part) in parts {
+            if role == self.layout.anchor {
+                continue; // l'ancrage dans un calque fait l'identité, pas le profil (D64)
+            }
             let mut current = part;
             loop {
                 if current != head {

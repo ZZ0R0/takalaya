@@ -2,7 +2,7 @@
 //! DÉTERMINISTE, pour le diff d'une nuit à l'autre et l'archivage (`save` reste le fichier de travail). Le JSON est écrit à la
 //! main par `format!`, sans dépendance ; l'export parle en NOMS : un composé est rendu par `render(id)`.
 use crate::memory::Families;
-use crate::reserved::{NOTION, RESERVED_COUNT};
+use crate::reserved::{EST, NOTION, RESERVED_COUNT};
 use crate::walk::Frontier;
 use crate::{Count, NodeId, Takalaya, TakalayaError};
 use rkyv::{Archive, Deserialize, Serialize};
@@ -152,6 +152,8 @@ pub struct Snapshot {
     pub edges: Vec<(u8, u32, u32, u32, u32)>,
     /// (notion-nombre, valeur) — par id.
     pub numbers: Vec<(u32, f64)>,
+    /// Étape 11 (D65) : les dénotations de portée, (langue, chaîne, calque, nœud) — triées.
+    pub scoped: Vec<(u16, String, u32, u32)>,
 }
 
 impl Takalaya {
@@ -168,7 +170,8 @@ impl Takalaya {
     ///      toute autre arête (comptée, nature, dérivée, ou d'une famille libre) → un quintuplet dans `edges` ; les tables entrantes
     ///      ne sont jamais lues (ce sont des miroirs) ; les trois listes triées ;
     ///   3. `numbers` : chaque nœud qui a une valeur numérique, avec elle, trié par id ;
-    ///   4. `langs`, `text_lang`, `families` ; rend la `Snapshot`.
+    ///   4. `scoped` (étape 11) : chaque dénotation de portée en (langue, chaîne, calque, nœud), triées ;
+    ///   5. `langs`, `text_lang`, `families` ; rend la `Snapshot`.
     pub fn snapshot(&self) -> Snapshot {
         let mut labels: Vec<SnapshotLabel> = Vec::new();
         for (lang_index, language) in self.symbols.langs.iter().enumerate() {
@@ -201,6 +204,15 @@ impl Takalaya {
         let mut numbers: Vec<(u32, f64)> =
             self.memory.ids().into_iter().filter_map(|node_id| self.memory.numeric(node_id).map(|value| (node_id, value))).collect();
         numbers.sort_by_key(|&(node_id, _)| node_id);
+        let mut scoped: Vec<(u16, String, u32, u32)> = self
+            .symbols
+            .scoped
+            .iter()
+            .map(|(&(lang_id, label_id, calque_node_id), &node_id)| {
+                (lang_id, self.symbols.label_text(lang_id, label_id).to_string(), calque_node_id, node_id)
+            })
+            .collect();
+        scoped.sort();
         Snapshot {
             langs: self.symbols.langs.iter().map(|language| language.name.clone()).collect(),
             text_lang: self.text_lang().to_string(),
@@ -210,6 +222,7 @@ impl Takalaya {
             parts,
             edges,
             numbers,
+            scoped,
         }
     }
 
@@ -234,10 +247,13 @@ impl Takalaya {
     ///      avec le nouvel id et le compte ; sinon `bind`. Si l'ancien id est nouveau : si la chaîne existe déjà dans cette langue, le
     ///      nouvel id est celui qu'elle désigne ; sinon le tampon crée une notion (un id neuf, `touch`, `bind`, `declare` notion) ;
     ///      l'association est inscrite dans `id_map` ;
-    ///   2. les valeurs numériques, recopiées sur les nouveaux ids ;
-    ///   3. les composés, par ancien id croissant (les parties ont été créées avant leurs contenants) : les parties prises dans
+    ///   2. (étape 11) les nœuds sans nom dans la base qui ne sont pas des composés (un calque nommé dans son parent) : un id neuf
+    ///      chacun, par ancien id croissant ;
+    ///   3. les valeurs numériques, recopiées sur les nouveaux ids ;
+    ///   4. les composés, par ancien id croissant (les parties ont été créées avant leurs contenants) : les parties prises dans
     ///      `parts`, traduites ; `compound` avec la tête traduite et le compte ; le nouvel id inscrit dans `id_map` ;
-    ///   4. les autres arêtes, traduites. Une arête de la famille `nature` : `declare`, si la nature n'est pas déjà posée. Toute
+    ///   5. (étape 11) les dénotations de portée, par `Symbols::denote_scoped` ;
+    ///   6. les autres arêtes, traduites. Une arête (famille `nature`, rôle `est`) : `declare`, si la nature n'est pas déjà posée. Toute
     ///      autre (comptée, dérivée, libre) : on n'ajoute que la différence entre le compte de la Snapshot et le compte présent, lu
     ///      par `self.memory.weight` dans sa famille — la projection des composés a déjà écrit une partie des comptes de la famille
     ///      comptée ; rend la base.
@@ -275,13 +291,34 @@ impl Takalaya {
                 id_map.insert(old_node_id, new_node_id);
             }
         }
-        // 2. les valeurs numériques
+        // 2 (étape 11). les nœuds sans nom dans la base qui ne sont pas des composés (un calque nommé dans son parent, une
+        //    variable nommée dans sa fonction) : un id neuf chacun, par ancien id croissant ; leurs natures viennent avec les arêtes
+        let compound_old_node_ids: FxHashSet<u32> = snapshot.heads.iter().map(|&(old_compound_node_id, _, _)| old_compound_node_id).collect();
+        let mut unnamed_old_node_ids: Vec<u32> = snapshot
+            .scoped
+            .iter()
+            .flat_map(|&(_, _, old_calque_node_id, old_node_id)| [old_calque_node_id, old_node_id])
+            .chain(snapshot.heads.iter().map(|&(_, old_head_node_id, _)| old_head_node_id))
+            .chain(snapshot.parts.iter().flat_map(|&(_, old_role_node_id, old_part_node_id)| [old_role_node_id, old_part_node_id]))
+            .chain(snapshot.edges.iter().flat_map(|&(_, old_source_node_id, old_role_node_id, old_target_node_id, _)| {
+                [old_source_node_id, old_role_node_id, old_target_node_id]
+            }))
+            .filter(|old_node_id| !id_map.contains_key(old_node_id) && !compound_old_node_ids.contains(old_node_id))
+            .collect();
+        unnamed_old_node_ids.sort_unstable();
+        unnamed_old_node_ids.dedup();
+        for old_node_id in unnamed_old_node_ids {
+            let new_node_id = takalaya.ids.next();
+            takalaya.memory.touch(new_node_id);
+            id_map.insert(old_node_id, new_node_id);
+        }
+        // 3. les valeurs numériques
         for &(old_node_id, value) in &snapshot.numbers {
             if let Some(&new_node_id) = id_map.get(&old_node_id) {
                 takalaya.memory.set_numeric(new_node_id, value);
             }
         }
-        // 3. les composés, par ancien id croissant (les parties avant les contenants)
+        // 4. les composés, par ancien id croissant (les parties avant les contenants)
         for &(old_compound_node_id, old_head_node_id, count) in &snapshot.heads {
             let part_node_ids: Vec<(u32, u32)> = snapshot
                 .parts
@@ -292,10 +329,16 @@ impl Takalaya {
             let (new_compound_node_id, _) = takalaya.compound(id_map[&old_head_node_id], &part_node_ids, count)?;
             id_map.insert(old_compound_node_id, new_compound_node_id);
         }
-        // 4. les autres arêtes : une nature se déclare ; toute autre reçoit ce qui lui manque
+        // 5 (étape 11). les dénotations de portée
+        for (lang_index, text, old_calque_node_id, old_node_id) in &snapshot.scoped {
+            let lang_id = takalaya.symbols.lang_id_or_create(&snapshot.langs[*lang_index as usize]);
+            takalaya.symbols.denote_scoped(lang_id, text, id_map[old_calque_node_id], id_map[old_node_id])?;
+        }
+        // 6. les autres arêtes : une nature (`est`) se déclare ; toute autre (comptée, dérivée, libre, et les faits de la famille
+        //    nature d'un autre rôle : `dans`, `type`, `rang`… de l'étape 11) reçoit ce qui lui manque
         for &(family, old_source_node_id, old_role_node_id, old_target_node_id, count) in &snapshot.edges {
             let (source_node_id, role_node_id, target_node_id) = (id_map[&old_source_node_id], id_map[&old_role_node_id], id_map[&old_target_node_id]);
-            if family == snapshot.families.nature {
+            if family == snapshot.families.nature && role_node_id == EST {
                 if !takalaya.has_nature(source_node_id, target_node_id) {
                     takalaya.declare(source_node_id, target_node_id)?;
                 }

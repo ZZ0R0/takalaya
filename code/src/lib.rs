@@ -13,12 +13,14 @@
 //! pour le remplir, pas à pas, dans `../roadmap/01-noyau.md`.
 
 pub mod archive;
+pub mod calque;
 pub mod export;
 pub mod ids;
 pub mod layer;
 pub mod memory;
 pub mod night;
 pub mod reserved;
+pub mod schema;
 pub mod symbols;
 pub mod walk;
 #[cfg(feature = "python")]
@@ -45,9 +47,10 @@ pub type LabelId = u32;
 
 pub const ALPHA: f64 = 0.75;
 
-/// Les 55 noms réservés, dans l'ordre de leurs ids : le premier reçoit l'id 1, le dernier l'id 55.
-/// Chaque constante de `reserved.rs` vaut la position de son nom ici (KIND = 1 ↔ "kind", AXE = 55 ↔ "axe").
-pub const RESERVED: [&str; 55] = [
+/// Les 66 noms réservés, dans l'ordre de leurs ids : le premier reçoit l'id 1, le dernier l'id 66 (les 55 de l'étape 2 gardent leurs
+/// ids ; les 11 du noyau V3 suivent, D62). Chaque constante de `reserved.rs` vaut la position de son nom ici (KIND = 1 ↔ "kind",
+/// AXE = 55 ↔ "axe", DANS = 56 ↔ "dans", ORDONNE = 66 ↔ "ordonné").
+pub const RESERVED: [&str; 66] = [
     // rôles 1..=20
     "kind",
     "assoc",
@@ -108,6 +111,18 @@ pub const RESERVED: [&str; 55] = [
     "supérieur",
     "inférieur",
     "axe",
+    // le noyau V3 56..=66 (étape 11, D62)
+    "dans",
+    "type",
+    "importe",
+    "rang",
+    "calque",
+    "alias",
+    "contient",
+    "accepte",
+    "vers",
+    "unique",
+    "ordonné",
 ];
 
 pub const QUALIFIERS: [NodeId; 5] = [ATTRIBUT, QUANT, VALEUR, CMP, CONTEXTE];
@@ -131,6 +146,13 @@ pub enum TakalayaError {
     NotANumber(String),
     #[error("famille déclarée par la base, à écrire par sa fonction : {0}")]
     DeclaredFamily(u8),
+    // ── étape 11 : les calques (D63, D64) ──
+    #[error("#{0} n'est pas un calque")]
+    NotACalque(NodeId),
+    #[error("ranger #{0} là fermerait un cycle de calques")]
+    Cycle(NodeId),
+    #[error("#{node} est déjà dans le calque #{calque}")]
+    AlreadyInCalque { node: NodeId, calque: NodeId },
 }
 
 /// Ce que la nuit rapporte (étape 8) : le nombre d'alias fusionnés, d'arêtes ≈ écrites, de schémas, d'exceptions, de motifs posés.
@@ -178,11 +200,12 @@ impl Takalaya {
             memory: Memory::new(Layout {
                 families,
                 kind: KIND,
+                anchor: DANS,
             }),
             lang,
             alias: FxHashMap::default(),
         };
-        // les 55 réservés, ids 1..=55 dans l'ordre de RESERVED (pas notion_in : NOTION n'existe pas encore)
+        // les 66 réservés, ids 1..=66 dans l'ordre de RESERVED (pas notion_in : NOTION n'existe pas encore)
         for reserved_name in RESERVED {
             let node_id = takalaya.ids.next();
             takalaya.memory.touch(node_id);
@@ -191,7 +214,7 @@ impl Takalaya {
                 .bind(VOCABULARY, reserved_name, node_id)
                 .unwrap();
         }
-        // leurs natures, une fois les 55 créés : une arête exige que sa cible existe
+        // leurs natures, une fois les 66 créés : une arête exige que sa cible existe
         for node_id in 1..=RESERVED_COUNT {
             // `réservé` ne peut pas se déclarer lui-même : ce serait l'arête 21 → 21 (Reflexive)
             if node_id != RESERVE {

@@ -65,14 +65,18 @@ impl Families {
     }
 }
 
-/// La disposition d'une base (D54, D58) : ses familles, et le rôle qui porte la tête d'un composé.
+/// La disposition d'une base (D54, D58) : ses familles, le rôle qui porte la tête d'un composé, et le rôle d'ancrage (D64).
 /// `kind` n'est pas un choix de remplissage : c'est un nœud du vocabulaire (le réservé « kind »), que
 /// `Takalaya::new` crée avant tout remplissage ; la façade le fournit. Aucune valeur par défaut : une base
 /// reçoit sa disposition à sa création, comme sa langue (D55).
+/// `anchor` (étape 11) : le rôle de la partie qui ancre un composé dans un calque (le réservé « dans », 56). Cette partie fait
+/// l'identité du composé (deux `retour{valeur: 0}` dans deux fonctions sont deux nœuds) mais ne se projette pas : `project` la saute.
+/// 0 veut dire « aucun » (l'id 0 n'est jamais un nœud).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Archive, Serialize, Deserialize)]
 pub struct Layout {
     pub families: Families,
     pub kind: NodeId,
+    pub anchor: NodeId,
 }
 
 #[derive(Archive, Serialize, Deserialize)]

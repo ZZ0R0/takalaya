@@ -572,6 +572,12 @@ impl Read for ArchivedView {
     fn is_compound(&self, node_id: NodeId) -> bool {
         ArchivedView::is_compound(self, node_id)
     }
+    fn links_of_family(&self, source_node_id: NodeId, family: u8, role_node_id: NodeId) -> Vec<(NodeId, Count)> {
+        self.memory().links(source_node_id, family, role_node_id)
+    }
+    fn sources_of_family(&self, target_node_id: NodeId, family: u8, role_node_id: NodeId) -> Vec<NodeId> {
+        self.memory().sources(target_node_id, family, role_node_id)
+    }
 }
 
 impl Takalaya {

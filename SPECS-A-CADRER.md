@@ -1364,7 +1364,11 @@ pouvait pas s'écrire (ses bits hauts écrasaient la famille).
 **Exemple.** `Key::new(1, 20_000_000, 57)` : famille 1, rôle 20 000 000, cible 57 ; avant, `famrole` valait `1 << 24 | 20 000 000`
 = 36 777 216, que `family()` relisait 2 et `role()` 3 222 784 : une autre arête.
 
-**Mesures avant / après** (release, ce serveur, 27 octobre 2026, une passe chacune ; les temps varient de ±10 % d'une passe à l'autre) :
+**Mesures avant / après** (release, ce serveur, 27 octobre 2026, une passe chacune). **Réserve** : à partir de 20 h 12, un
+entraînement de Cortex (`entrainer_marcheur.py`, 9 cœurs, charge 22) tournait en même temps ; la même mesure du même binaire varie
+alors de 1,3 s à 4,2 s (T1.18, cinq passes). Les **tailles** sont exactes ; les **temps** de la colonne « après » ont été pris sous
+cette charge et surestiment le coût. Cinq passes alternées de T1.18 sous charge : avant 1,38 à 4,21 s (médiane 1,74), après 1,91 à
+4,19 s (médiane 2,23) ; l'insertion dans une petite table déplace des entrées de 20 octets au lieu de 16 :
 
 | Mesure | Avant (8 octets) | Après (12 octets) |
 |---|---|---|
@@ -1384,7 +1388,7 @@ et T11.2 (ordre et tranches) verts ; tous les tests verts ; `cargo clippy` 0 ave
 **Les `.rkyv` écrits avant ce pas ne se relisent plus** (`load` et `ArchivedView::open` rendent `Corrupt`) : ils se reconstruisent
 depuis les parts d'analyse.
 
-## D62 — Les noms du noyau V3 sont réservés à la suite des 55 : ids 56 à 66 `✅` (F1, F3, F4, F5)
+## D62 — Les noms du noyau V3 sont réservés à la suite des 55 : ids 56 à 66 `✅` (F1, F3, F4, F5) · codé (pas 2, 27 octobre 2026)
 
 **Le choix.** Les 55 réservés gardent leurs ids (V3 §F3). Les noms dont le noyau V3 a besoin et qui n'existaient pas sont créés par
 `Takalaya::new`, à la suite, dans cet ordre : `dans` 56, `type` 57, `importe` 58, `rang` 59, `calque` 60, `alias` 61, `contient` 62,
@@ -1402,10 +1406,16 @@ entre articles) ; Cortex le crée aujourd'hui par `role("alias")`, qui rendra d�
 **Exemple.** Dans une base neuve, `vocabulary_id("dans")` rend 56, `is(57, ROLE)` est vrai, `is(60, ROLE)` est faux, `intern("army")`
 rend 67.
 
-**Ce que ça change dans les tests de l'étape 2.** T2.1 (`RESERVED.len() == 55`) devient 66 ; T2.5 (`role_count() == 23 + 1`)
-devient `33 + 1`. Aucun autre test n'écrit un id en dur.
+**Ce que ça change dans les tests des étapes 2 et 8.** T2.1 (`RESERVED.len() == 55`) devient 66 ; T2.6 (`role_count() == 23 + 1`)
+devient `33 + 1` ; T8.22 (`roles.len() == 23 + 4`) devient `33 + 4`. Aucun autre test n'écrit un id en dur. T9.4 garde sa référence
+dans le dossier temporaire : la Snapshot a changé de forme (le paragraphe suivant), la référence d'avant a été supprimée.
 
-## D63 — Le calque est un nœud ; ses arêtes sont dans la famille `nature` `✅` (F1)
+**La copie déterministe (étape 9) porte les calques** (codé au pas 2, T11.6b) : la `Snapshot` gagne la liste `scoped` (langue,
+chaîne, calque, nœud) ; l'import crée d'abord un id pour chaque nœud sans nom dans la base qui n'est pas un composé (un calque nommé
+dans son parent), puis rejoue les noms de portée ; une arête de la famille nature dont le rôle n'est pas `est` (`dans`, `type`,
+`rang`, les règles) se rejoue comme une arête ordinaire, au lieu d'être lue comme une nature.
+
+## D63 — Le calque est un nœud ; ses arêtes sont dans la famille `nature` `✅` (F1) · codé (pas 2, 27 octobre 2026)
 
 **La règle.** Un calque est un nœud neuf avec, dans la famille `nature` (celle des faits posés, compte 1) : `est→ calque` (60),
 `type→ T`, et `dans→ parent` sauf pour une racine. Une notion rangée dans un calque (une variable, une personne d'un article) a
@@ -1418,7 +1428,7 @@ dans la langue des textes).
 **Exemple.** `create_calque(None, projet, "poc")` → #67 ; `create_calque(Some(67), python_fichier, "ingestion/dates.py")` → #68 ;
 `calque_path(68) = [68, 67]` ; `resolve_name("ingestion/dates.py", 67)` rend 68 ; `id("ingestion/dates.py")` rend rien.
 
-## D64 — Un composé appartient à un calque par sa partie `dans` : l'ancrage `✅` (F1, V3 §1.3)
+## D64 — Un composé appartient à un calque par sa partie `dans` : l'ancrage `✅` (F1, V3 §1.3) · codé (pas 2, 27 octobre 2026)
 
 **La règle.** `compound_in(calque, tête, parties)` ajoute la partie `(dans, calque)` au squelette : l'identité du composé dépend de
 son calque (D46, l'ancrage : « l'ancre est le calque »). Les membres d'un calque sont les sources `(nature, dans)` (notions,
@@ -1537,7 +1547,7 @@ Cortex. Les remplacements emboîtés : le plus englobant gagne.
 `version_replace(v, 120, 121)` avec `name(121) = r"d:\d{4}"` : `render_source(dates, Some(v))` = `FORME_DATE = r"d:\d{4}"\n`
 (25 octets), les 13 premiers et le dernier inchangés.
 
-## D71 — Les références entre calques : `callers` `✅` (F8)
+## D71 — Les références entre calques : `callers` `✅` (F8) · codé (pas 2, 27 octobre 2026)
 
 **La règle.** Les ids sont globaux (un seul `IdSpace`) : une partie peut viser un nœud d'un autre calque. `callers(cible, rôle)`
 rend les composés qui ont la cible en partie à ce rôle (rangs compris), chacun avec son calque (`calque_parent`) ; l'étendue se lit

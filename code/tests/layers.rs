@@ -8,10 +8,10 @@ use compound::Composes;
 use std::sync::Arc;
 use takalaya::layer::{consolidate, consolidate_into_base, set_conflicts, freeze, Layer, Read, View};
 use takalaya::memory::{Layout, Skeleton};
-use takalaya::reserved::{ASSOC, KIND};
+use takalaya::reserved::{ASSOC, DANS, KIND};
 
 /// La disposition des calques de test : les familles du remplisseur, et le rôle de tête du vocabulaire.
-const TEST_LAYOUT: Layout = Layout { families: FAMILIES, kind: KIND };
+const TEST_LAYOUT: Layout = Layout { families: FAMILIES, kind: KIND, anchor: DANS };
 use takalaya::Takalaya;
 
 fn base() -> (Takalaya, u32, u32, u32, u32) {

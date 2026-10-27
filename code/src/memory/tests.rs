@@ -3,11 +3,12 @@
 use super::*;
 
 const KIND: NodeId = 1;
+const DANS: NodeId = 56;
 const EST: NodeId = 4;
 const ASSOC: NodeId = 2;
 /// Les familles de ce test : ses numéros à lui (D58), comme une base que Cortex remplirait.
 const FAMILIES: Families = Families { structure: 0, stats: 1, nature: 2, derived: 3 };
-const TEST_LAYOUT: Layout = Layout { families: FAMILIES, kind: KIND };
+const TEST_LAYOUT: Layout = Layout { families: FAMILIES, kind: KIND, anchor: DANS };
 
 /// Une mémoire où les nœuds 1..=n existent (le test décide de leur sens).
 fn base(node_count: NodeId) -> Memory {

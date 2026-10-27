@@ -1,4 +1,4 @@
-//! Le VOCABULAIRE de la façade : les 55 réservés — ids par construction (D51, D52, D54). Aucune famille ici (D58) :
+//! Le VOCABULAIRE de la façade : les 66 réservés (les 55 de l'étape 2, puis les 11 du noyau V3, D62) — ids par construction (D51, D52, D54). Aucune famille ici (D58) :
 //! les numéros de famille appartiennent à la base, choisis par celui qui la remplit (`Families`, dans le `Layout`).
 //! `memory/` ne connaît rien de tout ça : il reçoit des numéros.
 use crate::{NodeId, LangId};
@@ -72,10 +72,31 @@ pub const INF_EGAL: NodeId = 52;
 pub const SUPERIEUR: NodeId = 53;
 pub const INFERIEUR: NodeId = 54;
 pub const AXE: NodeId = 55;
-pub const RESERVED_COUNT: NodeId = 55;
+// le noyau V3 (étape 11, D62) 56..=66 : les calques, la portée, le rang, les règles des schémas
+pub const DANS: NodeId = 56; //       rôle : « ce nœud est dans ce calque » (famille nature) ; la partie d'ancrage d'un composé (D64)
+pub const TYPE: NodeId = 57; //       rôle : « ce calque (ce nœud) a ce type » ; et la nature « est un type d'un schéma » (D67)
+pub const IMPORTE: NodeId = 58; //    rôle : « ce calque voit aussi les noms de celui-ci » (D65)
+pub const RANG: NodeId = 59; //       rôle : « ce rôle est un rang de celui-ci » : argument#2 →rang→ argument (D66)
+pub const CALQUE: NodeId = 60; //     nature : « ce nœud est un calque » (D63)
+pub const ALIAS: NodeId = 61; //      rôle : l'identité entre deux nœuds de deux calques (D49, posée par la nuit ou par Cortex)
+pub const CONTIENT: NodeId = 62; //   règle : un calque de ce type peut contenir ce type (D68)
+pub const ACCEPTE: NodeId = 63; //    règle : un composé de cette tête accepte ce rôle
+pub const VERS: NodeId = 64; //       règle : la cible de ce rôle a ce type
+pub const UNIQUE: NodeId = 65; //     règle : ce rôle, une fois au plus
+pub const ORDONNE: NodeId = 66; //    règle : ce rôle, avec un rang seulement
+pub const RESERVED_COUNT: NodeId = 66;
 
+/// is_reserved_role — À quoi ça sert : « ce réservé est-il un rôle ? » : `Takalaya::new` déclare `rôle` les rôles réservés.
+/// Exemple : `is_reserved_role(1)` (kind) vrai ; `is_reserved_role(22)` (notion) faux ; `is_reserved_role(56)` (dans) vrai ;
+/// `is_reserved_role(60)` (calque, une nature) faux. Ce qu'elle fait : les plages 1..=20, 53..=59 et 61..=66.
 pub fn is_reserved_role(node_id: NodeId) -> bool {
-    (1..=ROLE_COUNT).contains(&node_id) || (SUPERIEUR..=AXE).contains(&node_id)
+    (1..=ROLE_COUNT).contains(&node_id) || (SUPERIEUR..=RANG).contains(&node_id) || (ALIAS..=ORDONNE).contains(&node_id)
+}
+
+/// is_rule_role — À quoi ça sert : les cinq sortes de règle d'un schéma (D68), les seules que `add_rule` écrit.
+/// Exemple : `is_rule_role(ACCEPTE)` vrai ; `is_rule_role(DANS)` faux. Ce qu'elle fait : la plage 62..=66.
+pub fn is_rule_role(node_id: NodeId) -> bool {
+    (CONTIENT..=ORDONNE).contains(&node_id)
 }
 
 

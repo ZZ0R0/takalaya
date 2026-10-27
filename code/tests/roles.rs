@@ -25,7 +25,9 @@ fn t2_01_reserved_ids_by_construction() {
     assert_eq!(t.vocabulary_id("non"), Some(36));
     assert_eq!(t.vocabulary_id("<="), Some(52));
     assert_eq!(t.vocabulary_id("axe"), Some(55));
-    assert_eq!(RESERVED.len(), 55);
+    assert_eq!(t.vocabulary_id("dans"), Some(56));            // étape 11 (D62) : le noyau V3 suit les 55, qui gardent leurs ids
+    assert_eq!(t.vocabulary_id("ordonné"), Some(66));
+    assert_eq!(RESERVED.len(), 66);
     let (kind, verbe) = (t.vocabulary_id("kind").unwrap(), t.vocabulary_id("verbe").unwrap());
     assert!(t.is_id_s(kind, "réservé") && t.is_id_s(kind, "rôle"));
     assert!(t.is_id_s(verbe, "réservé") && !t.is_id_s(verbe, "rôle"));
@@ -93,7 +95,7 @@ fn t2_06_nature_is_read() {
     assert!(t.is_id_s(agent, "rôle") && t.is_id_s(agent, "notion"));
     assert_eq!(t.id("agent"), None);
     assert!(!t.is_s("army", "rôle"));
-    assert_eq!(t.role_count(), 23 + 1);                       // les 23 rôles réservés + agent
+    assert_eq!(t.role_count(), 33 + 1);                       // les 33 rôles réservés (23 de l'étape 2, 10 du noyau V3, D62) + agent
     assert!(t.members_s("rôle").contains(&"agent"));
     assert!(!t.is_s("army", "zzz"));                             // nature inconnue : faux, rien créé
     let n = t.notion_count();

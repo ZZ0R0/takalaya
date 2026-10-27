@@ -8,6 +8,9 @@ use crate::{Count, LabelId, LangId, NodeId};
 pub enum SymbolError {
     #[error("nom de notion vide")]
     EmptyName,
+    /// Étape 11 (D65) : ce nom désigne déjà un autre nœud dans ce calque ; une portée ne rebat pas ses noms (append-only).
+    #[error("le nom « {text} » désigne déjà #{existing} dans le calque #{calque}")]
+    ScopeTaken { text: String, calque: NodeId, existing: NodeId },
 }
 
 #[derive(Archive, Serialize, Deserialize)]
@@ -36,6 +39,9 @@ pub struct Language {
 pub struct Symbols {
     pub(crate) langs: Vec<Language>,                                 // LangId = l'index, dans l'ordre de création
     pub(crate) of_notion: FxHashMap<NodeId, Vec<(LangId, LabelId)>>, // l'inverse : notion → ses étiquettes, toutes langues
+    // ── étape 11 (D65) : la portée — une dénotation écrite DANS un calque, absente de `denotes` (la base ne la voit pas) ──
+    pub(crate) scoped: FxHashMap<(LangId, LabelId, NodeId), NodeId>, // (langue, étiquette, calque) → le nœud désigné
+    pub(crate) scoped_by_label: FxHashMap<(LangId, LabelId), Vec<(NodeId, NodeId)>>, // (langue, étiquette) → [(calque, nœud)]
 }
 
 /// levenshtein — À quoi ça sert : la distance d'édition entre deux chaînes : le nombre minimal de lettres à insérer, supprimer ou
@@ -103,31 +109,71 @@ impl Symbols {
         text: &str,
         node_id: NodeId,
     ) -> Result<LabelId, SymbolError> {
+        let label_id = self.label_or_create(lang_id, text)?;
+        self.denote(lang_id, label_id, node_id, 1);
+        Ok(label_id)
+    }
+
+    /// label_or_create — À quoi ça sert (étape 11) : l'étiquette d'une chaîne dans une langue, créée sans rien dénoter si elle manque
+    /// — le pas commun de `bind` (qui dénote ensuite dans la base) et de `denote_scoped` (qui dénote dans un calque).
+    /// Exemple : `label_or_create(1, "b")` rend l'étiquette 7 la première fois, 7 ensuite ; `denotes_of(1, 7)` reste vide.
+    /// Ce qu'elle fait : refuse la chaîne vide (`EmptyName`) ; rend l'étiquette de `by_string` si elle existe ; sinon pousse une
+    /// `Label` neuve, sans dénotation, l'inscrit dans `by_string` et dans `by_len` (sa longueur en caractères), rend son numéro.
+    pub fn label_or_create(&mut self, lang_id: LangId, text: &str) -> Result<LabelId, SymbolError> {
         if text.is_empty() {
             return Err(SymbolError::EmptyName);
         }
         let language = &mut self.langs[lang_id as usize];
-        match language.by_string.get(text).copied() {
-            Some(label_id) => {
-                self.denote(lang_id, label_id, node_id, 1);
-                Ok(label_id)
-            }
-            None => {
-                let new_label_id = language.labels.len() as LabelId;
-                language.labels.push(Label {
-                    text: text.into(),
-                    denotes: Vec::new(),
-                });
-                language.by_string.insert(text.into(), new_label_id);
-                language
-                    .by_len
-                    .entry(text.chars().count())
-                    .or_default()
-                    .push(new_label_id);
-                self.denote(lang_id, new_label_id, node_id, 1);
-                Ok(new_label_id)
-            }
+        if let Some(label_id) = language.by_string.get(text).copied() {
+            return Ok(label_id);
         }
+        let new_label_id = language.labels.len() as LabelId;
+        language.labels.push(Label { text: text.into(), denotes: Vec::new() });
+        language.by_string.insert(text.into(), new_label_id);
+        language.by_len.entry(text.chars().count()).or_default().push(new_label_id);
+        Ok(new_label_id)
+    }
+
+    // ════ étape 11 : la portée (D65) ════
+
+    /// denote_scoped — À quoi ça sert : écrire « dans ce calque, ce nom désigne ce nœud ». La base ne voit pas cette dénotation
+    /// (`candidates`, `id_in` l'ignorent) ; le nom du nœud, si (`name`, `name_in` le rendent).
+    /// Exemple : `denote_scoped(1, "b", calcul, 7001)` puis `scoped_get(1, label("b"), calcul)` rend `Some(7001)` ; le même appel
+    /// encore ne change rien ; `denote_scoped(1, "b", calcul, 7002)` rend `Err(ScopeTaken { text: "b", calque: calcul, existing:
+    /// 7001 })`.
+    /// Ce qu'elle fait : 1. l'étiquette par `label_or_create` ; 2. si (langue, étiquette, calque) a déjà un nœud : `Ok` si c'est le
+    /// même, `ScopeTaken` sinon ; 3. l'inscrit dans `scoped` et dans `scoped_by_label` ; 4. ajoute (langue, étiquette) à
+    /// `of_notion[nœud]` s'il n'y est pas ; 5. rend l'étiquette.
+    pub fn denote_scoped(&mut self, lang_id: LangId, text: &str, calque_node_id: NodeId, node_id: NodeId) -> Result<LabelId, SymbolError> {
+        let label_id = self.label_or_create(lang_id, text)?;
+        if let Some(&existing) = self.scoped.get(&(lang_id, label_id, calque_node_id)) {
+            if existing == node_id {
+                return Ok(label_id);
+            }
+            return Err(SymbolError::ScopeTaken { text: text.to_string(), calque: calque_node_id, existing });
+        }
+        self.scoped.insert((lang_id, label_id, calque_node_id), node_id);
+        self.scoped_by_label.entry((lang_id, label_id)).or_default().push((calque_node_id, node_id));
+        let labels = self.of_notion.entry(node_id).or_default();
+        if !labels.contains(&(lang_id, label_id)) {
+            labels.push((lang_id, label_id));
+        }
+        Ok(label_id)
+    }
+
+    /// scoped_get — À quoi ça sert : un étage de la résolution d'un nom : ce que l'étiquette désigne dans CE calque seulement.
+    /// Exemple : `scoped_get(1, b, calcul)` rend `Some(7001)` ; `scoped_get(1, b, module)` rend rien (le module n'a pas de `b`).
+    /// Ce qu'elle fait : rend `self.scoped.get(&(lang_id, label_id, calque_node_id)).copied()`.
+    pub fn scoped_get(&self, lang_id: LangId, label_id: LabelId, calque_node_id: NodeId) -> Option<NodeId> {
+        self.scoped.get(&(lang_id, label_id, calque_node_id)).copied()
+    }
+
+    /// scoped_of — À quoi ça sert : toutes les dénotations de portée d'une étiquette, tous calques : la forme « par étiquettes » de
+    /// `matching` (V3 F2).
+    /// Exemple : `scoped_of(1, b)` rend `[(calcul, 7001), (double, 7002)]`, dans l'ordre d'écriture.
+    /// Ce qu'elle fait : la liste de `scoped_by_label`, ou la tranche vide.
+    pub fn scoped_of(&self, lang_id: LangId, label_id: LabelId) -> &[(NodeId, NodeId)] {
+        self.scoped_by_label.get(&(lang_id, label_id)).map(|entries| entries.as_slice()).unwrap_or(&[])
     }
 
     pub fn denote(&mut self, lang_id: LangId, label_id: LabelId, node_id: NodeId, count: Count) {
@@ -303,7 +349,8 @@ impl Symbols {
     /// Ce qu'elle fait : une fonction locale `resolve` suit la chaîne d'alias jusqu'au survivant (garde à 64 pas). Pour chaque
     /// langue et chaque étiquette : sa liste `denotes` est reconstruite, chaque notion remplacée par son survivant, les comptes de
     /// deux notions devenues la même additionnés, puis retriée. Puis `of_notion` est reconstruit : chaque liste passe sous le
-    /// survivant de sa notion ; quand deux notions fusionnent, leurs listes d'étiquettes sont réunies sans doublon.
+    /// survivant de sa notion ; quand deux notions fusionnent, leurs listes d'étiquettes sont réunies sans doublon. Enfin (étape 11)
+    /// la portée : chaque calque et chaque nœud désigné passent sous leur survivant.
     pub fn redirect(&mut self, alias: &FxHashMap<NodeId, NodeId>) {
         let resolve = |node_id: NodeId| -> NodeId {
             let mut current_node_id = node_id;
@@ -341,6 +388,18 @@ impl Symbols {
             }
         }
         self.of_notion = of_notion;
+        // étape 11 : la portée suit les survivants (le calque comme le nœud désigné)
+        self.scoped = self
+            .scoped
+            .iter()
+            .map(|(&(lang_id, label_id, calque_node_id), &node_id)| ((lang_id, label_id, resolve(calque_node_id)), resolve(node_id)))
+            .collect();
+        for entries in self.scoped_by_label.values_mut() {
+            for entry in entries.iter_mut() {
+                *entry = (resolve(entry.0), resolve(entry.1));
+            }
+            entries.dedup();
+        }
     }
 }
 

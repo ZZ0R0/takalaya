@@ -1,0 +1,337 @@
+//! L'arbre des calques (étape 11, takalaya V3 : F1, F8 ; D63, D64, D71).
+//!
+//! Un **calque** est ce qui contient : un nœud ordinaire de la base, `est→ calque`, avec une arête `dans→` vers son parent (aucune pour
+//! une racine) et une arête `type→` vers son type, toutes dans la famille `nature` (D63). Ce qui change (le `Layer` de l'étape 8)
+//! s'appelle une **version** (`lib.rs`, pas 5).
+//!
+//! Exemple, le projet de Cortex : `poc` (racine) → `ingestion/dates.py` → `est_date`. `parent(est_date) = dates.py`,
+//! `path(est_date) = [est_date, dates.py, poc]`.
+//!
+//! Les lectures sont **génériques sur le trait `Read`** (`layer.rs`) : la même fonction lit la base (`Memory`), une vue à versions
+//! (`View`, `Fold`) et l'archive mappée (`ArchivedView`). Elles ne lisent que deux tranches de la famille nature (`dans`, `type`) et
+//! la partie `dans` d'un composé ancré (famille structure, D64). La façade (`impl Takalaya`, en bas) écrit et vérifie.
+use crate::layer::Read;
+use crate::memory::MemoryError;
+use crate::reserved::{CALQUE, DANS, EST, RANG, TYPE};
+use crate::{Count, NodeId, Takalaya, TakalayaError};
+
+/// La garde de `path` : un arbre de calques plus profond n'existe pas (un module, une classe, une méthode, un bloc : 5 étages).
+const PATH_GUARD: usize = 4_096;
+
+// ═══════════════════════════════ les lectures génériques ═══════════════════════════════
+
+/// has_nature_edge — À quoi ça sert : « ce nœud a-t-il l'arête `est→ nature` ? », lu à travers n'importe quel lecteur.
+/// Exemple : `has_nature_edge(m, est_date, CALQUE)` vrai ; `has_nature_edge(m, army, CALQUE)` faux.
+/// Ce qu'elle fait : cherche la nature parmi les cibles de la tranche (nature, `est`) du nœud.
+pub fn has_nature_edge<R: Read + ?Sized>(reader: &R, node_id: NodeId, nature_node_id: NodeId) -> bool {
+    let nature_family = reader.layout().families.nature;
+    reader.links_of_family(node_id, nature_family, EST).iter().any(|&(target_node_id, _)| target_node_id == nature_node_id)
+}
+
+/// is_calque — À quoi ça sert : « ce nœud est-il un calque ? ». Exemple : vrai pour `dates.py`, faux pour une variable.
+/// Ce qu'elle fait : rend `has_nature_edge(reader, node_id, CALQUE)`.
+pub fn is_calque<R: Read + ?Sized>(reader: &R, node_id: NodeId) -> bool {
+    has_nature_edge(reader, node_id, CALQUE)
+}
+
+/// parent — À quoi ça sert : le calque qui contient ce nœud.
+/// Exemple : `parent(m, est_date)` rend `Some(dates.py)` ; `parent(m, poc)` rend rien (une racine) ; pour le composé
+/// `retour{valeur: 0, dans: est_date}`, `Some(est_date)`.
+/// Ce qu'elle fait : la partie `dans` du nœud s'il est un composé ancré (famille structure, D64) ; sinon la première cible de la
+/// tranche (nature, `dans`) ; sinon rien.
+pub fn parent<R: Read + ?Sized>(reader: &R, node_id: NodeId) -> Option<NodeId> {
+    if let Some(calque_node_id) = reader.part(node_id, DANS) {
+        return Some(calque_node_id);
+    }
+    let nature_family = reader.layout().families.nature;
+    reader.links_of_family(node_id, nature_family, DANS).first().map(|&(calque_node_id, _)| calque_node_id)
+}
+
+/// path — À quoi ça sert : le chemin d'un nœud jusqu'à la racine de son arbre : l'ordre dans lequel un nom se résout (pas 3).
+/// Exemple : `path(m, est_date)` rend `[est_date, dates.py, poc]` ; `path(m, poc)` rend `[poc]` ; un nœud hors de tout calque rend
+/// `[ce nœud]`.
+/// Ce qu'elle fait : le nœud, puis `parent` tant qu'il y en a un, avec la garde `PATH_GUARD` (un cycle ne peut pas s'écrire :
+/// `put_in` le refuse ; la garde protège une archive abîmée).
+pub fn path<R: Read + ?Sized>(reader: &R, node_id: NodeId) -> Vec<NodeId> {
+    let mut chain = vec![node_id];
+    let mut current_node_id = node_id;
+    while let Some(parent_node_id) = parent(reader, current_node_id) {
+        if chain.len() >= PATH_GUARD || chain.contains(&parent_node_id) {
+            break;
+        }
+        chain.push(parent_node_id);
+        current_node_id = parent_node_id;
+    }
+    chain
+}
+
+/// is_in_subtree — À quoi ça sert : « ce nœud est-il dans ce calque, à un étage quelconque ? » (une version posée sur un calque ne
+/// modifie que son sous-arbre, pas 5). Un calque est dans son propre sous-arbre.
+/// Exemple : `is_in_subtree(m, est_date, poc)` vrai ; `is_in_subtree(m, est_date, vers_takalaya.py)` faux ;
+/// `is_in_subtree(m, dates.py, dates.py)` vrai.
+/// Ce qu'elle fait : rend `path(reader, node_id).contains(&calque_node_id)`.
+pub fn is_in_subtree<R: Read + ?Sized>(reader: &R, node_id: NodeId, calque_node_id: NodeId) -> bool {
+    path(reader, node_id).contains(&calque_node_id)
+}
+
+/// types_of — À quoi ça sert : les types posés sur un nœud par `type→` (un calque en a un ; une notion rangée, zéro ou plus).
+/// Exemple : `types_of(m, est_date)` rend `[python_fonction]`.
+/// Ce qu'elle fait : les cibles de la tranche (nature, `type`), dans l'ordre des ids.
+pub fn types_of<R: Read + ?Sized>(reader: &R, node_id: NodeId) -> Vec<NodeId> {
+    let nature_family = reader.layout().families.nature;
+    reader.links_of_family(node_id, nature_family, TYPE).into_iter().map(|(type_node_id, _)| type_node_id).collect()
+}
+
+/// is_schema_type — À quoi ça sert : « ce nœud est-il un type d'un schéma ? » (D67 : un type est `est→ type`).
+/// Exemple : `is_schema_type(m, appel)` vrai quand `appel` a été déclaré par `declare_type` ; faux pour `army`.
+/// Ce qu'elle fait : rend `has_nature_edge(reader, node_id, TYPE)`.
+pub fn is_schema_type<R: Read + ?Sized>(reader: &R, node_id: NodeId) -> bool {
+    has_nature_edge(reader, node_id, TYPE)
+}
+
+/// type_of — À quoi ça sert : le type d'un nœud, pour filtrer les membres d'un calque et pour les règles des schémas (pas 4).
+/// Exemple : `type_of(m, est_date)` rend `Some(python_fonction)` ; pour `appel{fonction: est_date, dans: ecrire}` dont la tête `appel`
+/// est un type d'un schéma, `Some(appel)` ; pour `build{agent: army}`, le type de `build` s'il en a un, sinon rien.
+/// Ce qu'elle fait : 1. le premier type posé par `type→` ; 2. sinon, si le nœud est un composé : sa tête si elle est un type d'un
+/// schéma, sinon le type de sa tête (récursif, borné à 64 têtes) ; 3. sinon rien.
+pub fn type_of<R: Read + ?Sized>(reader: &R, node_id: NodeId) -> Option<NodeId> {
+    let mut current_node_id = node_id;
+    for _ in 0..64 {
+        if let Some(&type_node_id) = types_of(reader, current_node_id).first() {
+            return Some(type_node_id);
+        }
+        let head_node_id = reader.head(current_node_id)?;
+        if is_schema_type(reader, head_node_id) {
+            return Some(head_node_id);
+        }
+        current_node_id = head_node_id;
+    }
+    None
+}
+
+/// has_type — À quoi ça sert : le filtre de `members` : un nœud a ce type s'il le porte par `type→`, ou si c'est son type calculé.
+/// Exemple : `has_type(m, est_date, python_fonction)` vrai.
+/// Ce qu'elle fait : vrai si le type est parmi `types_of`, ou s'il vaut `type_of`.
+pub fn has_type<R: Read + ?Sized>(reader: &R, node_id: NodeId, type_node_id: NodeId) -> bool {
+    types_of(reader, node_id).contains(&type_node_id) || type_of(reader, node_id) == Some(type_node_id)
+}
+
+/// members — À quoi ça sert : ce qu'un calque contient directement, filtré par type si on le demande.
+/// Exemple : `members(m, dates.py, Some(python_fonction))` rend `[est_date, autre]` ; `members(m, est_date, None)` rend ses
+/// variables et ses lignes (les composés ancrés).
+/// Ce qu'elle fait : 1. les sources de la tranche (nature, `dans`) — les notions et les sous-calques ; 2. celles de la tranche
+/// (structure, `dans`) — les composés ancrés (D64) ; 3. triées par id, sans doublon ; 4. gardées si elles ont le type demandé.
+pub fn members<R: Read + ?Sized>(reader: &R, calque_node_id: NodeId, type_node_id: Option<NodeId>) -> Vec<NodeId> {
+    let families = reader.layout().families;
+    let mut member_node_ids = reader.sources_of_family(calque_node_id, families.nature, DANS);
+    member_node_ids.extend(reader.sources_of_family(calque_node_id, families.structure, DANS));
+    member_node_ids.sort_unstable();
+    member_node_ids.dedup();
+    match type_node_id {
+        Some(type_node_id) => member_node_ids.into_iter().filter(|&member_node_id| has_type(reader, member_node_id, type_node_id)).collect(),
+        None => member_node_ids,
+    }
+}
+
+/// ranks_of — À quoi ça sert (pas 3, D66) : les rangs d'un rôle : `argument#1`, `argument#2`… sont liés à `argument` par `rang→`.
+/// Exemple : `ranks_of(m, argument)` rend `[argument#1, argument#2]` ; `ranks_of(m, fonction)` rend `[]`.
+/// Ce qu'elle fait : les sources de la tranche (nature, `rang`) du rôle.
+pub fn ranks_of<R: Read + ?Sized>(reader: &R, role_node_id: NodeId) -> Vec<NodeId> {
+    reader.sources_of_family(role_node_id, reader.layout().families.nature, RANG)
+}
+
+/// general_role — À quoi ça sert (pas 3, D66) : le rôle général d'un rôle de rang ; un rôle sans rang est son propre général.
+/// Exemple : `general_role(m, argument#2)` rend `argument` ; `general_role(m, fonction)` rend `fonction`.
+/// Ce qu'elle fait : la première cible de la tranche (nature, `rang`), sinon le rôle lui-même.
+pub fn general_role<R: Read + ?Sized>(reader: &R, role_node_id: NodeId) -> NodeId {
+    reader
+        .links_of_family(role_node_id, reader.layout().families.nature, RANG)
+        .first()
+        .map(|&(general_node_id, _)| general_node_id)
+        .unwrap_or(role_node_id)
+}
+
+/// with_ranks — À quoi ça sert (pas 3, D66) : un rôle et tous ses rangs : ce que `matching` cherche quand on lui donne un rôle général.
+/// Exemple : `with_ranks(m, argument)` rend `[argument, argument#1, argument#2]` ; `with_ranks(m, argument#1)` rend `[argument#1]`.
+/// Ce qu'elle fait : le rôle, suivi de `ranks_of`.
+pub fn with_ranks<R: Read + ?Sized>(reader: &R, role_node_id: NodeId) -> Vec<NodeId> {
+    let mut role_node_ids = vec![role_node_id];
+    role_node_ids.extend(ranks_of(reader, role_node_id));
+    role_node_ids
+}
+
+// ═══════════════════════════════ la façade : écrire et lire les calques ═══════════════════════════════
+
+impl Takalaya {
+    /// check_calque — À quoi ça sert : le refus commun des écritures qui visent un calque : il doit exister et être un calque.
+    /// Exemple : `check_calque(dates)` rend `Ok(())` ; `check_calque(999_999)` rend `Err(Memory(NENode))` ; `check_calque(army)`
+    /// rend `Err(NotACalque(army))`.
+    /// Ce qu'elle fait : `NENode` si le nœud n'existe pas ; `NotACalque` s'il n'a pas `est→ calque`.
+    pub(crate) fn check_calque(&self, calque_node_id: NodeId) -> Result<(), TakalayaError> {
+        if !self.memory.exists(calque_node_id) {
+            return Err(MemoryError::NENode.into());
+        }
+        if !is_calque(&self.memory, calque_node_id) {
+            return Err(TakalayaError::NotACalque(calque_node_id));
+        }
+        Ok(())
+    }
+
+    /// link_fact — À quoi ça sert : écrire une arête de la famille nature (un fait posé, compte 1) si elle n'y est pas déjà : `dans→`,
+    /// `type→`, `importe→`, `rang→`, les règles. Écrire deux fois le même fait ne change rien.
+    /// Exemple : `link_fact(est_date, DANS, dates)` écrit l'arête ; un second appel ne fait rien.
+    /// Ce qu'elle fait : lit la famille nature ; si l'arête manque, `Memory::link` avec le compte 1.
+    pub(crate) fn link_fact(&mut self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId) -> Result<(), TakalayaError> {
+        let nature_family = self.families().nature;
+        if !self.memory.has(source_node_id, nature_family, role_node_id, target_node_id) {
+            self.memory.link(source_node_id, nature_family, role_node_id, target_node_id, 1)?;
+        }
+        Ok(())
+    }
+
+    /// create_calque — À quoi ça sert : créer un calque : un nœud neuf qui contiendra des notions, des composés, d'autres calques.
+    /// Exemple : `create_calque(None, projet, "poc")` rend le calque racine `poc`, nommé dans la base (`id("poc")` le rend) ;
+    /// `create_calque(Some(poc), python_fichier, "ingestion/dates.py")` rend `dates.py`, nommé dans la portée de `poc`
+    /// (`id("ingestion/dates.py")` rend rien, `name(dates)` rend le nom). Refus, sans rien allouer : un parent ou un type inexistant
+    /// (`Memory(NENode)`), un parent qui n'est pas un calque (`NotACalque`), un nom vide (`Symbol(EmptyName)`), un nom déjà pris dans
+    /// la portée du parent (`Symbol(ScopeTaken)`), un type que le schéma du parent ne permet pas d'y ranger (pas 4).
+    /// Ce qu'elle fait : 1. les refus ; 2. un id neuf, `touch` ; 3. `est→ calque` (par `declare`), `type→ type`, `dans→ parent`
+    /// (famille nature) ; 4. le nom : dans la portée du parent (`Symbols::denote_scoped`, langue des textes) ou, pour une racine,
+    /// dans la base (`Symbols::bind`) ; 5. rend l'id.
+    pub fn create_calque(&mut self, parent_node_id: Option<NodeId>, type_node_id: NodeId, name: &str) -> Result<NodeId, TakalayaError> {
+        if name.is_empty() {
+            return Err(crate::symbols::SymbolError::EmptyName.into());
+        }
+        if !self.memory.exists(type_node_id) {
+            return Err(MemoryError::NENode.into());
+        }
+        if let Some(parent_node_id) = parent_node_id {
+            self.check_calque(parent_node_id)?;
+            self.check_contains(parent_node_id, type_node_id)?;
+            if let Some(label_id) = self.symbols.label_of(self.lang, name)
+                && let Some(existing) = self.symbols.scoped_get(self.lang, label_id, parent_node_id)
+            {
+                return Err(crate::symbols::SymbolError::ScopeTaken { text: name.to_string(), calque: parent_node_id, existing }.into());
+            }
+        }
+        let calque_node_id = self.ids.next();
+        self.memory.touch(calque_node_id);
+        self.declare(calque_node_id, CALQUE)?;
+        self.link_fact(calque_node_id, TYPE, type_node_id)?;
+        match parent_node_id {
+            Some(parent_node_id) => {
+                self.link_fact(calque_node_id, DANS, parent_node_id)?;
+                self.symbols.denote_scoped(self.lang, name, parent_node_id, calque_node_id)?;
+            }
+            None => {
+                self.symbols.bind(self.lang, name, calque_node_id)?;
+            }
+        }
+        Ok(calque_node_id)
+    }
+
+    /// put_in — À quoi ça sert : ranger un nœud existant (une variable, une personne d'un article) dans un calque, avec un type si on
+    /// en donne un.
+    /// Exemple : `put_in(b, calcul, Some(variable))` : `calque_parent(b)` rend `calcul`, `calque_type(b)` rend `variable` ; le même
+    /// appel encore ne change rien. Refus : un nœud ou un type inexistant (`Memory(NENode)`), une cible qui n'est pas un calque
+    /// (`NotACalque`), un nœud déjà rangé ailleurs (`AlreadyInCalque { node, calque }` : l'arbre a un parent par nœud), un rangement
+    /// qui fermerait un cycle (`Cycle(nœud)` : `put_in(poc, est_date)`, ou un calque dans lui-même), un type que le schéma du calque
+    /// ne permet pas d'y ranger (pas 4).
+    /// Ce qu'elle fait : 1. les refus ; 2. `dans→ calque` et, si un type est donné, `type→ type` (`link_fact`).
+    pub fn put_in(&mut self, node_id: NodeId, calque_node_id: NodeId, type_node_id: Option<NodeId>) -> Result<(), TakalayaError> {
+        if !self.memory.exists(node_id) || type_node_id.is_some_and(|type_node_id| !self.memory.exists(type_node_id)) {
+            return Err(MemoryError::NENode.into());
+        }
+        self.check_calque(calque_node_id)?;
+        if path(&self.memory, calque_node_id).contains(&node_id) {
+            return Err(TakalayaError::Cycle(node_id));
+        }
+        if let Some(existing_calque_node_id) = parent(&self.memory, node_id)
+            && existing_calque_node_id != calque_node_id
+        {
+            return Err(TakalayaError::AlreadyInCalque { node: node_id, calque: existing_calque_node_id });
+        }
+        if let Some(type_node_id) = type_node_id {
+            self.check_contains(calque_node_id, type_node_id)?;
+        }
+        self.link_fact(node_id, DANS, calque_node_id)?;
+        if let Some(type_node_id) = type_node_id {
+            self.link_fact(node_id, TYPE, type_node_id)?;
+        }
+        Ok(())
+    }
+
+    /// compound_in — À quoi ça sert : un composé ancré dans un calque (D64) : sa partie `dans: calque` est dans son squelette, donc
+    /// son identité dépend du calque — deux occurrences d'une même ligne de code dans deux fonctions restent deux nœuds.
+    /// Exemple : `compound_in(est_date, retour, &[(valeur, n0)], 1)` rend (#80, vrai) ; le même dans `autre` rend (#81, vrai) ; le
+    /// premier appel encore rend (#80, faux), compté 2. Refus, sans rien allouer : un calque inexistant ou qui n'en est pas un, une
+    /// règle du schéma du calque violée (pas 4), et tous les refus de `compound`.
+    /// Ce qu'elle fait : 1. `check_calque` ; 2. les règles du schéma (`check_compound`, pas 4) ; 3. les parties, plus `(DANS,
+    /// calque)` ; 4. rend `self.compound(tête, parties, compte)`.
+    pub fn compound_in(&mut self, calque_node_id: NodeId, head_node_id: NodeId, parts: &[(NodeId, NodeId)], count: Count) -> Result<(NodeId, bool), TakalayaError> {
+        self.check_calque(calque_node_id)?;
+        self.check_compound(calque_node_id, head_node_id, parts)?;
+        let mut anchored_parts = parts.to_vec();
+        anchored_parts.push((DANS, calque_node_id));
+        self.compound(head_node_id, &anchored_parts, count)
+    }
+
+    /// event_in — À quoi ça sert : `event` ancré dans un calque : une phrase d'un article de Wikipédia, dont la tête est un verbe.
+    /// Exemple : `event_in(article, born, &[(agent, john)])` déclare `born` verbe et rend le composé ancré.
+    /// Ce qu'elle fait : refuse une tête inexistante (`NENode`) ; déclare la tête `verbe` si elle ne l'est pas ; rend l'id de
+    /// `compound_in(calque, tête, parties, 1)`.
+    pub fn event_in(&mut self, calque_node_id: NodeId, verb_node_id: NodeId, parts: &[(NodeId, NodeId)]) -> Result<NodeId, TakalayaError> {
+        if !self.memory.exists(verb_node_id) {
+            return Err(MemoryError::NENode.into());
+        }
+        self.check_calque(calque_node_id)?;
+        if !self.is(verb_node_id, crate::reserved::VERBE) {
+            self.declare(verb_node_id, crate::reserved::VERBE)?;
+        }
+        Ok(self.compound_in(calque_node_id, verb_node_id, parts, 1)?.0)
+    }
+
+    /// calque_parent — Exemple : `calque_parent(est_date)` rend `Some(dates)`. Ce qu'elle fait : `parent(&self.memory, …)`.
+    pub fn calque_parent(&self, node_id: NodeId) -> Option<NodeId> {
+        parent(&self.memory, node_id)
+    }
+
+    /// calque_path — Exemple : `calque_path(est_date)` rend `[est_date, dates, poc]`. Ce qu'elle fait : `path(&self.memory, …)`.
+    pub fn calque_path(&self, node_id: NodeId) -> Vec<NodeId> {
+        path(&self.memory, node_id)
+    }
+
+    /// calque_members — Exemple : `calque_members(dates, Some(python_fonction))` rend `[est_date, autre]`.
+    /// Ce qu'elle fait : `members(&self.memory, …)`.
+    pub fn calque_members(&self, calque_node_id: NodeId, type_node_id: Option<NodeId>) -> Vec<NodeId> {
+        members(&self.memory, calque_node_id, type_node_id)
+    }
+
+    /// calque_type — Exemple : `calque_type(est_date)` rend `Some(python_fonction)`. Ce qu'elle fait : `type_of(&self.memory, …)`.
+    pub fn calque_type(&self, node_id: NodeId) -> Option<NodeId> {
+        type_of(&self.memory, node_id)
+    }
+
+    /// is_in_calque — Exemple : `is_in_calque(est_date, poc)` vrai, `is_in_calque(est_date, vers)` faux.
+    /// Ce qu'elle fait : `is_in_subtree(&self.memory, …)`.
+    pub fn is_in_calque(&self, node_id: NodeId, calque_node_id: NodeId) -> bool {
+        is_in_subtree(&self.memory, node_id, calque_node_id)
+    }
+
+    /// callers — À quoi ça sert : F8, « qui appelle `est_date` ? » sans parcourir les fichiers : les composés qui ont la cible en
+    /// partie à ce rôle (ou à un de ses rangs), chacun avec le calque qui le contient. Le rôle est un argument (D56) : takalaya ne
+    /// connaît pas « appelle ».
+    /// Exemple : `callers(est_date, fonction)` rend `[(l'appel, Some(ecrire_operation))]` ; l'étendue de l'appel se lit par `span`
+    /// (pas 5).
+    /// Ce qu'elle fait : pour le rôle et chacun de ses rangs (`with_ranks`), `occurrences(cible, rôle)` (le miroir entrant, D57) ;
+    /// triées par id, sans doublon ; chacune avec `parent`.
+    pub fn callers(&self, target_node_id: NodeId, role_node_id: NodeId) -> Vec<(NodeId, Option<NodeId>)> {
+        let mut occurrence_node_ids: Vec<NodeId> = with_ranks(&self.memory, role_node_id)
+            .into_iter()
+            .flat_map(|any_role_node_id| self.memory.occurrences(target_node_id, any_role_node_id))
+            .collect();
+        occurrence_node_ids.sort_unstable();
+        occurrence_node_ids.dedup();
+        occurrence_node_ids.into_iter().map(|occurrence_node_id| (occurrence_node_id, parent(&self.memory, occurrence_node_id))).collect()
+    }
+}

@@ -110,12 +110,13 @@ where
 impl ArchivedMemory {
     /// layout — À quoi ça sert : la disposition de la base archivée (D58), lue dans le fichier.
     /// Exemple : une base sauvée avec `stats: 1` rend `stats: 1` ; `kind` vaut 1 (le réservé « kind »).
-    /// Ce qu'elle fait : recopie les quatre familles (un `u8` archivé est un `u8`) et `kind` par `to_native`.
+    /// Ce qu'elle fait : recopie les quatre familles (un `u8` archivé est un `u8`), `kind` et `anchor` par `to_native`.
     pub fn layout(&self) -> Layout {
         let archived = &self.layout.families;
         Layout {
             families: Families { structure: archived.structure, stats: archived.stats, nature: archived.nature, derived: archived.derived },
             kind: self.layout.kind.to_native(),
+            anchor: self.layout.anchor.to_native(),
         }
     }
 

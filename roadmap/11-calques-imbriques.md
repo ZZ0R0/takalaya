@@ -120,6 +120,12 @@ natif `(family, role, node)`, jamais une valeur empaquetée.
 
 ## Pas 2 — F1 le calque est un nœud, F8 les références entre calques (`calque.rs`)
 
+> **Codé le 27 octobre 2026.** `src/calque.rs` (lectures génériques `parent`, `path`, `members`, `type_of`, `ranks_of`… et la façade
+> `create_calque`, `put_in`, `compound_in`, `event_in`, `calque_parent`, `calque_path`, `calque_members`, `calque_type`,
+> `is_in_calque`, `callers`) ; `reserved.rs` (ids 56 à 66) ; `Layout.anchor` ; `Read` gagne `links_of_family` et
+> `sources_of_family` ; `Symbols` gagne l'index de portée (`denote_scoped`, `scoped_get`, `scoped_of`) ; la Snapshot porte les
+> calques (T11.6b). T11.3 à T11.6b verts ; T2.1, T2.6, T8.22 mis à 66 réservés / 33 rôles.
+
 **Ce que c'est, sur un cas.**
 
 ```

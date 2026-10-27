@@ -260,7 +260,7 @@ fn t8_22_archives_read_several_bases_as_one() {
     let names: Vec<&str> = roles.iter().map(|&r| both.name(r).unwrap()).collect();
     assert_eq!(names.iter().filter(|&&n| n == "agent").count(), 1);
     assert!(names.contains(&"pays") && names.contains(&"publication"));
-    assert_eq!(roles.len(), 23 + 4);                                          // agent, patient, publication, pays
+    assert_eq!(roles.len(), 33 + 4);                                          // les 33 rôles réservés (D62), agent, patient, publication, pays
     // un composé de la base 1 : ses parties, sa provenance, son rendu, le hash-consing en lecture
     let e_b_global = compose(1, e_b);
     assert!(both.is_compound(e_b_global) && !both.is_compound(cat_b));

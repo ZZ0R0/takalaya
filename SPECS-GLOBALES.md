@@ -141,12 +141,14 @@ Le graphe ne contient que des entiers. Les noms sont dans `Symbols`, une table p
 périphérique) est une étiquette qui dénote deux nœuds, chacun avec son nombre d'emplois. Un composé n'a pas de nom : `render(61)`
 l'écrit à partir de son squelette, `build{agent: army, patient: dam}`.
 
-## 2.6 — Les 55 réservés
+## 2.6 — Les 66 réservés
 
-`new` crée en premier 55 nœuds, aux ids 1 à 55, dans un ordre fixe : les rôles de structure (`kind` = 1, `assoc`, `est` = 4,
+`new` crée en premier 66 nœuds, aux ids 1 à 66, dans un ordre fixe : les rôles de structure (`kind` = 1, `assoc`, `est` = 4,
 `temps`…), les natures (`notion` = 22, `rôle` = 28, `verbe` = 33…), les valeurs de portée (`non` = 36, `passé`, `tous`…), les
-comparateurs (`=`, `>`…). Leurs ids sont donc les mêmes dans toutes les bases, et le code les nomme par des constantes
-(`reserved.rs`). Le premier mot d'un texte reçoit l'id 56.
+comparateurs (`=`, `>`…), puis (depuis l'étape 11, D62) les 11 noms du noyau V3 : `dans` = 56, `type` = 57, `importe`, `rang`,
+`calque` = 60, `alias`, et les cinq rôles de règle `contient`, `accepte`, `vers`, `unique`, `ordonné` = 66. Leurs ids sont donc les
+mêmes dans toutes les bases, et le code les nomme par des constantes (`reserved.rs`). Le premier mot d'un texte reçoit l'id 67
+(56 jusqu'au 27 octobre 2026).
 
 ---
 

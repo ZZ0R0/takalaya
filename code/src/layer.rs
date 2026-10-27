@@ -87,6 +87,15 @@ pub trait Read {
     fn is_compound(&self, node_id: NodeId) -> bool {
         self.head(node_id).is_some()
     }
+
+    /// links_of_family — À quoi ça sert (étape 11) : les cibles d'un rôle dans une famille QUELCONQUE, pour lire l'arbre des calques
+    /// et les règles des schémas (famille nature) à travers la base, une vue, une version ou l'archive (`calque.rs`, `schema.rs`).
+    /// Exemple : `links_of_family(est_date, nature, DANS)` rend `[(dates, 1)]`. Ce qu'elle fait : à fournir.
+    fn links_of_family(&self, source_node_id: NodeId, family: u8, role_node_id: NodeId) -> Vec<(NodeId, Count)>;
+
+    /// sources_of_family — À quoi ça sert (étape 11) : le miroir : qui pointe vers ce nœud par ce rôle dans cette famille.
+    /// Exemple : `sources_of_family(dates, nature, DANS)` rend `[est_date, autre]` (l'ordre des ids). Ce qu'elle fait : à fournir.
+    fn sources_of_family(&self, target_node_id: NodeId, family: u8, role_node_id: NodeId) -> Vec<NodeId>;
 }
 
 /// La base elle-même : chaque méthode appelle la méthode de `Memory` du même nom, sur la famille que la base déclare
@@ -139,6 +148,12 @@ impl Read for Memory {
     fn is_compound(&self, node_id: NodeId) -> bool {
         Memory::is_compound(self, node_id)
     }
+    fn links_of_family(&self, source_node_id: NodeId, family: u8, role_node_id: NodeId) -> Vec<(NodeId, Count)> {
+        Memory::links(self, source_node_id, family, role_node_id)
+    }
+    fn sources_of_family(&self, target_node_id: NodeId, family: u8, role_node_id: NodeId) -> Vec<NodeId> {
+        Memory::sources(self, target_node_id, family, role_node_id)
+    }
 }
 
 // ═══════════════════════════════════════ étape 8 : les calques ═══════════════════════════════════════
@@ -179,7 +194,7 @@ impl Layer {
 /// ```compile_fail
 /// use takalaya::layer::{freeze, Layer};
 /// use takalaya::memory::{Families, Layout};
-/// let layout = Layout { families: Families { structure: 0, stats: 1, nature: 2, derived: 3 }, kind: 1 };
+/// let layout = Layout { families: Families { structure: 0, stats: 1, nature: 2, derived: 3 }, kind: 1, anchor: 56 };
 /// let mut layer = Layer::new(layout);
 /// let frozen = freeze(layer);
 /// layer.adds.touch(5); // `layer` a été déplacé dans `freeze` : ne compile pas
@@ -416,11 +431,15 @@ impl View {
     /// dans la base et la partie dans un calque. On lit donc les chaînes dans toute la vue avant d'emprunter l'ouvert en mutable ;
     /// sinon E0502.
     /// Exemple : la partie (agent, `mouse{attribut: blue}`, id 70) donne (agent, 70) puis (agent, mouse).
-    /// Ce qu'elle fait : pour chaque (rôle, partie) : la partie elle-même, puis sa tête, puis la tête de sa tête, jusqu'à un nœud
-    /// sans tête ; chaque nœud avec le rôle.
+    /// Ce qu'elle fait : pour chaque (rôle, partie), sauf la partie d'ancrage (`layout.anchor`, D64) : la partie elle-même, puis sa
+    /// tête, puis la tête de sa tête, jusqu'à un nœud sans tête ; chaque nœud avec le rôle.
     fn head_chains(&self, parts: &[(NodeId, NodeId)]) -> Vec<(NodeId, NodeId)> {
+        let anchor_role_node_id = self.base.layout().anchor;
         let mut chains: Vec<(NodeId, NodeId)> = Vec::new();
         for &(role_node_id, part_node_id) in parts {
+            if role_node_id == anchor_role_node_id {
+                continue; // la partie d'ancrage ne se projette pas (D64)
+            }
             let mut current_node_id = part_node_id;
             loop {
                 chains.push((role_node_id, current_node_id));
@@ -627,6 +646,22 @@ impl Read for View {
                 let parts = self.parts(compound_node_id);
                 !forbidden.iter().any(|forbidden_part| parts.contains(forbidden_part))
             })
+            .collect()
+    }
+    /// links_of_family — Ce qu'elle fait : `merged_out(source)` filtré sur la paire (famille, rôle), en (cible, compte).
+    fn links_of_family(&self, source_node_id: NodeId, family: u8, role_node_id: NodeId) -> Vec<(NodeId, Count)> {
+        self.merged_out(source_node_id)
+            .into_iter()
+            .filter(|(key, _)| key.family_role() == (family, role_node_id))
+            .map(|(key, count)| (key.node, count))
+            .collect()
+    }
+    /// sources_of_family — Ce qu'elle fait : `merged_in(cible)` filtré sur la paire (famille, rôle), en ids de sources.
+    fn sources_of_family(&self, target_node_id: NodeId, family: u8, role_node_id: NodeId) -> Vec<NodeId> {
+        self.merged_in(target_node_id)
+            .into_iter()
+            .filter(|(key, _)| key.family_role() == (family, role_node_id))
+            .map(|(key, _)| key.node)
             .collect()
     }
 }
