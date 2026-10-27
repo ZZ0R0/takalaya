@@ -182,6 +182,8 @@ pub struct NightReport {
     pub schemas: usize,
     pub exceptions: usize,
     pub motifs: usize,
+    /// Étape 11 (D72) : le nombre de calques racines dont le profil du sous-arbre a été rangé.
+    pub subtree_counts: usize,
 }
 
 #[derive(Archive, Serialize, Deserialize)]
@@ -849,18 +851,7 @@ impl Takalaya {
     ) -> Vec<NodeId> {
         let families = self.families();
         // étape 11 (D66) : un rôle qui a des rangs vaut lui-même et tous ses rangs ; sans rang nulle part, la voie de l'étape 2
-        let has_ranks = |role_node_id: NodeId| !calque::ranks_of(&self.memory, role_node_id).is_empty();
-        let mut results = if parts.iter().chain(forbidden).any(|&(role_node_id, _)| has_ranks(role_node_id)) {
-            let mut constraints: Vec<(u8, Vec<NodeId>, Vec<NodeId>)> = Vec::new();
-            if let Some(head_node_id) = head_node_id {
-                constraints.push((families.structure, vec![KIND], vec![head_node_id]));
-            }
-            for &(role_node_id, part_node_id) in parts {
-                constraints.push((families.structure, calque::with_ranks(&self.memory, role_node_id), vec![part_node_id]));
-            }
-            for &nature_node_id in natures {
-                constraints.push((families.nature, vec![EST], vec![nature_node_id]));
-            }
+        let mut results = if let Some(constraints) = calque::ranked_constraints(&self.memory, head_node_id, parts, forbidden, natures) {
             calque::matching_any(&self.memory, &constraints, &calque::expand_forbidden(&self.memory, forbidden))
         } else {
             let mut constraints: Vec<(u8, NodeId, NodeId)> = Vec::new();
@@ -1522,7 +1513,8 @@ impl Takalaya {
     /// division par deux) ; versé dans la base. Puis les schémas (support minimal 3, seuil de PMI 1,0) : leur nombre dans le
     /// rapport. Puis les exceptions (couverture minimale 0,5), calculées avant de verser les schémas (elles lisent le calque des
     /// schémas) ; leur nombre dans le rapport ; puis les deux calques versés. Enfin les motifs sur 1 000 composés : chaque (motif,
-    /// tête) qui a eu au moins une tentative est posé dans la table des motifs avec sa confiance, et compté dans le rapport.
+    /// tête) qui a eu au moins une tentative est posé dans la table des motifs avec sa confiance, et compté dans le rapport. Enfin
+    /// (étape 11, D72) les comptes par sous-arbre des calques racines (`compute_subtree_counts`).
     pub fn night(&mut self) -> NightReport {
         const ALIAS_THRESHOLD: f32 = 0.9;
         const SIMILAR_TOP: usize = 50;
@@ -1558,6 +1550,7 @@ impl Takalaya {
                 report.motifs += 1;
             }
         }
+        report.subtree_counts = self.compute_subtree_counts();
         report
     }
 

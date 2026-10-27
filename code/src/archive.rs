@@ -9,6 +9,7 @@
 //! Les lectures de la mémoire (liens, composés, colonnes) sont dans `memory/archived.rs` (`impl ArchivedMemory`) ; ici : les noms
 //! (`Symbols` archivé), la présentation (les tris de la façade, `render`), les natures, et le trait `Read` de `layer.rs` — donc tout
 //! `walk.rs` (`step`, `fill`, `compare`, `plan`…) lit une archive comme il lit la base.
+use crate::calque;
 use crate::layer::Read;
 use crate::memory::{ArchivedMemory, Families, Layout, Skeleton};
 use crate::reserved::*;
@@ -420,8 +421,15 @@ impl ArchivedView {
     }
 
     /// matching — Ce qu'elle fait : la règle de `Takalaya::matching` : les contraintes (structure, kind, tête), (structure, rôle, partie)
-    /// et (nature, EST, nature), passées à `ArchivedMemory::matching`, les résultats triés par compte décroissant.
+    /// et (nature, EST, nature), passées à `ArchivedMemory::matching` (ou, si un rôle a des rangs, à `calque::matching_any` sur
+    /// l'archive, étape 11), les résultats triés par compte décroissant.
     pub fn matching(&self, head_node_id: Option<NodeId>, parts: &[(NodeId, NodeId)], forbidden: &[(NodeId, NodeId)], natures: &[NodeId]) -> Vec<NodeId> {
+        if let Some(constraints) = calque::ranked_constraints(self, head_node_id, parts, forbidden, natures) {
+            // étape 11 (D66) : un rôle qui a des rangs vaut lui-même et tous ses rangs
+            let mut results = calque::matching_any(self, &constraints, &calque::expand_forbidden(self, forbidden));
+            results.sort_by_key(|&compound_node_id| std::cmp::Reverse(self.memory().compound_count(compound_node_id).unwrap_or(0)));
+            return results;
+        }
         let families = self.families();
         let mut constraints: Vec<(u8, NodeId, NodeId)> = Vec::new();
         if let Some(head_node_id) = head_node_id {
@@ -520,6 +528,165 @@ impl ArchivedView {
         let mut motifs = self.memory().motifs();
         motifs.sort_by(|left, right| left.0.cmp(&right.0).then_with(|| left.1.cmp(&right.1)));
         motifs
+    }
+}
+
+impl ArchivedView {
+    // ════ étape 11 : les calques, la portée, les étendues, les comptes par sous-arbre (F11, D73) — les lectures de la façade ════
+
+    /// label_of — Ce qu'elle fait : le numéro de l'étiquette d'une chaîne dans une langue archivée (`by_string`, `get_with`).
+    fn label_of(&self, lang_id: LangId, text: &str) -> Option<u32> {
+        let language = self.symbols().langs.get(lang_id as usize)?;
+        language.by_string.get_with(text, |query, archived_key| &**archived_key == query).map(|label_id| label_id.to_native())
+    }
+
+    /// scoped_get — Ce qu'elle fait : un étage de la portée (D65) lu dans l'archive : (langue, étiquette, calque) → nœud.
+    fn scoped_get(&self, lang_id: LangId, label_id: u32, calque_node_id: NodeId) -> Option<NodeId> {
+        self.symbols()
+            .scoped
+            .get_with(&(lang_id, label_id, calque_node_id), |query, archived| {
+                archived.0.to_native() == query.0 && archived.1.to_native() == query.1 && archived.2.to_native() == query.2
+            })
+            .map(|node_id| node_id.to_native())
+    }
+
+    /// calque_parent — Exemple : `calque_parent(est_date)` rend `Some(dates)`, lu dans le fichier. Ce qu'elle fait : `calque::parent`.
+    pub fn calque_parent(&self, node_id: NodeId) -> Option<NodeId> {
+        calque::parent(self, node_id)
+    }
+
+    /// calque_path — Exemple : `[est_date, dates, poc]`. Ce qu'elle fait : `calque::path`.
+    pub fn calque_path(&self, node_id: NodeId) -> Vec<NodeId> {
+        calque::path(self, node_id)
+    }
+
+    /// calque_members — Exemple : `calque_members(dates, Some(python_fonction))` rend `[est_date, autre]`. Ce qu'elle fait :
+    /// `calque::members`.
+    pub fn calque_members(&self, calque_node_id: NodeId, type_node_id: Option<NodeId>) -> Vec<NodeId> {
+        calque::members(self, calque_node_id, type_node_id)
+    }
+
+    /// calque_type — Exemple : `Some(python_fonction)`. Ce qu'elle fait : `calque::type_of`.
+    pub fn calque_type(&self, node_id: NodeId) -> Option<NodeId> {
+        calque::type_of(self, node_id)
+    }
+
+    /// is_in_calque — Exemple : `is_in_calque(est_date, poc)` vrai. Ce qu'elle fait : `calque::is_in_subtree`.
+    pub fn is_in_calque(&self, node_id: NodeId, calque_node_id: NodeId) -> bool {
+        calque::is_in_subtree(self, node_id, calque_node_id)
+    }
+
+    /// calque_schema — Exemple : `calque_schema(est_date)` rend `Some(schéma:python)`. Ce qu'elle fait : `schema::schema_of`.
+    pub fn calque_schema(&self, calque_node_id: NodeId) -> Option<NodeId> {
+        crate::schema::schema_of(self, calque_node_id).map(|(_, schema_node_id)| schema_node_id)
+    }
+
+    /// resolve_name_in — Exemple : `resolve_name_in("en", "b", calcul)` rend #7001 ; une langue inconnue rend rien.
+    /// Ce qu'elle fait : la règle de `Takalaya::resolve_name_in` : `calque::resolve_scoped` avec la portée archivée, puis la base.
+    pub fn resolve_name_in(&self, lang_name: &str, text: &str, from_node_id: NodeId) -> Option<NodeId> {
+        let lang_id = self.lang_id(lang_name)?;
+        let label_id = self.label_of(lang_id, text)?;
+        calque::resolve_scoped(self, from_node_id, &|calque_node_id| self.scoped_get(lang_id, label_id, calque_node_id))
+            .or_else(|| self.id_in(lang_id, text))
+    }
+
+    /// resolve_name — Exemple : `resolve_name("FORME_DATE", est_date)`. Ce qu'elle fait : `resolve_name_in` dans la langue des textes.
+    pub fn resolve_name(&self, text: &str, from_node_id: NodeId) -> Option<NodeId> {
+        self.resolve_name_in(self.text_lang(), text, from_node_id)
+    }
+
+    /// denotations_in — Exemple : `denotations_in("en", "b")` rend `[(calcul, #7001), (double, #7002)]`. Ce qu'elle fait : la liste
+    /// archivée `scoped_by_label`, en natif, triée.
+    pub fn denotations_in(&self, lang_name: &str, text: &str) -> Vec<(NodeId, NodeId)> {
+        let Some(lang_id) = self.lang_id(lang_name) else { return Vec::new() };
+        let Some(label_id) = self.label_of(lang_id, text) else { return Vec::new() };
+        let mut entries: Vec<(NodeId, NodeId)> = self
+            .symbols()
+            .scoped_by_label
+            .get_with(&(lang_id, label_id), |query, archived| archived.0.to_native() == query.0 && archived.1.to_native() == query.1)
+            .map(|entries| entries.iter().map(|entry| (entry.0.to_native(), entry.1.to_native())).collect())
+            .unwrap_or_default();
+        entries.sort_unstable();
+        entries
+    }
+
+    /// denotations — Ce qu'elle fait : `denotations_in` dans la langue des textes.
+    pub fn denotations(&self, text: &str) -> Vec<(NodeId, NodeId)> {
+        self.denotations_in(self.text_lang(), text)
+    }
+
+    /// ranks_of — Exemple : `ranks_of(argument)` rend `[argument#1, argument#2]`. Ce qu'elle fait : `calque::ranks_of`, trié.
+    pub fn ranks_of(&self, role_node_id: NodeId) -> Vec<NodeId> {
+        let mut rank_node_ids = calque::ranks_of(self, role_node_id);
+        rank_node_ids.sort_unstable();
+        rank_node_ids
+    }
+
+    /// general_role — Exemple : `general_role(argument#2)` rend `argument`. Ce qu'elle fait : `calque::general_role`.
+    pub fn general_role(&self, role_node_id: NodeId) -> NodeId {
+        calque::general_role(self, role_node_id)
+    }
+
+    /// callers — Exemple : `callers(est_date, fonction)` rend `[(l'appel, Some(ecrire_operation))]`. Ce qu'elle fait : la règle de
+    /// `Takalaya::callers` sur l'archive.
+    pub fn callers(&self, target_node_id: NodeId, role_node_id: NodeId) -> Vec<(NodeId, Option<NodeId>)> {
+        let mut occurrence_node_ids: Vec<NodeId> = calque::with_ranks(self, role_node_id)
+            .into_iter()
+            .flat_map(|any_role_node_id| self.memory().occurrences(target_node_id, any_role_node_id))
+            .collect();
+        occurrence_node_ids.sort_unstable();
+        occurrence_node_ids.dedup();
+        occurrence_node_ids.into_iter().map(|occurrence_node_id| (occurrence_node_id, calque::parent(self, occurrence_node_id))).collect()
+    }
+
+    /// matching_any — Ce qu'elle fait : la règle de `Takalaya::matching_any` sur l'archive (têtes, parties en alternatives, rangs
+    /// développés), triée par compte décroissant.
+    pub fn matching_any(&self, head_node_ids: &[NodeId], parts: &[(Vec<NodeId>, Vec<NodeId>)], forbidden: &[(NodeId, NodeId)]) -> Vec<NodeId> {
+        let structure_family = self.families().structure;
+        let mut constraints: Vec<(u8, Vec<NodeId>, Vec<NodeId>)> = Vec::new();
+        if !head_node_ids.is_empty() {
+            constraints.push((structure_family, vec![KIND], head_node_ids.to_vec()));
+        }
+        for (role_node_ids, node_ids) in parts {
+            let expanded_role_node_ids: Vec<NodeId> = role_node_ids.iter().flat_map(|&role_node_id| calque::with_ranks(self, role_node_id)).collect();
+            constraints.push((structure_family, expanded_role_node_ids, node_ids.clone()));
+        }
+        let mut results = calque::matching_any(self, &constraints, &calque::expand_forbidden(self, forbidden));
+        results.sort_by_key(|&compound_node_id| std::cmp::Reverse(self.memory().compound_count(compound_node_id).unwrap_or(0)));
+        results
+    }
+
+    /// span — Exemple : `span(littéral)` rend `Some((dates, 13, 35))`. Ce qu'elle fait : `ArchivedMemory::span`.
+    pub fn span(&self, node_id: NodeId) -> Option<(NodeId, u32, u32)> {
+        self.memory().span(node_id)
+    }
+
+    /// source — Exemple : `source(dates)` rend le texte, lu en place. Ce qu'elle fait : `ArchivedMemory::source`.
+    pub fn source(&self, file_calque_node_id: NodeId) -> Option<&str> {
+        self.memory().source(file_calque_node_id)
+    }
+
+    /// span_line — Exemple : `Some(3)` pour un nœud de la troisième ligne. Ce qu'elle fait : la règle de `Takalaya::span_line`.
+    pub fn span_line(&self, node_id: NodeId) -> Option<u32> {
+        let (file_node_id, start, _) = self.span(node_id)?;
+        let text = self.source(file_node_id)?;
+        Some(1 + text.as_bytes()[..start as usize].iter().filter(|&&byte| byte == b'\n').count() as u32)
+    }
+
+    /// render_source — À quoi ça sert : le texte d'un fichier tel que la base archivée le garde (l'archive n'a pas de version : elle
+    /// est en lecture seule). Exemple : rend le texte de `dates.py` octet pour octet. Ce qu'elle fait : `source`, ou `NoSource`.
+    pub fn render_source(&self, file_calque_node_id: NodeId) -> Result<String, TakalayaError> {
+        self.source(file_calque_node_id).map(str::to_string).ok_or(TakalayaError::NoSource(file_calque_node_id))
+    }
+
+    /// subtree_weight — Exemple : `subtree_weight(K, chat, agent, courir)` rend `Some(3)`. Ce qu'elle fait : la règle de
+    /// `Takalaya::subtree_weight` : le compte rangé par la nuit s'il existe, sinon `calque::subtree_profile` sur l'archive.
+    pub fn subtree_weight(&self, calque_node_id: NodeId, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId) -> Option<Count> {
+        let key = crate::memory::Key::new(self.families().stats, role_node_id, target_node_id);
+        if let Some(cached) = self.memory().subtree_count(calque_node_id, source_node_id, key) {
+            return cached;
+        }
+        calque::subtree_profile(self, calque_node_id).get(&(source_node_id, role_node_id, target_node_id)).copied()
     }
 }
 

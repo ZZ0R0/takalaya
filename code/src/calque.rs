@@ -19,6 +19,9 @@ use crate::{Count, LangId, NodeId, Takalaya, TakalayaError};
 /// La garde de `path` : un arbre de calques plus profond n'existe pas (un module, une classe, une méthode, un bloc : 5 étages).
 const PATH_GUARD: usize = 4_096;
 
+/// Une contrainte de `matching_any` : (famille, rôles possibles, nœuds possibles) — une seule paire (rôle, nœud) doit tenir.
+pub type AnyConstraint = (u8, Vec<NodeId>, Vec<NodeId>);
+
 // ═══════════════════════════════ les lectures génériques ═══════════════════════════════
 
 /// has_nature_edge — À quoi ça sert : « ce nœud a-t-il l'arête `est→ nature` ? », lu à travers n'importe quel lecteur.
@@ -251,6 +254,108 @@ pub fn expand_forbidden<R: Read + ?Sized>(reader: &R, forbidden: &[(NodeId, Node
         .iter()
         .flat_map(|&(role_node_id, part_node_id)| with_ranks(reader, role_node_id).into_iter().map(move |any_role_node_id| (any_role_node_id, part_node_id)))
         .collect()
+}
+
+/// ranked_constraints — À quoi ça sert (D66) : les contraintes de `matching` quand un rôle demandé ou interdit a des rangs : chaque
+/// contrainte devient une alternative (le rôle et ses rangs). Le pas commun de `Takalaya::matching` et `ArchivedView::matching`.
+/// Exemple : `(Some(appel), [(argument, a)])` donne `[(structure, [kind], [appel]), (structure, [argument, argument#1, argument#2],
+/// [a])]` ; sans aucun rang dans les rôles, rend rien (l'appelant garde la voie de l'étape 2).
+/// Ce qu'elle fait : rien si aucun rôle de `parts` ni de `forbidden` n'a de rang ; sinon les contraintes (structure, kind, tête),
+/// (structure, `with_ranks(rôle)`, partie), (nature, est, nature).
+pub fn ranked_constraints<R: Read + ?Sized>(
+    reader: &R,
+    head_node_id: Option<NodeId>,
+    parts: &[(NodeId, NodeId)],
+    forbidden: &[(NodeId, NodeId)],
+    natures: &[NodeId],
+) -> Option<Vec<AnyConstraint>> {
+    if !parts.iter().chain(forbidden).any(|&(role_node_id, _)| !ranks_of(reader, role_node_id).is_empty()) {
+        return None;
+    }
+    let families = reader.layout().families;
+    let mut constraints: Vec<(u8, Vec<NodeId>, Vec<NodeId>)> = Vec::new();
+    if let Some(head_node_id) = head_node_id {
+        constraints.push((families.structure, vec![KIND], vec![head_node_id]));
+    }
+    for &(role_node_id, part_node_id) in parts {
+        constraints.push((families.structure, with_ranks(reader, role_node_id), vec![part_node_id]));
+    }
+    for &nature_node_id in natures {
+        constraints.push((families.nature, vec![EST], vec![nature_node_id]));
+    }
+    Some(constraints)
+}
+
+// ═══════════════════════════════ F9 : les comptes par sous-arbre (D72) ═══════════════════════════════
+
+/// subtree_compounds — À quoi ça sert (F9) : les composés ancrés dans un calque ou dans un de ses descendants : ce que somment les
+/// comptes d'un sous-arbre.
+/// Exemple : le corpus K contient les articles A et B, chacun avec `courir{agent: chat}` : `subtree_compounds(m, K)` rend les deux
+/// composés ; `subtree_compounds(m, A)` le premier.
+/// Ce qu'elle fait : une pile de calques à visiter, partant de celui-ci ; pour chaque membre (`members`) pas encore vu : gardé s'il est
+/// un composé, empilé s'il est un calque ; trié par id.
+pub fn subtree_compounds<R: Read + ?Sized>(reader: &R, calque_node_id: NodeId) -> Vec<NodeId> {
+    let mut to_visit = vec![calque_node_id];
+    let mut seen: rustc_hash::FxHashSet<NodeId> = rustc_hash::FxHashSet::default();
+    let mut compound_node_ids = Vec::new();
+    while let Some(current_node_id) = to_visit.pop() {
+        for member_node_id in members(reader, current_node_id, None) {
+            if !seen.insert(member_node_id) {
+                continue;
+            }
+            if reader.is_compound(member_node_id) {
+                compound_node_ids.push(member_node_id);
+            }
+            if is_calque(reader, member_node_id) {
+                to_visit.push(member_node_id);
+            }
+        }
+    }
+    compound_node_ids.sort_unstable();
+    compound_node_ids
+}
+
+/// projection_of — À quoi ça sert (F9) : ce que la projection d'un composé écrit dans le profil (D44), sans l'écrire : la règle de
+/// `Memory::project`, lue à travers n'importe quel lecteur.
+/// Exemple : `courir{agent: chat, dans: A}` lu 1 fois rend `[(chat, agent, courir, 1)]` ; la partie d'ancrage ne donne rien.
+/// Ce qu'elle fait : la tête et le compte du composé ; pour chaque (rôle, partie) sauf l'ancrage (`layout.anchor`) : la partie, puis sa
+/// tête, la tête de sa tête…, chaque nœud différent de la tête du composé donnant (nœud, rôle, tête, compte).
+pub fn projection_of<R: Read + ?Sized>(reader: &R, compound_node_id: NodeId) -> Vec<(NodeId, NodeId, NodeId, Count)> {
+    let Some(head_node_id) = reader.head(compound_node_id) else { return Vec::new() };
+    let count = reader.compound_count(compound_node_id).unwrap_or(0);
+    let anchor_role_node_id = reader.layout().anchor;
+    let mut projected = Vec::new();
+    for (role_node_id, part_node_id) in reader.parts(compound_node_id) {
+        if role_node_id == anchor_role_node_id {
+            continue;
+        }
+        let mut current_node_id = part_node_id;
+        for _ in 0..64 {
+            if current_node_id != head_node_id {
+                projected.push((current_node_id, role_node_id, head_node_id, count));
+            }
+            match reader.head(current_node_id) {
+                Some(next_head_node_id) => current_node_id = next_head_node_id,
+                None => break,
+            }
+        }
+    }
+    projected
+}
+
+/// subtree_profile — À quoi ça sert (F9, D72) : le profil d'un sous-arbre : la somme des projections de ses composés. « Tout
+/// Wikipédia » est la somme des articles.
+/// Exemple : pour le corpus K de deux articles, `subtree_profile(m, K)[(chat, agent, courir)]` vaut 2 ; pour A, 1.
+/// Ce qu'elle fait : pour chaque composé de `subtree_compounds`, chaque quadruplet de `projection_of`, le compte additionné sous
+/// (source, rôle, cible).
+pub fn subtree_profile<R: Read + ?Sized>(reader: &R, calque_node_id: NodeId) -> rustc_hash::FxHashMap<(NodeId, NodeId, NodeId), Count> {
+    let mut profile: rustc_hash::FxHashMap<(NodeId, NodeId, NodeId), Count> = rustc_hash::FxHashMap::default();
+    for compound_node_id in subtree_compounds(reader, calque_node_id) {
+        for (source_node_id, role_node_id, target_node_id, count) in projection_of(reader, compound_node_id) {
+            *profile.entry((source_node_id, role_node_id, target_node_id)).or_insert(0) += count;
+        }
+    }
+    profile
 }
 
 // ═══════════════════════════════ la façade : écrire et lire les calques ═══════════════════════════════
@@ -622,5 +727,53 @@ impl Takalaya {
         let mut results = matching_any(&self.memory, &constraints, &expand_forbidden(&self.memory, forbidden));
         results.sort_by_key(|&compound_node_id| std::cmp::Reverse(self.memory.compound_count(compound_node_id).unwrap_or(0)));
         results
+    }
+
+    // ════ F9 : les comptes par sous-arbre (D72) ════
+
+    /// subtree_weight — À quoi ça sert : le compte d'un lien du profil dans un sous-arbre : « combien de fois les articles de ce corpus
+    /// ont-ils dit que le chat court ? ». La base reste la somme de tout (`weight`).
+    /// Exemple : deux articles A et B qui ont chacun `courir{agent: chat}` : `subtree_weight(K, chat, agent, courir)` rend `Some(2)`,
+    /// `subtree_weight(A, …)` rend `Some(1)` ; un lien que le sous-arbre ne dit pas rend rien.
+    /// Ce qu'elle fait : si la nuit a rangé le compte de ce calque (`subtree_counts`, les calques racines), la recherche binaire de
+    /// (source, (famille comptée, rôle, cible)) dans sa liste triée ; sinon `subtree_profile` à la lecture.
+    pub fn subtree_weight(&self, calque_node_id: NodeId, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId) -> Option<Count> {
+        if let Some(cached) = self.memory.subtree_counts.get(&calque_node_id) {
+            let key = crate::memory::Key::new(self.families().stats, role_node_id, target_node_id);
+            return cached
+                .binary_search_by(|&(cached_source_node_id, cached_key, _)| (cached_source_node_id, cached_key).cmp(&(source_node_id, key)))
+                .ok()
+                .map(|index| cached[index].2);
+        }
+        subtree_profile(&self.memory, calque_node_id).get(&(source_node_id, role_node_id, target_node_id)).copied()
+    }
+
+    /// compute_subtree_counts — À quoi ça sert : ce que la nuit fait pour F9 (D72) : ranger le profil de chaque calque RACINE (un
+    /// corpus, un projet), pour ne pas sommer 6,4 M articles à chaque lecture. Un calque non racine se calcule à la lecture.
+    /// Exemple : après `compute_subtree_counts()`, `subtree_weight(K, chat, agent, courir)` lit 2 dans la liste rangée ; un article
+    /// ajouté ensuite n'y est qu'à la nuit suivante (comme le PMI, D38). Rend le nombre de calques rangés.
+    /// Ce qu'elle fait : vide le cache ; les calques (les sources (nature, est, calque)) sans parent ; pour chacun, `subtree_profile` ;
+    /// s'il n'est pas vide, la liste (source, clé, compte) triée, rangée sous le calque.
+    pub fn compute_subtree_counts(&mut self) -> usize {
+        self.memory.subtree_counts.clear();
+        let stats_family = self.families().stats;
+        let nature_family = self.families().nature;
+        let roots: Vec<NodeId> =
+            self.memory.sources(CALQUE, nature_family, EST).into_iter().filter(|&calque_node_id| parent(&self.memory, calque_node_id).is_none()).collect();
+        for root_node_id in roots {
+            let profile = subtree_profile(&self.memory, root_node_id);
+            if profile.is_empty() {
+                continue;
+            }
+            let mut entries: Vec<(NodeId, crate::memory::Key, Count)> = profile
+                .into_iter()
+                .map(|((source_node_id, role_node_id, target_node_id), count)| {
+                    (source_node_id, crate::memory::Key::new(stats_family, role_node_id, target_node_id), count)
+                })
+                .collect();
+            entries.sort_unstable_by_key(|&(source_node_id, key, _)| (source_node_id, key));
+            self.memory.subtree_counts.insert(root_node_id, entries);
+        }
+        self.memory.subtree_counts.len()
     }
 }

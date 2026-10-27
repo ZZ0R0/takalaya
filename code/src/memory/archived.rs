@@ -493,4 +493,34 @@ impl ArchivedMemory {
             })
             .collect()
     }
+
+    // ════ étape 11 (D70, D72) : les étendues, les textes sources, les comptes par sous-arbre ════
+
+    /// span — Exemple : `span(littéral)` rend `Some((dates, 13, 35))`. Ce qu'elle fait : `get_with` sur la table archivée des étendues ;
+    /// le triplet archivé lu par `.0`, `.1`, `.2`.
+    pub fn span(&self, node_id: NodeId) -> Option<(NodeId, u32, u32)> {
+        self.spans
+            .get_with(&node_id, |query, archived| archived.to_native() == *query)
+            .map(|span| (span.0.to_native(), span.1.to_native(), span.2.to_native()))
+    }
+
+    /// source — Exemple : `source(dates)` rend le texte de `dates.py`, lu en place. Ce qu'elle fait : `get_with` sur la table
+    /// archivée des textes, en `&str`.
+    pub fn source(&self, file_node_id: NodeId) -> Option<&str> {
+        self.sources.get_with(&file_node_id, |query, archived| archived.to_native() == *query).map(|text| &**text)
+    }
+
+    /// subtree_count — À quoi ça sert : le compte rangé par la nuit pour un calque racine (D72). Rend rien si la nuit n'a rien rangé
+    /// pour ce calque, `Some(None)` si elle l'a rangé et que ce lien n'y est pas.
+    /// Exemple : `subtree_count(K, chat, Key::new(1, agent, courir))` rend `Some(Some(3))`.
+    /// Ce qu'elle fait : la liste archivée du calque (`get_with`), puis une recherche binaire sur (source, clé) relus en natif.
+    pub fn subtree_count(&self, calque_node_id: NodeId, source_node_id: NodeId, key: Key) -> Option<Option<Count>> {
+        let entries = self.subtree_counts.get_with(&calque_node_id, |query, archived| archived.to_native() == *query)?;
+        Some(
+            entries
+                .binary_search_by(|entry| (entry.0.to_native(), native_key(&entry.1)).cmp(&(source_node_id, key)))
+                .ok()
+                .map(|index| entries[index].2.to_native()),
+        )
+    }
 }

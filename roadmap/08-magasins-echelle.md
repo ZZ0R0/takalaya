@@ -13,6 +13,10 @@ calques dérivés jetables ; l'**échelle** par la forme archivée (mmap). La th
 miniature : *on ouvre un calque, on l'édite, on le jette : la base n'a jamais bougé ; la
 nuit, les schémas apparaissent, avec leurs preuves.*
 
+> **Étape 11 (V3, 27 octobre 2026).** Le mot « calque » de ce fichier désigne désormais une **version** (ce qui change) ; un
+> **calque** est ce qui contient (un nœud de la base, `roadmap/11-calques-imbriques.md`). Le `Layer` de ce fichier est inchangé ; la
+> lecture de `View` est le `Fold` de l'étape 11 (le même pli, sur une base empruntée), et la façade pose des versions sur un calque.
+
 **Le contrat, c'est les tests** : `layers.rs` (T8.1–T8.11, T8.14), `night.rs` (T8.15–T8.19),
 `archived.rs` (T8.12–T8.13).
 

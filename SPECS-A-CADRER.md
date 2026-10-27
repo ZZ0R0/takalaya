@@ -1364,24 +1364,27 @@ pouvait pas s'écrire (ses bits hauts écrasaient la famille).
 **Exemple.** `Key::new(1, 20_000_000, 57)` : famille 1, rôle 20 000 000, cible 57 ; avant, `famrole` valait `1 << 24 | 20 000 000`
 = 36 777 216, que `family()` relisait 2 et `role()` 3 222 784 : une autre arête.
 
-**Mesures avant / après** (release, ce serveur, 27 octobre 2026, une passe chacune). **Réserve** : à partir de 20 h 12, un
-entraînement de Cortex (`entrainer_marcheur.py`, 9 cœurs, charge 22) tournait en même temps ; la même mesure du même binaire varie
-alors de 1,3 s à 4,2 s (T1.18, cinq passes). Les **tailles** sont exactes ; les **temps** de la colonne « après » ont été pris sous
-cette charge et surestiment le coût. Cinq passes alternées de T1.18 sous charge : avant 1,38 à 4,21 s (médiane 1,74), après 1,91 à
-4,19 s (médiane 2,23) ; l'insertion dans une petite table déplace des entrées de 20 octets au lieu de 16 :
+**Mesures avant / après** (release, ce serveur, 27 octobre 2026 à 21 h, charge 3 à 7 : un entraînement de Cortex tournait à côté).
+Trois binaires mesurés en alternance, trois passes chacun, la médiane : **avant** = le commit 84c14b2 (clé de 8 octets), **F6** = le
+commit 41f1097 (la clé élargie seule), **V3** = la fin de l'étape 11 (clé élargie, noyau à 66 réservés, ancrage, `Fold`…). Une passe
+isolée varie de ±10 % ; deux valeurs aberrantes (T5.7 à 1,5 ms et 5,9 ms, un fil interrompu) sont écartées.
 
-| Mesure | Avant (8 octets) | Après (12 octets) |
-|---|---|---|
-| T1.21 fichier (100 000 notions, 2 M liens) | 104,3 Mo | 122,4 Mo (+17 %) |
-| T8.23 fichier (1 M événements) | 103,5 Mo | 115,5 Mo (+12 %) |
-| T1.21 écriture / relecture | 245 ms / 462 ms | 282 ms / 537 ms |
-| T5.7 un pas (`step`) | 36,9 µs | 41,8 µs |
-| T8.7 lecture simple / pli à 3 étages | 1,47 ms / 3,72 ms (2,5×) | 1,87 ms / 3,73 ms (2,0×, borne 3×) |
-| T8.12 ouverture de l'archive | 314 µs | 376 µs |
-| T8.19 nuit sur 100 000 événements | 2,02 s | 2,25 s |
-| T8.23 ouverture / 2 000 nœuds lus | 21 µs / 5,0 ms | 21 µs / 5,8 ms |
-| T10.9 400 000 liens, PMI vivant | 181 ms | 191 ms |
-| T1.18 ingestion 100 000 notions | 1,39 s | 1,43 s |
+| Mesure | Avant (8 octets) | F6 (12 octets) | V3 entière |
+|---|---|---|---|
+| T1.21 fichier (100 000 notions, 2 M liens) | 104,3 Mo | 122,4 Mo (+17 %) | 122,4 Mo |
+| T8.23 fichier (1 M événements) | 103,5 Mo | 115,5 Mo (+12 %) | 115,5 Mo |
+| T1.18 ingestion de 100 000 notions, 2 M liens | 1,31 s | 1,42 s (+8 %) | 1,46 s (+11 %) |
+| T1.21 écriture / relecture | 249 ms / 453 ms | 268 ms / 492 ms | 270 ms / 486 ms |
+| T5.7 un pas (`step`) | 41,7 µs | 39,7 µs | 42,2 µs |
+| T8.7 lecture simple / pli à 3 étages | 1,43 ms / 3,68 ms (2,6×) | 1,90 ms / 3,79 ms (2,0×) | 1,90 ms / 3,97 ms (2,1×, borne 3×) |
+| T8.12 ouverture de l'archive (2 000 nœuds) | 335 à 376 µs | 332 à 396 µs | 310 à 345 µs |
+| T8.19 nuit sur 100 000 événements | 1,97 s | 2,15 s (+9 %) | 2,09 s (+6 %) |
+| T8.23 ouverture / 2 000 nœuds lus | 22 µs / 5,5 ms | 24 µs / 5,9 ms | 24 µs / 6,1 ms |
+| T10.9 400 000 liens, PMI vivant | 170 ms | 189 ms (+11 %) | 191 ms |
+| T10.9 1 000 lectures du PMI | 294 µs | 302 µs | 302 µs |
+
+Ce qui coûte : l'insertion dans une petite table déplace des entrées de 20 octets au lieu de 16 (+8 à +11 % sur l'ingestion) ; la
+lecture simple d'une table (T8.7) lit 25 % d'octets de plus ; le pli, dominé par ses tables de hachage, ne bouge pas.
 
 **Fait le 27 octobre 2026** (pas 1 de l'étape 11) : T11.1 (rôle 20 000 000 : écrit, relu, composé, retrouvé, sauvé, rouvert par mmap)
 et T11.2 (ordre et tranches) verts ; tous les tests verts ; `cargo clippy` 0 avec et sans `--features python` ; Python 7/7.
@@ -1405,6 +1408,14 @@ entre articles) ; Cortex le crée aujourd'hui par `role("alias")`, qui rendra d�
 
 **Exemple.** Dans une base neuve, `vocabulary_id("dans")` rend 56, `is(57, ROLE)` est vrai, `is(60, ROLE)` est faux, `intern("army")`
 rend 67.
+
+**Les noms que Cortex emploie déjà** (mesuré le 27 octobre 2026 sur `2wiki-contextes.rkyv`, 910 955 ids, 498 861 composés, lu par
+l'archive sans rien écrire) : trois des 11 noms sont des rôles de Cortex — `dans` (l'englobant d'un lieu, 11 806 liens), `contient`
+(5 377 liens), `alias` (41 056 liens) — **tous dans la famille comptée** (des liens `accumulate`), **aucun comme partie d'un
+composé**. Après la bascule, `role("dans")` rend 56, `role("contient")` 62, `role("alias")` 61 : les liens comptés ne changent pas de
+sens (l'arbre des calques lit les familles nature et structure ; les règles, la famille nature). **Le piège** : un événement de Cortex
+qui aurait une partie `dans` serait lu comme ancré dans ce lieu (sa partie ne se projetterait plus, `calque_parent` rendrait le lieu) ;
+il n'y en a aucun aujourd'hui ; un lieu englobant doit rester un lien compté, pas une partie.
 
 **Ce que ça change dans les tests des étapes 2 et 8.** T2.1 (`RESERVED.len() == 55`) devient 66 ; T2.6 (`role_count() == 23 + 1`)
 devient `33 + 1` ; T8.22 (`roles.len() == 23 + 4`) devient `33 + 4`. Aucun autre test n'écrit un id en dur. T9.4 garde sa référence
@@ -1574,7 +1585,7 @@ par `span`. Le rôle est un argument (D56) : takalaya ne connaît pas `appelle`.
 **Exemple.** `appel{fonction: est_date, argument#1: x, dans: ecrire_operation}` = #130 : `callers(est_date, fonction) =
 [(130, Some(ecrire_operation))]`, `span(130) = Some((vers_takalaya, 412, 431))`.
 
-## D72 — Les comptes par sous-arbre, mis en cache par la nuit pour les calques racines `✅` (F9)
+## D72 — Les comptes par sous-arbre, mis en cache par la nuit pour les calques racines `✅` (F9) · codé (pas 6, 27 octobre 2026)
 
 **La règle.** `subtree_weight(C, s, r, t)` = la somme, sur les composés du sous-arbre de C (ancrés dans C ou un descendant), de ce
 que leur projection écrit sur `s →r→ t` (la règle de `project` : chaîne des têtes, ancrage sauté). La nuit range ce compte pour
@@ -1582,9 +1593,15 @@ chaque calque **racine** dans la colonne `subtree_counts` (triée, lue par reche
 calcule à la lecture. La base reste la somme de tout : `weight` ne change pas.
 
 **Exemple.** `courir{agent: chat, dans: A}` et `courir{agent: chat, dans: B}`, A et B dans le corpus K : `subtree_weight(K, chat,
-agent, courir) = 2` (le cache, après `night`), `subtree_weight(A, …) = 1`, `weight(chat, agent, courir) = 2`.
+agent, courir) = 2` (le cache, après `night`), `subtree_weight(A, …) = 1`, `weight(chat, agent, courir) = 2`. Le cache est la valeur de
+la dernière nuit (comme le PMI, D38) : un article écrit le jour se lit à la volée sous son propre calque, et n'entre dans le compte du
+corpus qu'à la nuit suivante (ou à `compute_subtree_counts()`). `NightReport` gagne `subtree_counts` (le nombre de calques rangés).
 
-## D73 — Le pont Python de la V3 `✅` (F11)
+## D73 — Le pont Python de la V3 `✅` (F11) · codé (pas 6, 27 octobre 2026)
+
+**Fait le 27 octobre 2026** : `test_calques` (Python) vert ; `test_takalaya.py` 8/8 ; l'archive lit l'arbre, la portée, les rangs,
+`callers`, les étendues, le texte, le schéma et les comptes par sous-arbre (T11.19). `Archives` (plusieurs bases) n'a pas encore ces
+lectures : un calque vit dans une base.
 
 **La règle.** `Takalaya` (Python) gagne les écritures et lectures de D63 à D72 sous les mêmes noms qu'en Rust ; une version est un
 entier rendu par `open_version(calque)` (ou `open_version(None)`), passé aux méthodes `version_*`. `Archive` gagne les lectures

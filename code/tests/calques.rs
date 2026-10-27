@@ -779,3 +779,128 @@ fn t11_17_exact_round_trip() {
     }
     println!("T11.17 {} fichiers ({} Rust), {} lignes", files.len(), rust_count, checked_lines);
 }
+
+// ═══════════════════════════════ pas 6 — F9 les comptes par sous-arbre, F11 l'archive (D72, D73) ═══════════════════════════════
+
+/// Le corpus de T11.18 : K → articles A (avec une section) et B ; chaque article dit `courir{agent: chat}` ; la section de A le dit
+/// une fois de plus.
+struct Corpus {
+    t: Takalaya,
+    corpus: NodeId,
+    a: NodeId,
+    b: NodeId,
+    section: NodeId,
+    chat: NodeId,
+    courir: NodeId,
+    agent: NodeId,
+}
+
+fn corpus() -> Corpus {
+    let mut t = Takalaya::new("en", FAMILIES);
+    let (corpus_type, article_type, section_type) = (t.intern("corpus").unwrap(), t.intern("article").unwrap(), t.intern("section").unwrap());
+    let corpus = t.create_calque(None, corpus_type, "wikipedia").unwrap();
+    let a = t.create_calque(Some(corpus), article_type, "A").unwrap();
+    let b = t.create_calque(Some(corpus), article_type, "B").unwrap();
+    let section = t.create_calque(Some(a), section_type, "A/Early life").unwrap();
+    let (chat, courir, agent) = (t.intern("chat").unwrap(), t.intern("courir").unwrap(), t.role("agent").unwrap());
+    t.event_in(a, courir, &[(agent, chat)]).unwrap();
+    t.event_in(b, courir, &[(agent, chat)]).unwrap();
+    t.event_in(section, courir, &[(agent, chat)]).unwrap();
+    Corpus { t, corpus, a, b, section, chat, courir, agent }
+}
+
+/// T11.18 — F9 : le compte d'un sous-arbre est la somme de ses membres ; la nuit le range pour les calques racines.
+#[test]
+fn t11_18_subtree_counts() {
+    let mut c = corpus();
+    let t = &mut c.t;
+    assert_eq!(t.subtree_weight(c.corpus, c.chat, c.agent, c.courir), Some(3));       // à la lecture : A (2, avec sa section) + B (1)
+    assert_eq!(t.subtree_weight(c.a, c.chat, c.agent, c.courir), Some(2));
+    assert_eq!(t.subtree_weight(c.b, c.chat, c.agent, c.courir), Some(1));
+    assert_eq!(t.subtree_weight(c.section, c.chat, c.agent, c.courir), Some(1));
+    assert_eq!(t.weight(c.chat, c.agent, c.courir), Some(3));                         // la base : la somme de tout
+    assert_eq!(t.subtree_weight(c.b, c.courir, c.agent, c.chat), None);
+    let report = t.night();
+    assert_eq!(report.subtree_counts, 1);                                              // un calque racine : le corpus
+    assert_eq!(t.subtree_weight(c.corpus, c.chat, c.agent, c.courir), Some(3));       // lu dans le cache de la nuit
+    // un article de plus, écrit le jour : le cache garde la valeur de la nuit, l'article se lit à la volée
+    let d = t.create_calque(Some(c.corpus), t.id("article").unwrap(), "D").unwrap();
+    t.event_in(d, c.courir, &[(c.agent, c.chat)]).unwrap();
+    assert_eq!(t.subtree_weight(c.corpus, c.chat, c.agent, c.courir), Some(3));
+    assert_eq!(t.subtree_weight(d, c.chat, c.agent, c.courir), Some(1));
+    assert_eq!(t.compute_subtree_counts(), 1);
+    assert_eq!(t.subtree_weight(c.corpus, c.chat, c.agent, c.courir), Some(4));
+}
+
+/// T11.19 — l'archive (F11, D60) : chaque lecture de calque rend la même valeur sur la base chargée et sur l'archive mappée — l'arbre,
+/// la portée (noms locaux, importés, la base en dernier), les dénotations, les rangs, `callers`, les étendues et le texte, le schéma,
+/// les comptes par sous-arbre (rangés par la nuit et à la volée).
+#[test]
+fn t11_19_archive_reads_calques() {
+    use takalaya::archive::ArchivedView;
+    let mut d = deux_b();
+    let forme = d.p.t.intern_in_calque(d.p.dates, "FORME_DATE", Some(d.p.variable)).unwrap();
+    d.p.t.import_calque(d.p.vers, d.p.dates).unwrap();
+    d.p.t.set_source(d.p.dates, DATES_PY).unwrap();
+    d.p.t.set_span(forme, d.p.dates, 0, 10).unwrap();
+    let (appel, fonction, argument) = (d.p.t.intern("appel").unwrap(), d.p.t.role("fonction").unwrap(), d.p.t.role("argument").unwrap());
+    let (arg1, arg2) = (d.p.t.ranked_role(argument, 1).unwrap(), d.p.t.ranked_role(argument, 2).unwrap());
+    let (call, _) = d.p.t.compound_in(d.p.ecrire, appel, &[(fonction, d.p.est_date), (arg1, d.a1), (arg2, d.b1)], 1).unwrap();
+    d.p.t.set_span(call, d.p.dates, 37, 56).unwrap();
+    let python = d.p.t.declare_schema("schéma:python").unwrap();
+    let typed_function = d.p.t.declare_type(python, "python_fonction").unwrap();
+    let typed = d.p.t.create_calque(Some(d.p.dates), typed_function, "typée").unwrap();
+    let (corpus_type, article_type) = (d.p.t.intern("corpus").unwrap(), d.p.t.intern("article").unwrap());
+    let corpus = d.p.t.create_calque(None, corpus_type, "wikipedia").unwrap();
+    let (a, b) = (d.p.t.create_calque(Some(corpus), article_type, "A").unwrap(), d.p.t.create_calque(Some(corpus), article_type, "B").unwrap());
+    let (chat, courir, agent) = (d.p.t.intern("chat").unwrap(), d.p.t.intern("courir").unwrap(), d.p.t.role("agent").unwrap());
+    d.p.t.event_in(a, courir, &[(agent, chat)]).unwrap();
+    d.p.t.event_in(b, courir, &[(agent, chat)]).unwrap();
+    d.p.t.compute_subtree_counts();
+    let t = &d.p.t;
+    let path = std::env::temp_dir().join(format!("takalaya_t11_19_{}.rkyv", std::process::id()));
+    t.save(&path).unwrap();
+    ArchivedView::check(&path).unwrap();
+    let archive = ArchivedView::open(&path).unwrap();
+    let calques = [d.p.poc, d.p.dates, d.p.est_date, d.p.autre, d.p.vers, d.p.ecrire, d.calc, d.calcul, d.double, typed, corpus, a, b, python];
+    for &calque in &calques {
+        assert_eq!(archive.calque_parent(calque), t.calque_parent(calque), "parent de #{calque}");
+        assert_eq!(archive.calque_path(calque), t.calque_path(calque));
+        assert_eq!(archive.calque_members(calque, None), t.calque_members(calque, None));
+        assert_eq!(archive.calque_members(calque, Some(d.p.python_fonction)), t.calque_members(calque, Some(d.p.python_fonction)));
+        assert_eq!(archive.calque_type(calque), t.calque_type(calque));
+        assert_eq!(archive.calque_schema(calque), t.calque_schema(calque));
+        assert_eq!(archive.is_in_calque(calque, d.p.poc), t.is_in_calque(calque, d.p.poc));
+        for name in ["b", "a", "FORME_DATE", "est_date", "inconnu", "poc", "ingestion/dates.py", "chat"] {
+            assert_eq!(archive.resolve_name(name, calque), t.resolve_name(name, calque), "{name} depuis #{calque}");
+        }
+        assert_eq!(archive.subtree_weight(calque, chat, agent, courir), t.subtree_weight(calque, chat, agent, courir));
+    }
+    assert_eq!(archive.calque_schema(typed), Some(python));
+    assert_eq!(archive.resolve_name("est_date", d.p.ecrire), Some(d.p.est_date));    // par l'import
+    assert_eq!(archive.subtree_weight(corpus, chat, agent, courir), Some(2));        // le cache de la nuit
+    assert_eq!(archive.subtree_weight(a, chat, agent, courir), Some(1));             // à la volée
+    assert_eq!(archive.denotations("b"), t.denotations("b"));
+    assert_eq!(archive.ranks_of(argument), vec![arg1, arg2]);
+    assert_eq!(archive.general_role(arg2), argument);
+    assert_eq!(archive.callers(d.p.est_date, fonction), t.callers(d.p.est_date, fonction));
+    assert_eq!(archive.callers(d.a1, argument), vec![(call, Some(d.p.ecrire))]);
+    assert_eq!(archive.matching(Some(appel), &[(argument, d.b1)], &[], &[]), t.matching(Some(appel), &[(argument, d.b1)], &[], &[]));
+    assert_eq!(archive.matching(Some(appel), &[(argument, d.b1)], &[], &[]), vec![call]);
+    let labelled: Vec<NodeId> = t.denotations("b").into_iter().map(|(_, node_id)| node_id).collect();
+    assert_eq!(archive.matching_any(&[d.affecter], &[(vec![d.cible], labelled.clone())], &[]), t.matching_any(&[d.affecter], &[(vec![d.cible], labelled)], &[]));
+    assert_eq!(archive.span(call), Some((d.p.dates, 37, 56)));
+    assert_eq!(archive.span_line(call), t.span_line(call));
+    assert_eq!(archive.span_line(call), Some(2));
+    assert_eq!(archive.source(d.p.dates), Some(DATES_PY));
+    assert_eq!(archive.render_source(d.p.dates).unwrap(), t.render_source(d.p.dates, None).unwrap());
+    assert_eq!(archive.render_source(d.p.poc), Err(TakalayaError::NoSource(d.p.poc)));
+    assert_eq!(archive.name(d.b1), Some("b"));
+    // et la base rechargée par `load`
+    let back = Takalaya::load(&path).unwrap();
+    assert_eq!(back.resolve_name("b", d.double), Some(d.b2));
+    assert_eq!(back.subtree_weight(corpus, chat, agent, courir), Some(2));
+    assert_eq!(back.render_source(d.p.dates, None).unwrap(), DATES_PY);
+    drop(archive);
+    std::fs::remove_file(&path).ok();
+}

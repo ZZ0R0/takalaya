@@ -437,6 +437,11 @@ englobent le remplacement aussi, à leur fin ; celles qui sont dedans sont retir
 
 ## Pas 6 — F9 les comptes par sous-arbre, F11 l'archive et le pont
 
+> **Codé le 27 octobre 2026.** `calque.rs` : `subtree_compounds`, `projection_of`, `subtree_profile`, `ranked_constraints` ; façade :
+> `subtree_weight`, `compute_subtree_counts` (appelée par `night`, `NightReport.subtree_counts`) ; colonne `subtree_counts` ;
+> `memory/archived.rs` : `span`, `source`, `subtree_count` ; `archive.rs` : les lectures de calque (`calque_parent` … `subtree_weight`,
+> `matching` développe les rangs) ; `python.rs` : 48 méthodes sur `Takalaya`, 15 sur `Archive`. T11.18, T11.19, `test_calques` verts.
+
 **F9 (D72).** Le compte d'un lien du profil dans un sous-arbre = la projection des composés du sous-arbre, sommée.
 
 ```rust
@@ -467,8 +472,9 @@ lectures (`ArchivedView` : `calque_parent`, `calque_path`, `calque_members`, `re
 
 ## Fin d'étape
 
-- [ ] `cargo test` entier, `cargo clippy` 0 avec et sans `--features python`, les tests ignorés en release, `test_takalaya.py`.
-- [ ] D61 à D73 dans `SPECS-A-CADRER.md`, avec les mesures avant / après de D61.
-- [ ] La procédure de bascule de Cortex (les `.rkyv` du format 8 octets ne se relisent plus) : dans le rapport, à faire au moment
-      convenu avec l'utilisateur — l'agent qui entraîne sur les bases actuelles ne doit pas être interrompu.
-- [ ] **commit + push** après chaque pas vert.
+- [x] `cargo test` entier : 155 verts, 10 ignorés (les tests de performance, verts en release) ; `cargo clippy` 0 avec et sans
+      `--features python` ; `test_takalaya.py` 8/8 — le 27 octobre 2026.
+- [x] D61 à D73 dans `SPECS-A-CADRER.md`, avec les mesures avant / après de D61 (trois binaires en alternance).
+- [ ] La bascule de Cortex (les `.rkyv` d'avant le pas 1 ne se relisent plus ; le module V3 n'est pas installé dans `Cortex/.venv`) :
+      à faire au moment convenu avec l'utilisateur — un entraînement tournait sur les bases actuelles le 27 octobre au soir.
+- [x] **commit + push** après chaque pas vert (six commits, `41f1097` → la fin de l'étape).

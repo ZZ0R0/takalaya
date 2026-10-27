@@ -3,7 +3,8 @@
 //! et lit par ids ; `name(id)` et `render(id)` à la demande, pour afficher. Chaque méthode traduit les types Python (un
 //! `list[tuple[int, int]]` devient un `Vec<(u32, u32)>` sans aide) et délègue à `self.0` : aucune logique ici.
 //!
-//! Expose toute la façade : les étapes 1 à 5, 7, 8, 9 et 10 (PMI vivant, familles libres).
+//! Expose toute la façade : les étapes 1 à 5, 7, 8, 9, 10 (PMI vivant, familles libres) et 11 (les calques imbriqués, D73 : calques,
+//! portée, rang, schémas et règles, versions, étendues et rendu, comptes par sous-arbre ; `Archive` en a les lectures).
 //!
 //! D60 : deux classes de LECTURE SEULE sur des bases sauvées, sans les charger : `Archive` (une base, `Archive.open(chemin)`, les
 //! mêmes noms de méthodes que `Takalaya`, des ids `int` 32 bits) et `Archives` (plusieurs bases lues comme une seule,
@@ -613,6 +614,212 @@ impl PyTakalaya {
     ) -> PyAnswer {
         fill_answer(self.0.memory(), head, &parts, Cursors { width, max_depth, threshold })
     }
+
+    // ════ étape 11 (V3, D73) : les calques, la portée, le rang, les schémas, les versions, les étendues, les comptes par sous-arbre ════
+    // Chaque méthode délègue à la façade du même nom (D63 à D72) ; une `SchemaError` devient une `TakalayaError` dont le message nomme
+    // la règle. Les ids sont des `int` ; un calque absent est `None`.
+
+    /// create_calque — Exemple : `m.create_calque(None, projet, "poc")`, puis `m.create_calque(poc, fichier, "dates.py")`. Ce qu'elle
+    /// fait : `Ok(self.0.create_calque(parent, type_node, name)?)`.
+    #[pyo3(signature = (parent, type_node, name))]
+    fn create_calque(&mut self, parent: Option<u32>, type_node: u32, name: &str) -> PyResult<u32> {
+        Ok(self.0.create_calque(parent, type_node, name)?)
+    }
+    /// put_in — Exemple : `m.put_in(b, calcul, variable)`. Ce qu'elle fait : `self.0.put_in(…)?`.
+    #[pyo3(signature = (node, calque, type_node=None))]
+    fn put_in(&mut self, node: u32, calque: u32, type_node: Option<u32>) -> PyResult<()> {
+        Ok(self.0.put_in(node, calque, type_node)?)
+    }
+    /// compound_in — Exemple : `m.compound_in(est_date, retour, [(valeur, n0)], 1)` rend `(id, True)`. Ce qu'elle fait : la façade.
+    fn compound_in(&mut self, calque: u32, head: u32, parts: Vec<(u32, u32)>, count: u32) -> PyResult<(u32, bool)> {
+        Ok(self.0.compound_in(calque, head, &parts, count)?)
+    }
+    /// event_in — Exemple : `m.event_in(article, born, [(agent, john)])`. Ce qu'elle fait : la façade.
+    fn event_in(&mut self, calque: u32, verb: u32, parts: Vec<(u32, u32)>) -> PyResult<u32> {
+        Ok(self.0.event_in(calque, verb, &parts)?)
+    }
+    /// calque_parent — Exemple : `m.calque_parent(est_date)` rend l'id de `dates.py`. Ce qu'elle fait : la façade.
+    fn calque_parent(&self, node: u32) -> Option<u32> {
+        self.0.calque_parent(node)
+    }
+    /// calque_path — Exemple : `[est_date, dates, poc]`. Ce qu'elle fait : la façade.
+    fn calque_path(&self, node: u32) -> Vec<u32> {
+        self.0.calque_path(node)
+    }
+    /// calque_members — Exemple : `m.calque_members(dates, fonction_type)`. Ce qu'elle fait : la façade.
+    #[pyo3(signature = (calque, type_node=None))]
+    fn calque_members(&self, calque: u32, type_node: Option<u32>) -> Vec<u32> {
+        self.0.calque_members(calque, type_node)
+    }
+    /// calque_type — Ce qu'elle fait : la façade.
+    fn calque_type(&self, node: u32) -> Option<u32> {
+        self.0.calque_type(node)
+    }
+    /// is_in_calque — Ce qu'elle fait : la façade.
+    fn is_in_calque(&self, node: u32, calque: u32) -> bool {
+        self.0.is_in_calque(node, calque)
+    }
+    /// callers — Exemple : `m.callers(est_date, fonction)` rend `[(appel, ecrire_operation)]`. Ce qu'elle fait : la façade.
+    fn callers(&self, target: u32, role: u32) -> Vec<(u32, Option<u32>)> {
+        self.0.callers(target, role)
+    }
+    /// intern_in_calque — Exemple : `m.intern_in_calque(calcul, "b", variable)`. Ce qu'elle fait : la façade.
+    #[pyo3(signature = (calque, text, type_node=None))]
+    fn intern_in_calque(&mut self, calque: u32, text: &str, type_node: Option<u32>) -> PyResult<u32> {
+        Ok(self.0.intern_in_calque(calque, text, type_node)?)
+    }
+    /// denote_in_calque — Ce qu'elle fait : la façade ; un nom déjà pris dans ce calque lève `TakalayaError`.
+    fn denote_in_calque(&mut self, calque: u32, text: &str, node: u32) -> PyResult<()> {
+        Ok(self.0.denote_in_calque(calque, text, node)?)
+    }
+    /// import_calque — Exemple : `m.import_calque(vers, dates)`. Ce qu'elle fait : la façade.
+    fn import_calque(&mut self, calque: u32, imported: u32) -> PyResult<()> {
+        Ok(self.0.import_calque(calque, imported)?)
+    }
+    /// resolve_name — Exemple : `m.resolve_name("FORME_DATE", est_date)`. Ce qu'elle fait : la façade (le nom n'est pas `resolve`,
+    /// qui est l'alias du jour, D49).
+    fn resolve_name(&self, text: &str, from_calque: u32) -> Option<u32> {
+        self.0.resolve_name(text, from_calque)
+    }
+    /// resolve_name_in — Exemple : `m.resolve_name_in("vocabulaire", "valeur", python)`. Ce qu'elle fait : la façade.
+    fn resolve_name_in(&self, lang_name: &str, text: &str, from_calque: u32) -> Option<u32> {
+        self.0.resolve_name_in(lang_name, text, from_calque)
+    }
+    /// denotations — Exemple : `m.denotations("b")` rend `[(calcul, b1), (double, b2)]`. Ce qu'elle fait : la façade.
+    fn denotations(&self, text: &str) -> Vec<(u32, u32)> {
+        self.0.denotations(text)
+    }
+    /// ranked_role — Exemple : `m.ranked_role(argument, 2)` rend `argument#2`. Ce qu'elle fait : la façade.
+    fn ranked_role(&mut self, role: u32, rank: u32) -> PyResult<u32> {
+        Ok(self.0.ranked_role(role, rank)?)
+    }
+    /// general_role — Ce qu'elle fait : la façade.
+    fn general_role(&self, role: u32) -> u32 {
+        self.0.general_role(role)
+    }
+    /// ranks_of — Ce qu'elle fait : la façade.
+    fn ranks_of(&self, role: u32) -> Vec<u32> {
+        self.0.ranks_of(role)
+    }
+    /// matching_any — Exemple : `m.matching_any([affecter], [([cible], [b1, b2])], [])`. Ce qu'elle fait : la façade.
+    fn matching_any(&self, heads: Vec<u32>, parts: Vec<(Vec<u32>, Vec<u32>)>, forbidden: Vec<(u32, u32)>) -> Vec<u32> {
+        self.0.matching_any(&heads, &parts, &forbidden)
+    }
+    /// declare_schema — Exemple : `m.declare_schema("schéma:python")`. Ce qu'elle fait : la façade.
+    fn declare_schema(&mut self, name: &str) -> PyResult<u32> {
+        Ok(self.0.declare_schema(name)?)
+    }
+    /// declare_type — Ce qu'elle fait : la façade.
+    fn declare_type(&mut self, schema: u32, name: &str) -> PyResult<u32> {
+        Ok(self.0.declare_type(schema, name)?)
+    }
+    /// declare_role — Ce qu'elle fait : la façade.
+    fn declare_role(&mut self, schema: u32, name: &str) -> PyResult<u32> {
+        Ok(self.0.declare_role(schema, name)?)
+    }
+    /// adopt_in_schema — Exemple : `m.adopt_in_schema(prose, agent)`. Ce qu'elle fait : la façade.
+    fn adopt_in_schema(&mut self, schema: u32, node: u32) -> PyResult<()> {
+        Ok(self.0.adopt_in_schema(schema, node)?)
+    }
+    /// add_rule — Exemple : `m.add_rule(appel, m.vocabulary_id("unique"), fonction)`. Ce qu'elle fait : la façade.
+    fn add_rule(&mut self, source: u32, rule_role: u32, target: u32) -> PyResult<()> {
+        Ok(self.0.add_rule(source, rule_role, target)?)
+    }
+    /// prose_schema — Ce qu'elle fait : la façade.
+    fn prose_schema(&mut self) -> PyResult<u32> {
+        Ok(self.0.prose_schema()?)
+    }
+    /// calque_schema — Ce qu'elle fait : la façade.
+    fn calque_schema(&self, calque: u32) -> Option<u32> {
+        self.0.calque_schema(calque)
+    }
+    /// open_version — Exemple : `v = m.open_version(dates)` ; `m.open_version(None)` : toute la base. Ce qu'elle fait : la façade.
+    #[pyo3(signature = (calque=None))]
+    fn open_version(&mut self, calque: Option<u32>) -> PyResult<u32> {
+        Ok(self.0.open_version(calque)?)
+    }
+    /// version_accumulate — Ce qu'elle fait : la façade ; hors du sous-arbre, lève `TakalayaError`.
+    fn version_accumulate(&mut self, version: u32, source: u32, role: u32, target: u32, count: u32) -> PyResult<()> {
+        Ok(self.0.version_accumulate(version, source, role, target, count)?)
+    }
+    /// version_set — Ce qu'elle fait : la façade.
+    fn version_set(&mut self, version: u32, source: u32, role: u32, target: u32, count: u32) -> PyResult<()> {
+        Ok(self.0.version_set(version, source, role, target, count)?)
+    }
+    /// version_fact — Ce qu'elle fait : la façade.
+    fn version_fact(&mut self, version: u32, source: u32, role: u32, target: u32) -> PyResult<()> {
+        Ok(self.0.version_fact(version, source, role, target)?)
+    }
+    /// version_compound_in — Ce qu'elle fait : la façade.
+    fn version_compound_in(&mut self, version: u32, calque: u32, head: u32, parts: Vec<(u32, u32)>, count: u32) -> PyResult<(u32, bool)> {
+        Ok(self.0.version_compound_in(version, calque, head, &parts, count)?)
+    }
+    /// version_replace — Exemple : `m.version_replace(v, motif1, motif2)`. Ce qu'elle fait : la façade.
+    fn version_replace(&mut self, version: u32, old: u32, new: u32) -> PyResult<()> {
+        Ok(self.0.version_replace(version, old, new)?)
+    }
+    /// commit_version — Ce qu'elle fait : la façade.
+    fn commit_version(&mut self, version: u32) -> PyResult<()> {
+        Ok(self.0.commit_version(version)?)
+    }
+    /// rewind_version — Ce qu'elle fait : la façade.
+    fn rewind_version(&mut self, version: u32) -> PyResult<()> {
+        Ok(self.0.rewind_version(version)?)
+    }
+    /// drop_version — Ce qu'elle fait : la façade.
+    fn drop_version(&mut self, version: u32) -> PyResult<()> {
+        Ok(self.0.drop_version(version)?)
+    }
+    /// fold_into — Exemple : `m.fold_into(v)` rend le nombre de composés réunis. Ce qu'elle fait : la façade.
+    fn fold_into(&mut self, version: u32) -> PyResult<usize> {
+        Ok(self.0.fold_into(version)?)
+    }
+    /// version_weight — Ce qu'elle fait : la façade.
+    fn version_weight(&self, version: u32, source: u32, role: u32, target: u32) -> PyResult<Option<u32>> {
+        Ok(self.0.version_weight(version, source, role, target)?)
+    }
+    /// version_matching — Ce qu'elle fait : la façade.
+    fn version_matching(&self, version: u32, head: Option<u32>, parts: Vec<(u32, u32)>) -> PyResult<Vec<u32>> {
+        Ok(self.0.version_matching(version, head, &parts)?)
+    }
+    /// version_calque_members — Ce qu'elle fait : la façade.
+    #[pyo3(signature = (version, calque, type_node=None))]
+    fn version_calque_members(&self, version: u32, calque: u32, type_node: Option<u32>) -> PyResult<Vec<u32>> {
+        Ok(self.0.version_calque_members(version, calque, type_node)?)
+    }
+    /// set_source — Ce qu'elle fait : la façade.
+    fn set_source(&mut self, file_calque: u32, text: &str) -> PyResult<()> {
+        Ok(self.0.set_source(file_calque, text)?)
+    }
+    /// source — Ce qu'elle fait : la façade.
+    fn source(&self, file_calque: u32) -> Option<String> {
+        self.0.source(file_calque).map(str::to_string)
+    }
+    /// set_span — Ce qu'elle fait : la façade.
+    fn set_span(&mut self, node: u32, file_calque: u32, start: u32, end: u32) -> PyResult<()> {
+        Ok(self.0.set_span(node, file_calque, start, end)?)
+    }
+    /// span — Exemple : `(dates, 13, 35)`. Ce qu'elle fait : la façade.
+    fn span(&self, node: u32) -> Option<(u32, u32, u32)> {
+        self.0.span(node)
+    }
+    /// span_line — Ce qu'elle fait : la façade.
+    fn span_line(&self, node: u32) -> Option<u32> {
+        self.0.span_line(node)
+    }
+    /// render_source — Exemple : `m.render_source(dates, v)` ; `m.render_source(dates)` : sans version. Ce qu'elle fait : la façade.
+    #[pyo3(signature = (file_calque, version=None))]
+    fn render_source(&self, file_calque: u32, version: Option<u32>) -> PyResult<String> {
+        Ok(self.0.render_source(file_calque, version)?)
+    }
+    /// subtree_weight — Ce qu'elle fait : la façade.
+    fn subtree_weight(&self, calque: u32, source: u32, role: u32, target: u32) -> Option<u32> {
+        self.0.subtree_weight(calque, source, role, target)
+    }
+    /// compute_subtree_counts — Ce qu'elle fait : la façade.
+    fn compute_subtree_counts(&mut self) -> usize {
+        self.0.compute_subtree_counts()
+    }
 }
 
 /// parse_operation — Ce qu'elle fait : traduit (nom, argument) en `walk::Operation` ; une opération inconnue lève `ValueError`.
@@ -837,6 +1044,54 @@ impl PyArchive {
     #[pyo3(signature = (head, parts, *, width, max_depth, threshold))]
     fn fill(&self, head: u32, parts: Vec<(u32, u32)>, width: usize, max_depth: u32, threshold: f32) -> PyAnswer {
         fill_answer(&self.0, head, &parts, Cursors { width, max_depth, threshold })
+    }
+
+    // ════ étape 11 (D73) : les lectures de calque sur l'archive, aux noms de la façade ════
+    fn calque_parent(&self, node: u32) -> Option<u32> {
+        self.0.calque_parent(node)
+    }
+    fn calque_path(&self, node: u32) -> Vec<u32> {
+        self.0.calque_path(node)
+    }
+    #[pyo3(signature = (calque, type_node=None))]
+    fn calque_members(&self, calque: u32, type_node: Option<u32>) -> Vec<u32> {
+        self.0.calque_members(calque, type_node)
+    }
+    fn calque_type(&self, node: u32) -> Option<u32> {
+        self.0.calque_type(node)
+    }
+    fn calque_schema(&self, calque: u32) -> Option<u32> {
+        self.0.calque_schema(calque)
+    }
+    fn resolve_name(&self, text: &str, from_calque: u32) -> Option<u32> {
+        self.0.resolve_name(text, from_calque)
+    }
+    fn resolve_name_in(&self, lang_name: &str, text: &str, from_calque: u32) -> Option<u32> {
+        self.0.resolve_name_in(lang_name, text, from_calque)
+    }
+    fn denotations(&self, text: &str) -> Vec<(u32, u32)> {
+        self.0.denotations(text)
+    }
+    fn callers(&self, target: u32, role: u32) -> Vec<(u32, Option<u32>)> {
+        self.0.callers(target, role)
+    }
+    fn ranks_of(&self, role: u32) -> Vec<u32> {
+        self.0.ranks_of(role)
+    }
+    fn span(&self, node: u32) -> Option<(u32, u32, u32)> {
+        self.0.span(node)
+    }
+    fn span_line(&self, node: u32) -> Option<u32> {
+        self.0.span_line(node)
+    }
+    fn source(&self, file_calque: u32) -> Option<String> {
+        self.0.source(file_calque).map(str::to_string)
+    }
+    fn render_source(&self, file_calque: u32) -> PyResult<String> {
+        Ok(self.0.render_source(file_calque)?)
+    }
+    fn subtree_weight(&self, calque: u32, source: u32, role: u32, target: u32) -> Option<u32> {
+        self.0.subtree_weight(calque, source, role, target)
     }
 }
 

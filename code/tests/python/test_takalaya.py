@@ -173,4 +173,63 @@ def test_archive():
     assert sorted(both.name(r) for r in both.roles()).count("agent") == 1 and both.notion_count() == m.notion_count() + n.notion_count()
     os.remove(p); os.remove(q)
 
-for t in (t10_01, t10_02, t10_03, t10_04_scope, t10_05_walk, t10_10, test_archive): t(); print(t.__name__, "ok")
+def test_calques():
+    """Étape 11 (V3, D73) à travers le pont : un calque, son chemin, ses membres, la portée d'un nom, un schéma et son erreur, une
+    version posée sur un fichier (remplacer, rendre, rembobiner, consolider), les comptes par sous-arbre, et l'archive."""
+    m = tk.Takalaya("en", **FAMILIES)
+    projet, fichier, fonction_t, variable = (m.intern(w) for w in ("projet", "python_fichier", "python_fonction", "variable"))
+    poc = m.create_calque(None, projet, "poc")
+    dates = m.create_calque(poc, fichier, "ingestion/dates.py")
+    est_date = m.create_calque(dates, fonction_t, "est_date")
+    assert m.calque_path(est_date) == [est_date, dates, poc] and m.calque_parent(est_date) == dates
+    assert m.calque_members(dates, fonction_t) == [est_date] and m.calque_type(est_date) == fonction_t
+    forme = m.intern_in_calque(dates, "FORME_DATE", variable)
+    assert m.resolve_name("FORME_DATE", est_date) == forme and m.resolve_name("FORME_DATE", poc) is None and m.id("FORME_DATE") is None
+    # le rang : f(a, b) ≠ f(b, a)
+    appel, f, a, b, argument = m.intern("appel"), m.intern("f"), m.intern("a"), m.intern("b"), m.role("argument")
+    a1, a2 = m.ranked_role(argument, 1), m.ranked_role(argument, 2)
+    c1, _ = m.compound(appel, [(a1, a), (a2, b)], 1); c2, _ = m.compound(appel, [(a1, b), (a2, a)], 1)
+    assert c1 != c2 and sorted(m.matching(appel, [(argument, a)], [], [])) == [c1, c2] and m.matching(appel, [(a1, a)], [], []) == [c1]
+    # un schéma et son refus, levé comme TakalayaError avec le message de la règle
+    python = m.declare_schema("schéma:python")
+    typed = m.declare_type(python, "python_fonction")
+    parametre = m.declare_role(python, "paramètre")
+    prose = m.prose_schema(); article_t = m.declare_type(prose, "prose_article")
+    corpus = m.create_calque(None, m.intern("corpus"), "wikipedia")
+    article = m.create_calque(corpus, article_t, "John Stafford")
+    fn = m.create_calque(dates, typed, "typée")
+    x = m.intern_in_calque(fn, "x")
+    m.compound_in(fn, typed, [(parametre, x)], 1)
+    try: m.compound_in(article, typed, [(parametre, x)], 1); raise AssertionError("aucune exception")
+    except tk.TakalayaError as error: assert "refusé dans le calque" in str(error), error
+    # une version posée sur dates.py : remplacer le motif, rendre, rembobiner, consolider
+    text = 'FORME_DATE = r"d:\\d{4}-\\d{2}-\\d{2}"\ndef est_date(base):\n    return FORME_DATE.match(base)\n'
+    m.set_source(dates, text)
+    literal_text = 'r"d:\\d{4}-\\d{2}-\\d{2}"'
+    start = text.index(literal_text)
+    literal = m.intern(literal_text); m.set_span(literal, dates, start, start + len(literal_text))
+    new_literal = m.intern('r"d:\\d{4}"')
+    v = m.open_version(dates)
+    m.version_replace(v, literal, new_literal)
+    expected = text.replace(literal_text, 'r"d:\\d{4}"')
+    assert m.render_source(dates, v) == expected and m.render_source(dates) == text
+    m.rewind_version(v); assert m.render_source(dates, v) == text
+    try: m.version_compound_in(v, article, appel, [(argument, a)], 1); raise AssertionError("aucune exception")
+    except tk.TakalayaError as error: assert "hors du sous-arbre" in str(error), error
+    m.version_replace(v, literal, new_literal); m.commit_version(v); m.fold_into(v)
+    assert m.source(dates) == expected and m.span(new_literal) == (dates, start, start + len('r"d:\\d{4}"'))
+    # les comptes par sous-arbre
+    chat, courir, agent = m.intern("chat"), m.intern("courir"), m.role("agent")
+    m.adopt_in_schema(prose, agent)
+    other = m.create_calque(corpus, article_t, "Jane Doe")
+    m.event_in(article, courir, [(agent, chat)]); m.event_in(other, courir, [(agent, chat)])
+    assert m.subtree_weight(corpus, chat, agent, courir) == 2 and m.subtree_weight(article, chat, agent, courir) == 1
+    assert m.compute_subtree_counts() >= 1
+    # l'archive lit les mêmes calques
+    p = os.path.join(tempfile.gettempdir(), "takalaya_py_calques.rkyv"); m.save(p)
+    arch = tk.Archive.open(p)
+    assert arch.calque_path(est_date) == [est_date, dates, poc] and arch.resolve_name("FORME_DATE", est_date) == forme
+    assert arch.render_source(dates) == expected and arch.subtree_weight(corpus, chat, agent, courir) == 2 and arch.calque_schema(fn) == python
+    os.remove(p)
+
+for t in (t10_01, t10_02, t10_03, t10_04_scope, t10_05_walk, t10_10, test_archive, test_calques): t(); print(t.__name__, "ok")
