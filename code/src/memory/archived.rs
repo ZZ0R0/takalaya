@@ -37,56 +37,60 @@ impl ArchivedValue for u32_le {
     }
 }
 
-/// native_key — Ce qu'elle fait : une `Key` native depuis une clé archivée (deux `to_native`).
+/// native_key — Ce qu'elle fait : une `Key` native depuis une clé archivée (un `u8` se lit tel quel, deux `to_native`).
 fn native_key(archived_key: &ArchivedKey) -> Key {
-    Key { famrole: archived_key.famrole.to_native(), node: archived_key.node.to_native() }
+    Key { family: archived_key.family, role: archived_key.role.to_native(), node: archived_key.node.to_native() }
 }
 
-/// famrole_range — À quoi ça sert : la plage d'une table archivée dont le `famrole` est entre deux bornes incluses : une tranche
-/// (famille, rôle) quand les bornes sont égales, une famille entière sinon.
-/// Exemple : `famrole_range(table, 1‖agent, 1‖agent)` rend les cibles du rôle agent dans la famille 1.
+/// archived_family_role — Ce qu'elle fait : la paire (famille, rôle) d'une clé archivée, en natif, pour les recherches binaires.
+fn archived_family_role(archived_key: &ArchivedKey) -> (u8, NodeId) {
+    (archived_key.family, archived_key.role.to_native())
+}
+
+/// famrole_range — À quoi ça sert : la plage d'une table archivée dont la paire (famille, rôle) est entre deux bornes incluses : une
+/// tranche (famille, rôle) quand les bornes sont égales, une famille entière sinon (D61 : la paire, plus un `u32` empaqueté).
+/// Exemple : `famrole_range(table, (1, agent), (1, agent))` rend les cibles du rôle agent dans la famille 1.
 /// Ce qu'elle fait : dans un `Small`, deux `partition_point` sur le tableau trié, puis la plage ; dans un `Large`, le parcours trié
 /// de l'arbre, sauté jusqu'à la borne basse et arrêté après la borne haute (pas de recherche par plage dans un arbre archivé).
-fn famrole_range<'a, V>(adjacency: &'a ArchivedAdj<V>, low_famrole: u32, high_famrole: u32) -> Box<dyn Iterator<Item = (Key, &'a V::Archived)> + 'a>
+fn famrole_range<'a, V>(adjacency: &'a ArchivedAdj<V>, low_famrole: (u8, NodeId), high_famrole: (u8, NodeId)) -> Box<dyn Iterator<Item = (Key, &'a V::Archived)> + 'a>
 where
     V: Archive + 'a,
 {
     match adjacency {
         ArchivedAdj::Small(entries) => {
-            let low = entries.partition_point(|entry| entry.0.famrole.to_native() < low_famrole);
-            let high = entries.partition_point(|entry| entry.0.famrole.to_native() <= high_famrole);
+            let low = entries.partition_point(|entry| archived_family_role(&entry.0) < low_famrole);
+            let high = entries.partition_point(|entry| archived_family_role(&entry.0) <= high_famrole);
             Box::new(entries[low..high].iter().map(|entry| (native_key(&entry.0), &entry.1)))
         }
         ArchivedAdj::Large(map) => Box::new(
             map.iter()
                 .map(|(archived_key, value)| (native_key(archived_key), value))
-                .skip_while(move |(key, _)| key.famrole < low_famrole)
-                .take_while(move |(key, _)| key.famrole <= high_famrole),
+                .skip_while(move |(key, _)| key.family_role() < low_famrole)
+                .take_while(move |(key, _)| key.family_role() <= high_famrole),
         ),
     }
 }
 
 /// slice_entries — Ce qu'elle fait : `famrole_range` avec les deux bornes égales : la tranche d'un (famille, rôle).
-fn slice_entries<'a, V>(adjacency: &'a ArchivedAdj<V>, famrole: u32) -> Box<dyn Iterator<Item = (Key, &'a V::Archived)> + 'a>
+fn slice_entries<'a, V>(adjacency: &'a ArchivedAdj<V>, famrole: (u8, NodeId)) -> Box<dyn Iterator<Item = (Key, &'a V::Archived)> + 'a>
 where
     V: Archive + 'a,
 {
     famrole_range(adjacency, famrole, famrole)
 }
 
-/// family_entries — Ce qu'elle fait : `famrole_range` sur toute une famille : du `famrole` (famille, 0) au `famrole` (famille, 0xFF_FFFF).
+/// family_entries — Ce qu'elle fait : `famrole_range` sur toute une famille : de (famille, 0) à (famille, `u32::MAX`).
 fn family_entries<'a, V>(adjacency: &'a ArchivedAdj<V>, family: u8) -> Box<dyn Iterator<Item = (Key, &'a V::Archived)> + 'a>
 where
     V: Archive + 'a,
 {
-    let low_famrole = (family as u32) << 24;
-    famrole_range(adjacency, low_famrole, low_famrole | 0x00FF_FFFF)
+    famrole_range(adjacency, (family, 0), (family, NodeId::MAX))
 }
 
 /// get — À quoi ça sert : une lecture ponctuelle : la valeur d'une clé dans une table archivée.
 /// Exemple : `get(table de guitare, Key::new(1, assoc, corde))` rend l'arête de compte 12 400.
-/// Ce qu'elle fait : dans un `Small`, une recherche binaire qui compare la paire (`famrole`, `node`) de chaque entrée, reconvertie en
-/// natif, à celle de la clé ; dans un `Large`, `get_key_value_with` avec la même comparaison (l'arbre archivé est trié dans l'ordre
+/// Ce qu'elle fait : dans un `Small`, une recherche binaire qui compare le triplet (famille, rôle, cible) de chaque entrée, reconverti
+/// en natif, à celui de la clé ; dans un `Large`, `get_key_value_with` avec la même comparaison (l'arbre archivé est trié dans l'ordre
 /// natif : une recherche binaire aussi).
 fn get<V>(adjacency: &ArchivedAdj<V>, key: Key) -> Option<&V::Archived>
 where
@@ -94,11 +98,11 @@ where
 {
     match adjacency {
         ArchivedAdj::Small(entries) => entries
-            .binary_search_by(|entry| (entry.0.famrole.to_native(), entry.0.node.to_native()).cmp(&(key.famrole, key.node)))
+            .binary_search_by(|entry| native_key(&entry.0).cmp(&key))
             .ok()
             .map(|index| &entries[index].1),
         ArchivedAdj::Large(map) => map
-            .get_key_value_with(&key, |query, archived_key| (query.famrole, query.node).cmp(&(archived_key.famrole.to_native(), archived_key.node.to_native())))
+            .get_key_value_with(&key, |query, archived_key| query.cmp(&native_key(archived_key)))
             .map(|(_, value)| value),
     }
 }
@@ -262,8 +266,8 @@ impl ArchivedMemory {
 
     // ════ les composés (le miroir de `compound.rs`) ════
 
-    /// kind_famrole — Ce qu'elle fait : `Key::famrole(families.structure, kind)` lu dans le `Layout` archivé.
-    fn kind_famrole(&self) -> u32 {
+    /// kind_famrole — Ce qu'elle fait : `Key::famrole(families.structure, kind)` lu dans le `Layout` archivé : la paire de la tête.
+    fn kind_famrole(&self) -> (u8, NodeId) {
         let layout = self.layout();
         Key::famrole(layout.families.structure, layout.kind)
     }
@@ -408,7 +412,7 @@ impl ArchivedMemory {
                 continue;
             }
             let Some(neighbour_in) = self.node_in(outbound_key.node) else { continue };
-            for (inbound_key, inbound_count) in slice_entries::<Count>(neighbour_in, outbound_key.famrole) {
+            for (inbound_key, inbound_count) in slice_entries::<Count>(neighbour_in, outbound_key.family_role()) {
                 let (candidate_node_id, inbound_count) = (inbound_key.node, inbound_count.count());
                 if candidate_node_id == source_node_id || inbound_count == 0 {
                     continue;

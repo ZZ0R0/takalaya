@@ -69,7 +69,7 @@ pub fn similarity(memory: &Memory, source_node_id: NodeId, use_pmi: bool) -> Vec
         let Some(target_in) = memory.r#in(key_sv.node) else {
             continue;
         };
-        for (key_cv, count_cv) in target_in.slice(key_sv.famrole) {
+        for (key_cv, count_cv) in target_in.slice(key_sv.family_role()) {
             let candidate_node_id = key_cv.node;
             if candidate_node_id == source_node_id {
                 continue;
@@ -77,7 +77,7 @@ pub fn similarity(memory: &Memory, source_node_id: NodeId, use_pmi: bool) -> Vec
             let w_cv = if use_pmi {
                 memory
                     .out(candidate_node_id)
-                    .and_then(|candidate_out| candidate_out.get(Key { famrole: key_sv.famrole, node: key_sv.node }))
+                    .and_then(|candidate_out| candidate_out.get(key_sv.with_node(key_sv.node)))
                     .map(weight_of)
                     .unwrap_or(0.0)
             } else {
@@ -179,7 +179,7 @@ pub fn merge_aliases(memory: &Memory, alias: &FxHashMap<NodeId, NodeId>) -> Resu
             }
             merged_memory.touch(target_node_id);
             merged_memory.touch(key.role());
-            merged_memory.link_raw(source_node_id, Key { famrole: key.famrole, node: target_node_id }, edge.count)?;
+            merged_memory.link_raw(source_node_id, key.with_node(target_node_id), edge.count)?;
         }
     }
     // 2. les composés, par id croissant, squelettes traduits — le hash-consing fusionne les égaux
@@ -194,7 +194,7 @@ pub fn merge_aliases(memory: &Memory, alias: &FxHashMap<NodeId, NodeId>) -> Resu
                 .iter()
                 .map(|key| {
                     let part_node_id = compound_alias.get(&key.node).copied().unwrap_or(key.node);
-                    Key { famrole: key.famrole, node: resolve(part_node_id) }
+                    key.with_node(resolve(part_node_id))
                 })
                 .collect(),
         );
@@ -225,7 +225,7 @@ pub fn merge_aliases(memory: &Memory, alias: &FxHashMap<NodeId, NodeId>) -> Resu
             }
             merged_memory.touch(target_node_id);
             merged_memory.touch(key.role());
-            merged_memory.link_raw(source_node_id, Key { famrole: key.famrole, node: target_node_id }, edge.count)?;
+            merged_memory.link_raw(source_node_id, key.with_node(target_node_id), edge.count)?;
         }
     }
     // 3. les colonnes suivent les survivants

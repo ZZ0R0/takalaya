@@ -75,9 +75,10 @@ Une arête est une **clé** `(famille, rôle, cible)` et une **valeur** :
   plus le **PMI** (`f32`), une mesure de « combien ce lien est plus fréquent que le hasard », recalculée par `sleep`. Le miroir de
   la table entrante ne porte que le compte (D57).
 
-Physiquement, famille et rôle sont rangés dans un seul `u32`, le `famrole` : la famille dans les 8 bits du haut, le rôle dans les
-24 du bas. Comme les tables sont triées par `(famrole, cible)`, « toutes les arêtes d'une famille » et « toutes les cibles d'un
-rôle » sont des plages contiguës, trouvées par recherche binaire.
+Physiquement, la clé a trois champs : `Key { family: u8, role: u32, node: u32 }`, 12 octets (D61, étape 11 ; jusqu'au 27 octobre
+2026, famille et rôle tenaient dans un seul `u32`, ce qui bornait l'id d'un rôle à 2²⁴ = 16 777 216). Comme les tables sont triées
+par `(famille, rôle, cible)`, « toutes les arêtes d'une famille » et « toutes les cibles d'un rôle » sont des plages contiguës,
+trouvées par recherche binaire.
 
 ## 2.3 — Les familles : quatre usages, des numéros choisis par la base (D54, D57, D58)
 

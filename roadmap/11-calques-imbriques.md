@@ -52,6 +52,9 @@ Dans le code, `Layer` et `View` gardent leur nom (ce sont des versions) ; tout c
 
 ## Pas 1 — F6 : la clé élargie (`memory/adj.rs`)
 
+> **Codé le 27 octobre 2026.** T11.1, T11.2 verts ; mesures avant / après dans D61 (fichier +12 à +17 %, pli 2,0× la lecture
+> simple).
+
 **Le problème, avec des nombres.** La clé d'une arête rangeait famille et rôle dans un seul `u32` : `famrole = famille << 24 |
 rôle`. Un rôle devait donc avoir un id inférieur à 2²⁴ = 16 777 216. `2wiki-tout` a déjà 4 671 784 ids ; 4 parts de Wikipédia
 sur 512 en allouent 2 799 980 ; une base de 45 parts (≈ 31 M ids) ne pourrait plus créer de rôle passé le premier tiers. Or la V3

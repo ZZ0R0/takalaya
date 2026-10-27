@@ -2,31 +2,58 @@ use crate::{Count, NodeId, PMI};
 use rkyv::{Archive, Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+/// La clé d'une arête (D61, étape 11) : (famille, rôle, cible), trois champs. L'ordre des champs EST l'ordre de tri (`derive(Ord)`
+/// compare champ par champ) : une famille, puis une tranche (famille, rôle), sont des plages contiguës d'une table triée.
+/// Avant l'étape 11, famille et rôle tenaient dans un `u32` (`famrole = famille << 24 | rôle`) : un rôle devait avoir un id
+/// inférieur à 2²⁴ = 16 777 216. Désormais un rôle est un nœud quelconque (D51), d'id quelconque. Taille : 12 octets.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Archive, Serialize, Deserialize)]
 #[rkyv(derive(PartialEq, Eq, PartialOrd, Ord, Hash))]
 pub struct Key {
-    pub famrole: u32,
+    pub family: u8,
+    pub role: NodeId,
     pub node: NodeId,
 }
 
 impl Key {
+    /// new — À quoi ça sert : la clé d'une arête.
+    /// Exemple : `Key::new(1, 20_000_000, 57)` : famille 1, rôle 20 000 000, cible 57 — le rôle n'est plus borné à 2²⁴.
+    /// Ce qu'elle fait : rend `Key { family, role: role_node_id, node: node_id }`.
     pub fn new(family: u8, role_node_id: NodeId, node_id: NodeId) -> Key {
-        Key {
-            famrole: Key::famrole(family, role_node_id),
-            node: node_id,
-        }
+        Key { family, role: role_node_id, node: node_id }
     }
 
-    pub fn famrole(family: u8, role_node_id: NodeId) -> u32 {
-        (family as u32) << 24 | role_node_id
+    /// famrole — À quoi ça sert : la paire (famille, rôle) qui désigne une tranche, pour `Adj::slice`.
+    /// Exemple : `Key::famrole(1, 59)` rend `(1, 59)`.
+    /// Ce qu'elle fait : rend le tuple `(family, role_node_id)`.
+    pub fn famrole(family: u8, role_node_id: NodeId) -> (u8, NodeId) {
+        (family, role_node_id)
     }
 
+    /// family_role — À quoi ça sert : la paire (famille, rôle) d'une clé, pour comparer deux tranches (`closests` : « même famille
+    /// ET même rôle »).
+    /// Exemple : `Key::new(1, 59, 57).family_role()` rend `(1, 59)`.
+    /// Ce qu'elle fait : rend `(self.family, self.role)`.
+    pub fn family_role(&self) -> (u8, NodeId) {
+        (self.family, self.role)
+    }
+
+    /// with_node — À quoi ça sert : la même tranche vers une autre cible : le rejeu d'une arête dont la cible est traduite (un
+    /// alias, une consolidation).
+    /// Exemple : `Key::new(1, 59, 57).with_node(60)` rend `Key::new(1, 59, 60)`.
+    /// Ce qu'elle fait : copie la clé et remplace `node`.
+    pub fn with_node(&self, node_id: NodeId) -> Key {
+        Key { node: node_id, ..*self }
+    }
+
+    /// family — Exemple : `Key::new(1, 59, 57).family()` rend 1. Ce qu'elle fait : rend `self.family` (gardée pour les appelants
+    /// de l'étape 2, qui lisaient la famille dans `famrole`).
     pub fn family(&self) -> u8 {
-        (self.famrole >> 24) as u8
+        self.family
     }
 
+    /// role — Exemple : `Key::new(1, 20_000_000, 57).role()` rend 20 000 000. Ce qu'elle fait : rend `self.role`.
     pub fn role(&self) -> NodeId {
-        self.famrole & 0x00FF_FFFF
+        self.role
     }
 }
 
@@ -114,30 +141,27 @@ impl<V: Copy + Default> Adj<V> {
     }
 
     /// La tranche d'un (famille, rôle) : une plage contiguë du tableau trié.
-    pub fn slice(&self, famrole: u32) -> Box<dyn Iterator<Item = (&Key, &V)> + '_> {
+    pub fn slice(&self, famrole: (u8, NodeId)) -> Box<dyn Iterator<Item = (&Key, &V)> + '_> {
+        let (family, role) = famrole;
         match self {
             Adj::Small(entries) => {
-                let low = entries.partition_point(|(entry_key, _)| entry_key.famrole < famrole);
-                let high = entries.partition_point(|(entry_key, _)| entry_key.famrole <= famrole);
+                let low = entries.partition_point(|(entry_key, _)| entry_key.family_role() < famrole);
+                let high = entries.partition_point(|(entry_key, _)| entry_key.family_role() <= famrole);
                 Box::new(entries[low..high].iter().map(|(entry_key, value)| (entry_key, value)))
             }
-            Adj::Large(map) => Box::new(map.range(Key { famrole, node: 0 }..=Key { famrole, node: u32::MAX })),
+            Adj::Large(map) => Box::new(map.range(Key::new(family, role, 0)..=Key::new(family, role, NodeId::MAX))),
         }
     }
 
-    /// La plage d'une famille entière.
+    /// La plage d'une famille entière : de (famille, rôle 0, cible 0) à (famille, rôle max, cible max).
     pub fn family(&self, family: u8) -> Box<dyn Iterator<Item = (&Key, &V)> + '_> {
-        let low_famrole = (family as u32) << 24;
-        let high_famrole = low_famrole | 0x00FF_FFFF;
         match self {
             Adj::Small(entries) => {
-                let low = entries.partition_point(|(entry_key, _)| entry_key.famrole < low_famrole);
-                let high = entries.partition_point(|(entry_key, _)| entry_key.famrole <= high_famrole);
+                let low = entries.partition_point(|(entry_key, _)| entry_key.family < family);
+                let high = entries.partition_point(|(entry_key, _)| entry_key.family <= family);
                 Box::new(entries[low..high].iter().map(|(entry_key, value)| (entry_key, value)))
             }
-            Adj::Large(map) => Box::new(
-                map.range(Key { famrole: low_famrole, node: 0 }..=Key { famrole: high_famrole, node: u32::MAX }),
-            ),
+            Adj::Large(map) => Box::new(map.range(Key::new(family, 0, 0)..=Key::new(family, NodeId::MAX, NodeId::MAX))),
         }
     }
 

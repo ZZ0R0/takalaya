@@ -48,12 +48,14 @@ impl Skeleton {
     /// échangés, `canonical(&layout, 56, &[(59, 58), (60, 57)])`, en a une autre.
     ///
     /// Ce qu'elle fait : crée un `rustc_hash::FxHasher::default()` ; pour chaque clé, dans l'ordre du `Vec`, appelle
-    /// `key.famrole.hash(&mut hasher)` puis `key.node.hash(&mut hasher)` ; rend `hasher.finish()`.
+    /// `key.family.hash(&mut hasher)`, `key.role.hash(&mut hasher)` puis `key.node.hash(&mut hasher)` (les trois champs de la clé
+    /// élargie, D61) ; rend `hasher.finish()`.
     /// (`hash` vient du trait `Hash`, `finish` du trait `Hasher` : d'où le `use std::hash::{Hash, Hasher};`.)
     pub fn fingerprint(&self) -> u64 {
         let mut hasher = rustc_hash::FxHasher::default();
         for key in self.0.iter() {
-            key.famrole.hash(&mut hasher);
+            key.family.hash(&mut hasher);
+            key.role.hash(&mut hasher);
             key.node.hash(&mut hasher);
         }
         hasher.finish()
@@ -64,13 +66,13 @@ impl Skeleton {
     ///
     /// Exemple : le squelette du §5.2 donne `Some(56)`.
     ///
-    /// Ce qu'elle fait : calcule `Key::famrole(layout.families.structure, layout.kind)` ; cherche (`find`) la première clé qui a ce
-    /// `famrole` ; rend son `node`.
+    /// Ce qu'elle fait : calcule `Key::famrole(layout.families.structure, layout.kind)` ; cherche (`find`) la première clé qui a
+    /// cette paire (famille, rôle) ; rend son `node`.
     pub fn head(&self, layout: &Layout) -> Option<NodeId> {
         let famrole = Key::famrole(layout.families.structure, layout.kind);
         self.0
             .iter()
-            .find(|key| key.famrole == famrole)
+            .find(|key| key.family_role() == famrole)
             .map(|key| key.node)
     }
 
@@ -79,13 +81,13 @@ impl Skeleton {
     ///
     /// Exemple : le squelette du §5.2 donne `[(59, 57), (60, 58)]`.
     ///
-    /// Ce qu'elle fait : garde les clés dont le `famrole` n'est pas celui de la tête ; rend `(key.role(), key.node)` pour
-    /// chacune.
+    /// Ce qu'elle fait : garde les clés dont la paire (famille, rôle) n'est pas celle de la tête ; rend `(key.role(), key.node)`
+    /// pour chacune.
     pub fn parts(&self, layout: &Layout) -> Vec<(NodeId, NodeId)> {
         let famrole = Key::famrole(layout.families.structure, layout.kind);
         self.0
             .iter()
-            .filter(|key| key.famrole != famrole)
+            .filter(|key| key.family_role() != famrole)
             .map(|key| (key.role(), key.node))
             .collect()
     }
@@ -95,10 +97,10 @@ impl Memory {
     // dans impl Memory
     /// À quoi ça sert : le `famrole` de l'arête de tête, calculé une fois, pour ne pas le réécrire dans chaque fonction.
     ///
-    /// Exemple : dans la base de l'exemple (`families.structure` 0, `kind` 1), rend `(0 << 24) | 1`, c'est-à-dire 1.
+    /// Exemple : dans la base de l'exemple (`families.structure` 0, `kind` 1), rend la paire `(0, 1)`.
     ///
     /// Ce qu'elle fait : rend `Key::famrole(self.layout.families.structure, self.layout.kind)`.
-    fn kind_famrole(&self) -> u32 {
+    fn kind_famrole(&self) -> (u8, NodeId) {
         Key::famrole(self.layout.families.structure, self.layout.kind)
     }
 

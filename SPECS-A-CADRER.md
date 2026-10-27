@@ -1364,7 +1364,25 @@ pouvait pas s'écrire (ses bits hauts écrasaient la famille).
 **Exemple.** `Key::new(1, 20_000_000, 57)` : famille 1, rôle 20 000 000, cible 57 ; avant, `famrole` valait `1 << 24 | 20 000 000`
 = 36 777 216, que `family()` relisait 2 et `role()` 3 222 784 : une autre arête.
 
-**Mesures avant / après** (release, ce serveur) : voir la ligne « Fait » ci-dessous, remplie au pas 1.
+**Mesures avant / après** (release, ce serveur, 27 octobre 2026, une passe chacune ; les temps varient de ±10 % d'une passe à l'autre) :
+
+| Mesure | Avant (8 octets) | Après (12 octets) |
+|---|---|---|
+| T1.21 fichier (100 000 notions, 2 M liens) | 104,3 Mo | 122,4 Mo (+17 %) |
+| T8.23 fichier (1 M événements) | 103,5 Mo | 115,5 Mo (+12 %) |
+| T1.21 écriture / relecture | 245 ms / 462 ms | 282 ms / 537 ms |
+| T5.7 un pas (`step`) | 36,9 µs | 41,8 µs |
+| T8.7 lecture simple / pli à 3 étages | 1,47 ms / 3,72 ms (2,5×) | 1,87 ms / 3,73 ms (2,0×, borne 3×) |
+| T8.12 ouverture de l'archive | 314 µs | 376 µs |
+| T8.19 nuit sur 100 000 événements | 2,02 s | 2,25 s |
+| T8.23 ouverture / 2 000 nœuds lus | 21 µs / 5,0 ms | 21 µs / 5,8 ms |
+| T10.9 400 000 liens, PMI vivant | 181 ms | 191 ms |
+| T1.18 ingestion 100 000 notions | 1,39 s | 1,43 s |
+
+**Fait le 27 octobre 2026** (pas 1 de l'étape 11) : T11.1 (rôle 20 000 000 : écrit, relu, composé, retrouvé, sauvé, rouvert par mmap)
+et T11.2 (ordre et tranches) verts ; tous les tests verts ; `cargo clippy` 0 avec et sans `--features python` ; Python 7/7.
+**Les `.rkyv` écrits avant ce pas ne se relisent plus** (`load` et `ArchivedView::open` rendent `Corrupt`) : ils se reconstruisent
+depuis les parts d'analyse.
 
 ## D62 — Les noms du noyau V3 sont réservés à la suite des 55 : ids 56 à 66 `✅` (F1, F3, F4, F5)
 

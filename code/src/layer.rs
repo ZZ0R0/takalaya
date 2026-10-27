@@ -320,7 +320,7 @@ impl View {
         self.keys_in(target_node_id)
             .into_iter()
             .filter_map(|key| {
-                let count = self.fold_out(key.node, Key { famrole: key.famrole, node: target_node_id })?;
+                let count = self.fold_out(key.node, key.with_node(target_node_id))?;
                 (count > 0 || key.family() == structure_family).then_some((key, count))
             })
             .collect()
@@ -534,7 +534,7 @@ impl Read for View {
             }
             for (key_cv, w_cv) in self.merged_in(key_sv.node) {
                 let candidate_node_id = key_cv.node;
-                if key_cv.famrole != key_sv.famrole || candidate_node_id == source_node_id || w_cv == 0 {
+                if key_cv.family_role() != key_sv.family_role() || candidate_node_id == source_node_id || w_cv == 0 {
                     continue;
                 }
                 *scores.entry(candidate_node_id).or_insert(0.0) += 1.0 / (1.0 / w_sv as f32 + 1.0 / w_cv as f32);
@@ -552,7 +552,7 @@ impl Read for View {
     fn head(&self, compound_node_id: NodeId) -> Option<NodeId> {
         let layout = self.base.layout();
         let kind_famrole = Key::famrole(layout.families.structure, layout.kind);
-        self.merged_out(compound_node_id).into_iter().find(|(key, _)| key.famrole == kind_famrole).map(|(key, _)| key.node)
+        self.merged_out(compound_node_id).into_iter().find(|(key, _)| key.family_role() == kind_famrole).map(|(key, _)| key.node)
     }
     /// parts — Ce qu'elle fait : les clés de `merged_out` dans `families.structure`, sauf `kind`, en (rôle, partie).
     /// Exemple : `parts(90)` rend `[(agent, cat), (patient, mouse)]`.
@@ -578,7 +578,7 @@ impl Read for View {
         let derived_famrole = Key::famrole(self.families().derived, role_node_id);
         self.merged_out(source_node_id)
             .into_iter()
-            .filter(|(key, _)| key.famrole == derived_famrole)
+            .filter(|(key, _)| key.family_role() == derived_famrole)
             .map(|(key, count)| (key.node, count))
             .collect()
     }
@@ -588,7 +588,7 @@ impl Read for View {
         let part_famrole = Key::famrole(self.families().structure, role_node_id);
         self.merged_in(part_node_id)
             .into_iter()
-            .filter(|(key, _)| key.famrole == part_famrole)
+            .filter(|(key, _)| key.family_role() == part_famrole)
             .map(|(key, _)| key.node)
             .collect()
     }
@@ -604,7 +604,7 @@ impl Read for View {
             .map(|&(family, role_node_id, part_node_id)| {
                 let famrole = Key::famrole(family, role_node_id);
                 let sources_of = |node_id: NodeId| -> Vec<NodeId> {
-                    self.merged_in(node_id).into_iter().filter(|(key, _)| key.famrole == famrole).map(|(key, _)| key.node).collect()
+                    self.merged_in(node_id).into_iter().filter(|(key, _)| key.family_role() == famrole).map(|(key, _)| key.node).collect()
                 };
                 let mut candidates = sources_of(part_node_id);
                 if family == layout.families.structure {
@@ -670,7 +670,7 @@ pub fn consolidate(layout: Layout, layers: &[Arc<Layer>]) -> Result<Layer, Memor
                     adjacency.remove(*key);
                 }
                 if let Some(adjacency) = merged_layer.adds.in_mut(key.node) {
-                    adjacency.remove(Key { famrole: key.famrole, node: source_node_id });
+                    adjacency.remove(key.with_node(source_node_id));
                 }
             }
         }
@@ -710,7 +710,7 @@ pub fn consolidate_into_base(base: &Memory, layers: &[Arc<Layer>]) -> Result<(Me
             }
             let skeleton = layer.adds.skeleton_of(compound_node_id).expect("un composé du calque a son squelette");
             let mut translated_skeleton =
-                Skeleton(skeleton.0.iter().map(|key| Key { famrole: key.famrole, node: translate(&alias, key.node) }).collect());
+                Skeleton(skeleton.0.iter().map(|key| key.with_node(translate(&alias, key.node))).collect());
             translated_skeleton.0.sort_unstable();
             match merged_memory.find(&translated_skeleton) {
                 Some(existing_node_id) => {
@@ -742,7 +742,7 @@ pub fn consolidate_into_base(base: &Memory, layers: &[Arc<Layer>]) -> Result<(Me
                 merged_memory.touch(source_node_id);
                 merged_memory.touch(target_node_id);
                 merged_memory.touch(key.role());
-                merged_memory.link_raw(source_node_id, Key { famrole: key.famrole, node: target_node_id }, edge.count)?;
+                merged_memory.link_raw(source_node_id, key.with_node(target_node_id), edge.count)?;
             }
         }
         // 3. les remplacements
@@ -752,7 +752,7 @@ pub fn consolidate_into_base(base: &Memory, layers: &[Arc<Layer>]) -> Result<(Me
                 merged_memory.touch(source_node_id);
                 merged_memory.touch(target_node_id);
                 merged_memory.touch(key.role());
-                merged_memory.set_raw(source_node_id, Key { famrole: key.famrole, node: target_node_id }, edge.count)?;
+                merged_memory.set_raw(source_node_id, key.with_node(target_node_id), edge.count)?;
             }
         }
     }

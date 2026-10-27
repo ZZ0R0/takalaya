@@ -64,7 +64,7 @@ impl Memory {
             }
             let Some(neighbour_node) = self.nodes.get(outbound_key.node) else { continue };
             // la table entrante est une Adj<Count> : chaque entrée est (clé, &compte), pas (clé, &Edge)
-            for (inbound_key, &inbound_count) in neighbour_node.r#in.slice(outbound_key.famrole) {   // même famille ET même rôle
+            for (inbound_key, &inbound_count) in neighbour_node.r#in.slice(outbound_key.family_role()) {   // même famille ET même rôle
                 let candidate = inbound_key.node;
                 if candidate == source_node_id || inbound_count == 0 {
                     continue;
