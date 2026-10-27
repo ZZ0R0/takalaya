@@ -1751,7 +1751,7 @@ tranchées : la cible `calque` (comme ci-dessus, mais elle permettrait tout calq
 > Trois défauts trouvés en branchant l'analyseur Python de Cortex sur la V3 (`Cortex/docs/PLAN-AGENT.md` §10.10, « ce qui reste »,
 > points 1 à 3). Le deuxième (une règle `T →contient→ T` refusée par D13) a été codé comme une exception à D13 puis **abandonné** le
 > 27 octobre 2026 par l'utilisateur, qui conçoit une autre solution (des règles et des réservés propres à chaque type d'objet) : le
-> numéro D77 lui reste réservé, rien n'en est dans le code (commit d'annulation `fa0b9e1`). Décisions de l'utilisateur (27 octobre 2026) : « il faudra préciser / affiner le code pour gagner en granularité dans
+> numéro D77 lui reste réservé, rien n'en est dans le code (commit d'annulation `fa0b9e1`) ; la solution est D79 à D86 (partie 13). Décisions de l'utilisateur (27 octobre 2026) : « il faudra préciser / affiner le code pour gagner en granularité dans
 > tous les cas » ; « il faut dans tous les cas qu'on puisse imbriquer des nœuds / calques de différents types les uns dans les autres,
 > y compris un nœud de type fonction dans un nœud de type fonction » ; pour D76 : « la nature (type ou rôle) fait partie de l'identité
 > d'une entrée du schéma ; il manque seulement cette précision dans le code » (pas de sous-calques `types` / `rôles`).
@@ -1869,3 +1869,174 @@ avant D78), 1 et 3 nœuds neufs atteints (0 et 0 avant) ; sur les 181 fichiers a
 sur l'arbre (`resolve_name` de chaque occurrence atteinte contre son lien `référence`) 0 désaccord sur 114 339 occurrences, les 300
 questions 300 / 300 ; `rewind_version` avant `fold_into` rend toujours le fichier identique ; étendues des trois `nombre` (4150, 4156),
 (4185, 4191), (4216, 4222) comme en D74.
+
+# 13. Les règles et les réservés propres à chaque type d'objet (27 octobre 2026, dans la nuit) — D79 à D86
+
+> Décidé par l'utilisateur le 27 octobre 2026 au soir, en remplacement de D77 (abandonné) : (1) un type est un calque qui contient
+> ses propres règles et ses propres valeurs, et hérite par `est→` ; idem pour un rôle ; (2) une règle est un nœud — un composé de tête
+> `règle` rangé dans le calque du type (ou du rôle) qu'il règle ; (3) `reserved.rs` ne garde que le noyau que le moteur exécute, le
+> vocabulaire de la prose passe en données dans `schéma:prose`, et le moteur lit « le rôle qui joue tel office » à travers les schémas.
+> Exigences : un corpus nouveau ne demande aucune ligne de Rust ; mêmes opérations → mêmes octets ; chaque règle a son id, se lit, se
+> compte, se modifie ou se retire dans une version. La marche à suivre est `roadmap/11-calques-imbriques.md`, pas 9 à 12.
+
+## D79 — Une règle est un nœud : un composé de tête `règle`, rangé dans le calque qu'il règle `✅`
+
+**Le défaut, sur un cas réel.** Avant D79, une règle était une arête de la famille nature : « une fonction peut contenir une
+fonction » s'écrivait `fonction →contient→ fonction`, une arête dont la source et la cible sont le même nœud. `Memory` refuse toute
+arête réflexive (D13) : la règle ne pouvait pas s'écrire. `vers_v3.py` sautait donc la règle `contient` de six types de Python
+(dossier, fichier, classe, fonction, lambda, compréhension), et faute de règle `check_contains_rule` acceptait tout : un dossier rangé
+dans une fonction passait. Une arête ne porte non plus qu'un compte : « au plus 3 temps de cuisson » ne s'écrivait pas (D68 : seulement
+`unique`, une fois au plus).
+
+**La règle.**
+1. Une règle est le composé `règle{sorte: S, cible: X, au_moins: m, au_plus: n, pour: V, dans: A}` : la tête est le réservé `règle` ;
+   `sorte` (obligatoire) est une des sortes que le moteur sait vérifier (D82) ; `cible`, `au_moins`, `au_plus`, `pour` sont présentes
+   selon la sorte ; `au_moins` et `au_plus` visent des nombres (`number("3")`, D45 : un nombre est un nœud) ; `dans: A` est l'ancrage
+   (D64) : A est le calque du type, du rôle ou de la nature réglée.
+2. **Aucune arête réflexive.** Exemple visé par l'utilisateur, avec ses ids : 900 = le type `fonction` ; la règle 950 =
+   `règle{sorte: contient, cible: 900, dans: 900}`. Les arêtes réellement écrites partent toutes de 950 : `950 →kind→ règle`,
+   `950 →sorte→ contient`, `950 →cible→ 900`, `950 →dans→ 900` (famille structure). D13 reste intact.
+3. **Une règle ne se projette pas.** `Layout` gagne le champ `rule` (= le réservé `règle`) : un composé de cette tête n'écrit rien dans
+   la famille comptée (`Memory::project`, `stack_compound`, `calque::projection_of`). Sans ce champ, chaque règle écrirait
+   `contient →sorte→ règle` et `900 →cible→ règle` dans le profil : les marges et tous les PMI bougeraient pour des données de schéma.
+4. **Écrite une fois.** `write_rule(A, spec)` cherche le squelette (`find`, le hash-consing D42) : une règle déjà écrite rend le même
+   nœud sans changer son compte (compte 1). La même règle écrite deux fois = un seul nœud.
+5. **Active ou retirée par son compte.** Une règle de compte 1 vaut ; `retire_rule(r)` pose son compte à 0 (`set_compound_count`) :
+   elle reste connue (son id, ses parties), elle ne vaut plus ; la réécrire la réactive (compte 1, même id).
+6. **Lue à travers le trait `Read`.** Les règles d'un calque A sont les sources de la tranche (structure, `dans`) de A dont la tête est
+   `règle` et le compte est positif, par id croissant. La base, une version (`Fold`) et l'archive lisent les mêmes règles ; une règle
+   écrite dans une version n'existe que dans la version.
+
+**Pourquoi un composé et pas une arête avec un nombre.** Un composé a un id (on le cite, on le compte, on le retire, on le remplace
+dans une version), ses parties disent autant de paramètres qu'il faut (borne basse, borne haute, valeur), et son identité est
+calculée (deux écritures = un nœud). Une arête n'a ni id ni plus d'un compte.
+
+## D80 — Les entrées d'un schéma sont des calques : types, rôles, valeurs propres `✅`
+
+**La règle.**
+1. `declare_type(S, nom)`, `declare_role(S, nom)` et `adopt_in_schema(S, nœud)` posent en plus `est→ calque` : un type et un rôle sont
+   des calques (leur parent est S). Ils ne portent pas de `type→` : rien n'est vérifié à l'intérieur (une règle rangée dans le type
+   `fonction` n'est pas soumise aux règles de `fonction`).
+2. **Une entrée peut être déclarée dans une entrée.** `declare_type`, `declare_role` et `declare_value` acceptent pour premier argument
+   un schéma OU un type ou un rôle d'un schéma. Exemple : `declare_role(fonction, "asynchrone")` rend un rôle rangé dans le calque du
+   type `fonction` (chemin `[asynchrone, fonction, schéma:python]`). **Un rôle propre à un type** ne vaut que dans un composé dont le
+   type de tête est ce type ou en hérite (D81) : `fonction{asynchrone: vrai}` passe, `classe{asynchrone: vrai}` est refusé
+   (`RoleOfAnotherType { role, owner_type, head_type }`).
+3. **Les valeurs propres** : `declare_value(C, nom)` crée une notion rangée dans C (`dans→ C`), nommée dans la portée de C (table du
+   vocabulaire). Exemple : `declare_value(asynchrone, "vrai")`, `declare_value(asynchrone, "faux")`. Une valeur déclarée n'est permise
+   que si une règle `parmi` la cite (D82) : la déclaration nomme, la règle permet.
+4. Le schéma d'un calque est le premier schéma du chemin de son type (`schema_of`) : avec un type rangé dans un type, le chemin passe
+   par l'entrée englobante avant d'atteindre S.
+
+## D81 — L'héritage par `est→`, l'ordre de lecture et la résolution des conflits `✅`
+
+**La règle.**
+1. `inherit(entrée, parent)` écrit `entrée →est→ parent` (famille nature) entre deux entrées de même nature (deux types, ou deux
+   rôles) ; un cycle est refusé (`Cycle(entrée)`), une autre nature aussi (`NotASchemaEntry`). Exemple : `inherit(méthode, fonction)`.
+2. **Les ancêtres**, dans un ordre fixé : l'entrée elle-même, puis ses parents (`est→` vers une entrée de schéma), par id croissant,
+   puis leurs parents, par id croissant (un parcours en largeur, un nœud vu une fois). Pour un rôle de rang, le rang d'abord, puis son
+   rôle général (`rang→`), puis les ancêtres du général. Exemple : `méthode →est→ fonction` (900) et `méthode →est→ appelable` (905) :
+   `[méthode, fonction, appelable, …les parents de fonction, puis ceux d'appelable]`.
+3. **Une règle se range sous une clé** : (sorte, cible) — pour `contient`, `accepte` et `ordonné`, `vers`, `parmi`, `invisible_depuis`,
+   `puis`, `par_tête`, `office` (avec `pour`). `accepte` et `ordonné` partagent la clé (acceptation, rôle).
+4. **La résolution d'une clé : le plus proche gagne.** Pour chaque clé, le premier ancêtre (dans l'ordre du point 2) qui a au moins une
+   règle active sous cette clé fournit ses paramètres ; s'il en a plusieurs (deux règles de bornes différentes rangées dans le même
+   calque), elles se combinent en la plus stricte : la plus petite borne haute, la plus grande borne basse, ordonné si l'une l'est.
+   Exemple : `fonction` accepte `décorateur` sans borne ; `lambda →est→ fonction` écrit `accepte{cible: décorateur, au_plus: 0}` :
+   un décorateur dans une lambda est refusé, et la fonction garde le sien.
+5. **Les listes de permission s'unissent.** L'ensemble des cibles permises d'un type (ce qu'il contient, les rôles qu'il accepte) est
+   l'union des clés de tous ses ancêtres : `méthode` accepte ce qu'accepte `fonction` plus ce qu'elle accepte elle-même.
+6. **Un membre ou une cible d'un sous-type vaut pour son parent.** `fichier contient fonction` laisse ranger une `méthode` dans un
+   fichier ; `fonction →vers→ expression` (la cible d'un rôle) laisse viser un nœud dont le type hérite d'`expression`.
+
+## D82 — Les sortes de règle et ce que takalaya vérifie `✅`
+
+Chaque sorte est un réservé (D84). Où la règle se range, ce qu'elle dit, quand takalaya la vérifie, l'erreur rendue :
+
+- **`contient`** (rangée dans un type T ; `cible`: U ; `au_plus` facultatif) : un calque de type T peut contenir des membres de type U
+  (notions rangées, sous-calques : `create_calque`, `put_in`, `intern_in_calque`), au plus n. Si T (ou un ancêtre) a au moins une règle
+  `contient`, un membre d'un autre type est refusé (`TypeNotContained`) ; au-delà de n, `TooManyMembers`. `au_moins` ne peut pas se
+  vérifier à l'écriture (un calque se remplit membre par membre) : `missing_members(calque)` le lit. Un composé ancré dans le calque
+  (`compound_in`) n'est pas un membre rangé : il est réglé par les règles de sa tête (comme D68).
+- **`accepte`** (rangée dans un type H, `cible`: R, `au_moins`, `au_plus` facultatifs ; ou rangée dans un rôle R, sans cible : la borne
+  du rôle partout) : un composé de type H accepte le rôle R, entre m et n parties (rangs compris). Si H a au moins une règle
+  d'acceptation, un autre rôle est refusé (`RoleNotAccepted`) ; trop ou trop peu de parties : `TooMany`, `TooFew`. La borne d'un type et
+  celle du rôle se combinent en la plus stricte. `unique` (D68) disparaît : c'est `accepte{au_plus: 1}`.
+- **`ordonné`** (rangée dans H avec `cible`: R, ou dans R sans cible) : comme `accepte`, et le rôle ne s'écrit qu'avec un rang
+  (`argument#2`) : `RankRequired`.
+- **`vers`** (rangée dans un rôle R ; `cible`: U) : la cible d'une partie de rôle R a le type U ou en hérite (`WrongTarget`).
+- **`parmi`** (rangée dans un rôle R ; `cible`: V) : les valeurs fermées. Si R a au moins une règle `parmi`, la cible d'une partie ou
+  d'un lien compté (`accumulate`, `replace`, un composé, les écritures d'une version) doit être une des valeurs citées
+  (`ValueNotAllowed { role, value }` ; remplace `NotInVocabulary` et `takes_vocabulary_value`, qui figeaient six rôles de la prose).
+- **`invisible_depuis`**, **`puis`** (rangées dans un type T) : la portée de D75, inchangée dans son sens ; la cible peut être T
+  lui-même (`classe` invisible depuis `classe` : une règle, pas une arête réflexive).
+- **`par_tête`** (rangée dans une nature N ; `cible`: H) : un composé dont la tête a la nature H a la nature N. C'est ce que
+  `has_nature` codait en dur (événement ← verbe, groupe ← nom, quantité ← unité) ; `composé` (n'importe quelle tête) reste du noyau.
+- **`office`** (rangée dans un rôle ; `cible`: un office ; `pour`: une valeur, facultatif) : D83.
+
+Les erreurs sont des variantes de `SchemaError` (fusionnée dans `TakalayaError`, D33) ; un refus n'alloue aucun id et n'écrit rien.
+
+## D83 — Les offices : le moteur lit « le rôle qui joue tel office », pas un id de la prose `✅`
+
+**Le défaut.** La nuit (les exceptions : un composé nié contredit un schéma), `fill` (les niés sont exclus de la lecture et comptés
+« non »), `compare` (supérieur / inférieur / axe, les quantités) et la montée par `is_a` lisaient des ids réservés de la prose
+(`POLARITE` 11, `NON` 36, `IS_A` 3, `SUPERIEUR` 53…). Un autre corpus ne pouvait pas avoir sa propre négation : une recette « annulée »
+ne serait jamais lue comme un « non ».
+
+**La règle.** Un **office** est un réservé qui nomme une fonction que le moteur exécute. Six offices :
+`office:négation` (une paire rôle + valeur : la partie qui nie un composé), `office:hyperonyme` (le rôle « est une sorte de », lu par la
+montée de `fill`, les schémas et les exceptions de la nuit, les ancêtres de `compare`), `office:supérieur`, `office:inférieur`,
+`office:axe` (les trois rôles d'une comparaison lue, `compare`), `office:mesure` (le rôle qui porte le nombre d'une quantité, les
+quantités de `compare`). Un schéma déclare qui joue un office par une règle `office` rangée dans le rôle qui le joue :
+`règle{sorte: office, cible: office:négation, pour: non, dans: polarité}`. Le moteur lit tous les joueurs d'un office dans la base
+(`offices(lecteur, office)` : les sources (structure, `cible`) du nœud de l'office qui sont des règles `office` actives, par id
+croissant), à travers le trait `Read`.
+
+**Exemple.** `schéma:recette` déclare le rôle `statut`, sa valeur `annulée` et `office{cible: office:négation, pour: annulée}` dans
+`statut` : `is_negated(étape{statut: annulée})` est vrai, `fill` exclut cette étape de la lecture et la compte « non », la nuit la lit
+comme une contradiction ; `schéma:prose` déclare `office{négation, pour: non}` dans `polarité` : les deux négations coexistent.
+
+## D84 — Le noyau réservé : 38 noms ; la prose devient des données de `schéma:prose` `✅`
+
+**Lu fonction par fonction** (27 octobre 2026). Un nom reste réservé si une fonction de takalaya l'écrit ou le lit par son id :
+- le squelette : `kind` (la tête, `Layout.kind`), `est` (les natures), `réservé`, `notion`, `composé` (`is(x, composé)` : a une tête),
+  `rôle`, `nombre` (`number`, l'octet de D74, le rang de D66) ;
+- les calques : `calque`, `type`, `schéma`, `dans` (`Layout.anchor`), `importe`, `rang`, `octet` (`Layout.occurrence`) ;
+- ce que la nuit écrit (famille dérivée) : `≈` (les similaires, lus par `step`, `fill`, `compare`), `instance`, `exception` ;
+- les règles : `règle` (`Layout.rule`), ses parties `sorte`, `cible`, `au_moins`, `au_plus`, `pour`, et les neuf sortes `contient`,
+  `accepte`, `ordonné`, `vers`, `parmi`, `invisible_depuis`, `puis`, `par_tête`, `office` ;
+- les six offices de D83.
+
+Les ids, dans cet ordre : `kind` 1, `est` 2, `réservé` 3, `notion` 4, `composé` 5, `rôle` 6, `nombre` 7, `calque` 8, `type` 9,
+`schéma` 10, `dans` 11, `importe` 12, `rang` 13, `octet` 14, `≈` 15, `instance` 16, `exception` 17, `règle` 18, `sorte` 19,
+`cible` 20, `au_moins` 21, `au_plus` 22, `pour` 23, `contient` 24, `accepte` 25, `ordonné` 26, `vers` 27, `parmi` 28,
+`invisible_depuis` 29, `puis` 30, `par_tête` 31, `office` 32, `office:négation` 33, `office:hyperonyme` 34, `office:supérieur` 35,
+`office:inférieur` 36, `office:axe` 37, `office:mesure` 38. Le premier mot d'une base neuve reçoit 39 (70 avant). Les rôles réservés
+sont `kind`, `est`, `type`, `dans`, `importe`, `rang`, `octet`, `≈`, `instance`, `exception`, `sorte`, `cible`, `au_moins`, `au_plus`,
+`pour` : 15 (36 avant).
+
+**Proposés par l'utilisateur, retirés parce qu'aucune fonction ne les lit ni ne les écrit** : `dénote` (la dénotation vit dans
+`Symbols`, D48, pas dans une arête), `langue` (aucune nature `langue` n'est posée), `alias` (la nuit fusionne par une table interne,
+D49, et n'écrit aucune arête `alias` ; Cortex crée son rôle `alias` par `role("alias")`). Retirés aussi : `de`, `traduit`, `unique`
+(remplacé par `au_plus: 1`).
+
+**La prose en données.** `prose_schema()` (ou `prose()`, qui la crée au premier besoin : `event`, `group`, `quantity`, `event_in`)
+écrit `schéma:prose` comme n'importe quel schéma : ses rôles (`assoc`, `is_a`, `polarité`, `modalité`, `temps`, `aspect`, `quant`,
+`valeur`, `cmp`, `contexte`, `tête`, `attribut`, `supérieur`, `inférieur`, `axe`), ses natures (`événement`, `groupe`, `quantité`,
+`individu`, `motif`, `langue`, `verbe`, `nom`, `unité`), ses valeurs (`non`, `possible`, `obligatoire`, `souhaitable`, `passé`, `futur`,
+`en_cours`, `tous`, `certains`, `aucun`, `la_plupart`, `=`, `>`, `<`, `~`, `>=`, `<=`), ses règles `parmi` (polarité ∈ {non},
+modalité ∈ {possible, obligatoire, souhaitable}, temps ∈ {passé, futur}, aspect ∈ {en_cours}, quant ∈ {tous, certains, aucun,
+la_plupart}, cmp ∈ {=, >, <, ~, >=, <=}), `par_tête` (événement ← verbe, groupe ← nom, quantité ← unité) et ses offices (négation :
+polarité pour non ; hyperonyme : is_a ; supérieur, inférieur, axe ; mesure : valeur). Les noms de la prose restent dans la table du
+vocabulaire (`vocabulary_id("polarité")` les trouve, comme les rôles que Cortex crée par `role("agent")` et adopte, D67) : c'est la
+seule différence avec `schéma:python`, dont les noms sont dans la portée de S. Une base qui n'a jamais écrit de prose n'a pas
+`schéma:prose`. Les ids changent (accepté par l'utilisateur : toutes les bases sont à reconstruire pour la V3).
+
+## D85 — Une règle se lit, se compte, se modifie, se retire, dans la base ou dans une version ; les octets sont reproductibles `✅`
+
+**La règle.** `rules_of(A)` rend les règles actives rangées dans A (id croissant) ; `rule(r)` rend ses parties (sorte, cible, bornes,
+valeur, calque) ; `retire_rule(r)` ; `modify_rule(r, au_moins, au_plus)` écrit la règle aux nouvelles bornes et retire l'ancienne
+(rend l'id neuf) ; dans une version : `version_write_rule`, `version_retire_rule`, `version_modify_rule` (la base ne voit rien,
+`rewind_version` oublie, `fold_into` consolide) ; `effective_rules(A)` rend les règles qui valent pour A après l'héritage (D81), dans
+l'ordre de lecture. Mêmes opérations → même fichier `.rkyv` octet pour octet (deux constructions), et la copie déterministe de l'étape 9
+(`export_snapshot` / `import_snapshot`) rend une base qui vérifie les mêmes règles.

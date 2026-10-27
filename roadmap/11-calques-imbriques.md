@@ -557,6 +557,69 @@ pub fn version_span(&self, version_id: VersionId, node_id: NodeId) -> Result<Opt
 - **`test_calques`** (Python) — les deux entrées et l'erreur levée.
 - **Cortex** `test_un_type_et_un_role_de_meme_nom` — les six noms de `schéma:python`, `rôle:` retiré de `vers_v3.py`.
 
+## Pas 9 — Les règles et les réservés propres à chaque type d'objet (D79 à D85)
+
+> Décidé par l'utilisateur le 27 octobre 2026 au soir (remplace D77, abandonné). Les décisions, avec leurs exemples :
+> `SPECS-A-CADRER.md` partie 13.
+
+**Ce qui change, fichier par fichier.**
+- `reserved.rs` : 38 réservés (D84) au lieu de 69 ; `is_rule_role` et `takes_vocabulary_value` disparaissent ; `is_rule_sort`,
+  `is_office` les remplacent.
+- `memory/mod.rs` : `Layout.rule` — un composé de tête `règle` ne se projette pas (`Layout::projects_head`), lu par
+  `Memory::project`, `stack_compound` et `calque::projection_of`.
+- `schema.rs` : la règle-nœud (`RuleSpec`, `write_rule`, `rules_of`, `rule`, `retire_rule`, `modify_rule`, `effective_rules`),
+  l'héritage (`inherit`, `ancestors`), la résolution (`TypeRules`, `RoleRules`), les vérifications (`check_compound_rules`,
+  `check_contains_rule`, `check_closed_value`, `missing_members`), les entrées-calques (`declare_value`, un rôle propre à un type),
+  les offices (`offices`, `negation_pairs`, `office_roles`), la nature déduite (`is_nature`), la prose en données (`prose_schema`,
+  `prose`, `prose_ids`, la struct `Prose`).
+- `calque.rs` : `resolve_scoped` lit `invisible_depuis` et `puis` comme des règles-nœuds, héritage compris.
+- `night.rs`, `walk.rs` : la négation, l'hyperonyme, la comparaison et la mesure par les offices ; la nuit saute les règles.
+- `lib.rs`, `archive.rs` : `is`, `is_negated`, `quantities`, `detours`, les lecteurs de portée par les données ; `event`, `group`,
+  `quantity` créent `schéma:prose` au premier besoin.
+- `version.rs` : les règles écrites, retirées, modifiées dans une version ; les valeurs fermées lues à travers la version.
+
+```rust
+/// write_rule — À quoi ça sert (D79) : écrire une règle comme un nœud, rangé dans le calque du type ou du rôle qu'elle règle.
+/// Exemple : `write_rule(fonction, &RuleSpec::new(CONTIENT).target(fonction))` rend #950, `règle{sorte: contient, cible: fonction,
+/// dans: fonction}` ; le même appel rend #950 encore.
+pub fn write_rule(&mut self, anchor_node_id: NodeId, spec: &RuleSpec) -> Result<NodeId, TakalayaError>
+/// rules_of — Exemple : `rules_of(fonction)` rend `[#950, …]`, les règles actives rangées dans le calque, par id.
+pub fn rules_of(&self, anchor_node_id: NodeId) -> Vec<NodeId>
+/// inherit — Exemple : `inherit(méthode, fonction)` : méthode reçoit les règles de fonction, plus les siennes (D81).
+pub fn inherit(&mut self, entry_node_id: NodeId, parent_node_id: NodeId) -> Result<(), TakalayaError>
+/// offices — Exemple : `offices(&memory, OFFICE_NEGATION)` rend `[(règle, polarité, Some(non)), (règle, statut, Some(annulée))]`.
+pub fn offices<R: Read + ?Sized>(reader: &R, office_node_id: NodeId) -> Vec<(NodeId, NodeId, Option<NodeId>)>
+```
+
+**Validation (pas 9).**
+- **T11.25** — la règle-nœud : `fonction` contient `fonction` (aucune arête réflexive), le même nœud écrit deux fois, la règle ne se
+  projette pas, retirée / réactivée, un dossier dans une fonction refusé.
+- **T11.26** — le corpus inconnu du code, `schéma:recette`, écrit par l'API seule : une étape contient des étapes, au plus 3 temps de
+  cuisson, `cuisson ∈ {four, poêle}`, sa propre négation par un office ; chaque refus.
+- **T11.27** — les cas de figure : cardinalité min / max, ordre, type de cible, valeurs fermées, héritage et conflits, rôle propre à un
+  type, portée, offices, règles modifiées dans une version (rewind, fold_into), deux schémas dans une base, un calque qui change de
+  schéma, `missing_members`.
+- **T11.28** — le déterminisme : deux constructions → mêmes octets ; la copie déterministe vérifie les mêmes règles.
+- **T11.29** — la prose rejouée (polarité, comparaison, nuit) : les mêmes résultats qu'avant D84, rendus par les noms.
+
+## Pas 10 — Le pont Python des règles
+
+`python.rs` : `write_rule` / `add_rule` (bornes et valeur en arguments nommés), `rules_of`, `rule`, `retire_rule`, `modify_rule`,
+`effective_rules`, `declare_value`, `inherit`, `offices`, `missing_members`, `set_calque_type`, `prose`, les écritures de règle d'une
+version ; `Archive` : `rules_of`, `rule`, `effective_rules`. **Validation** : `test_regles_recette` (Python), le test T11.26 par le pont.
+
+## Pas 11 — `vers_v3.py` réécrit avec les règles-nœuds (Cortex)
+
+Les règles de `schéma:python` complètes, `fonction` contient `fonction` et `dossier` contient `dossier` compris ; « une au plus » →
+`accepte{au_plus: 1}`. **Validation** : aller-retour 181 / 181, portée 0 désaccord, 300 / 300 questions, 0 violation, un dossier mis
+dans une fonction refusé ; `poc/tests -k code_python` vert.
+
+## Pas 12 — Les mesures avant / après
+
+Les tests de performance en alternance (binaire d'avant le pas 9, binaire d'après), trois passes, médianes ; la nuit (T8.19) et la
+comparaison (T5.21, nouveau : `compare` et `fill` sur une base de prose) lisent désormais les offices : cible ≤ +10 %, sinon un cache
+déterministe. Les chiffres dans D86.
+
 ---
 
 ## Fin d'étape
