@@ -1806,8 +1806,8 @@ passent, 0 erreur ; aller-retour 181 / 181 ; portée 0 désaccord ; 300 / 300 qu
 
 ## D77 — (abandonné) une règle de schéma réflexive
 
-Réservé. Codé puis retiré le 27 octobre 2026 (voir l'en-tête de la partie 12) ; la conception qui le remplace est en cours avec
-l'utilisateur.
+Réservé. Codé puis retiré le 27 octobre 2026 (voir l'en-tête de la partie 12) ; la conception qui le remplace est D79 à D86
+(partie 13) : une règle est un nœud rangé dans le calque qu'il règle, `fonction contient fonction` s'écrit sans arête réflexive.
 
 ## D78 — Après un remplacement, l'arbre suit le texte `✅` · codé (27 octobre 2026)
 
@@ -1870,7 +1870,7 @@ sur l'arbre (`resolve_name` de chaque occurrence atteinte contre son lien `réf�
 questions 300 / 300 ; `rewind_version` avant `fold_into` rend toujours le fichier identique ; étendues des trois `nombre` (4150, 4156),
 (4185, 4191), (4216, 4222) comme en D74.
 
-# 13. Les règles et les réservés propres à chaque type d'objet (27 octobre 2026, dans la nuit) — D79 à D86
+# 13. Les règles et les réservés propres à chaque type d'objet (27 et 28 octobre 2026, dans la nuit) — D79 à D86
 
 > Décidé par l'utilisateur le 27 octobre 2026 au soir, en remplacement de D77 (abandonné) : (1) un type est un calque qui contient
 > ses propres règles et ses propres valeurs, et hérite par `est→` ; idem pour un rôle ; (2) une règle est un nœud — un composé de tête
@@ -1972,6 +1972,8 @@ Chaque sorte est un réservé (D84). Où la règle se range, ce qu'elle dit, qua
   lui-même (`classe` invisible depuis `classe` : une règle, pas une arête réflexive).
 - **`par_tête`** (rangée dans une nature N ; `cible`: H) : un composé dont la tête a la nature H a la nature N. C'est ce que
   `has_nature` codait en dur (événement ← verbe, groupe ← nom, quantité ← unité) ; `composé` (n'importe quelle tête) reste du noyau.
+  Pour un type d'un schéma, « avoir la nature H » se lit aussi par `type→ H` (un `geste` rangé par `put_in(fouetter, recette,
+  Some(geste))`) : un corpus sans API de natures s'en sert comme la prose de `est→ verbe`.
 - **`office`** (rangée dans un rôle ; `cible`: un office ; `pour`: une valeur, facultatif) : D83.
 
 Les erreurs sont des variantes de `SchemaError` (fusionnée dans `TakalayaError`, D33) ; un refus n'alloue aucun id et n'écrit rien.
@@ -1992,8 +1994,9 @@ quantités de `compare`). Un schéma déclare qui joue un office par une règle 
 (`offices(lecteur, office)` : les sources (structure, `cible`) du nœud de l'office qui sont des règles `office` actives, par id
 croissant), à travers le trait `Read`.
 
-**Exemple.** `schéma:recette` déclare le rôle `statut`, sa valeur `annulée` et `office{cible: office:négation, pour: annulée}` dans
-`statut` : `is_negated(étape{statut: annulée})` est vrai, `fill` exclut cette étape de la lecture et la compte « non », la nuit la lit
+Un office lie le rôle exact qui le déclare : un rôle qui hérite de `polarité` n'en reçoit pas la négation (il la déclare s'il la
+joue). **Exemple.** `schéma:recette` déclare le rôle `statut`, sa valeur `annulée` et `office{cible: office:négation, pour: annulée}`
+dans `statut` : `is_negated(étape{statut: annulée})` est vrai, `fill` exclut cette étape de la lecture et la compte « non », la nuit la lit
 comme une contradiction ; `schéma:prose` déclare `office{négation, pour: non}` dans `polarité` : les deux négations coexistent.
 
 ## D84 — Le noyau réservé : 38 noms ; la prose devient des données de `schéma:prose` `✅`
@@ -2040,4 +2043,57 @@ valeur, calque) ; `retire_rule(r)` ; `modify_rule(r, au_moins, au_plus)` écrit 
 (rend l'id neuf) ; dans une version : `version_write_rule`, `version_retire_rule`, `version_modify_rule` (la base ne voit rien,
 `rewind_version` oublie, `fold_into` consolide) ; `effective_rules(A)` rend les règles qui valent pour A après l'héritage (D81), dans
 l'ordre de lecture. Mêmes opérations → même fichier `.rkyv` octet pour octet (deux constructions), et la copie déterministe de l'étape 9
-(`export_snapshot` / `import_snapshot`) rend une base qui vérifie les mêmes règles.
+(`export_snapshot` / `import_snapshot`) rend une base qui vérifie les mêmes règles. La copie recrée ses ids (étape 9) ; la copie de la
+copie est la copie, octet pour octet (T11.28) — corrigé en chemin : l'import redénotait les 38 réservés déjà nommés par `new`, et
+leur compte doublait à chaque copie.
+
+**Mesuré** (T11.25 à T11.29, `tests/regles.rs`, 28 octobre 2026) : `schéma:recette` a 17 règles-nœuds (3 `contient`, 4 `accepte`, 1
+`vers`, 3 `parmi`, 5 offices… — `rules_of(étape).len() = 5`) ; deux constructions de la même base de recette (schéma, calques, 21
+composés, une nuit) : fichiers `.rkyv` identiques, Snapshots identiques ; copie de la copie = la copie.
+
+## D86 — Le coût : deux caches de lecture, jamais sauvés ; mesures avant / après `✅`
+
+**Le coût sans cache, mesuré.** Une règle-nœud se lit par ses parties : là où D68 lisait une tranche (`fonction →vers→` : vingt
+cibles d'une lecture), D79 lit vingt règles et leurs parties. `compare` (T5.21, nouveau : 2 000 espèces, 2 040 comparaisons lues, 1 000
+appels) relisait six offices à chaque appel : 0,85 ms avant D84, 5,3 à 7,0 ms sans cache (×6) ; la traduction de poc/ (873 682
+opérations) aurait relu les règles de la tête et de chaque rôle à chaque composé.
+
+**La règle.**
+1. **Le cache des règles résolues** (`schema::RuleCache`, dans la façade) : `resolve(entrée)` (D81) gardé par entrée ; vidé par toute
+   écriture qui peut changer une résolution — une règle écrite, réactivée, retirée (`compound` ou `set_compound_count` d'un composé de
+   tête `règle`), un héritage (`est→` depuis une entrée), une entrée rangée (`dans→` depuis une entrée), et tout remplacement de la base
+   (la nuit, `fold_into`, `apply_layer`). Les vérifications de la base le lisent ; une version et l'archive résolvent sans cache.
+2. **Le cache de lecture de la base** (`memory::ReadCache`) : la table des offices et des rôles fermés (`schema::OfficeTable`), dans
+   une case sans verrou (`OnceLock`, une lecture atomique), et les joueurs de chaque office. `memory/` ne sait pas ce qu'ils valent ; il
+   les vide à toute écriture de l'arête de tête d'une règle (famille structure, rôle `kind`, cible `layout.rule` : trois comparaisons
+   d'entiers par écriture). `Read::office_table` et `Read::offices_of` : la base sert le cache, une version et l'archive calculent.
+3. **Aucun des deux n'est sauvé** (`#[rkyv(with = Skip)]`) ni copié par `clone_all` : les octets du fichier n'en dépendent pas (T11.28).
+4. Une base sans règle `parmi` (T1.18 : 2 M liens) ne vérifie aucune valeur fermée : `OfficeTable::closed_roles` est vide, une lecture
+   atomique par écriture.
+
+**Mesures avant / après** (28 octobre 2026, 0 h, release, ce serveur, charge 2 à 7). Le binaire d'avant = le commit 3197681 (69
+réservés, règles en arêtes), dans un arbre de travail séparé ; trois passes en alternance, médianes. T5.21 existe dans les deux (le
+même code, la prose par `vocabulary_id`).
+
+| Mesure | Avant (3197681) | Après | Écart |
+|---|---|---|---|
+| T8.19 la nuit sur 100 000 événements | 2,105 s | 2,041 s | −3 % |
+| T5.21 `compare` × 1 000 (offices) | 0,870 ms | 0,842 ms | −3 % |
+| T5.21 `fill` × 200 (négation, hyperonyme) | 48,1 ms | 48,9 ms | +2 % |
+| T5.7 un pas (`step`) | 32,5 µs | 25,3 µs | bruit |
+| T8.7 lecture simple / pli à 3 étages | 1,87 / 3,95 ms | 1,92 / 4,01 ms | bruit |
+| T8.23 ouverture de l'archive / 2 000 nœuds lus | 20,6 µs / 5,27 ms | 22,2 µs / 5,35 ms | bruit |
+| T1.21 écriture / relecture (122,4 Mo dans les deux) | 263 / 482 ms | 261 / 453 ms | bruit |
+| moteur seul, par ids : 2 M `accumulate` | 505 ms | 536 ms | +6 % |
+| moteur seul, par ids : 100 000 `event` (base de prose) | 164 ms | 171 ms | +4 % |
+| T1.18 ingestion 100 000 notions, 2 M liens (aides par chaînes) | 1,415 s | 1,504 s | +6 % |
+| T10.9 ingestion 400 000 liens, PMI vivant / 1 000 lectures | 189 ms / 294 µs | 203 ms / 309 µs | +7 % / +5 % |
+| T2.19 ingestion de 100 000 événements (aides par chaînes) | 174 ms | 200 ms | +15 % |
+| T2.19 `matching` / `occurrences` | 232 µs / 0,71 µs | 231 µs / 0,62 µs | bruit |
+
+**Lecture.** La nuit et la comparaison, qui lisent désormais les offices du schéma, sont dans la cible (≤ +10 %) grâce au cache de
+lecture : sans lui, `compare` coûtait six fois plus. L'écriture par ids coûte +4 à +6 % (la vérification des valeurs fermées : une
+lecture atomique, puis, dans une base de prose, le rôle général et `est→ calque`). T2.19 dépasse : ses aides de test (par chaînes)
+demandent pour chaque partie si le rôle a des valeurs fermées (`takes_closed_values`), là où elles lisaient une liste figée de six
+rôles ; le moteur seul, lui, est à +4 %. **Le traducteur de Cortex** (873 682 opérations, 1 550 règles-nœuds) : 4,7 s avant, 3,8 à 4,0 s
+après (le cache des règles résolues) ; la comparaison de portée (113 175 résolutions) 0,84 → 0,80 s.

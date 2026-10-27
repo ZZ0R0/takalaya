@@ -196,7 +196,10 @@ Les **noms** de l'API sont fixés (D20) parce que les tests les appellent. La
                                         (D75), avant le branchement de l'analyseur Python               ✅ (27 octobre 2026)
                                         pas 8 : la nature dans l'identité d'une entrée de schéma (D76) ✅,
                                         l'arbre suit le texte après fold_into (D78) ✅ ; D77 (règle réflexive)
-                                        abandonné, à repenser avec l'utilisateur
+                                        abandonné, remplacé par :
+                                        pas 9 à 12 : la règle est un nœud, types et rôles sont des calques,
+                                        l'héritage, les offices, 38 réservés, la prose en données (D79–D86) ✅
+                                        (28 octobre 2026)
 ```
 
 Chaque étape ne dépend que de ce qui est au-dessus. **On ne passe à la suivante que

@@ -105,6 +105,14 @@ pub trait Read {
         self.links_of_family(source_node_id, family, role_node_id).iter().any(|&(node_id, _)| node_id == target_node_id)
     }
 
+    /// first_link_of_family — À quoi ça sert : la première cible d'une tranche, sans construire de liste : le rôle général d'un rang
+    /// (`rang→`), lu à chaque écriture (les valeurs fermées, D82).
+    /// Exemple : `first_link_of_family(argument#2, nature, RANG)` rend `Some(argument)` ; pour `agent`, rien.
+    /// Ce qu'elle fait, par défaut : la première de `links_of_family` ; la base lit la tranche directement.
+    fn first_link_of_family(&self, source_node_id: NodeId, family: u8, role_node_id: NodeId) -> Option<NodeId> {
+        self.links_of_family(source_node_id, family, role_node_id).first().map(|&(node_id, _)| node_id)
+    }
+
     /// offices_of — À quoi ça sert (D83, D86) : qui joue tel office, (règle, rôle, valeur) par id de règle : ce que la nuit, `fill` et
     /// `compare` lisent à chaque appel.
     /// Exemple : `offices_of(OFFICE_NEGATION)` rend `[(r, polarité, Some(non))]`. Ce qu'elle fait, par défaut : `schema::offices_uncached`
@@ -183,6 +191,9 @@ impl Read for Memory {
     }
     fn offices_of(&self, office_node_id: NodeId) -> Arc<Vec<(NodeId, NodeId, Option<NodeId>)>> {
         self.cached(office_node_id, || crate::schema::offices_uncached(self, office_node_id))
+    }
+    fn first_link_of_family(&self, source_node_id: NodeId, family: u8, role_node_id: NodeId) -> Option<NodeId> {
+        self.out(source_node_id)?.slice(Key::famrole(family, role_node_id)).next().map(|(key, _)| key.node)
     }
     fn office_table(&self) -> Arc<crate::schema::OfficeTable> {
         self.cached_main(|| crate::schema::OfficeTable::read(self))

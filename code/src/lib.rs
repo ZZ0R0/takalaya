@@ -692,9 +692,7 @@ impl Takalaya {
         parts: &[(NodeId, NodeId)],
         count: Count,
     ) -> Result<(NodeId, bool), TakalayaError> {
-        for part in parts {
-            self.check_value(part.0, part.1)?;
-        }
+        self.check_values(parts)?;
         let skeleton = Skeleton::canonical(&self.memory.layout(), head_node_id, parts);
         if let Some(id) = self.memory.find(&skeleton) {
             self.memory.bump(id, count)?;

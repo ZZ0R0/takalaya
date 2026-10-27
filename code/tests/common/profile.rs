@@ -40,6 +40,11 @@ pub trait Profil {
 /// role_s — Un nom de rôle → son id, créé s'il manque ; un nom de la prose (`polarité`, `is_a`…) crée d'abord `schéma:prose` (D84 : la
 /// prose n'existe pas dans une base qui n'en a jamais écrit, et ses noms y sont des données, plus des réservés).
 pub fn role_s(t: &mut Takalaya, role: &str) -> Result<NodeId, TakalayaError> {
+    if let Some(id) = t.vocabulary_id(role)
+        && t.memory().has(id, t.families().nature, takalaya::EST, takalaya::ROLE)
+    {
+        return Ok(id); // le cas courant, sans comparer de chaînes : le rôle existe déjà
+    }
     if is_prose_name(role) {
         t.prose()?;
     }

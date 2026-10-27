@@ -141,15 +141,16 @@ Le graphe ne contient que des entiers. Les noms sont dans `Symbols`, une table p
 périphérique) est une étiquette qui dénote deux nœuds, chacun avec son nombre d'emplois. Un composé n'a pas de nom : `render(61)`
 l'écrit à partir de son squelette, `build{agent: army, patient: dam}`.
 
-## 2.6 — Les 69 réservés
+## 2.6 — Les 38 réservés (D84, depuis le 28 octobre 2026)
 
-`new` crée en premier 69 nœuds, aux ids 1 à 69, dans un ordre fixe : les rôles de structure (`kind` = 1, `assoc`, `est` = 4,
-`temps`…), les natures (`notion` = 22, `rôle` = 28, `verbe` = 33…), les valeurs de portée (`non` = 36, `passé`, `tous`…), les
-comparateurs (`=`, `>`…), puis (depuis l'étape 11, D62) les 11 noms du noyau V3 : `dans` = 56, `type` = 57, `importe`, `rang`,
-`calque` = 60, `alias`, et les cinq rôles de règle `contient`, `accepte`, `vers`, `unique`, `ordonné` = 66 ; puis (D75, D74) les
-deux règles de portée `invisible_depuis` = 67, `puis` = 68, et le rôle d'occurrence `octet` = 69. Leurs ids sont donc les mêmes dans
-toutes les bases, et le code les nomme par des constantes (`reserved.rs`). Le premier mot d'un texte reçoit l'id 70 (56 jusqu'au
-27 octobre 2026, 67 le 27 octobre jusqu'au pas 7 de l'étape 11).
+`new` crée en premier 38 nœuds, aux ids 1 à 38, dans un ordre fixe : le squelette (`kind` = 1, `est` = 2, `réservé`, `notion` = 4,
+`composé`, `rôle` = 6, `nombre`), les calques (`calque` = 8, `type` = 9, `schéma`, `dans` = 11, `importe`, `rang`, `octet` = 14), ce
+que la nuit écrit (`≈` = 15, `instance`, `exception`), la règle et ses parties (`règle` = 18, `sorte`, `cible`, `au_moins`, `au_plus`,
+`pour`), les neuf sortes de règle (`contient` = 24 … `office` = 32) et les six offices (`office:négation` = 33 … `office:mesure` = 38).
+Ce sont les seuls noms qu'une fonction de takalaya écrit ou lit par son id. Le vocabulaire d'un corpus n'y est plus : la prose
+(`polarité`, `non`, `is_a`, `verbe`…) est une donnée de `schéma:prose`, créée au premier besoin (ses noms restent dans la table du
+vocabulaire) ; Python a `schéma:python`. Le premier mot d'un texte reçoit l'id 39 (70 du pas 7 de l'étape 11 au 28 octobre 2026). Une
+règle de schéma est un nœud (D79) : `règle{sorte: contient, cible: fonction, dans: fonction}`.
 
 ---
 
@@ -194,10 +195,10 @@ La construction suit dix étapes (`takalaya/roadmap/00` à `10`), chacune avec u
 | 8 — calques, nuit, échelle | mémoire courte en calques, consolidation nocturne, archive mmap qui porte toute la lecture, plusieurs archives lues comme une base (D60) | `layers.rs`, `night.rs`, `archived.rs` 20 | `✅` codée (25 octobre 2026 ; D60 le 26) |
 | 9 — l'export | voisinage et trace en JSON, copie déterministe | `export.rs` 5 | `✅` codée (25 octobre 2026) |
 | 10 — l'intégration | PMI en direct, familles libres, pont Python, bascule de Cortex | `pmi.rs` 2, `families.rs` 3, Python 6 | `✅` codée le 25 octobre 2026 sauf le pas 4 (la bascule du POC, côté Cortex : attend `poc/data` et spaCy) |
-| 11 — les calques imbriqués (V3) | clé élargie (rôle ≥ 2²⁴), calque = nœud, portée des noms, rang dans le rôle, schémas et règles, versions posées sur un calque, étendues et rendu, comptes par sous-arbre (`V3.md`, D61–D73) ; pas 7 : l'occurrence `octet` (D74), la portée réglée par le schéma (D75) ; pas 8 : la nature dans l'identité d'une entrée de schéma (D76), l'arbre suit le texte après `fold_into` (D78) | `calques.rs` 24 (dont T11.22, T11.24), Python `test_calques`, `test_occurrences_et_portee` | `✅` codée (27 octobre 2026) ; la bascule de Cortex sur le nouveau format reste à faire |
+| 11 — les calques imbriqués (V3) | clé élargie (rôle ≥ 2²⁴), calque = nœud, portée des noms, rang dans le rôle, schémas et règles, versions posées sur un calque, étendues et rendu, comptes par sous-arbre (`V3.md`, D61–D73) ; pas 7 : l'occurrence `octet` (D74), la portée réglée par le schéma (D75) ; pas 8 : la nature dans l'identité d'une entrée de schéma (D76), l'arbre suit le texte après `fold_into` (D78) ; pas 9 à 12 : la règle est un nœud, les types et les rôles sont des calques, l'héritage, les offices, le noyau à 38 réservés, la prose en données (D79–D86) | `calques.rs` 24, `regles.rs` 7 (T11.25–T11.29), Python `test_calques`, `test_occurrences_et_portee`, `test_regles_recette` | `✅` codée (27 octobre 2026 ; pas 9 à 12 le 28) ; la bascule de Cortex sur le nouveau format reste à faire |
 
-L'implémentation de référence passe 129 tests et 9 tests de performance. **Le code du dépôt, au 27 octobre 2026 (étape 11 comprise),
-passe 159 tests (`cargo test`, pas 8 compris : T11.22, T11.24), 10 tests de performance (`--release -- --ignored`) et 9 tests Python, avec `cargo clippy` sans
+L'implémentation de référence passe 129 tests et 9 tests de performance. **Le code du dépôt, au 28 octobre 2026 (étape 11 comprise),
+passe 166 tests (`cargo test`, pas 9 compris : T11.25 à T11.29), 11 tests de performance (`--release -- --ignored`, T5.21 compris) et 10 tests Python, avec `cargo clippy` sans
 avertissement, avec et sans `--features python`.**
 
 ## 4.1 — La proximité (étape 1, D21)

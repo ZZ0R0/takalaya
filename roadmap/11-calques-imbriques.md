@@ -560,7 +560,8 @@ pub fn version_span(&self, version_id: VersionId, node_id: NodeId) -> Result<Opt
 ## Pas 9 — Les règles et les réservés propres à chaque type d'objet (D79 à D85)
 
 > Décidé par l'utilisateur le 27 octobre 2026 au soir (remplace D77, abandonné). Les décisions, avec leurs exemples :
-> `SPECS-A-CADRER.md` partie 13.
+> `SPECS-A-CADRER.md` partie 13. **Codé le 28 octobre 2026 dans la nuit** (commit a397151) : T11.25 à T11.29 (`tests/regles.rs`) et
+> T5.21 verts ; 166 tests ; clippy 0 avec et sans `--features python`.
 
 **Ce qui change, fichier par fichier.**
 - `reserved.rs` : 38 réservés (D84) au lieu de 69 ; `is_rule_role` et `takes_vocabulary_value` disparaissent ; `is_rule_sort`,
@@ -604,17 +605,27 @@ pub fn offices<R: Read + ?Sized>(reader: &R, office_node_id: NodeId) -> Vec<(Nod
 
 ## Pas 10 — Le pont Python des règles
 
+> **Codé le 28 octobre 2026** (commit a397151) : `test_regles_recette` vert, `test_takalaya.py` 10/10.
+
 `python.rs` : `write_rule` / `add_rule` (bornes et valeur en arguments nommés), `rules_of`, `rule`, `retire_rule`, `modify_rule`,
 `effective_rules`, `declare_value`, `inherit`, `offices`, `missing_members`, `set_calque_type`, `prose`, les écritures de règle d'une
 version ; `Archive` : `rules_of`, `rule`, `effective_rules`. **Validation** : `test_regles_recette` (Python), le test T11.26 par le pont.
 
 ## Pas 11 — `vers_v3.py` réécrit avec les règles-nœuds (Cortex)
 
+> **Fait le 28 octobre 2026** (Cortex, commit f1c6f0c) : 873 682 opérations, 0 violation, 1 550 règles-nœuds ; aller-retour 181 / 181 ;
+> portée 0 désaccord sur 114 339 occurrences ; 300 / 300 ; après les deux modifications, 181 / 181, 0 désaccord, 300 / 300 ; un dossier,
+> un fichier mis dans une fonction refusés (`TypeNotContained`) ; une famille ne se développe qu'en ses types de sorte `nœud` (la famille
+> `structure` de l'analyseur contenait `dossier`, `fichier`, `projet`) ; `poc/tests -k code_python` 35 verts.
+
 Les règles de `schéma:python` complètes, `fonction` contient `fonction` et `dossier` contient `dossier` compris ; « une au plus » →
 `accepte{au_plus: 1}`. **Validation** : aller-retour 181 / 181, portée 0 désaccord, 300 / 300 questions, 0 violation, un dossier mis
 dans une fonction refusé ; `poc/tests -k code_python` vert.
 
 ## Pas 12 — Les mesures avant / après
+
+> **Fait le 28 octobre 2026** : D86 (deux caches de lecture, non sauvés ; le tableau des mesures en alternance). La nuit −3 %,
+> `compare` −3 %, `fill` +2 % ; l'écriture par ids +4 à +6 %.
 
 Les tests de performance en alternance (binaire d'avant le pas 9, binaire d'après), trois passes, médianes ; la nuit (T8.19) et la
 comparaison (T5.21, nouveau : `compare` et `fill` sur une base de prose) lisent désormais les offices : cible ≤ +10 %, sinon un cache
@@ -633,6 +644,9 @@ déterministe. Les chiffres dans D86.
 - [x] Pas 8 (D76, D78 ; D77 abandonné) : `cargo test` 159 verts, 10 ignorés ; clippy 0 avec et sans `--features python` ;
       `test_takalaya.py` 9/9 ; tests de performance dans le bruit (T2.19 matching 195–211 µs contre 218–223 µs pour le binaire d'avant,
       trois passes chacun) ; `poc/tests` `-k code_python` 34 verts — le 27 octobre 2026 dans la nuit.
+- [x] Pas 9 à 12 (D79 à D86 ; D77 remplacé) : `cargo test` 166 verts, 11 ignorés (les tests de performance, dont T5.21, verts en
+      release) ; clippy 0 avec et sans `--features python` ; `test_takalaya.py` 10/10 ; `poc/tests -k code_python` 35 verts ; mesures
+      en alternance avec le binaire d'avant le pas 9 dans D86 — le 28 octobre 2026 dans la nuit.
 - [x] D61 à D73 dans `SPECS-A-CADRER.md`, avec les mesures avant / après de D61 (trois binaires en alternance).
 - [ ] La bascule de Cortex (les `.rkyv` d'avant le pas 1 ne se relisent plus ; le module V3 n'est pas installé dans `Cortex/.venv`) :
       à faire au moment convenu avec l'utilisateur — un entraînement tournait sur les bases actuelles le 27 octobre au soir.

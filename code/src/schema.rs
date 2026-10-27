@@ -467,9 +467,30 @@ fn target_type<R: Read + ?Sized>(reader: &R, node_id: NodeId) -> Option<NodeId> 
 /// pour tout rôle qui porte des règles `parmi`.
 /// Exemple : `polarité ∈ {non}` : `check_closed_value(m, r, polarité, non)` passe ; `(m, r, polarité, army)` rend `ValueNotAllowed {
 /// role: polarité, value: army }` ; un rôle sans règle (`agent`, qui n'est pas un calque) passe sans rien lire d'autre.
-/// Ce qu'elle fait : le rôle général ; rien s'il n'est pas un calque (seule une entrée porte des règles, D80) ; sinon ses valeurs
-/// résolues : si la liste n'est pas vide, la valeur doit en être.
+/// Ce qu'elle fait : rien si la base n'a aucune règle `parmi` (`OfficeTable::closed_roles`, en cache) ; le rôle général ; rien s'il
+/// n'est pas un calque (seule une entrée porte des règles, D80) ; sinon ses valeurs résolues : si la liste n'est pas vide, la valeur
+/// doit en être.
 pub fn check_closed_value<R: Read + ?Sized>(reader: &R, resolver: Resolver, role_node_id: NodeId, value_node_id: NodeId) -> Result<(), SchemaError> {
+    check_closed_values(reader, resolver, &[(role_node_id, value_node_id)])
+}
+
+/// check_closed_values — À quoi ça sert (D82, D86) : `check_closed_value` pour toutes les parties d'un composé, la table des rôles
+/// fermés lue une fois.
+/// Exemple : `check_closed_values(m, r, &[(agent, chat), (polarité, army)])` rend `ValueNotAllowed { role: polarité, value: army }`.
+/// Ce qu'elle fait : rien si la base n'a aucune règle `parmi` ; sinon `check_one_closed_value` pour chaque paire, dans l'ordre.
+pub fn check_closed_values<R: Read + ?Sized>(reader: &R, resolver: Resolver, parts: &[(NodeId, NodeId)]) -> Result<(), SchemaError> {
+    if parts.is_empty() || !reader.office_table().has_closed_values() {
+        return Ok(()); // aucune règle `parmi` dans la base (le cache de la base, D86 : une lecture atomique)
+    }
+    for &(role_node_id, value_node_id) in parts {
+        check_one_closed_value(reader, resolver, role_node_id, value_node_id)?;
+    }
+    Ok(())
+}
+
+/// check_one_closed_value — Ce qu'elle fait : la vérification d'une paire, la table déjà lue : le rôle général ; rien s'il n'est pas un
+/// calque ; sinon ses valeurs résolues.
+fn check_one_closed_value<R: Read + ?Sized>(reader: &R, resolver: Resolver, role_node_id: NodeId, value_node_id: NodeId) -> Result<(), SchemaError> {
     let general_node_id = general_role(reader, role_node_id);
     if !is_calque(reader, general_node_id) {
         return Ok(());
@@ -655,6 +676,9 @@ pub fn missing_members<R: Read + ?Sized>(reader: &R, resolver: Resolver, calque_
 /// geste rangé avec `put_in(fouetter, recette, Some(geste))` est un `geste` ; sinon `composé` : a une tête ; sinon, si la nature est un
 /// calque, ses règles `par_tête` résolues (par le résolveur) : la tête du nœud a une de ces natures (récursif, borné à 64 têtes).
 pub fn is_nature<R: Read + ?Sized>(reader: &R, resolver: Resolver, node_id: NodeId, nature_node_id: NodeId) -> bool {
+    if has_nature_edge(reader, node_id, nature_node_id) {
+        return true; // le cas courant (`build` est un verbe), sans liste
+    }
     let mut current_node_id = node_id;
     let mut wanted = vec![nature_node_id];
     for _ in 0..64 {
@@ -721,6 +745,9 @@ pub struct OfficeTable {
     pub axis: Vec<NodeId>,
     /// Les rôles qui portent le nombre d'une quantité.
     pub measure: Vec<NodeId>,
+    /// Les calques où une règle `parmi` est rangée (les rôles à valeurs fermées, D82), triés : vide, aucune écriture n'a de valeur
+    /// fermée à vérifier — le cas d'une base sans schéma (T1.18 : 2 M liens).
+    pub closed_roles: Vec<NodeId>,
 }
 
 impl OfficeTable {
@@ -735,7 +762,31 @@ impl OfficeTable {
             lower: office_roles(reader, OFFICE_INFERIEUR),
             axis: office_roles(reader, OFFICE_AXE),
             measure: office_roles(reader, OFFICE_MESURE),
+            closed_roles: closed_roles_uncached(reader),
         }
+    }
+}
+
+/// closed_roles_uncached — Ce qu'elle fait (D86) : les calques des règles `parmi` actives (les sources (structure, `sorte`) de `PARMI`),
+/// sans doublon, triés.
+fn closed_roles_uncached<R: Read + ?Sized>(reader: &R) -> Vec<NodeId> {
+    let mut anchors: Vec<NodeId> = reader
+        .sources_of_family(PARMI, reader.layout().families.structure, SORTE)
+        .into_iter()
+        .filter_map(|rule_node_id| read_rule(reader, rule_node_id))
+        .filter(|rule| rule.count > 0)
+        .map(|rule| rule.anchor)
+        .collect();
+    anchors.sort_unstable();
+    anchors.dedup();
+    anchors
+}
+
+impl OfficeTable {
+    /// has_closed_values — Exemple : vrai dans une base de prose (`polarité`, `cmp`…), faux dans une base sans règle `parmi`. Ce qu'elle
+    /// fait : la liste `closed_roles` n'est pas vide.
+    pub fn has_closed_values(&self) -> bool {
+        !self.closed_roles.is_empty()
     }
 }
 
@@ -913,11 +964,21 @@ impl Takalaya {
         Ok(())
     }
 
+    /// check_values — Ce qu'elle fait : `check_closed_values` sur la base, pour toutes les parties d'un composé (la table lue une fois).
+    pub(crate) fn check_values(&self, parts: &[(NodeId, NodeId)]) -> Result<(), TakalayaError> {
+        check_closed_values(&self.memory, &self.cached_resolver(), parts)?;
+        Ok(())
+    }
+
     /// takes_closed_values — À quoi ça sert : « ce rôle a-t-il des valeurs fermées ? » : un lecteur de Cortex (ou un test) qui reçoit un
     /// texte pour la valeur d'un rôle sait s'il doit le chercher parmi les valeurs du vocabulaire ou dans les mots du texte.
     /// Exemple : `takes_closed_values(polarité)` vrai dans une base de prose ; `takes_closed_values(agent)` faux.
-    /// Ce qu'elle fait : la liste `values` résolue du rôle général n'est pas vide (rien si ce n'est pas un calque).
+    /// Ce qu'elle fait : faux si la base n'a aucune règle `parmi` ; sinon la liste `values` résolue du rôle général n'est pas vide (faux
+    /// si ce n'est pas un calque).
     pub fn takes_closed_values(&self, role_node_id: NodeId) -> bool {
+        if !self.memory.office_table().has_closed_values() {
+            return false; // aucune règle `parmi` dans la base (le cache, D86)
+        }
         let general_node_id = general_role(&self.memory, role_node_id);
         is_calque(&self.memory, general_node_id) && !self.rule_cache.get(&self.memory, general_node_id).values.is_empty()
     }
@@ -1326,6 +1387,9 @@ impl Takalaya {
     /// Exemple : `prose()?.verbe` ; deux appels rendent les mêmes ids.
     /// Ce qu'elle fait : `prose_ids()`, sinon `prose_schema()` puis `prose_ids()` ; le résultat gardé dans le cache.
     pub fn prose(&mut self) -> Result<Prose, TakalayaError> {
+        if let Some(prose) = self.prose_cache {
+            return Ok(prose);
+        }
         if let Some(prose) = self.prose_ids() {
             self.prose_cache = Some(prose);
             return Ok(prose);

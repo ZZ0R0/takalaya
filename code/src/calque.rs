@@ -146,13 +146,9 @@ pub fn ranks_of<R: Read + ?Sized>(reader: &R, role_node_id: NodeId) -> Vec<NodeI
 
 /// general_role — À quoi ça sert (pas 3, D66) : le rôle général d'un rôle de rang ; un rôle sans rang est son propre général.
 /// Exemple : `general_role(m, argument#2)` rend `argument` ; `general_role(m, fonction)` rend `fonction`.
-/// Ce qu'elle fait : la première cible de la tranche (nature, `rang`), sinon le rôle lui-même.
+/// Ce qu'elle fait : la première cible de la tranche (nature, `rang`) (`Read::first_link_of_family`, sans liste), sinon le rôle lui-même.
 pub fn general_role<R: Read + ?Sized>(reader: &R, role_node_id: NodeId) -> NodeId {
-    reader
-        .links_of_family(role_node_id, reader.layout().families.nature, RANG)
-        .first()
-        .map(|&(general_node_id, _)| general_node_id)
-        .unwrap_or(role_node_id)
+    reader.first_link_of_family(role_node_id, reader.layout().families.nature, RANG).unwrap_or(role_node_id)
 }
 
 /// with_ranks — À quoi ça sert (pas 3, D66) : un rôle et tous ses rangs : ce que `matching` cherche quand on lui donne un rôle général.

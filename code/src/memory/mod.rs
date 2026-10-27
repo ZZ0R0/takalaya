@@ -109,12 +109,13 @@ impl Layout {
 pub type CachedRead = std::sync::Arc<dyn std::any::Any + Send + Sync>;
 
 /// Le cache de lecture d'une base (D86) : des résultats calculés par la façade à partir des règles de schéma (les joueurs d'un office,
-/// D83), rangés sous un nœud. `memory/` ne sait pas ce qu'ils valent ; il sait seulement quand les vider : à toute écriture de l'arête
+/// D83 ; les rôles à valeurs fermées, D82), rangés sous un nœud. `memory/` ne sait pas ce qu'ils valent ; il sait seulement quand les vider : à toute écriture de l'arête
 /// de tête d'une règle (`layout.rule` : une règle créée, retirée, réactivée). Pas sauvé, pas copié par `clone_all` : un cache, pas une
 /// donnée — les octets du fichier n'en dépendent pas.
 #[derive(Default)]
 pub struct ReadCache {
-    /// La lecture la plus demandée (la table des offices, lue à chaque `compare`) : une case sans verrou (une lecture atomique).
+    /// La lecture la plus demandée (la table des offices et des rôles fermés, lue à chaque `compare` et à chaque écriture) : une case
+    /// sans verrou (une lecture atomique).
     main: std::sync::OnceLock<CachedRead>,
     entries: std::sync::Mutex<FxHashMap<NodeId, CachedRead>>,
 }
