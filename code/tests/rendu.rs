@@ -1,4 +1,4 @@
-//! Étape 11, pas 13 (D87 à D91) : le rendu par les règles — T11.30 à T11.33.
+//! Étape 11, pas 13 (D87 à D91) : le rendu par les règles — T11.30 à T11.33 ; pas 14 (D106 à D108) : T11.40 à T11.42.
 //! Les tests jouent Cortex : ils écrivent un schéma et ses gabarits par l'API seule (aucune ligne de Rust propre à JSON, à XML ou à
 //! Python), puis lisent le texte que takalaya rend.
 #[path = "common/profile.rs"]
@@ -320,13 +320,13 @@ fn t11_33_chained_versions_and_a_new_function() {
     let _ = (r_nom, r_corps1);
 }
 
-// ═══════════════════════════════ T11.34 — la condition sur le voisin lui-même (D106) ═══════════════════════════════
+// ═══════════════════════════════ T11.40 — la condition sur le voisin lui-même (D106) ═══════════════════════════════
 
-/// T11.34 — un terme sans chemin désigne le sujet lui-même : `{?←~vide}` lit le type du voisin précédent, `{?←!}` son absence. La
+/// T11.40 — un terme sans chemin désigne le sujet lui-même : `{?←~vide}` lit le type du voisin précédent, `{?←!}` son absence. La
 /// ligne vide qu'une définition met devant elle n'est écrite que si elle a un voisin précédent qui n'est ni une ligne vide ni une note
 /// (le cas de `schéma:python` : les lignes vides et les commentaires sont des nœuds du bloc, Cortex PLAN-AGENT §11.7).
 #[test]
-fn t11_34_condition_on_the_neighbour_itself() {
+fn t11_40_condition_on_the_neighbour_itself() {
     let mut t = Takalaya::new("en", FAMILIES);
     let s = Schema::new(&mut t, "schéma:bloc");
     let (bloc, instr, def, vide, note) = (s.ty(&mut t, "bloc"), s.ty(&mut t, "instr"), s.ty(&mut t, "déf"), s.ty(&mut t, "vide"), s.ty(&mut t, "note"));
@@ -360,12 +360,12 @@ fn t11_34_condition_on_the_neighbour_itself() {
     assert_eq!(rendre(&mut t, &[deux, x]), "\n\nx = 1");
 }
 
-// ═══════════════════════════════ T11.35 — un nœud fait de blancs garde son texte (D107) ═══════════════════════════════
+// ═══════════════════════════════ T11.41 — un nœud fait de blancs garde son texte (D107) ═══════════════════════════════
 
-/// T11.35 — les lignes vides d'un bloc sont un nœud dont l'étendue est leur texte (`\n\n`) : une instruction neuve insérée après elles,
+/// T11.41 — les lignes vides d'un bloc sont un nœud dont l'étendue est leur texte (`\n\n`) : une instruction neuve insérée après elles,
 /// le nœud déplacé ailleurs, puis consolidé : jamais de blancs doublés ni perdus ; après `fold_into`, son étendue est encore son texte.
 #[test]
-fn t11_35_a_node_made_of_blanks_keeps_its_text() {
+fn t11_41_a_node_made_of_blanks_keeps_its_text() {
     let mut t = Takalaya::new("en", FAMILIES);
     let s = Schema::new(&mut t, "schéma:bloc");
     let (fichier, instr, vide) = (s.ty(&mut t, "fichier"), s.ty(&mut t, "instr"), s.ty(&mut t, "vide"));
@@ -416,13 +416,13 @@ fn t11_35_a_node_made_of_blanks_keeps_its_text() {
     assert_eq!(t.render_source(file, Some(v)).unwrap(), texte_neuf);
 }
 
-// ═══════════════════════════════ T11.36 — les noms d'une version (D108) ═══════════════════════════════
+// ═══════════════════════════════ T11.42 — les noms d'une version (D108) ═══════════════════════════════
 
-/// T11.36 — une variable neuve dénotée dans une version se résout à travers elle (pas dans la base avant `fold_into`, puis dans la
+/// T11.42 — une variable neuve dénotée dans une version se résout à travers elle (pas dans la base avant `fold_into`, puis dans la
 /// base) ; `rewind_version` l'oublie ; un calque déplacé (une méthode sortie de sa classe) a son `dans→` et son nom dans le nouveau
 /// parent ; refus : un nom pris, un parent descendant du calque.
 #[test]
-fn t11_36_the_names_of_a_version() {
+fn t11_42_the_names_of_a_version() {
     let mut t = Takalaya::new("en", FAMILIES);
     let s = Schema::new(&mut t, "schéma:mini");
     let (fichier, classe, fonction, variable) = (s.ty(&mut t, "fichier"), s.ty(&mut t, "classe"), s.ty(&mut t, "fonction"), s.ty(&mut t, "variable"));

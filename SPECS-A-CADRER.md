@@ -2491,12 +2491,12 @@ lui-même : impossible de demander « le voisin est-il une `ligne_vide` ? » ni 
 est écrit (`←~T`, `→~T`). D'où : `{?←~ligne_vide}` (le voisin précédent est une ligne vide ; un sous-type compte, D81), `{?←}` (il y a
 un voisin précédent), `{?←!}` (il n'y en a pas). Rien d'autre ne change ; un gabarit qui ne s'en sert pas s'écrit comme avant.
 
-**Exemple** (T11.34, un schéma sans Python : `déf` = `{?←~vide|←~note|←!}{:}\N{;}\ndef {attribut:texte}`) : [`x = 1`, `def f`] →
+**Exemple** (T11.40, un schéma sans Python : `déf` = `{?←~vide|←~note|←!}{:}\N{;}\ndef {attribut:texte}`) : [`x = 1`, `def f`] →
 `x = 1` / ligne vide / `def f` ; [`def f`, `x = 1`] → pas de ligne vide ; [`x = 1`, `vide{lignes: 2}`, `def f`] → deux lignes vides
 (celles du nœud) ; [`x = 1`, `note « aide »`, `def f`] → collé ; [`x = 1`, `vide{lignes: 0}`, `def f`] → collé (« aucune ligne vide
 ici », là où la règle en mettrait une).
 
-**Codé** : `render.rs` (`path` accepte le chemin vide ; `path_targets` rend le sujet). Test T11.34. Côté Cortex, les gabarits de
+**Codé** : `render.rs` (`path` accepte le chemin vide ; `path_targets` rend le sujet). Test T11.40. Côté Cortex, les gabarits de
 `fonction` et `classe` de `schéma:python` s'en servent (`poc/code_python/schema.py`, `STYLES`).
 
 ## D107 — Un nœud fait de blancs garde son texte ; un nœud écrit seul perd un seul saut de tête ; `version_set` est un compte exact `✅` · codé (28 octobre 2026)
@@ -2522,13 +2522,13 @@ voyait encore le nœud.
    vides d'un nœud `ligne_vide` en tête d'un fichier restent.
 3. **`version_set` est un compte exact** : l'ajout que l'étape ouverte portait déjà sur l'arête est ramené à 0 (comme `version_put`, D78).
 
-**Exemple** (T11.35) : `x = 1` / ligne vide / `y = 2`, les lignes vides `vide{lignes: 2}` d'étendue `\n\n` (octets 5 à 7) ; une version
+**Exemple** (T11.41) : `x = 1` / ligne vide / `y = 2`, les lignes vides `vide{lignes: 2}` d'étendue `\n\n` (octets 5 à 7) ; une version
 insère `z = 3` après elles → `x = 1` / ligne vide / `z = 3` / `y = 2` ; consolidée, l'étendue des lignes vides est encore `\n\n` ; une
 seconde version les range après `z` → `x = 1` / `z = 3` / ligne vide / `y = 2` ; lier `w` en corps#4 puis le délier dans la même étape :
 le texte ne change pas.
 
 **Codé** : `render.rs` (`source_starts_blank`, `without_trailing`, `record`, `append_trimmed`, `render_alone`), `version.rs`
-(`version_link`). Tests T11.34 (le saut de tête) et T11.35 ; T11.32 suit le gabarit de `fonction` de Cortex (`{?←}\N{;}` : une ligne
+(`version_link`). Tests T11.40 (le saut de tête) et T11.41 ; T11.32 suit le gabarit de `fonction` de Cortex (`{?←}\N{;}` : une ligne
 vide seulement après un voisin). 175 tests, clippy 0 avec et sans `--features python`, Python 13/13.
 
 ## D108 — Les noms d'une version : une variable neuve dénotée, un calque déplacé, la résolution à travers la version `✅` · codé (28 octobre 2026)
@@ -2552,7 +2552,7 @@ changent (`délier C corps#1`, `lier fichier corps#3`), pas son `dans→` : `cal
 4. `version_resolve_name(v, nom, depuis)` : la recherche de portée de la base (`resolve_scoped`, avec ses règles `invisible_depuis` et
    `puis`) sur le lecteur de la version, chaque portée lue avec les changements de noms de la version.
 
-**Exemple** (T11.36) : la version dénote `total` dans `f` : `version_resolve_name(v, "total", f)` rend la variable, `resolve_name` non ;
+**Exemple** (T11.42) : la version dénote `total` dans `f` : `version_resolve_name(v, "total", f)` rend la variable, `resolve_name` non ;
 un second `total` dans `f` est refusé ; la méthode `normaliser` déplacée de `C` au fichier : `version_resolve_name(v, "normaliser", C)`
 la trouve dans le fichier ; `rewind_version` oublie le déplacement, pas la variable (une étape gelée) ; après `fold_into` :
 `calque_parent(normaliser) = m.py`, `C` ne la liste plus.
