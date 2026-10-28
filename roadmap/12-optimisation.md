@@ -48,8 +48,21 @@ cargo test --release --test moyeux -- --ignored --nocapture --test-threads=1    
 - [x] **Pas 9 — l'allocateur (D103)** : features `jemalloc` / `mimalloc` ; mêmes octets ; par le module Python, `load` −23 % ;
       proposé : `cargo build --profile dist --features python,jemalloc` pour le module installé (mimalloc : deux fois la mémoire).
 
+## Ce qui reste
+
+- Le choix de l'allocateur du module installé (D103, proposé : jemalloc).
+- `export_snapshot` passe encore par `to_bytes` (tout en mémoire avant l'écriture) ; à faire comme `save` si une copie de Wikipédia est
+  demandée.
+- La nuit, à 200 000 événements (6,6 s) : la construction du calque des similaires (3,58 M `link` dans une mémoire creuse, un fil, ~2 s)
+  et son versement ; reste quadratique dans les moyeux (1,08 × 10⁹ visites), mais en mémoire bornée.
+- Le pli : `Fold::matching` lit encore toutes les listes (la forme d'avant D102) ; `Fold::closests` hache ses candidats.
+- Mesurer sur la canonique réelle une fois la bascule faite (`2wiki-contextes` reconstruite en V3) : MOY.1 à MOY.4 sur une base générée
+  ne remplacent pas cette mesure.
+
 ## Ce que ça change pour Cortex
 
 D92 change le format des tables : toute base V3 écrite avant est à refaire. La bascule V3 de Cortex (PLAN-REFLEXION §4.3) n'est pas faite :
 les bases à reconstruire sont celles de la bascule elle-même (`2wiki-contextes`, `2wiki-tout`) et les bases du code Python
-(`poc/data/code_python/v3/`, 4,8 s).
+(`poc/data/code_python/v3/`, 4,8 s). À la bascule : `closests(n)[:5]` → `closests(n, 5)`, `sources_all(n)[:200]` → `sources_all(n, 200)`
+(D95) ; l'écrivain de l'ingestion en `event_batch` / `accumulate_batch` (D101) ; les programmes qui lisent en `Archive.open` (le gel D92
+rend les tranches de l'archive aussi rapides que la base chargée) ; le module en `--profile dist` (D97), avec l'allocateur choisi (D103).

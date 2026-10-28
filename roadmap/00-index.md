@@ -202,7 +202,9 @@ Les **noms** de l'API sont fixés (D20) parce que les tests les appellent. La
                                         (28 octobre 2026)
    │
 ÉTAPE 12  le plan 1 d'optimisation      base à moyeux (MOY.1–MOY.4), gel des tables (D92), la nuit aux k
-          (12-optimisation.md)          meilleurs et sans copie (D93, D94), …                         🟡 (28 octobre 2026)
+          (12-optimisation.md)          meilleurs et sans copie (D93, D94), lectures limitées (D95), pli
+                                        par plage (D96), profil dist (D97), save / load (D98), GIL (D99),
+                                        occurrence_in (D100), lots (D101), matching (D102), allocateur (D103) ✅ (28 octobre 2026)
 ```
 
 Chaque étape ne dépend que de ce qui est au-dessus. **On ne passe à la suivante que
