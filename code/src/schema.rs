@@ -210,6 +210,13 @@ pub(crate) fn is_entry_nature<R: Read + ?Sized>(reader: &R, node_id: NodeId) -> 
     has_nature_edge(reader, node_id, TYPE) || has_nature_edge(reader, node_id, ROLE)
 }
 
+/// has_entry_nature — Ce qu'elle fait (D76, D133) : le filtre de `schema_entry`, lu à travers n'importe quel lecteur (la base, l'archive) :
+/// pour `NOTION`, un nœud qui n'est ni un type ni un rôle (une valeur) ; sinon, un nœud qui a l'arête `est→ nature`.
+#[inline]
+pub(crate) fn has_entry_nature<R: Read + ?Sized>(reader: &R, node_id: NodeId, nature_node_id: NodeId) -> bool {
+    if nature_node_id == NOTION { !is_entry_nature(reader, node_id) } else { has_nature_edge(reader, node_id, nature_node_id) }
+}
+
 /// is_schema_entry — À quoi ça sert (D80) : « ce nœud est-il un type ou un rôle d'un schéma ? » : seule une entrée range des règles,
 /// hérite, et peut en contenir d'autres.
 /// Exemple : vrai pour `fonction` et `asynchrone` de `schéma:python`, pour `polarité` de `schéma:prose` ; faux pour `agent` tant que
@@ -1144,13 +1151,10 @@ impl Takalaya {
     /// nature` — pour `NOTION`, celui qui n'est ni un type ni un rôle (une valeur).
     pub fn schema_entry(&self, container_node_id: NodeId, name: &str, nature_node_id: NodeId) -> Option<NodeId> {
         let label_id = self.symbols.label_of(VOCABULARY, name)?;
-        self.symbols.scoped_candidates(VOCABULARY, label_id, container_node_id).into_iter().find(|&node_id| {
-            if nature_node_id == NOTION {
-                !is_entry_nature(&self.memory, node_id)
-            } else {
-                has_nature_edge(&self.memory, node_id, nature_node_id)
-            }
-        })
+        self.symbols
+            .scoped_candidates(VOCABULARY, label_id, container_node_id)
+            .into_iter()
+            .find(|&node_id| has_entry_nature(&self.memory, node_id, nature_node_id))
     }
 
     /// schema_type — Exemple (D76) : `schema_type(python, "paramètre")` rend le type `paramètre`. Ce qu'elle fait : `schema_entry(…,

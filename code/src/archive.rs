@@ -577,6 +577,11 @@ impl ArchivedView {
         calque::parent(self, node_id)
     }
 
+    /// root_calques — Exemple (D134) : les calques sans parent, triés par id, lus dans le fichier. Ce qu'elle fait : `calque::roots`.
+    pub fn root_calques(&self) -> Vec<NodeId> {
+        calque::roots(self)
+    }
+
     /// calque_path — Exemple : `[est_date, dates, poc]`. Ce qu'elle fait : `calque::path`.
     pub fn calque_path(&self, node_id: NodeId) -> Vec<NodeId> {
         calque::path(self, node_id)
@@ -617,6 +622,16 @@ impl ArchivedView {
     /// offices — Exemple (D83) : `offices(OFFICE_NEGATION)` rend `[(r, polarité, Some(non))]`. Ce qu'elle fait : `schema::offices`.
     pub fn offices(&self, office_node_id: NodeId) -> Vec<(NodeId, NodeId, Option<NodeId>)> {
         crate::schema::offices(self, office_node_id)
+    }
+
+    /// schema_entry — Exemple (D76, D133) : `schema_entry(python, "paramètre", TYPE)` rend le type, lu dans le fichier. Ce qu'elle
+    /// fait : la règle de `Takalaya::schema_entry` : les candidats de la portée propre du calque dans la table du vocabulaire archivée
+    /// (`scoped_candidates`), gardé le premier de cette nature (`schema::has_entry_nature`).
+    pub fn schema_entry(&self, container_node_id: NodeId, name: &str, nature_node_id: NodeId) -> Option<NodeId> {
+        let label_id = self.label_of(VOCABULARY, name)?;
+        self.scoped_candidates(VOCABULARY, label_id, container_node_id)
+            .into_iter()
+            .find(|&node_id| crate::schema::has_entry_nature(self, node_id, nature_node_id))
     }
 
     /// calque_schema — Exemple : `calque_schema(est_date)` rend `Some(schéma:python)`. Ce qu'elle fait : `schema::schema_of`.
@@ -1009,6 +1024,23 @@ impl Archives {
     /// chaque base, globalisé ; le premier trouvé.
     pub fn role(&self, name: &str) -> Option<GlobalId> {
         self.views.iter().enumerate().find_map(|(base_index, view)| view.role(name).map(|node_id| self.globalize(base_index, node_id)))
+    }
+
+    /// root_calques — Exemple (D134) : les calques sans parent de chaque base, en ids globaux. Ce qu'elle fait : l'union des
+    /// `root_calques()` de chaque base, globalisés (un schéma nommé dans le vocabulaire est le même id partout), triée, sans doublon.
+    pub fn root_calques(&self) -> Vec<GlobalId> {
+        let mut root_ids: Vec<GlobalId> =
+            self.views.iter().enumerate().flat_map(|(base_index, view)| self.ids_of(base_index, view.root_calques())).collect();
+        root_ids.sort_unstable();
+        root_ids.dedup();
+        root_ids
+    }
+
+    /// render_rules — Exemple (D133) : la ligne d'un fait de la base 1, écrite par les gabarits de la base 1. Ce qu'elle fait :
+    /// `ArchivedView::render_rules` dans la base de l'id (`home`) ; un id hors des bases rend `NoText` (son id local).
+    pub fn render_rules(&self, global_id: GlobalId) -> Result<String, TakalayaError> {
+        let (_, view, node_id) = self.home(global_id).ok_or(TakalayaError::NoText(decompose(global_id).1))?;
+        view.render_rules(node_id)
     }
 
     /// roles — Exemple : les 23 rôles réservés, puis chaque rôle du run une seule fois (par le nom), triés. Ce qu'elle fait : l'union des

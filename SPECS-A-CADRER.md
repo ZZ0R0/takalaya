@@ -3176,3 +3176,51 @@ part puis recopié : cette première façon coûtait 3 à 7 %) ; `render_source`
 gabarits sans coupure) et le neuf lancés en même temps sur deux cœurs : neuf / ancien 0,986, 0,987, 0,974. **Codé** : `render.rs`
 (`TermKind::Fits`, `fits_limit`, `fits_from`, `Form::Lines`, `Form::Fill`, `Piece::Align`, `Out::column`, `Out::at_column`, `Out::append`,
 `Renderer::width`, `fill_width`, `render_rules`). Cortex garde un repli pour un module d'avant D131 (`schema.sans_coupure`).
+
+# 21. Les lectures du plan 2 de Cortex (28 octobre 2026) — D133, D134
+
+Le cas : le plan 2 de Cortex (`Cortex/docs/PLAN-REFLEXION.md` §13.7) lit une base à deux calques (`poc/data/calques/code-et-tests.rkyv`,
+158 Mo, 491 044 ids : le code de `poc/` et le calque `résultats pytest`) ; il la chargeait (`Takalaya.load`, ≈ 1 s) pour la seule raison
+que la ligne d'un fait n'était écrite par takalaya (`render_rules`) que sur une base chargée, et il parcourait tous ses ids pour trouver
+les calques sans parent d'où part `resolve <chemin>`.
+
+## D133 — Le rendu par les règles lu dans l'archive : `ArchivedView::render_rules`, `render_node` `✅` · codé (28 octobre 2026)
+
+**La règle.** Le moteur de rendu (`Renderer`, `render.rs`) lit sa base par le trait `RenderBase` : le nom affiché, l'étendue et le texte
+source, les sources d'un nœud dans une famille, la règle `rendu` résolue d'un type, l'entrée d'un schéma par nom et nature (D76) ; ses
+autres lectures passent par le trait `Read` de la base (`RenderBase::Reader`). Deux implémentations : `Takalaya` (le cache des règles
+résolues, comme avant) et `ArchivedView` (les mêmes lectures dans le fichier ; la règle `rendu` par `schema::resolve`, que le moteur garde
+une fois par type et par appel). Le moteur est générique (monomorphisé), pas un objet de trait : la base chargée ne paie aucun appel
+virtuel de plus. Lectures neuves : `ArchivedView::render_rules(nœud)` (la règle de `Takalaya::render_rules` sans version, la largeur
+D131 lue dans le texte du fichier du nœud), `ArchivedView::render_node(nœud)` (sans version : le texte source d'un nœud qui a une étendue,
+le gabarit sinon), `ArchivedView::schema_entry`, `Archives::render_rules(id global)` (dans la base de l'id, par ses gabarits).
+`compile_template` devient une fonction générique ; le filtre de `schema_entry` est partagé (`schema::has_entry_nature`).
+
+**Ce qui n'est pas fait.** Une archive n'a pas de version (elle est en lecture seule) : `render_source` d'une archive reste le texte
+gardé, et le pont refuse un numéro de version (`Archive.render_rules(n, v)` lève `NoVersion`) ; la signature est celle de
+`Takalaya.render_rules(n, version=None)`, pour que Cortex appelle l'une ou l'autre sans changer son code.
+
+**Exemple** (T11.64) : le fichier `m.py` de `mini` et un calque `conversation → tour 1` de faits ; `fait{sujet: my sister, valeur:
+Paule}` de gabarit `{sujet} = {valeur}` : l'archive rend `my sister = Paule` ; pour chaque id, `render_rules` et `render_node` de
+l'archive rendent ce que rend la base chargée (le même texte ou la même erreur). **Sur la base réelle** (T11.66, ignoré) : les 491 043 ids
+rendus par les deux, **identiques** (489 403 textes, 1 640 refus `NoText`) ; une ligne de fait (20 666 composés sans étendue rendus sur une
+ligne) : 2,9 µs sur la base chargée, 4,7 µs sur l'archive. **Le chemin existant** : `render_rules` de tous les ids de la base chargée,
+avant / après (même machine, en alternance) : 21,76 / 22,12 s, 21,91 s / — (voir le rapport de Cortex
+`docs/rapports-agents/2026-10-28-takalaya-lectures-plan2.md`).
+
+## D134 — Les calques racines : `root_calques` `✅` · codé (28 octobre 2026)
+
+**La règle.** `root_calques()` rend les calques sans parent, triés par id, sans doublon. Les calques se lisent dans la table entrante de
+`calque` (chaque calque porte `est→ calque`, D63) ; on garde ceux dont `calque::parent` ne rend rien. Le coût est le nombre de calques,
+pas le nombre d'ids ; l'ordre ne dépend que des ids. Fonction générique `calque::roots` (base, archive) ; `Takalaya::root_calques`,
+`ArchivedView::root_calques`, `Archives::root_calques` (l'union des bases, en ids globaux, triée).
+
+**Ce qui n'est pas fait.** Pas d'index nom → calque : avec la liste des racines (4 sur la base réelle), un chemin
+`poc/ingestion/dates.py` se résout par un `resolve_name` par morceau, sans parcourir d'id. Pas de liste rangée dans le fichier (le format
+ne change pas) : elle se calcule à la demande.
+
+**Exemple** (T11.65) : `poc`, `résultats pytest` et le schéma `schéma:essai` sont des racines ; `dates.py`, `est_date`, le type `ligne`,
+une notion rangée ne le sont pas ; la liste = le parcours de tous les ids, sur la base et sur l'archive ; `résultats pytest` déplacé sous
+`poc` dans une version puis `fold_into` n'en est plus une. **Sur la base réelle** (T11.66) : 4 racines (`schéma:python`, `cortex-poc`,
+`schéma:exécution`, `résultats pytest`), 4,4 ms sur la base chargée, 11,2 ms sur l'archive, contre 42 ms pour le parcours des 491 044 ids
+en Rust (≈ 150 ms en Python par le pont).

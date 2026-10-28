@@ -17,8 +17,9 @@ use crate::layer::{Fold, Read};
 use crate::memory::Memory;
 use crate::reserved::{ROLE, TYPE};
 use crate::schema::{is_a_type, resolve, SchemaError};
+use crate::archive::ArchivedView;
 use crate::version::VersionId;
-use crate::{NodeId, Takalaya, TakalayaError};
+use crate::{Count, NodeId, Takalaya, TakalayaError};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -929,9 +930,11 @@ type Targets = FxHashMap<NodeId, Vec<(f64, NodeId)>>;
 type TemplateCache = FxHashMap<(NodeId, Side), Option<Rc<Template>>>;
 
 /// Le moteur de rendu d'un fichier (ou d'un nœud) : la base, la version et ce qu'elle a changé, les caches d'une écriture.
-pub(crate) struct Renderer<'t> {
-    t: &'t Takalaya,
-    base: &'t Memory,
+pub(crate) struct Renderer<'t, B: RenderBase> {
+    /// La base lue (D133) : la base chargée (`Takalaya`) ou l'archive mappée (`ArchivedView`) ; ses noms, ses étendues, ses gabarits.
+    base: &'t B,
+    /// Ses lectures du trait `Read` (`Memory`, ou l'archive elle-même).
+    memory: &'t B::Reader,
     fold: Option<Fold<'t>>,
     /// Les seules règles : aucun texte source (`render_rules`).
     rules_only: bool,
@@ -960,20 +963,47 @@ pub(crate) struct Renderer<'t> {
     depth: RefCell<usize>,
 }
 
-impl<'t> Renderer<'t> {
+impl<'t> Renderer<'t, Takalaya> {
     /// new — À quoi ça sert : préparer l'écriture d'un fichier (ou d'un nœud hors fichier) telle qu'une version la voit.
     /// Exemple : `Renderer::new(t, Some(dates), Some(v), false)` ; `.render_file()` rend le texte de `dates.py` vu par `v`.
     /// Ce qu'elle fait : le pli de la version, ses remplacements (et leur miroir : nœud neuf → ancien, parents reconstruits
-    /// compris), ses textes ; puis, pour le fichier, les éditions : chaque ancien nœud remplacé, et chaque nœud touché par la version
-    /// dont le gabarit lu sur la base et sur la version ne donne pas la même suite (D89 point 4).
-    pub(crate) fn new(t: &'t Takalaya, file: Option<NodeId>, version_id: Option<VersionId>, rules_only: bool) -> Result<Renderer<'t>, TakalayaError> {
-        let (fold, replacements, texts, rebuilt, touched) = match version_id {
+    /// compris), ses textes ; puis `with_version` (render.rs, générique sur la base).
+    pub(crate) fn new(t: &'t Takalaya, file: Option<NodeId>, version_id: Option<VersionId>, rules_only: bool) -> Result<Renderer<'t, Takalaya>, TakalayaError> {
+        match version_id {
             Some(version_id) => {
                 let data = t.version_render_data(version_id)?;
-                (Some(t.version_reader(version_id)?), data.replacements, data.texts, data.rebuilt, data.touched)
+                let fold = t.version_reader(version_id)?;
+                Renderer::with_version(t, file, rules_only, Some(fold), data.replacements, data.texts, data.rebuilt, data.touched)
             }
-            None => (None, FxHashMap::default(), FxHashMap::default(), Vec::new(), FxHashSet::default()),
-        };
+            None => Renderer::without_version(t, file, rules_only),
+        }
+    }
+}
+
+impl<'t, B: RenderBase> Renderer<'t, B> {
+    /// without_version — À quoi ça sert (D133) : préparer l'écriture d'un nœud tel que la base le garde, sans version : la seule forme
+    /// qu'une archive connaît (elle est en lecture seule).
+    /// Exemple : `Renderer::without_version(&vue, None, true)?.render_alone(fait)` rend la ligne d'un fait par son gabarit, lue dans
+    /// le fichier mappé ; la même que `Renderer::new(&t, None, None, true)` sur la base chargée.
+    /// Ce qu'elle fait : `with_version` sans pli, sans remplacement, sans texte, sans nœud touché.
+    pub(crate) fn without_version(base: &'t B, file: Option<NodeId>, rules_only: bool) -> Result<Renderer<'t, B>, TakalayaError> {
+        Renderer::with_version(base, file, rules_only, None, FxHashMap::default(), FxHashMap::default(), Vec::new(), FxHashSet::default())
+    }
+
+    /// with_version — Ce qu'elle fait : le moteur prêt à écrire : le miroir des remplacements (nœud neuf → ancien, parents reconstruits
+    /// compris) ; puis, pour un fichier, les éditions : chaque ancien nœud remplacé, et chaque nœud touché par la version dont le
+    /// gabarit lu sur la base et sur la version ne donne pas la même suite (D89 point 4).
+    #[allow(clippy::too_many_arguments)]
+    fn with_version(
+        base: &'t B,
+        file: Option<NodeId>,
+        rules_only: bool,
+        fold: Option<Fold<'t>>,
+        replacements: FxHashMap<NodeId, NodeId>,
+        texts: FxHashMap<NodeId, Box<str>>,
+        rebuilt: Vec<(NodeId, NodeId)>,
+        touched: FxHashSet<NodeId>,
+    ) -> Result<Renderer<'t, B>, TakalayaError> {
         let mut origins: FxHashMap<NodeId, NodeId> = FxHashMap::default();
         for (&old_node_id, &new_node_id) in &replacements {
             origins.insert(new_node_id, old_node_id);
@@ -983,10 +1013,10 @@ impl<'t> Renderer<'t> {
             origins.entry(rebuilt_node_id).or_insert(old_node_id);
             rebuilt_origins.entry(rebuilt_node_id).or_insert(old_node_id);
         }
-        let source = file.and_then(|file_node_id| t.memory.source(file_node_id)).unwrap_or("");
+        let source = file.and_then(|file_node_id| base.source(file_node_id)).unwrap_or("");
         let mut renderer = Renderer {
-            t,
-            base: &t.memory,
+            base,
+            memory: base.reader(),
             fold,
             rules_only,
             file,
@@ -1039,7 +1069,7 @@ impl<'t> Renderer<'t> {
     fn reader(&self, side: Side) -> &dyn Read {
         match (side, &self.fold) {
             (Side::Version, Some(fold)) => fold,
-            _ => self.base,
+            _ => self.memory,
         }
     }
 
@@ -1098,11 +1128,11 @@ impl<'t> Renderer<'t> {
             return Ok(cached.clone());
         }
         let template_node_id = match side {
-            Side::Base => self.t.resolved_template(type_node_id),
+            Side::Base => self.base.resolved_template(type_node_id),
             Side::Version => resolve(reader, type_node_id).template,
         };
-        let template = match template_node_id.and_then(|template_node_id| self.t.name(template_node_id)) {
-            Some(text) => Some(Rc::new(self.t.compile_template(type_node_id, text).map_err(|message| {
+        let template = match template_node_id.and_then(|template_node_id| self.base.name(template_node_id)) {
+            Some(text) => Some(Rc::new(compile_template(self.base, type_node_id, text).map_err(|message| {
                 TakalayaError::Schema(SchemaError::BadTemplate { anchor: type_node_id, message })
             })?)),
             None => None,
@@ -1116,8 +1146,8 @@ impl<'t> Renderer<'t> {
         if let Some(&known) = self.generals.borrow().get(&role_node_id) {
             return known;
         }
-        let general_node_id = general_role(self.base, role_node_id);
-        let rank = if general_node_id == role_node_id { 0.0 } else { self.base.numeric(role_node_id).unwrap_or(0.0) };
+        let general_node_id = general_role(self.memory, role_node_id);
+        let rank = if general_node_id == role_node_id { 0.0 } else { self.memory.numeric(role_node_id).unwrap_or(0.0) };
         self.generals.borrow_mut().insert(role_node_id, (general_node_id, rank));
         (general_node_id, rank)
     }
@@ -1216,7 +1246,7 @@ impl<'t> Renderer<'t> {
     }
 
     fn evaluate_term(&self, term: &Term, frame: &Frame) -> bool {
-        let name_is = |targets: &[NodeId], value: &str| targets.first().and_then(|&node_id| self.t.name(node_id)).is_some_and(|name| name == value);
+        let name_is = |targets: &[NodeId], value: &str| targets.first().and_then(|&node_id| self.base.name(node_id)).is_some_and(|name| name == value);
         match &term.kind {
             TermKind::Present(path) => !self.path_targets(path, term.sibling, frame).is_empty(),
             TermKind::Absent(path) => self.path_targets(path, term.sibling, frame).is_empty(),
@@ -1226,7 +1256,7 @@ impl<'t> Renderer<'t> {
             TermKind::TypeIs(path, expected_type_node_id) => {
                 let targets = self.path_targets(path, term.sibling, frame);
                 targets.len() == 1
-                    && type_of(self.reader(frame.side), targets[0]).is_some_and(|type_node_id| is_a_type(self.base, type_node_id, *expected_type_node_id))
+                    && type_of(self.reader(frame.side), targets[0]).is_some_and(|type_node_id| is_a_type(self.memory, type_node_id, *expected_type_node_id))
             }
             TermKind::Mode(mode) => match term.sibling {
                 Sibling::Own => frame.ctx.mode.as_deref() == Some(mode.as_str()),
@@ -1244,7 +1274,7 @@ impl<'t> Renderer<'t> {
                 Piece::Prec(PrecDecl::Fixed(number)) => return Some(*number),
                 Piece::Prec(PrecDecl::ByRole(role, table)) => {
                     let targets = self.role_targets(*role, frame, frame.node);
-                    let name = targets.first().and_then(|&(_, node_id)| self.t.name(node_id));
+                    let name = targets.first().and_then(|&(_, node_id)| self.base.name(node_id));
                     return name.and_then(|name| table.iter().find(|(value, _)| value == name).map(|&(_, number)| number));
                 }
                 Piece::Cond(condition, then_pieces, else_pieces) => {
@@ -1350,7 +1380,7 @@ impl<'t> Renderer<'t> {
                 }
                 Piece::Newline => sink.text("\n"),
                 Piece::OwnName => {
-                    if let Some(name) = self.t.name(frame.node) {
+                    if let Some(name) = self.base.name(frame.node) {
                         sink.text(name);
                     }
                 }
@@ -1508,7 +1538,7 @@ impl<'t> Renderer<'t> {
                 }
             }
             Form::Repeat(text) => {
-                let count = self.reader(frame.side).numeric(targets[0].1).or_else(|| self.t.name(targets[0].1).and_then(|name| name.parse().ok())).unwrap_or(0.0);
+                let count = self.reader(frame.side).numeric(targets[0].1).or_else(|| self.base.name(targets[0].1).and_then(|name| name.parse().ok())).unwrap_or(0.0);
                 for _ in 0..(count.max(0.0) as usize).min(GUARD) {
                     sink.text(text);
                 }
@@ -1604,7 +1634,7 @@ impl<'t> Renderer<'t> {
             }
             Sink::Trace(tokens) => {
                 if self.is_leaf(node_id, side)? {
-                    push_text(tokens, self.t.name(node_id).unwrap_or(""));
+                    push_text(tokens, self.base.name(node_id).unwrap_or(""));
                     return Ok(());
                 }
                 let prefix = self.prefix_of(node_id, side, ctx)?;
@@ -1867,7 +1897,7 @@ impl<'t> Renderer<'t> {
         if self.template_of(node_id, self.side())?.is_some() {
             return self.render_rule(node_id, self.side(), ctx, out);
         }
-        if let Some(name) = self.t.name(node_id) {
+        if let Some(name) = self.base.name(node_id) {
             out.push(name);
             out.record(node_id, start);
             return Ok(());
@@ -1885,14 +1915,14 @@ impl<'t> Renderer<'t> {
         let side = self.side();
         let template = self.template_of(replacement_node_id, side)?;
         if template.is_none() {
-            if let Some(name) = self.t.name(replacement_node_id) {
+            if let Some(name) = self.base.name(replacement_node_id) {
                 out.push(name);
                 out.record(replacement_node_id, start);
                 return Ok(());
             }
             return Err(TakalayaError::NoText(replacement_node_id));
         }
-        let same_type = type_of(self.reader(side), replacement_node_id) == type_of(self.base, old_node_id);
+        let same_type = type_of(self.reader(side), replacement_node_id) == type_of(self.memory, old_node_id);
         // D125 : un nœud fait de blancs (une ligne vide) n'est pas réécrit au plus près : ses blancs de tête, rangés dans le texte de
         // son parent, sont tout son texte — les deux suites seraient vides et le texte source de l'ancien serait recopié
         if same_type && !self.source_starts_blank(old_node_id) && self.hybrid(old_node_id, replacement_node_id, ctx, out)? {
@@ -1939,7 +1969,7 @@ impl<'t> Renderer<'t> {
         let indent = self.line_indent(start);
         // une garde contre la réentrée (le parent lu pour son contexte contient ce nœud) : le contexte de la ligne en attendant
         self.contexts.borrow_mut().insert(node_id, Ctx { indent: indent.clone(), ..Ctx::default() });
-        let families = self.base.layout().families;
+        let families = self.memory.layout().families;
         let mut parents: Vec<(u32, NodeId)> = Vec::new();
         for family in [families.structure, families.stats] {
             for (parent_node_id, _) in self.base.sources_all(node_id, family) {
@@ -2455,21 +2485,142 @@ fn longest_common(left: &[NodeId], right: &[NodeId]) -> Vec<(usize, usize)> {
     pairs
 }
 
-impl Takalaya {
-    /// compile_template — À quoi ça sert (D87, D88) : lire le gabarit d'un type, ses noms cherchés dans le schéma du type : le calque
-    /// du type, puis ceux qui le contiennent jusqu'au schéma (un rôle propre à un type, D80).
-    /// Exemple : `compile_template(renvoi, "\\nreturn[ {valeur}]")` rend le gabarit ; `"{valuer}"` rend « rôle inconnu « valuer » ».
-    /// Ce qu'elle fait : `parse_template` avec deux recherches par `schema_entry` (nature rôle, nature type) le long de `path`.
-    pub(crate) fn compile_template(&self, type_node_id: NodeId, text: &str) -> Result<Template, String> {
-        let containers = path(&self.memory, type_node_id);
-        let role_of = |name: &str| containers.iter().find_map(|&container_node_id| self.schema_entry(container_node_id, name, ROLE));
-        let type_of_name = |name: &str| containers.iter().find_map(|&container_node_id| self.schema_entry(container_node_id, name, TYPE));
-        parse_template(text, &role_of, &type_of_name)
+// ═══════════════════════════════ la base lue par le rendu (D133) ═══════════════════════════════
+
+/// Ce que le rendu lit d'une base (D133) : la base chargée (`Takalaya`) et l'archive mappée (`ArchivedView`) écrivent la même ligne d'un
+/// fait, le même fichier par les seules règles. Le moteur (`Renderer`) est générique sur ce trait : les mêmes gabarits, lus dans la
+/// mémoire ou dans le fichier mappé, sans charger la base.
+pub(crate) trait RenderBase {
+    /// Les lectures du trait `Read` : `Memory` pour la base chargée, l'archive elle-même pour une archive.
+    type Reader: Read;
+    fn reader(&self) -> &Self::Reader;
+    /// Le nom affiché d'un nœud (l'étiquette dans la langue des textes, sinon la première).
+    fn name(&self, node_id: NodeId) -> Option<&str>;
+    /// L'étendue d'un nœud dans le texte de son fichier, et ce texte.
+    fn span(&self, node_id: NodeId) -> Option<(NodeId, u32, u32)>;
+    fn source(&self, file_node_id: NodeId) -> Option<&str>;
+    /// Les sources d'un nœud dans une famille (les composés et calques qui le contiennent), dans l'ordre de la base.
+    fn sources_all(&self, node_id: NodeId, family: u8) -> Vec<(NodeId, Count)>;
+    /// La notion du gabarit qui vaut pour un type (D87 : la règle `rendu` résolue, D81).
+    fn resolved_template(&self, type_node_id: NodeId) -> Option<NodeId>;
+    /// L'entrée d'un calque de schéma de ce nom et de cette nature (D76).
+    fn schema_entry(&self, container_node_id: NodeId, name: &str, nature_node_id: NodeId) -> Option<NodeId>;
+}
+
+/// compile_template — À quoi ça sert (D87, D88) : lire le gabarit d'un type, ses noms cherchés dans le schéma du type : le calque
+/// du type, puis ceux qui le contiennent jusqu'au schéma (un rôle propre à un type, D80). La même lecture sur la base et sur l'archive
+/// (D133).
+/// Exemple : `compile_template(t, renvoi, "\\nreturn[ {valeur}]")` rend le gabarit ; `"{valuer}"` rend « rôle inconnu « valuer » ».
+/// Ce qu'elle fait : `parse_template` avec deux recherches par `schema_entry` (nature rôle, nature type) le long de `path`.
+pub(crate) fn compile_template<B: RenderBase + ?Sized>(base: &B, type_node_id: NodeId, text: &str) -> Result<Template, String> {
+    let containers = path(base.reader(), type_node_id);
+    let role_of = |name: &str| containers.iter().find_map(|&container_node_id| base.schema_entry(container_node_id, name, ROLE));
+    let type_of_name = |name: &str| containers.iter().find_map(|&container_node_id| base.schema_entry(container_node_id, name, TYPE));
+    parse_template(text, &role_of, &type_of_name)
+}
+
+/// La base chargée : ses lectures sont celles de la façade ; le gabarit d'un type passe par le cache des règles résolues.
+impl RenderBase for Takalaya {
+    type Reader = Memory;
+    #[inline]
+    fn reader(&self) -> &Memory {
+        &self.memory
+    }
+    #[inline]
+    fn name(&self, node_id: NodeId) -> Option<&str> {
+        Takalaya::name(self, node_id)
+    }
+    #[inline]
+    fn span(&self, node_id: NodeId) -> Option<(NodeId, u32, u32)> {
+        self.memory.span(node_id)
+    }
+    #[inline]
+    fn source(&self, file_node_id: NodeId) -> Option<&str> {
+        self.memory.source(file_node_id)
+    }
+    #[inline]
+    fn sources_all(&self, node_id: NodeId, family: u8) -> Vec<(NodeId, Count)> {
+        self.memory.sources_all(node_id, family)
+    }
+    #[inline]
+    fn resolved_template(&self, type_node_id: NodeId) -> Option<NodeId> {
+        self.rule_cache.get(&self.memory, type_node_id).template
+    }
+    #[inline]
+    fn schema_entry(&self, container_node_id: NodeId, name: &str, nature_node_id: NodeId) -> Option<NodeId> {
+        Takalaya::schema_entry(self, container_node_id, name, nature_node_id)
+    }
+}
+
+/// L'archive mappée (D133) : les mêmes lectures, faites dans le fichier ; le gabarit d'un type par `resolve` (l'archive n'a pas de
+/// cache : le moteur garde le gabarit lu, une fois par type et par écriture).
+impl RenderBase for ArchivedView {
+    type Reader = ArchivedView;
+    #[inline]
+    fn reader(&self) -> &ArchivedView {
+        self
+    }
+    #[inline]
+    fn name(&self, node_id: NodeId) -> Option<&str> {
+        ArchivedView::name(self, node_id)
+    }
+    #[inline]
+    fn span(&self, node_id: NodeId) -> Option<(NodeId, u32, u32)> {
+        ArchivedView::span(self, node_id)
+    }
+    #[inline]
+    fn source(&self, file_node_id: NodeId) -> Option<&str> {
+        ArchivedView::source(self, file_node_id)
+    }
+    #[inline]
+    fn sources_all(&self, node_id: NodeId, family: u8) -> Vec<(NodeId, Count)> {
+        self.memory().sources_all(node_id, family)
+    }
+    #[inline]
+    fn resolved_template(&self, type_node_id: NodeId) -> Option<NodeId> {
+        resolve(self, type_node_id).template
+    }
+    #[inline]
+    fn schema_entry(&self, container_node_id: NodeId, name: &str, nature_node_id: NodeId) -> Option<NodeId> {
+        ArchivedView::schema_entry(self, container_node_id, name, nature_node_id)
+    }
+}
+
+impl ArchivedView {
+    /// render_rules — À quoi ça sert (D133) : la ligne d'un fait (ou tout nœud) écrite par les SEULES règles de son schéma, lue dans
+    /// l'archive sans charger la base : la base à deux calques de Cortex (158 Mo) n'a plus à être chargée pour que takalaya écrive
+    /// `@1 [conversation › tour 1 · user] my sister = Paule`.
+    /// Exemple : `vue.render_rules(fait)` rend la même chaîne que `t.render_rules(fait, None)` sur la base chargée du même fichier
+    /// (T11.66) ; un nœud sans gabarit ni nom rend `NoText`.
+    /// Ce qu'elle fait : la règle de `Takalaya::render_rules` sans version : un `Renderer` sans texte source sur l'archive, la largeur
+    /// du texte source du fichier du nœud (D131) ; `render_alone`.
+    pub fn render_rules(&self, node_id: NodeId) -> Result<String, TakalayaError> {
+        let mut renderer = Renderer::without_version(self, None, true)?;
+        let file = self.span(node_id).map(|(file_node_id, _, _)| file_node_id).unwrap_or(node_id);
+        if let Some(text) = self.source(file) {
+            renderer.width = text.lines().map(|line| line.chars().count()).max();
+        }
+        renderer.render_alone(node_id)
     }
 
-    /// resolved_template — Ce qu'elle fait : la notion du gabarit qui vaut pour un type (D87), par le cache des règles résolues.
-    pub(crate) fn resolved_template(&self, type_node_id: NodeId) -> Option<NodeId> {
-        self.rule_cache.get(&self.memory, type_node_id).template
+    /// render_node — À quoi ça sert (D133) : le texte d'un nœud tel que l'archive le garde : un nœud qui a une étendue, son texte
+    /// source ; un nœud sans étendue, par la règle de son type.
+    /// Exemple : `vue.render_node(est_date)` rend la fonction telle qu'écrite dans `dates.py`, comme `t.render_node(est_date, None)`.
+    /// Ce qu'elle fait : la règle de `Takalaya::render_node` sans version.
+    pub fn render_node(&self, node_id: NodeId) -> Result<String, TakalayaError> {
+        let file_node_id = self
+            .span(node_id)
+            .map(|(file_node_id, _, _)| file_node_id)
+            .or_else(|| path(self, node_id).into_iter().find(|&calque_node_id| self.source(calque_node_id).is_some()));
+        Renderer::without_version(self, file_node_id, false)?.render_alone(node_id)
+    }
+}
+
+impl Takalaya {
+    /// compile_template — Ce qu'elle fait : `compile_template` (ci-dessus) sur la base chargée : la vérification d'un gabarit à son
+    /// écriture (schema.rs).
+    pub(crate) fn compile_template(&self, type_node_id: NodeId, text: &str) -> Result<Template, String> {
+        compile_template(self, type_node_id, text)
     }
 
     /// render_rules — À quoi ça sert (D89 point 5) : un nœud écrit par les SEULES règles de son schéma, sans aucun texte source :

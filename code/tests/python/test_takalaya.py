@@ -570,4 +570,53 @@ def test_reflexion():
     chemin = os.path.join(tempfile.gettempdir(), "takalaya_py_exits.rkyv"); p.drop_version(w); p.save(chemin)
     assert tk.Archive.open(chemin).exits(army) == p.exits(army); os.remove(chemin)
 
-for t in (t10_01, t10_02, t10_03, t10_04_scope, t10_05_walk, t10_10, test_archive, test_calques, test_occurrences_et_portee, test_regles_recette, test_rendu, test_ecritures_par_lots, test_ecriture_par_lots_nommes, test_gil_relache, test_reflexion): t(); print(t.__name__, "ok")
+def test_lectures_plan2():
+    """D133, D134 à travers le pont : la ligne d'un fait écrite par l'archive (`Archive.render_rules`, la même que sur la base chargée,
+    pour chaque id), le texte d'un nœud (`Archive.render_node`), plusieurs archives (`Archives.render_rules`) ; les calques racines
+    (`root_calques`) sur la base, l'archive et plusieurs archives."""
+    m = tk.Takalaya("fr", **FAMILIES)
+    RENDU = m.vocabulary_id("rendu")
+    s = m.declare_schema("schéma:conversation")
+    conversation, tour, fait = m.declare_type(s, "conversation"), m.declare_type(s, "tour"), m.declare_type(s, "fait")
+    recette, etape = m.declare_type(s, "recette"), m.declare_type(s, "étape")
+    sujet, valeur, texte, contenu = (m.declare_role(s, n) for n in ("sujet", "valeur", "attribut:texte", "étape"))
+    m.add_rule(fait, RENDU, pour=m.intern("{sujet} = {valeur}"))
+    m.add_rule(recette, RENDU, pour=m.intern("{étape/}"))
+    m.add_rule(etape, RENDU, pour=m.intern("\\n- {attribut:texte}"))
+    calque = m.create_calque(None, conversation, "conversation")
+    tour1 = m.create_calque(calque, tour, "tour 1")
+    ecrit, _ = m.compound_in(tour1, fait, [(sujet, m.intern("my sister")), (valeur, m.intern("Paule"))], 1)
+    source = "- mélanger\n- cuire\n"
+    fichier = m.create_calque(None, recette, "crepes.md")
+    m.set_source(fichier, source); m.set_span(fichier, fichier, 0, len(source.encode()))
+    lignes = []
+    for k, mot in enumerate(("mélanger", "cuire"), 1):
+        debut = source.encode().index(mot.encode())
+        n = m.occurrence_in(fichier, etape, [(texte, m.intern(mot))], fichier, debut - 2, debut + len(mot.encode()))
+        m.accumulate(fichier, m.ranked_role(contenu, k), n, 1); lignes.append(n)
+    chemin = os.path.join(tempfile.gettempdir(), f"takalaya_py_lectures_{os.getpid()}.rkyv"); m.save(chemin)
+    a = tk.Archive.open(chemin)
+    assert a.render_rules(ecrit) == m.render_rules(ecrit) == "my sister = Paule"
+    assert a.render_rules(ecrit, None) == "my sister = Paule"                     # la signature de Takalaya.render_rules
+    try:
+        a.render_rules(ecrit, 0); assert False, "une archive n'a pas de version"
+    except tk.TakalayaError:
+        pass
+    assert a.render_rules(fichier) == "- mélanger\n- cuire" and a.render_node(lignes[1]) == "- cuire"
+    def rendu(base, n, f):
+        try:
+            return f(n)
+        except tk.TakalayaError as erreur:
+            return ("refus", str(erreur))
+    for n in range(1, m.allocated()):
+        assert rendu(m, n, m.render_rules) == rendu(a, n, a.render_rules), n
+        assert rendu(m, n, m.render_node) == rendu(a, n, a.render_node), n
+    # les calques racines : conversation, crepes.md, le schéma ; pas tour 1
+    racines = m.root_calques()
+    assert racines == a.root_calques() == sorted(racines) and calque in racines and fichier in racines and s in racines and tour1 not in racines
+    b = tk.Archives.open([chemin, chemin])
+    assert tk.Archives.compose(1, calque) in b.root_calques()
+    assert b.render_rules(tk.Archives.compose(1, ecrit)) == "my sister = Paule"
+    del a, b; os.remove(chemin)
+
+for t in (t10_01, t10_02, t10_03, t10_04_scope, t10_05_walk, t10_10, test_archive, test_calques, test_occurrences_et_portee, test_regles_recette, test_rendu, test_ecritures_par_lots, test_ecriture_par_lots_nommes, test_gil_relache, test_reflexion, test_lectures_plan2): t(); print(t.__name__, "ok")

@@ -1528,3 +1528,44 @@ fn t11_44_perf_version_occurrence_in() {
     }
     println!("T11.44 version_occurrence_in : {:?} par appel (cache de la base), {:?} (règle écrite dans la version)", per_call[0], per_call[1]);
 }
+
+// ═══════════════════════════════ étape 11, pas 19 — les calques racines (D134) ═══════════════════════════════
+
+/// T11.65 — `root_calques` : les calques sans parent, triés par id, sans parcourir les ids ; la même liste que le parcours de tous les
+/// ids (« est un calque et n'a pas de parent »), sur la base chargée et sur l'archive ; un calque déplacé sous un autre (une version,
+/// D108, puis `fold_into`) n'y est plus.
+#[test]
+fn t11_65_root_calques() {
+    let mut p = projet();
+    let resultats_type = p.t.intern("résultats").unwrap();
+    let resultats = p.t.create_calque(None, resultats_type, "résultats pytest").unwrap();
+    let schema = p.t.declare_schema("schéma:essai").unwrap();
+    let ligne = p.t.declare_type(schema, "ligne").unwrap();
+    let forme = p.t.intern("FORME_DATE_node").unwrap();
+    p.t.put_in(forme, p.dates, Some(p.variable)).unwrap();                          // une notion rangée : pas un calque
+    let brute = |t: &Takalaya| (1..t.allocated()).filter(|&node_id| t.is(node_id, CALQUE) && t.calque_parent(node_id).is_none()).collect::<Vec<_>>();
+    let roots = p.t.root_calques();
+    assert_eq!(roots, brute(&p.t));
+    assert!(roots.contains(&p.poc) && roots.contains(&resultats) && roots.contains(&schema));
+    assert!(!roots.contains(&p.dates) && !roots.contains(&p.est_date) && !roots.contains(&ligne) && !roots.contains(&forme));
+    assert!(roots.windows(2).all(|pair| pair[0] < pair[1]));                         // triés, sans doublon
+    // l'archive rend la même liste
+    let dir = std::env::temp_dir().join(format!("takalaya_t11_65_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("racines.rkyv");
+    p.t.save(&path).unwrap();
+    let view = takalaya::archive::ArchivedView::open(&path).unwrap();
+    assert_eq!(view.root_calques(), roots);
+    let archives = takalaya::archive::Archives::open(&[&path, &path]).unwrap();
+    let globals = archives.root_calques();
+    assert!(globals.contains(&takalaya::archive::compose(1, p.poc)) && globals.contains(&takalaya::archive::compose(0, p.poc)));
+    // un calque déplacé sous un autre n'est plus une racine
+    let v = p.t.open_version(None).unwrap();
+    p.t.version_move_calque(v, resultats, p.poc, None).unwrap();
+    p.t.commit_version(v).unwrap();
+    p.t.fold_into(v).unwrap();
+    assert_eq!(p.t.calque_parent(resultats), Some(p.poc));
+    assert_eq!(p.t.root_calques(), brute(&p.t));
+    assert!(!p.t.root_calques().contains(&resultats));
+    std::fs::remove_dir_all(&dir).ok();
+}

@@ -69,6 +69,23 @@ pub fn path<R: Read + ?Sized>(reader: &R, node_id: NodeId) -> Vec<NodeId> {
     chain
 }
 
+/// roots — À quoi ça sert (D134) : les calques sans parent (le projet `poc`, le calque `résultats pytest`, les schémas), sans parcourir
+/// tous les ids : ce que Cortex lit pour trouver un calque par son chemin (`resolve poc/ingestion/dates.py`).
+/// Exemple : sur la base à deux calques de Cortex (491 044 ids), `roots(m)` rend `[schéma:python, poc, schéma:prose, …]` triés par id ;
+/// `est_date` n'y est pas (son parent est `dates.py`).
+/// Ce qu'elle fait : les sources de la tranche (nature, `est`) de `calque` — chaque calque porte `est→ calque` (D63) — gardées si
+/// `parent` ne rend rien ; triées par id, sans doublon (l'ordre ne dépend que des ids : déterministe).
+pub fn roots<R: Read + ?Sized>(reader: &R) -> Vec<NodeId> {
+    let mut root_node_ids: Vec<NodeId> = reader
+        .sources_of_family(CALQUE, reader.layout().families.nature, EST)
+        .into_iter()
+        .filter(|&node_id| parent(reader, node_id).is_none())
+        .collect();
+    root_node_ids.sort_unstable();
+    root_node_ids.dedup();
+    root_node_ids
+}
+
 /// is_in_subtree — À quoi ça sert : « ce nœud est-il dans ce calque, à un étage quelconque ? » (une version posée sur un calque ne
 /// modifie que son sous-arbre, pas 5). Un calque est dans son propre sous-arbre.
 /// Exemple : `is_in_subtree(m, est_date, poc)` vrai ; `is_in_subtree(m, est_date, vers_takalaya.py)` faux ;
@@ -602,6 +619,12 @@ impl Takalaya {
     /// calque_parent — Exemple : `calque_parent(est_date)` rend `Some(dates)`. Ce qu'elle fait : `parent(&self.memory, …)`.
     pub fn calque_parent(&self, node_id: NodeId) -> Option<NodeId> {
         parent(&self.memory, node_id)
+    }
+
+    /// root_calques — Exemple (D134) : `root_calques()` rend `[poc, résultats pytest, schéma:python…]` triés par id. Ce qu'elle fait :
+    /// `roots(&self.memory)`.
+    pub fn root_calques(&self) -> Vec<NodeId> {
+        roots(&self.memory)
     }
 
     /// calque_path — Exemple : `calque_path(est_date)` rend `[est_date, dates, poc]`. Ce qu'elle fait : `path(&self.memory, …)`.

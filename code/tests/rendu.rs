@@ -747,3 +747,120 @@ fn t11_63_a_new_list_cut_at_a_width() {
     let neuf_large = t.compound_in(file, au_moins, &parts, 1).unwrap().0;
     assert_eq!(t.render_rules(neuf_large, None).unwrap(), "[aaaaaaaaaaaaaaaaaaaa, bbbbbbbbbbbbbbbbbbbbbbbbb]"); // 47 ≤ max(50, 40)
 }
+
+// ═══════════════════════════════ T11.64 — le rendu lu dans l'archive (D133) ═══════════════════════════════
+
+/// T11.64 — la base à deux calques de Cortex en petit : le fichier Python de `mini` (un texte source, des étendues) et un calque de
+/// faits (`conversation` → `tour 1`) dont le type a un gabarit ; un fait cite la fonction du fichier. Sauvée puis ouverte par mmap :
+/// pour CHAQUE id, `ArchivedView::render_rules` et `render_node` rendent ce que la base chargée rend (le texte, ou la même erreur).
+#[test]
+fn t11_64_render_on_the_archive_equals_the_loaded_base() {
+    let mut m = mini();
+    let function = m.function;
+    let t = &mut m.t;
+    let faits = Schema::new(t, "schéma:conversation");
+    let (conversation, tour, fait, resultat) = (faits.ty(t, "conversation"), faits.ty(t, "tour"), faits.ty(t, "fait"), faits.ty(t, "résultat_de_test"));
+    let (sujet, valeur, test, verdict) = (faits.role(t, "sujet"), faits.role(t, "valeur"), faits.role(t, "test"), faits.role(t, "verdict"));
+    template(t, fait, "{sujet} = {valeur}").unwrap();
+    template(t, resultat, "{test} : {verdict}[ ({valeur})]").unwrap();
+    let calque_conversation = t.create_calque(None, conversation, "conversation").unwrap();
+    let tour1 = t.create_calque(Some(calque_conversation), tour, "tour 1").unwrap();
+    let (soeur, paule, reussi) = (t.intern("my sister").unwrap(), t.intern("Paule").unwrap(), t.intern("réussi").unwrap());
+    let ecrit = t.compound_in(tour1, fait, &[(sujet, soeur), (valeur, paule)], 1).unwrap().0;
+    let verdict_f = t.compound_in(tour1, resultat, &[(test, function), (verdict, reussi)], 1).unwrap().0;
+    let sans_gabarit = t.compound_in(tour1, conversation, &[(sujet, paule)], 1).unwrap().0;
+    assert_eq!(t.render_rules(ecrit, None).unwrap(), "my sister = Paule");
+    let dir = std::env::temp_dir().join(format!("takalaya_t11_64_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("deux_calques.rkyv");
+    t.save(&path).unwrap();
+    let view = takalaya::archive::ArchivedView::open(&path).unwrap();
+    assert_eq!(view.render_rules(ecrit).unwrap(), "my sister = Paule");
+    assert_eq!(view.render_rules(verdict_f).unwrap(), t.render_rules(verdict_f, None).unwrap());
+    assert!(matches!(view.render_rules(sans_gabarit), Err(TakalayaError::NoText(_))));
+    assert_eq!(view.render_rules(m.file).unwrap(), "def f(a: int) -> bool:\n    return a"); // le fichier par ses seules règles
+    assert_eq!(view.render_node(m.returned).unwrap(), "return a");                          // un nœud existant : son texte source
+    let (mut texts, mut errors) = (0, 0);
+    for node_id in 1..t.allocated() {
+        let (loaded, archived) = (t.render_rules(node_id, None), view.render_rules(node_id));
+        assert_eq!(format!("{loaded:?}"), format!("{archived:?}"), "render_rules #{node_id}");
+        let (loaded_node, archived_node) = (t.render_node(node_id, None), view.render_node(node_id));
+        assert_eq!(format!("{loaded_node:?}"), format!("{archived_node:?}"), "render_node #{node_id}");
+        if loaded.is_ok() { texts += 1 } else { errors += 1 }
+    }
+    assert!(texts > 30 && errors > 0, "{texts} textes, {errors} refus");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// T11.66 — sur un fichier réel (ignoré ; le chemin par `TAKALAYA_BASE_REELLE`, la base à deux calques de Cortex,
+/// `poc/data/calques/code-et-tests.rkyv`) : pour chaque id, `render_rules` lu dans l'archive = lu dans la base chargée ; `root_calques`
+/// = le parcours de tous les ids, sur les deux ; les temps de chaque lecture.
+/// Exemple : `TAKALAYA_BASE_REELLE=…/code-et-tests.rkyv cargo test --release --test rendu -- --ignored --nocapture t11_66`.
+#[test]
+#[ignore]
+fn t11_66_render_and_roots_on_a_real_file() {
+    let Ok(real) = std::env::var("TAKALAYA_BASE_REELLE") else {
+        println!("TAKALAYA_BASE_REELLE absent : rien à faire");
+        return;
+    };
+    let path = std::path::Path::new(&real);
+    let started = std::time::Instant::now();
+    let t = Takalaya::load(path).unwrap();
+    let load_time = started.elapsed();
+    let started = std::time::Instant::now();
+    let view = takalaya::archive::ArchivedView::open(path).unwrap();
+    let open_time = started.elapsed();
+    // les racines
+    let started = std::time::Instant::now();
+    let brute: Vec<NodeId> = (1..t.allocated()).filter(|&node_id| t.is(node_id, CALQUE) && t.calque_parent(node_id).is_none()).collect();
+    let brute_time = started.elapsed();
+    let started = std::time::Instant::now();
+    let roots = t.root_calques();
+    let roots_time = started.elapsed();
+    let started = std::time::Instant::now();
+    let archived_roots = view.root_calques();
+    let archived_roots_time = started.elapsed();
+    assert_eq!(roots, brute);
+    assert_eq!(archived_roots, roots);
+    let names: Vec<&str> = roots.iter().map(|&node_id| t.name(node_id).unwrap_or("?")).collect();
+    println!("T11.66 {} ids ; chargement {load_time:?}, ouverture {open_time:?}", t.allocated());
+    println!("T11.66 racines : {} ({names:?}) ; root_calques base {roots_time:?}, archive {archived_roots_time:?} ; parcours des ids {brute_time:?}", roots.len());
+    // le rendu : chaque id, sur les deux
+    let (mut texts, mut errors) = (0usize, 0usize);
+    let (mut loaded_time, mut archived_time) = (std::time::Duration::ZERO, std::time::Duration::ZERO);
+    let (mut fact_lines, mut fact_loaded, mut fact_archived) = (0usize, std::time::Duration::ZERO, std::time::Duration::ZERO);
+    for node_id in 1..t.allocated() {
+        let started = std::time::Instant::now();
+        let loaded = t.render_rules(node_id, None);
+        let loaded_elapsed = started.elapsed();
+        let started = std::time::Instant::now();
+        let archived = view.render_rules(node_id);
+        let archived_elapsed = started.elapsed();
+        loaded_time += loaded_elapsed;
+        archived_time += archived_elapsed;
+        assert_eq!(format!("{loaded:?}"), format!("{archived:?}"), "render_rules #{node_id}");
+        match loaded {
+            Ok(text) => {
+                texts += 1;
+                // une ligne de fait : un composé rendu sur une seule ligne, hors d'un fichier source
+                if t.is_compound(node_id) && t.span(node_id).is_none() && !text.contains('\n') {
+                    fact_lines += 1;
+                    fact_loaded += loaded_elapsed;
+                    fact_archived += archived_elapsed;
+                }
+            }
+            Err(_) => errors += 1,
+        }
+    }
+    println!(
+        "T11.66 render_rules sur {} ids : {texts} textes, {errors} refus, identiques ; base {loaded_time:?}, archive {archived_time:?}",
+        t.allocated() - 1
+    );
+    if fact_lines > 0 {
+        println!(
+            "T11.66 lignes de faits (composés sans étendue, une ligne) : {fact_lines} ; par ligne : base {:?}, archive {:?}",
+            fact_loaded / fact_lines as u32,
+            fact_archived / fact_lines as u32
+        );
+    }
+}

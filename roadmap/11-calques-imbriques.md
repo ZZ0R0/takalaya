@@ -688,6 +688,13 @@ CommitPackFT rendu par les seules opérations, erreurs de syntaxe 258 → 72, au
 `{?≤N}`, `{R¶PAS¶SÉP}`, `{⇤}`, `{R⇥SÉP}` : la coupure d'une liste neuve est dans les données du gabarit (le moteur ne connaît pas Python).
 Test T11.63 ; Cortex : les gabarits de Python coupent un appel, une liste, des paramètres, un import neufs selon le style.
 
+## Pas 19 — Les lectures du plan 2 de Cortex (D133, D134)
+
+`render_rules` et `render_node` lus dans l'archive (le moteur de rendu générique sur sa base, `RenderBase`) ; `root_calques` (les calques
+sans parent, par la table entrante de `calque`). Tests T11.64 (pour chaque id, l'archive rend ce que rend la base chargée), T11.65 (les
+racines), T11.66 (ignoré : les deux sur la base à deux calques de Cortex). Pont : `Archive.render_rules`, `Archive.render_node`,
+`Archives.render_rules`, `root_calques` sur `Takalaya`, `Archive`, `Archives`.
+
 ---
 
 ## Fin d'étape

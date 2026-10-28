@@ -978,6 +978,11 @@ impl PyTakalaya {
     fn calque_type(&self, node: u32) -> Option<u32> {
         self.0.calque_type(node)
     }
+    /// root_calques — Exemple (D134) : `m.root_calques()` rend les calques sans parent (le projet, `résultats pytest`, les schémas),
+    /// triés par id, sans parcourir les ids. Ce qu'elle fait : la façade.
+    fn root_calques(&self) -> Vec<u32> {
+        self.0.root_calques()
+    }
     /// is_in_calque — Ce qu'elle fait : la façade.
     fn is_in_calque(&self, node: u32, calque: u32) -> bool {
         self.0.is_in_calque(node, calque)
@@ -1656,6 +1661,10 @@ impl PyArchive {
     fn calque_type(&self, node: u32) -> Option<u32> {
         self.0.calque_type(node)
     }
+    /// root_calques — Ce qu'elle fait (D134) : les calques sans parent, triés par id, lus dans le fichier.
+    fn root_calques(&self) -> Vec<u32> {
+        self.0.root_calques()
+    }
     /// rules_of / rule / effective_rules / offices — Ce qu'elles font (D79, D83) : les lectures de l'archive, les mêmes noms que `Takalaya`.
     fn rules_of(&self, anchor: u32) -> Vec<u32> {
         self.0.rules_of(anchor)
@@ -1701,6 +1710,25 @@ impl PyArchive {
     }
     fn render_source(&self, file_calque: u32) -> PyResult<String> {
         Ok(self.0.render_source(file_calque)?)
+    }
+    /// render_rules — Exemple (D133) : `a.render_rules(fait)` rend la ligne du fait par le gabarit de son type, la même que
+    /// `Takalaya.load(chemin).render_rules(fait)`, sans charger la base. `version` : la même signature que `Takalaya.render_rules` ;
+    /// une archive n'a pas de version, un numéro lève `TakalayaError` (`NoVersion`). Ce qu'elle fait : la façade.
+    #[pyo3(signature = (node, version=None))]
+    fn render_rules(&self, node: u32, version: Option<u32>) -> PyResult<String> {
+        if let Some(version) = version {
+            return Err(TakalayaError::NoVersion(version).into());
+        }
+        Ok(self.0.render_rules(node)?)
+    }
+    /// render_node — Exemple (D133) : `a.render_node(est_date)` rend la fonction telle qu'écrite dans le fichier ; un nœud sans étendue,
+    /// par son gabarit. `version` : comme `render_rules`. Ce qu'elle fait : la façade.
+    #[pyo3(signature = (node, version=None))]
+    fn render_node(&self, node: u32, version: Option<u32>) -> PyResult<String> {
+        if let Some(version) = version {
+            return Err(TakalayaError::NoVersion(version).into());
+        }
+        Ok(self.0.render_node(node)?)
     }
     fn subtree_weight(&self, calque: u32, source: u32, role: u32, target: u32) -> Option<u32> {
         self.0.subtree_weight(calque, source, role, target)
@@ -1761,6 +1789,19 @@ impl PyArchives {
     }
     fn render(&self, node_id: u64) -> String {
         self.0.render(node_id)
+    }
+    /// render_rules — Exemple (D133) : `a.render_rules(Archives.compose(1, fait))` rend la ligne du fait, écrite par les gabarits de
+    /// la base 1. `version` : comme `Archive.render_rules`. Ce qu'elle fait : la façade.
+    #[pyo3(signature = (node, version=None))]
+    fn render_rules(&self, node: u64, version: Option<u32>) -> PyResult<String> {
+        if let Some(version) = version {
+            return Err(TakalayaError::NoVersion(version).into());
+        }
+        Ok(self.0.render_rules(node)?)
+    }
+    /// root_calques — Ce qu'elle fait (D134) : les calques sans parent de chaque base, en ids globaux, triés.
+    fn root_calques(&self) -> Vec<u64> {
+        self.0.root_calques()
     }
     // ── lire, par ids globaux ──
     fn roles(&self) -> Vec<u64> {
