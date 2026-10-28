@@ -803,6 +803,11 @@ impl PyTakalaya {
     fn import_calque(&mut self, calque: u32, imported: u32) -> PyResult<()> {
         Ok(self.0.import_calque(calque, imported)?)
     }
+    /// import_schema — Exemple (D115) : `m.import_schema(réflexion, exécution)` : un calque de tâche reçoit `résultat_de_test` avec les
+    /// rôles d'exécution. Ce qu'elle fait : la façade.
+    fn import_schema(&mut self, schema: u32, imported: u32) -> PyResult<()> {
+        Ok(self.0.import_schema(schema, imported)?)
+    }
     /// resolve_name — Exemple : `m.resolve_name("FORME_DATE", est_date)`. Ce qu'elle fait : la façade (le nom n'est pas `resolve`,
     /// qui est l'alias du jour, D49).
     fn resolve_name(&self, text: &str, from_calque: u32) -> Option<u32> {

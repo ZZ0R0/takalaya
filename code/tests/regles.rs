@@ -387,9 +387,12 @@ fn t11_27b_rules_changed_in_a_version() {
     // une règle retirée dans la version : le statut redevient ouvert dans la version, pas dans la base
     let statut_rule = t.rules_of(r.statut).into_iter().find(|&rule| t.rule(rule).unwrap().spec.sort == PARMI).unwrap();
     t.version_retire_rule(v, statut_rule).unwrap();
+    // (D114 : le lien `statut` se pose sur une étape, qui accepte `statut` ; sur la recette, qui ne l'accepte pas, il est refusé)
     let peut_etre = t.intern("peut-être").unwrap();
-    t.version_accumulate(v, crepes, r.statut, peut_etre, 1).unwrap();
-    assert_eq!(t.accumulate(crepes, r.statut, peut_etre, 1), Err(TakalayaError::Schema(SchemaError::ValueNotAllowed { role: r.statut, value: peut_etre })));
+    let melanger = t.create_calque(Some(crepes), r.etape, "mélanger").unwrap();
+    assert_eq!(t.version_accumulate(v, crepes, r.statut, peut_etre, 1), Err(TakalayaError::Schema(SchemaError::RoleNotAccepted { head_type: r.recette, role: r.statut })));
+    t.version_accumulate(v, melanger, r.statut, peut_etre, 1).unwrap();
+    assert_eq!(t.accumulate(melanger, r.statut, peut_etre, 1), Err(TakalayaError::Schema(SchemaError::ValueNotAllowed { role: r.statut, value: peut_etre })));
     // rewind : la version revoit la base
     t.rewind_version(v).unwrap();
     assert!(t.version_rules_of(v, r.recette).unwrap().contains(&r.au_plus_trois));

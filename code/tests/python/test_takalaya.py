@@ -486,5 +486,18 @@ def test_reflexion():
     try: m.rewind_to(v, 2); raise AssertionError("aucune exception")
     except tk.TakalayaError as e: assert "étape" in str(e)
     m.rewind_to(v, 0); assert m.render_source(fichier, v) == source
+    # D114 : un lien d'un rôle de structure que le type n'accepte pas est refusé dans une version (`recette` accepte `étape`, ordonné)
+    m.add_rule(recette, m.vocabulary_id("ordonné"), contenu)
+    servir_chaud = m.version_occurrence_in(v, fichier, etape, [(texte, m.intern("servir chaud"))])
+    try: m.version_accumulate(v, fichier, contenu, servir_chaud, 1); raise AssertionError("aucune exception")
+    except tk.TakalayaError as e: assert "rang" in str(e)
+    m.version_accumulate(v, fichier, trois, servir_chaud, 1)
+    # D115 : un fait d'un autre schéma dans un calque, par l'import
+    x = m.declare_schema("schéma:exécution")
+    resultat, verdict = m.declare_type(x, "résultat_de_test"), m.declare_role(x, "verdict")
+    try: m.compound_in(fichier, resultat, [(verdict, m.intern("ok"))], 1); raise AssertionError("aucune exception")
+    except tk.TakalayaError as e: assert "refusé" in str(e)
+    m.import_schema(s, x)
+    m.compound_in(fichier, resultat, [(verdict, m.intern("ok"))], 1)
 
 for t in (t10_01, t10_02, t10_03, t10_04_scope, t10_05_walk, t10_10, test_archive, test_calques, test_occurrences_et_portee, test_regles_recette, test_rendu, test_ecritures_par_lots, test_gil_relache, test_reflexion): t(); print(t.__name__, "ok")

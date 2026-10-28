@@ -16,7 +16,7 @@ use crate::render::Renderer;
 use crate::layer::{consolidate_into_base, freeze, stack_compound, Fold, Layer, Read};
 use crate::memory::{MemoryError, Skeleton};
 use crate::reserved::{CALQUE, DANS, EST, KIND, OCTET, REGLE, TYPE};
-use crate::schema::{check_closed_value, check_compound_rules, check_contains_rule, is_rule, read_rule, uncached, RuleSpec};
+use crate::schema::{check_closed_value, check_compound_rules, check_contains_rule, check_link_rules, is_rule, read_rule, uncached, RuleSpec};
 use crate::{Count, NodeId, Takalaya, TakalayaError};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::sync::Arc;
@@ -127,6 +127,19 @@ impl Takalaya {
         Ok(())
     }
 
+    /// version_check_link — Ce qu'elle fait (D114) : les valeurs fermées, puis les règles du schéma d'un lien (`check_link_rules`), lues à
+    /// travers la version ; un nœud inexistant est laissé au refus `NENode` de `version_link`.
+    fn version_check_link(&self, version_id: VersionId, edge: (NodeId, NodeId, NodeId)) -> Result<(), TakalayaError> {
+        let (source_node_id, role_node_id, target_node_id) = edge;
+        let reader = self.version_reader(version_id)?;
+        let resolver = uncached(&reader);
+        check_closed_value(&reader, &resolver, role_node_id, target_node_id)?;
+        if reader.exists(source_node_id) && reader.exists(target_node_id) {
+            check_link_rules(&reader, &resolver, source_node_id, role_node_id, target_node_id)?;
+        }
+        Ok(())
+    }
+
     /// version — Ce qu'elle fait : la version de ce numéro, ou `NoVersion(numéro)`.
     fn version(&self, version_id: VersionId) -> Result<&Version, TakalayaError> {
         self.versions.get(&version_id).ok_or(TakalayaError::NoVersion(version_id))
@@ -198,11 +211,13 @@ impl Takalaya {
     /// version_accumulate — À quoi ça sert : `accumulate` dans une version : `+count` sur `source →rôle→ cible` du profil, vu par la
     /// version seulement.
     /// Exemple : l'exemple guitare : `version_accumulate(v, guitare, ASSOC, corde, 3)` ; la base garde 12 400, la version lit 12 403.
-    /// Refus : ceux d'`accumulate` (`Schema(ValueNotAllowed)`, `Reflexive`, `NENode`), une source hors du sous-arbre (`OutsideVersion`).
-    /// Ce qu'elle fait : `version_check_value` (les valeurs fermées telles que la version les voit), puis `version_link` dans la famille
-    /// comptée, en ajout.
+    /// Refus : ceux d'`accumulate` (`Schema(ValueNotAllowed)`, `Reflexive`, `NENode`), une source hors du sous-arbre (`OutsideVersion`),
+    /// et les règles du schéma d'un lien (D114 : `Schema(RoleNotAccepted)`, `Schema(WrongTarget)`, `Schema(RankRequired)`,
+    /// `Schema(TooMany)`…), rien n'étant écrit.
+    /// Ce qu'elle fait : `version_check_link` (les valeurs fermées et les règles, telles que la version les voit), puis `version_link`
+    /// dans la famille comptée, en ajout.
     pub fn version_accumulate(&mut self, version_id: VersionId, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId, count: Count) -> Result<(), TakalayaError> {
-        self.version_check_value(version_id, role_node_id, target_node_id)?;
+        self.version_check_link(version_id, (source_node_id, role_node_id, target_node_id))?;
         let stats_family = self.families().stats;
         self.version_link(version_id, stats_family, false, (source_node_id, role_node_id, target_node_id), count)
     }
@@ -210,9 +225,14 @@ impl Takalaya {
     /// version_set — À quoi ça sert : `replace` dans une version : un compte exact, qui masque tout ce qui est en dessous — et ce que
     /// l'étape ouverte avait déjà ajouté sur cette arête (D107 : lier puis délier dans la même étape ne laisse rien).
     /// Exemple : `version_set(v, guitare, ASSOC, luthier, 0)` : la version lit 0, même si un calque plus ancien ajoutait 2.
-    /// Ce qu'elle fait : `version_check_value`, puis `version_link` dans la famille comptée, en remplacement.
+    /// Ce qu'elle fait : un compte positif pose un lien : `version_check_link` (D114) ; un compte 0 le retire : `version_check_value`
+    /// seule (délier ne viole aucune règle d'acceptation) ; puis `version_link` dans la famille comptée, en remplacement.
     pub fn version_set(&mut self, version_id: VersionId, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId, count: Count) -> Result<(), TakalayaError> {
-        self.version_check_value(version_id, role_node_id, target_node_id)?;
+        if count > 0 {
+            self.version_check_link(version_id, (source_node_id, role_node_id, target_node_id))?;
+        } else {
+            self.version_check_value(version_id, role_node_id, target_node_id)?;
+        }
         let stats_family = self.families().stats;
         self.version_link(version_id, stats_family, true, (source_node_id, role_node_id, target_node_id), count)
     }

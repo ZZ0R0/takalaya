@@ -2630,3 +2630,62 @@ son échec.
 **Exemple** (T11.52). Étape 1 : l'appel intérieur devient `double(y)` ; étape 2 : `double(z)` ; étape 3 : la fonction `triple` ; une
 écriture ouverte. `rewind_to(v, 1)` : `render_source` rend `return double(double(y))`, `version_resolve_name(v, "triple", b.py)` rend
 rien ; `rewind_to(v, 2)` ensuite : `NoStep { step: 2, steps: 1 }`. La version versée ensuite (`fold_into`) ne nomme pas `triple`.
+
+## D114 — Les règles du schéma vérifiées sur un lien écrit dans une version `✅` · codé (28 octobre 2026)
+
+**Le défaut, sur le cas.** `lier #appel corps#1 #return` et `lier #appel mot_clé#1 #fichier` rendaient `ok` dans la version du code :
+seules les parties d'un composé neuf étaient vérifiées (D68, D82), pas un lien posé ensuite sur un nœud existant. L'environnement
+l'interdisait par son masque (seuls les calques reçoivent `lier`).
+
+**Ce qui sépare une partie d'un renvoi, sans que takalaya connaisse les noms de Cortex (D56).** Un rôle de STRUCTURE est la cible d'au
+moins une règle `accepte` ou `ordonné` active (« `appel` accepte `mot_clé` », « `fonction` ordonne `corps` ») ; un RENVOI (`référence`,
+`appelle`, `hérite`, `attribut_de`) n'est la cible d'aucune : l'analyseur de Cortex ne déclare de règle que pour les rôles de sorte
+« structure ». La lecture est le miroir de la partie `cible` des règles-nœuds (`is_part_role`) : quelques règles par rôle.
+
+**La règle** (`check_link_rules`, appelée par `version_accumulate` et par `version_set` d'un compte positif, à travers la version : une
+règle écrite dans la version y vaut, D85). Pour un lien `source →rôle→ cible` :
+1. rien pour un rôle du noyau, une source sans type, un type hors de tout schéma, un rôle qui n'est pas un rôle d'un schéma que celui de
+   la source admet (D115) — comme avant (un lien `assoc` sur un nœud de code passe) ;
+2. les règles `vers` du rôle : le type de la cible (ou un de ses ancêtres) doit en être une (`WrongTarget`), pour tout lien de ce rôle ;
+3. un renvoi : rien de plus ;
+4. un rôle de structure est vérifié comme une partie du type de la source (le type du calque, ou la tête du composé) : propre à un autre
+   type (`RoleOfAnotherType`), non accepté par un type qui a des règles d'acceptation (`RoleNotAccepted`), ordonné sans rang
+   (`RankRequired`), borne haute : les parties et les liens vivants de ce rôle général (rangs compris), plus celui-ci s'il est neuf
+   (`TooMany`). La borne basse ne se vérifie pas sur un lien (un calque se remplit lien par lien) ; délier (`version_set` à 0) ne se
+   vérifie pas. Un refus n'écrit rien.
+
+**Ce qui n'est pas vérifié : la base.** `accumulate` sur la base garde ses seules valeurs fermées (D82). La base est écrite par les
+lecteurs (l'analyseur, dont l'aller-retour 181/181 contrôle la sortie) à 150 000 opérations par seconde ; le modèle écrit dans une version.
+
+**Ce que ça laisse au rendu.** Un lien d'un rôle de structure accepté sur un composé (`appel →mot_clé#1→ argument_nommé`) passe les
+règles ; qu'il soit écrit dans le texte est l'affaire du rendu (confié à un autre chantier le 28 octobre).
+
+**Exemple** (T11.54, les règles de `schéma:python` écrites comme `vers_v3`) : `double →paramètre#2→ p` passe ; `double →paramètre→ p`
+rend `RankRequired` ; `double →paramètre#2→ return` rend `WrongTarget` ; `appel →corps#1→ return` rend `RoleNotAccepted` ; un second
+`appel →fonction→` rend `TooMany { at_most: 1, found: 2 }` ; `appel →mot_clé#1→ argument_nommé` passe, vers un `return` `WrongTarget` ;
+`lecture →référence→ paramètre` passe ; une version posée sur toute la base qui écrit `appel ordonne corps` accepte `appel →corps#1→`,
+la version de `b.py` le refuse toujours. Une recette (T11.27b) ne reçoit plus le lien `statut`, que seules les étapes acceptent.
+
+## D115 — Un fait d'un autre schéma dans un calque : `import_schema` `✅` · codé (28 octobre 2026)
+
+**Le défaut.** Le fait `résultat_de_test{nom_du_test, verdict, exécuteur…}` est un type de `schéma:exécution` (Cortex
+`code_python/executeurs.py`). Rangé dans le calque d'une tâche (type `tâche` de `schéma:réflexion`), il était refusé : chaque partie d'un
+composé doit employer un rôle du schéma du calque (`RoleNotAllowed`) ; et `adopt_in_schema` refuse un rôle déjà rangé dans un autre
+schéma (`AlreadyInCalque` : un nœud a un seul `dans`). L'environnement a redéclaré les rôles et le gabarit dans `schéma:réflexion`.
+
+**Les deux voies, et le choix.** (a) Adopter le rôle dans un second schéma : un nœud aurait deux calques, ce que l'arbre des calques
+interdit (D63, D64), et ses règles (`vers`, ses valeurs propres) seraient lues depuis deux schémas. (b) **Importer** : `S →importe→ S'`,
+l'arête de la portée (D65) — choisi. Un calque de `S` emploie les rôles de `S` et ceux de chaque schéma que `S` importe ; les règles du
+rôle restent celles de son schéma ; les noms de `S'` se résolvent aussi depuis `S` (la portée suit l'import).
+
+**La règle.** `import_schema(S, S')` : les deux doivent être des schémas (`NotASchema`) ; `link_fact(S, IMPORTE, S')` ; le cache des
+règles vidé. `check_compound_rules` (et `check_link_rules`, D114) admettent un rôle si son schéma est celui du calque ou un schéma que
+celui-ci importe (`schema_admits` : la lecture n'a lieu que si les schémas diffèrent : aucun coût sur le chemin ordinaire). L'import a un
+sens (S' n'emploie pas les rôles de S) et n'est pas transitif (un schéma dit lui-même ce qu'il emploie). Une version peut importer pour
+elle seule (`version_fact(v, S, IMPORTE, S')`).
+
+**Exemple** (T11.55). Avant : `compound_in(tâche:1, résultat_de_test, [(nom_du_test, test_double), (verdict, ok)])` rend
+`RoleNotAllowed { role: nom_du_test }` ; après `import_schema(réflexion, exécution)`, il passe et `render_rules` écrit « test_double :
+ok » par le gabarit d'exécution ; dans une version posée sur `réflexion:tâches`, de même ; un calque de type `journal` (exécution) refuse
+le rôle `but` (réflexion) ; exécution importe `schéma:autre` : la tâche refuse toujours le rôle `lointain` d'autre ;
+`resolve_name_as("vocabulaire", "verdict", réflexion, ROLE)` rend le rôle d'exécution.

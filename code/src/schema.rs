@@ -523,7 +523,7 @@ fn check_one_closed_value<R: Read + ?Sized>(reader: &R, resolver: Resolver, role
 ///   1. le calque n'a pas de schéma (`schema_of`) : rien n'est vérifié ;
 ///   2. le type de la tête : la tête si c'est un type d'un schéma, sinon `type_of` ; ses règles résolues et ses ancêtres ;
 ///   3. pour chaque partie dont le rôle n'est pas du noyau, dans l'ordre : son rôle général doit être un rôle (`est→ rôle`) du schéma
-///      du calque, sinon `RoleNotAllowed` ; s'il est rangé dans un type, ce type doit être un ancêtre du type de tête (`RoleOfAnotherType`) ; si la tête a
+///      du calque ou d'un schéma qu'il importe (D115, `schema_admits`), sinon `RoleNotAllowed` ; s'il est rangé dans un type, ce type doit être un ancêtre du type de tête (`RoleOfAnotherType`) ; si la tête a
 ///      des règles d'acceptation, le rôle doit en être une (`RoleNotAccepted`) ; ordonné (par la tête ou par le rôle) et sans rang :
 ///      `RankRequired` ; les règles `vers` du rôle : le type de la cible ou un de ses ancêtres doit en être une (`WrongTarget`) ;
 ///   4. les bornes, par rôle général croissant : la borne de la tête et celle du rôle combinées (`strictest`) ; au-delà de la borne
@@ -549,7 +549,7 @@ pub fn check_compound_rules<R: Read + ?Sized>(
         }
         let general_node_id = general_role(reader, role_node_id);
         let role_rules = resolver(general_node_id);
-        if role_rules.schema_root != Some(schema_node_id) || !role_rules.is_role {
+        if !role_rules.is_role || !role_rules.schema_root.is_some_and(|role_schema_node_id| schema_admits(reader, schema_node_id, role_schema_node_id)) {
             return Err(SchemaError::RoleNotAllowed { calque: calque_node_id, role: role_node_id, calque_type: calque_type_node_id });
         }
         if let Some(owner_node_id) = role_rules.owner_type
@@ -596,6 +596,107 @@ pub fn check_compound_rules<R: Read + ?Sized>(
             if found < at_least {
                 return Err(SchemaError::TooFew { head_type: head_type_or_head, role: accepted_node_id, at_least, found });
             }
+        }
+    }
+    Ok(())
+}
+
+/// schema_admits — À quoi ça sert (D115) : « un calque de ce schéma peut-il employer les rôles de cet autre schéma ? » : le sien, ou un
+/// schéma qu'il importe (`import_schema`, l'arête `importe→` de la portée, D65). `schéma:réflexion` importe `schéma:exécution` : un fait
+/// `résultat_de_test{nom_du_test, verdict…}` s'écrit dans le calque d'une tâche avec les rôles d'exécution, sans les redéclarer.
+/// Exemple : `schema_admits(m, réflexion, réflexion)` vrai ; `schema_admits(m, réflexion, exécution)` vrai après l'import, faux avant ;
+/// `schema_admits(m, exécution, réflexion)` faux (l'import a un sens).
+/// Ce qu'elle fait : les deux sont le même nœud, ou l'arête (nature, `importe`, schéma du rôle) part du schéma du calque. L'import n'est
+/// pas transitif : un schéma dit lui-même ce qu'il emploie.
+pub fn schema_admits<R: Read + ?Sized>(reader: &R, schema_node_id: NodeId, role_schema_node_id: NodeId) -> bool {
+    schema_node_id == role_schema_node_id || reader.has_edge(schema_node_id, reader.layout().families.nature, IMPORTE, role_schema_node_id)
+}
+
+/// is_part_role — À quoi ça sert (D114) : séparer un rôle de STRUCTURE (une partie de l'arbre : `mot_clé`, `corps`, `argument`) d'un
+/// RENVOI (`référence`, `appelle`, `hérite` : un lien vers un nœud qui n'est pas une partie), sans que takalaya connaisse ces noms (D56) :
+/// un rôle de structure est la cible d'au moins une règle `accepte` ou `ordonné` active (« `appel` accepte `mot_clé` ») ; un renvoi n'en
+/// est la cible d'aucune.
+/// Exemple : dans `schéma:python`, `is_part_role(m, mot_clé)` vrai, `is_part_role(m, référence)` faux.
+/// Ce qu'elle fait : les composés qui ont le rôle général en partie `cible` (le miroir) ; vrai si l'un est une règle de compte positif
+/// de sorte `accepte` ou `ordonné`.
+pub fn is_part_role<R: Read + ?Sized>(reader: &R, general_role_node_id: NodeId) -> bool {
+    reader.occurrences(general_role_node_id, CIBLE).into_iter().any(|rule_node_id| {
+        read_rule(reader, rule_node_id).is_some_and(|rule| rule.count > 0 && (rule.spec.sort == ACCEPTE || rule.spec.sort == ORDONNE))
+    })
+}
+
+/// check_link_rules — À quoi ça sert (D114) : les règles du schéma pour un LIEN compté écrit sur un nœud existant (un calque, un composé),
+/// comme `check_compound_rules` les vérifie pour les parties d'un composé neuf. Sans elle, `lier #appel corps#1 x` ou `lier #appel
+/// mot_clé#1 #fichier` passaient : seules les créations étaient vérifiées.
+/// Exemple (T11.54, `schéma:python`) : `double →paramètre#2→ p` (un paramètre) passe ; `double →paramètre→ p` rend `RankRequired` ;
+/// `double →paramètre#2→ return` rend `WrongTarget` (`paramètre` vise un `paramètre`) ; `appel →corps#1→ return` rend `RoleNotAccepted`
+/// (`corps` est un rôle de structure qu'`appel` n'accepte pas) ; un second `appel →fonction→` rend `TooMany` ; `lecture →référence→ p`
+/// passe (un renvoi : aucune règle `accepte` ne le vise) ; un lien de prose (`assoc`) sur un nœud de code passe (rôle hors du schéma).
+/// Ce qu'elle fait :
+///   1. rien pour un rôle du noyau, une source sans type, un type hors de tout schéma, un rôle qui n'est pas un rôle d'un schéma que le
+///      schéma de la source admet (D115) : comme avant, ces liens ne regardent pas le schéma ;
+///   2. les règles `vers` du rôle : le type de la cible (ou un ancêtre) doit en être une (`WrongTarget`) — pour tout lien de ce rôle ;
+///   3. un renvoi (`is_part_role` faux) : rien de plus ;
+///   4. un rôle de structure, vérifié comme une partie du type de la source : propre à un autre type (`RoleOfAnotherType`), non accepté
+///      par un type qui a des règles d'acceptation (`RoleNotAccepted`), ordonné sans rang (`RankRequired`), et la borne haute : les
+///      parties du composé et ses liens vivants de ce rôle général (rangs compris), plus celui-ci s'il est neuf, au plus `au_plus`
+///      (`TooMany`). La borne basse ne se vérifie pas sur un lien (un calque se remplit lien par lien).
+pub fn check_link_rules<R: Read + ?Sized>(reader: &R, resolver: Resolver, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId) -> Result<(), SchemaError> {
+    if is_kernel(role_node_id) {
+        return Ok(());
+    }
+    let Some(source_type_node_id) = type_of(reader, source_node_id) else { return Ok(()) };
+    let type_rules = resolver(source_type_node_id);
+    let Some(schema_node_id) = type_rules.schema_root else { return Ok(()) };
+    let general_node_id = general_role(reader, role_node_id);
+    let role_rules = resolver(general_node_id);
+    if !role_rules.is_role || !role_rules.schema_root.is_some_and(|role_schema_node_id| schema_admits(reader, schema_node_id, role_schema_node_id)) {
+        return Ok(());
+    }
+    if !role_rules.targets.is_empty() {
+        let allowed = target_type(reader, target_node_id).is_some_and(|type_node_id| {
+            let target_ancestors = &resolver(type_node_id).ancestors;
+            role_rules.targets.iter().any(|expected_node_id| target_ancestors.contains(expected_node_id))
+        });
+        if !allowed {
+            return Err(SchemaError::WrongTarget { role: general_node_id, target: target_node_id });
+        }
+    }
+    if !is_part_role(reader, general_node_id) {
+        return Ok(());
+    }
+    if let Some(owner_node_id) = role_rules.owner_type
+        && !type_rules.ancestors.contains(&owner_node_id)
+    {
+        return Err(SchemaError::RoleOfAnotherType { role: general_node_id, owner_type: owner_node_id, head_type: source_type_node_id });
+    }
+    let acceptance = type_rules.acceptance(general_node_id);
+    if !type_rules.accepts.is_empty() && acceptance.is_none() {
+        return Err(SchemaError::RoleNotAccepted { head_type: source_type_node_id, role: general_node_id });
+    }
+    let bounds = match (acceptance, role_rules.own_bounds) {
+        (Some(head_bounds), Some(role_bounds)) => Some(head_bounds.strictest(role_bounds)),
+        (head_bounds, role_bounds) => head_bounds.or(role_bounds),
+    };
+    if bounds.is_some_and(|bounds| bounds.ordered) && role_node_id == general_node_id {
+        return Err(SchemaError::RankRequired { head_type: source_type_node_id, role: general_node_id });
+    }
+    if let Some(at_most) = bounds.and_then(|bounds| bounds.at_most) {
+        let of_this_role = |&(role_node_id, _): &(NodeId, NodeId)| general_role(reader, role_node_id) == general_node_id;
+        let mut present: Vec<(NodeId, NodeId)> = reader.parts(source_node_id).into_iter().filter(of_this_role).collect();
+        present.extend(
+            reader
+                .links_typed(source_node_id)
+                .into_iter()
+                .filter(|&(_, _, count)| count > 0)
+                .map(|(role_node_id, target_node_id, _)| (role_node_id, target_node_id))
+                .filter(of_this_role),
+        );
+        present.sort_unstable();
+        present.dedup();
+        let found = present.len() as u32 + u32::from(!present.contains(&(role_node_id, target_node_id)));
+        if found > at_most {
+            return Err(SchemaError::TooMany { head_type: source_type_node_id, role: general_node_id, at_most, found });
         }
     }
     Ok(())
@@ -1127,6 +1228,24 @@ impl Takalaya {
                 self.link_fact(node_id, DANS, container_node_id)
             }
         }
+    }
+
+    /// import_schema — À quoi ça sert (D115) : un schéma emploie les rôles d'un autre : `schéma:réflexion` importe `schéma:exécution`, et
+    /// le fait `résultat_de_test{nom_du_test, verdict, exécuteur…}` (le type et le gabarit d'exécution) s'écrit dans le calque d'une tâche
+    /// sans redéclarer ses rôles. L'arête est celle de la portée (`importe→`, D65) : les noms de l'importé se résolvent aussi depuis le
+    /// schéma qui importe.
+    /// Exemple : avant, `compound_in(tâche, résultat_de_test, [(verdict_exécution, ok)])` rend `Schema(RoleNotAllowed)` ; après
+    /// `import_schema(réflexion, exécution)`, il passe. Refus : un des deux qui n'est pas un schéma (`NotASchema`), un schéma qui
+    /// s'importe lui-même (`Memory(Reflexive)`).
+    /// Ce qu'elle fait : les deux sont des schémas (`is_schema`) ; `link_fact(schéma, IMPORTE, importé)` ; le cache des règles vidé.
+    pub fn import_schema(&mut self, schema_node_id: NodeId, imported_schema_node_id: NodeId) -> Result<(), TakalayaError> {
+        for node_id in [schema_node_id, imported_schema_node_id] {
+            if !is_schema(&self.memory, node_id) {
+                return Err(TakalayaError::NotASchema(node_id));
+            }
+        }
+        self.forget_rules();
+        self.link_fact(schema_node_id, IMPORTE, imported_schema_node_id)
     }
 
     /// inherit — À quoi ça sert (D81) : « une méthode est une fonction » : l'entrée reçoit les règles de son parent, plus les siennes.

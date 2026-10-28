@@ -97,6 +97,23 @@ fn projet() -> Projet {
     template(t, appel, "{fonction}({argument*, }[, {mot_clé*, }])");
     template(t, litteral, "{attribut:texte}");
     template(t, argument_nomme, "{attribut:nom}={valeur}");
+    // les règles de structure, comme `vers_v3` les écrit (D82) : les rôles ordonnés, « une au plus », les cibles (`vers`) ; `référence`
+    // est un renvoi : aucune règle ne le vise
+    let r_corps = p.role("corps");
+    let (r_param, r_argument, r_mot_cle, r_texte) = (p.role("paramètre"), p.role("argument"), p.role("mot_clé"), p.role("attribut:texte"));
+    let t = &mut p.t;
+    let (ordonne, accepte, vers) = (ORDONNE, ACCEPTE, VERS);
+    for (ty, role) in [(fichier, r_corps), (fonction, r_corps), (fonction, r_param), (appel, r_argument), (appel, r_mot_cle)] {
+        t.add_rule(ty, ordonne, role).unwrap();
+    }
+    for (ty, role) in [
+        (fonction, r_nom), (parametre, r_nom), (nom, r_attr_nom), (nom, r_contexte), (renvoi, r_valeur), (appel, r_fonction), (litteral, r_texte),
+        (argument_nomme, r_attr_nom), (argument_nomme, r_valeur),
+    ] {
+        t.write_rule(ty, &takalaya::schema::RuleSpec::new(accepte).target(role).at_most(1)).unwrap();
+    }
+    t.add_rule(r_param, vers, parametre).unwrap();
+    t.add_rule(r_mot_cle, vers, argument_nomme).unwrap();
     let file = t.create_calque(None, fichier, "b.py").unwrap();
     t.set_source(file, SOURCE).unwrap();
     t.set_span(file, file, 0, SOURCE.len() as u32).unwrap();
@@ -302,4 +319,118 @@ fn t11_52_rewind_to_a_kept_step() {
     assert_eq!(p.t.resolve_name("triple", file), None);
     let _ = SchemaError::TooMany { head_type: 0, role: 0, at_most: 0, found: 0 };
     let _ = p.python;
+}
+
+// ═══════════════════════════════ T11.54 — les règles du schéma sur un lien (D114) ═══════════════════════════════
+
+/// T11.54 — un lien écrit dans une version est vérifié par les règles du schéma, comme une partie d'un composé neuf : rang exigé,
+/// cible du bon type (`vers`), rôle de structure non accepté, borne haute ; un renvoi (`référence`) et un rôle hors du schéma passent ;
+/// un refus n'écrit rien ; délier ne se vérifie pas ; une règle écrite dans la version change le verdict dans la version seulement.
+#[test]
+fn t11_54_rules_on_a_link() {
+    let mut p = projet();
+    let r = |name: &str| p.role(name);
+    let (r_param, r_param2, r_corps1, r_fonction, r_mot_cle1, r_nom, r_attr_nom, r_contexte, r_valeur, r_texte, r_reference) = (
+        r("paramètre"), r("paramètre#2"), r("corps#1"), r("fonction"), r("mot_clé#1"), r("nom"), r("attribut:nom"), r("attribut:contexte"),
+        r("valeur"), r("attribut:texte"), r("référence"),
+    );
+    let (nom, parametre, appel, litteral, argument_nomme) = (p.ty("nom"), p.ty("paramètre"), p.ty("appel"), p.ty("littéral"), p.ty("argument_nommé"));
+    let (file, double, quadruple, returned, inner, param_x) = (p.file, p.double, p.quadruple, p.returned, p.inner, p.param_x);
+    let words: Vec<NodeId> = ["strict", "paramètre", "False", "lecture"].iter().map(|w| p.t.intern(w).unwrap()).collect();
+    let t = &mut p.t;
+    let v = t.open_version(Some(file)).unwrap();
+    let schema_error = |error: SchemaError| Err(TakalayaError::Schema(error));
+    // un paramètre neuf de `double` : `paramètre#2` passe ; sans rang, refusé ; vers un `return`, refusé
+    let name_strict = t.version_occurrence_in(v, double, nom, &[(r_attr_nom, words[0]), (r_contexte, words[1])]).unwrap();
+    let strict = t.version_occurrence_in(v, double, parametre, &[(r_nom, name_strict)]).unwrap();
+    let fonction = p_ty(t, "fonction");
+    assert_eq!(t.version_accumulate(v, double, r_param, strict, 1), schema_error(SchemaError::RankRequired { head_type: fonction, role: r_param }));
+    assert_eq!(t.version_accumulate(v, double, r_param2, returned, 1), schema_error(SchemaError::WrongTarget { role: r_param, target: returned }));
+    let before = t.version_links_typed(v, double).unwrap();
+    t.version_accumulate(v, double, r_param2, strict, 1).unwrap();
+    assert!(t.version_links_typed(v, double).unwrap().contains(&(r_param2, strict, 1)));
+    // sur un composé : `corps` est un rôle de structure qu'`appel` n'accepte pas ; un second `fonction` dépasse « au plus 1 »
+    assert_eq!(t.version_accumulate(v, inner, r_corps1, returned, 1), schema_error(SchemaError::RoleNotAccepted { head_type: appel, role: p_role(t, "corps") }));
+    assert_eq!(t.version_set(v, inner, r_fonction, double, 1), schema_error(SchemaError::TooMany { head_type: appel, role: r_fonction, at_most: 1, found: 2 }));
+    // un mot-clé : vers un `argument_nommé`, il passe (sa règle de rendu est l'affaire du rendu) ; vers un `return`, refusé
+    let false_ = t.version_occurrence_in(v, quadruple, litteral, &[(r_texte, words[2])]).unwrap();
+    let keyword = t.version_occurrence_in(v, quadruple, argument_nomme, &[(r_attr_nom, words[0]), (r_valeur, false_)]).unwrap();
+    assert_eq!(t.version_accumulate(v, inner, r_mot_cle1, returned, 1), schema_error(SchemaError::WrongTarget { role: p_role(t, "mot_clé"), target: returned }));
+    t.version_accumulate(v, inner, r_mot_cle1, keyword, 1).unwrap();
+    // un renvoi et un rôle hors du schéma passent
+    let read_strict = t.version_occurrence_in(v, quadruple, nom, &[(r_attr_nom, words[0]), (r_contexte, words[3])]).unwrap();
+    t.version_accumulate(v, read_strict, r_reference, param_x, 1).unwrap();
+    let assoc = t.role("assoc").unwrap();
+    t.version_accumulate(v, double, assoc, quadruple, 1).unwrap();
+    // délier ne se vérifie pas (même avec le rôle général) ; les refus n'ont rien écrit
+    t.version_set(v, double, r_param, strict, 0).unwrap();
+    let after: Vec<_> = t.version_links_typed(v, double).unwrap().into_iter().filter(|&(role, _, _)| role != assoc && role != r_param2).collect();
+    assert_eq!(after, before);
+    assert!(!t.version_links_typed(v, inner).unwrap().iter().any(|&(role, _, _)| role == r_corps1 || role == r_fonction));
+    // une règle écrite dans une version (posée sur toute la base : le schéma est hors de `b.py`) : `appel` y accepte `corps` ; la
+    // version de `b.py`, non
+    let corps = p_role(t, "corps");
+    let w = t.open_version(None).unwrap();
+    t.version_write_rule(w, appel, &takalaya::schema::RuleSpec::new(ORDONNE).target(corps)).unwrap();
+    t.version_accumulate(w, inner, r_corps1, returned, 1).unwrap();
+    assert_eq!(t.version_accumulate(v, inner, r_corps1, returned, 1), schema_error(SchemaError::RoleNotAccepted { head_type: appel, role: corps }));
+    // la base n'est pas vérifiée (D114 : l'analyseur l'écrit, l'aller-retour le contrôle ; le modèle écrit dans une version)
+    t.accumulate(inner, r_corps1, returned, 1).unwrap();
+}
+
+/// Le type d'un nom de `schéma:python` (la fixture le déclare ; `declare_type` rend le même nœud).
+fn p_ty(t: &mut Takalaya, name: &str) -> NodeId {
+    let schema = t.declare_schema("schéma:python").unwrap();
+    t.declare_type(schema, name).unwrap()
+}
+
+/// Le rôle d'un nom de `schéma:python`.
+fn p_role(t: &mut Takalaya, name: &str) -> NodeId {
+    let schema = t.declare_schema("schéma:python").unwrap();
+    t.declare_role(schema, name).unwrap()
+}
+
+// ═══════════════════════════════ T11.55 — un fait d'un autre schéma dans un calque (D115) ═══════════════════════════════
+
+/// T11.55 — `schéma:réflexion` importe `schéma:exécution` : le fait `résultat_de_test{nom_du_test, verdict}` (type, rôles et gabarit
+/// d'exécution) s'écrit dans le calque d'une tâche, dans la base comme dans une version, sans redéclarer ses rôles ; avant l'import, il est
+/// refusé ; l'import a un sens (un calque d'exécution ne reçoit pas un rôle de réflexion) et n'est pas transitif.
+#[test]
+fn t11_55_a_fact_of_another_schema() {
+    let mut t = Takalaya::new("fr", FAMILIES);
+    let reflexion = Schema::new(&mut t, "schéma:réflexion");
+    let execution = Schema::new(&mut t, "schéma:exécution");
+    let autre = Schema::new(&mut t, "schéma:autre");
+    let (taches, tache, but) = (reflexion.ty(&mut t, "tâches"), reflexion.ty(&mut t, "tâche"), reflexion.role(&mut t, "but"));
+    let (resultat, journal) = (execution.ty(&mut t, "résultat_de_test"), execution.ty(&mut t, "journal"));
+    let (nom_du_test, verdict) = (execution.role(&mut t, "nom_du_test"), execution.role(&mut t, "verdict"));
+    let lointain = autre.role(&mut t, "lointain");
+    template(&mut t, resultat, "{nom_du_test} : {verdict}");
+    let tous = t.create_calque(None, taches, "réflexion:tâches").unwrap();
+    let tache_1 = t.create_calque(Some(tous), tache, "tâche:1").unwrap();
+    let (nom, ok) = (t.intern("test_double").unwrap(), t.intern("ok").unwrap());
+    let parts = [(nom_du_test, nom), (verdict, ok)];
+    let refused = |calque, role| Err(TakalayaError::Schema(SchemaError::RoleNotAllowed { calque, role, calque_type: tache }));
+    assert_eq!(t.compound_in(tache_1, resultat, &parts, 1).map(|_| ()), refused(tache_1, nom_du_test));
+    assert!(matches!(t.import_schema(reflexion.id, tache), Err(TakalayaError::NotASchema(_))));
+    t.import_schema(reflexion.id, execution.id).unwrap();
+    let (fait, _) = t.compound_in(tache_1, resultat, &parts, 1).unwrap();
+    assert_eq!(t.render_rules(fait, None).unwrap(), "test_double : ok");
+    // dans une version posée sur le calque des tâches : le même fait, un autre test
+    let v = t.open_version(Some(tous)).unwrap();
+    let tache_2 = t.version_create_calque(v, tous, tache, "tâche:2").unwrap();
+    let echec = t.intern("échec").unwrap();
+    let (fait_2, _) = t.version_compound_in(v, tache_2, resultat, &[(nom_du_test, nom), (verdict, echec)], 1).unwrap();
+    assert_eq!(t.render_rules(fait_2, Some(v)).unwrap(), "test_double : échec");
+    // le sens de l'import : un calque d'exécution ne reçoit pas le rôle `but` de réflexion
+    let journal_1 = t.create_calque(None, journal, "journal:1").unwrap();
+    assert_eq!(
+        t.compound_in(journal_1, resultat, &[(but, nom)], 1).map(|_| ()),
+        Err(TakalayaError::Schema(SchemaError::RoleNotAllowed { calque: journal_1, role: but, calque_type: journal }))
+    );
+    // pas transitif : exécution importe autre ; réflexion n'emploie pas pour autant les rôles d'autre
+    t.import_schema(execution.id, autre.id).unwrap();
+    assert_eq!(t.compound_in(tache_1, resultat, &[(lointain, nom)], 1).map(|_| ()), refused(tache_1, lointain));
+    // la portée suit l'import (D65) : depuis réflexion, le nom `verdict` désigne le rôle d'exécution
+    assert_eq!(t.resolve_name_as("vocabulaire", "verdict", reflexion.id, ROLE), Some(verdict));
 }
