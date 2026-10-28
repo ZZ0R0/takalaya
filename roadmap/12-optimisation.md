@@ -60,8 +60,16 @@ cargo test --release --test moyeux -- --ignored --nocapture --test-threads=1    
       un autre fichier »). La cause : rkyv écrit une table de hachage dans son ordre d'itération, qui dépend de l'histoire de la table
       (construite ou rechargée). Chaque table de hachage sauvée s'écrit désormais triée par (empreinte, clé) (`src/sorted.rs`) ; le format
       ne change pas. MOY.2 vert ; T12.4 (une base qui remplit chaque table) et T12.5 (un fichier réel, ignoré) ; `save` +10 à +15 %.
+- [x] **Pas 12 — `save` après D132 (D136, 28 octobre)** : un fil écrit le fichier par tampons de 4 Mio (`src/file_writer.rs`) ; les
+      grandes tables de hachage se trient par seaux, sur un fil, et d'avance, dans un second fil, dans l'ordre où rkyv les écrit
+      (`sorted::Plan`) ; mêmes octets que D132. Machine calme : la vitesse d'avant D132 (2wiki-contextes 360–365 ms contre 355–365,
+      D132 445–459) ; 2wiki-tout 2,12–2,33 s (avant 2,05–2,71, D132 2,51–2,69) ; pic de `save` +211 Mo sur 2wiki-tout (D132 +66). Tests
+      FW.1, FW.2, SO.1, MOY.5.
 
 ## Ce qui reste
+
+- `save` à charge 20 : une base rechargée 10 à 20 % plus lente qu'avant D132 (D136, les deux fils partagent la machine) ; le pic de
+  mémoire de `save` +211 Mo sur 2wiki-tout. Ni l'un ni l'autre ne sont réglés.
 
 - Le choix de l'allocateur du module installé (D103, proposé : jemalloc).
 - `export_snapshot` passe encore par `to_bytes` (tout en mémoire avant l'écriture) ; à faire comme `save` si une copie de Wikipédia est

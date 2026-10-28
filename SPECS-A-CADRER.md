@@ -3260,3 +3260,57 @@ appels par le pont : 0,22 s (0,25 s avant).
 **Exemple** (T11.67) : `class A:` / `@deco def f(x) -> int: return x` / `class C(A):` : `structure_parent(nom f) = (f, nom)`,
 `(int) = (f, retour)`, `(deco) = (f, décorateur#1)`, `(lecture A de la base) = (C, base#1)`, `(nom C) = (C, nom)` ; `A` reste
 `(m.py, corps#1)` malgré `C →hérite→ A` et sans étendue ; `param_x`, `return x`, `f` inchangés.
+
+# 22. La sauvegarde après D132 (28 octobre 2026) — D136
+
+Source : le défaut relevé par l'agent de l'écrivain (`../docs/rapports-agents/2026-10-28-plan1-ecrivain-et-module.md` §1 : `save` +5 à
++20 % depuis D132) ; exigence de l'utilisateur (plan 1) : retrouver au moins la vitesse d'avant, à octets identiques à D132. Le rapport
+complet : `../docs/rapports-agents/2026-10-28-plan1-determinisme-et-save.md` §2.
+
+## D136 — `save` écrit par un fil à part et trie d'avance les grandes tables `✅` · codé (28 octobre 2026)
+
+**Ce que coûtait D132.** Mesuré par table sur 2wiki-contextes chargée (sonde dans `sorted.rs`, retirée) : les quatre grandes tables
+(`by_string` 356 973 chaînes, `of_notion` 412 116, `skeletons` 498 887, `provenance` 461 141) demandent chacune 5 à 85 ms pour recueillir
+les entrées et calculer leurs empreintes, puis 25 à 75 ms pour le tri parallèle (rayon), à la suite, dans le fil de la sérialisation ;
+sur 2wiki-tout, une table de 1 632 219 à 2 654 574 entrées se prépare en 145 à 210 ms. Sur une machine chargée (100 à 500 de charge,
+les autres agents), le tri parallèle attend ses fils : 2 à 3 fois plus lent que le `save` d'avant D132. Et l'écriture dans le fichier
+(un `BufWriter` de 1 Mio) arrête la sérialisation à chaque appel au système.
+
+**Décidé.** Trois changements, mêmes octets que D132 (l'ordre d'écriture de chaque table est le même : (empreinte, clé), un ordre total) :
+1. **l'écrivain de fichier à fil** (`src/file_writer.rs`, `FileWriter`) : rkyv sérialise dans des tampons de 4 Mio ; un fil
+   (`takalaya-save`) écrit les tampons pleins dans le fichier pendant que la sérialisation continue ; au plus 2 tampons attendent (16 Mio
+   en tout, contre 1 Mio) ; une erreur d'écriture revient par `save` en `Err(Io)` (`/dev/full`, FW.2) ;
+2. **le tri par seaux** (`sorted::bucket_sort`) : au-delà de 4 096 entrées, les entrées sont rangées dans 2^b seaux par les b bits du haut
+   de leur empreinte (b = log2(n / 4), entre 10 et 22), puis chaque seau (≈ 4 entrées) est trié par (empreinte, clé) ; sur un seul fil
+   (rayon n'est plus appelé par la sauvegarde) ; mesuré sur 2wiki-contextes chargée, machine à 120–170 : 15 à 47 ms par table contre 26 à
+   105 ms ; SO.1 : même ordre que le tri par comparaison (100 000 entrées, empreintes uniformes puis 64 valeurs seulement) ;
+3. **le plan de préparation** (`sorted::Plan`) : `Takalaya::save` liste les tables de hachage de plus de 4 096 entrées dans l'ordre où
+   rkyv les écrit (`Symbols::sorted_jobs`, `Memory::sorted_jobs`, les alias) ; un fil (`takalaya-tri`) calcule leurs ordres d'avance,
+   pendant que la sérialisation écrit ce qui les précède (les étiquettes, les nœuds) ; au plus 2 ordres préparés attendent ; à l'écriture
+   d'une table, `entries_of` prend l'ordre préparé (en l'attendant s'il ne l'est pas encore) ou le calcule (table hors plan, fil absent,
+   tout appel hors de `save`). Sur 2wiki-tout, une seule attente reste : `by_string` (1 632 219 chaînes, la première table écrite),
+   86 à 127 ms.
+
+**Ce qui ne change pas.** Le format, les octets (tous les fichiers écrits par D132 sont réécrits à l'identique : 2wiki-contextes et
+2wiki-tout chargés puis resauvés = les canoniques, sha256 `77cdb015…` et `388178bf…` ; la base à moyeux, empreinte `9e5ecc4f801a710b`
+avec D132 et D136), `load`, l'archive.
+
+**Mesuré** (minimums ; alternance des trois modules dans des processus neufs : avant D132 = `5a54164`, D132 = `51bc74f`, D136) :
+
+| base | charge | avant D132 | D132 | D136 |
+|---|---|---|---|---|
+| à moyeux, construite (204,9 Mo, MOY.5, `/dev/shm`) | 19–22 | 442–483 ms | 483–526 ms | 426–453 ms |
+| à moyeux, rechargée | 19–22 | 296–312 ms | 404–449 ms | 355–403 ms |
+| 2wiki-contextes chargée (264 Mo, pont Python, `/dev/shm`) | 2–3 | 355–365 ms | 445–459 ms | 360–365 ms |
+| 2wiki-contextes chargée | 19–20 | 482–512 ms | 600–679 ms | 551–606 ms |
+| 2wiki-tout chargée (1,39 Go) | 4–18 | 2,05–2,71 s | 2,51–2,69 s | 2,12–2,33 s |
+
+Machine calme, D136 a la vitesse d'avant D132 (2wiki-contextes : 360–365 contre 355–365 ms ; base construite : plus rapide) ; à charge
+20, une base rechargée reste 10 à 20 % plus lente qu'avant D132 (les deux fils de D136 se partagent la machine avec les autres
+processus), 5 à 15 % plus rapide que D132. **Le prix** : la mémoire de `save` (pic au-delà de la base) : 2wiki-tout +1 Mo avant D132,
++66 Mo D132, +211 Mo D136 (jusqu'à 4 ordres de 24 octets par entrée en vie : 2 préparés, celui qu'on écrit, celui qu'on trie avec son
+tableau de seaux) ; 2wiki-contextes +2 → +47 Mo. **Tests** : FW.1 (les octets du `FileWriter` en tampons de 1, 7, 4 096 octets et de
+4 Mio = ceux de `rkyv::to_bytes` ; `save` aussi), FW.2, SO.1, T12.4, MOY.2 (trois fichiers identiques, 70 489 536 octets), T12.5 sur
+2wiki-contextes (resauvée identique à l'original) et sur `cortex-poc.rkyv` (rechargée et resauvée identique), MOY.5 (neuf, ignoré : le
+temps de `save` sur la base à moyeux, construite puis rechargée, et l'égalité des deux fichiers).
+

@@ -33,6 +33,7 @@ pub mod render;
 pub mod reserved;
 pub mod schema;
 mod sorted;
+mod file_writer;
 pub mod symbols;
 pub mod version;
 pub mod exits;
@@ -673,18 +674,30 @@ impl Takalaya {
 
     /// save — À quoi ça sert : écrire la base dans un fichier (le format rkyv que `load` et `ArchivedView::open` relisent).
     /// Exemple : `t.save(Path::new("/tmp/base.rkyv"))` ; un dossier inexistant rend `Err(Io(…))`.
-    /// Ce qu'elle fait (D98) : sérialise DIRECTEMENT dans le fichier, par un tampon d'écriture de 1 Mio (`IoWriter` sur un `BufWriter`) :
-    /// rkyv écrit chaque objet avant ceux qui le désignent, le flux se fait d'un seul passage, et les octets sont ceux de `to_bytes` (les
-    /// mêmes positions depuis 0, donc le même remplissage). Avant D98, tout le fichier était construit en mémoire (un tampon qui grandit
-    /// par doublement : jusqu'à 2 fois le fichier, 9,3 Go sur une part de Wikipédia) avant d'être écrit.
+    /// Ce qu'elle fait (D98, D136) : sérialise DIRECTEMENT dans le fichier : rkyv écrit chaque objet avant ceux qui le désignent, le flux
+    /// se fait d'un seul passage, et les octets sont ceux de `to_bytes` (les mêmes positions depuis 0, donc le même remplissage). Avant
+    /// D98, tout le fichier était construit en mémoire (un tampon qui grandit par doublement : jusqu'à 2 fois le fichier, 9,3 Go sur une
+    /// part de Wikipédia) avant d'être écrit. Depuis D136, les octets vont dans des tampons de 4 Mio qu'un fil à part écrit dans le
+    /// fichier pendant que la sérialisation continue (`file_writer::FileWriter`) ; avant, un `BufWriter` de 1 Mio dans le même fil. Et
+    /// un second fil trie d'avance les grandes tables de hachage (l'ordre de D132), dans l'ordre où rkyv les écrira, pendant que la
+    /// sérialisation écrit ce qui les précède (`sorted::Plan`) : mêmes octets.
     pub fn save(&self, path: &Path) -> Result<(), TakalayaError> {
         let io_error = |error: std::io::Error| TakalayaError::Io(error.to_string());
         let file = std::fs::File::create(path).map_err(io_error)?;
-        let writer = rkyv::ser::writer::IoWriter::new(std::io::BufWriter::with_capacity(1 << 20, file));
-        let writer = rkyv::api::high::to_bytes_in::<_, rkyv::rancor::Error>(self, writer)
-            .map_err(|e| TakalayaError::Corrupt(e.to_string()))?;
-        writer.into_inner().into_inner().map_err(|error| io_error(error.into_error()))?;
-        Ok(())
+        let mut jobs = Vec::new();
+        self.symbols.sorted_jobs(&mut jobs);
+        self.memory.sorted_jobs(&mut jobs);
+        jobs.extend(sorted::job(&self.alias));
+        let plan = sorted::Plan::with_jobs(&jobs);
+        std::thread::scope(|scope| {
+            let preparing = std::thread::Builder::new().name("takalaya-tri".to_string()).spawn_scoped(scope, || plan.prepare(jobs));
+            let serialized = {
+                let _installed = preparing.is_ok().then(|| plan.install());   // sans fil de préparation : chaque table se trie à l'écriture
+                rkyv::api::high::to_bytes_in::<_, rkyv::rancor::Error>(self, file_writer::FileWriter::new(file))
+            };
+            let writer = serialized.map_err(|e| TakalayaError::Corrupt(e.to_string()))?;
+            writer.finish().map_err(io_error)
+        })
     }
 
     /// load — À quoi ça sert : relire une base sauvée, entière, en mémoire (pour écrire ; pour lire seulement, `ArchivedView::open`).

@@ -82,6 +82,23 @@ pub fn levenshtein(left: &str, right: &str) -> usize {
 }
 
 impl Symbols {
+    /// sorted_jobs — À quoi ça sert (D136) : les préparations des grandes tables de hachage des symboles, dans l'ordre où rkyv les écrit
+    /// (par langue : `by_string`, `by_len`, `forms` ; puis `of_notion`, `scoped`, `scoped_by_label`, `scoped_homonyms`), pour le fil de
+    /// préparation de `Takalaya::save`. Exemple : 2wiki-contextes → `by_string` (356 973 entrées) et `of_notion` (412 116) ; les petites
+    /// tables n'y sont pas (`sorted::job` rend `None`).
+    pub(crate) fn sorted_jobs<'a>(&'a self, jobs: &mut Vec<crate::sorted::Job<'a>>) {
+        use crate::sorted::job;
+        for lang in &self.langs {
+            jobs.extend(job(&lang.by_string));
+            jobs.extend(job(&lang.by_len));
+            jobs.extend(job(&lang.forms));
+        }
+        jobs.extend(job(&self.of_notion));
+        jobs.extend(job(&self.scoped));
+        jobs.extend(job(&self.scoped_by_label));
+        jobs.extend(job(&self.scoped_homonyms));
+    }
+
     pub fn new() -> Self {
         Symbols::default()
     }

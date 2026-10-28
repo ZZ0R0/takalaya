@@ -418,3 +418,52 @@ fn moyeux_empreinte_des_lectures() {
     println!("MOY.4 {events} événements, {} nœuds lus : empreinte des lectures {:016x}", sample.len(), digests[0]);
     std::fs::remove_file(&path).ok();
 }
+
+/// minimum_and_median — Ce qu'elle fait : la durée minimale et la médiane de `repeats` appels de `run`.
+fn minimum_and_median(repeats: usize, mut run: impl FnMut()) -> (Duration, Duration) {
+    let mut durations: Vec<Duration> = (0..repeats)
+        .map(|_| {
+            let started = Instant::now();
+            run();
+            started.elapsed()
+        })
+        .collect();
+    durations.sort();
+    (durations[0], durations[repeats / 2])
+}
+
+/// MOY.5 — le temps de `save` sur la base à moyeux (D132 et après) : la base construite, puis la base rechargée, sauvées
+/// `TAKALAYA_MOYEUX_REPETITIONS` fois (15 par défaut) dans `TAKALAYA_MOYEUX_DOSSIER` (`/dev/shm` par défaut : le disque ne compte pas) ;
+/// le minimum et la médiane, la sérialisation seule en mémoire (`rkyv::to_bytes`), et une empreinte FNV des octets (deux versions du
+/// moteur qui écrivent le même fichier ont la même). Exemple : `MOY.5 save construite : min 401 ms, médiane 420 ms`.
+#[test]
+#[ignore]
+fn moyeux_sauvegarde() {
+    let events = event_count();
+    let repeats: usize = std::env::var("TAKALAYA_MOYEUX_REPETITIONS").ok().and_then(|text| text.parse().ok()).unwrap_or(15);
+    let folder = std::path::PathBuf::from(std::env::var("TAKALAYA_MOYEUX_DOSSIER").unwrap_or_else(|_| "/dev/shm".to_string()));
+    let path = folder.join(format!("takalaya_moy5_{}.rkyv", std::process::id()));
+    let (t, _) = build_hub_base(events);
+    t.save(&path).unwrap();
+    let bytes = std::fs::read(&path).unwrap();
+    let mut digest = 0xcbf2_9ce4_8422_2325u64;
+    for chunk in bytes.chunks(8) {
+        let mut word = [0u8; 8];
+        word[..chunk.len()].copy_from_slice(chunk);
+        fold_digest(&mut digest, u64::from_le_bytes(word));
+    }
+    println!("MOY.5 {events} événements : {} octets, empreinte {digest:016x}", bytes.len());
+    drop(bytes);
+    let (minimum, median) = minimum_and_median(repeats, || t.save(&path).unwrap());
+    println!("MOY.5 save construite : min {:.1} ms, médiane {:.1} ms", minimum.as_secs_f64() * 1e3, median.as_secs_f64() * 1e3);
+    let (minimum, median) = minimum_and_median(repeats, || drop(std::hint::black_box(rkyv::to_bytes::<rkyv::rancor::Error>(&t).unwrap())));
+    println!("MOY.5 to_bytes construite : min {:.1} ms, médiane {:.1} ms", minimum.as_secs_f64() * 1e3, median.as_secs_f64() * 1e3);
+    drop(t);
+    let loaded = Takalaya::load(&path).unwrap();
+    let again = folder.join(format!("takalaya_moy5_{}_b.rkyv", std::process::id()));
+    let (minimum, median) = minimum_and_median(repeats, || loaded.save(&again).unwrap());
+    println!("MOY.5 save rechargée : min {:.1} ms, médiane {:.1} ms", minimum.as_secs_f64() * 1e3, median.as_secs_f64() * 1e3);
+    assert!(std::fs::read(&path).unwrap() == std::fs::read(&again).unwrap(), "rechargée puis resauvée : un autre fichier");
+    std::fs::remove_file(&path).ok();
+    std::fs::remove_file(&again).ok();
+}

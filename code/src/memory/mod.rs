@@ -300,6 +300,26 @@ pub struct Memory {
 }
 
 impl Memory {
+    /// sorted_jobs — À quoi ça sert (D136) : les préparations des grandes tables de hachage de la mémoire, dans l'ordre où rkyv les
+    /// écrit (`skeletons`, `collisions`, `numbers`, `traits`, `seen`, `provenance`, `surface`, `motifs`, `confidence`, `spans`, `sources`,
+    /// `subtree_counts`), pour le fil de préparation de `Takalaya::save`. Le magasin creux d'un calque n'y est pas (une base est dense) :
+    /// il se trie à l'écriture. Exemple : 2wiki-contextes → `skeletons` (498 887 entrées) et `provenance` (461 141), entre autres.
+    pub(crate) fn sorted_jobs<'a>(&'a self, jobs: &mut Vec<crate::sorted::Job<'a>>) {
+        use crate::sorted::job;
+        jobs.extend(job(&self.skeletons));
+        jobs.extend(job(&self.collisions));
+        jobs.extend(job(&self.numbers));
+        jobs.extend(job(&self.traits));
+        jobs.extend(job(&self.seen));
+        jobs.extend(job(&self.provenance));
+        jobs.extend(job(&self.surface));
+        jobs.extend(job(&self.motifs));
+        jobs.extend(job(&self.confidence));
+        jobs.extend(job(&self.spans));
+        jobs.extend(job(&self.sources));
+        jobs.extend(job(&self.subtree_counts));
+    }
+
     /// Une base dense, avec la disposition que l'appelant décide.
     pub fn new(layout: Layout) -> Memory {
         Memory::with_nodes(layout, NodeStore::Dense(Vec::new()))
