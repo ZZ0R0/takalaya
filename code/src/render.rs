@@ -125,6 +125,27 @@ pub(crate) enum Piece {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Template {
     pieces: Vec<Piece>,
+    /// D126 : le gabarit lit le contexte du nœud (un mode reçu `{?»elif}`, un voisin `{?←…}`) : son texte peut changer quand le nœud
+    /// est recopié ailleurs ; sinon il ne dépend que de ses parties.
+    reads_context: bool,
+}
+
+/// reads_context — Ce qu'elle fait (D126) : vrai si un terme de condition des morceaux (sous-gabarits compris) lit un mode ou un voisin.
+fn reads_context(pieces: &[Piece]) -> bool {
+    pieces.iter().any(|piece| match piece {
+        Piece::Group(inner) => reads_context(inner),
+        Piece::Cond(condition, then_pieces, else_pieces) => {
+            condition.iter().flatten().any(|term| term.sibling != Sibling::Own || matches!(term.kind, TermKind::Mode(_)))
+                || reads_context(then_pieces)
+                || reads_context(else_pieces)
+        }
+        Piece::Slot(slot) => match &slot.form {
+            Form::List(separator) => reads_context(separator),
+            Form::Each(template, separator) => reads_context(template) || reads_context(separator),
+            _ => false,
+        },
+        _ => false,
+    })
 }
 
 /// Où s'arrête une suite de morceaux.
@@ -586,7 +607,8 @@ fn split_escaped(text: &str, separator: char) -> Vec<String> {
 pub(crate) fn parse_template(text: &str, role_of: &dyn Fn(&str) -> Option<NodeId>, type_of: &dyn Fn(&str) -> Option<NodeId>) -> Result<Template, String> {
     let mut parser = Parser { chars: text.chars().collect(), at: 0, role_of, type_of };
     let (pieces, _) = parser.sequence(&[Stop::End])?;
-    Ok(Template { pieces })
+    let reads_context = reads_context(&pieces);
+    Ok(Template { pieces, reads_context })
 }
 
 // ═══════════════════════════════ ce qu'on écrit : le texte, les endroits, les morceaux recopiés ═══════════════════════════════
@@ -864,6 +886,8 @@ pub(crate) struct Renderer<'t> {
     targets: RefCell<FxHashMap<(NodeId, Side), Rc<Targets>>>,
     generals: RefCell<FxHashMap<NodeId, (NodeId, f64)>>,
     contexts: RefCell<FxHashMap<NodeId, Ctx>>,
+    /// D126 : la suite de la base de chaque parent lu par `context_of` (sans elle, chaque enfant d'un fichier retraçait le fichier).
+    parent_traces: RefCell<FxHashMap<NodeId, Option<Rc<Vec<Token>>>>>,
     depth: RefCell<usize>,
 }
 
@@ -909,6 +933,7 @@ impl<'t> Renderer<'t> {
             targets: RefCell::new(FxHashMap::default()),
             generals: RefCell::new(FxHashMap::default()),
             contexts: RefCell::new(FxHashMap::default()),
+            parent_traces: RefCell::new(FxHashMap::default()),
             depth: RefCell::new(0),
         };
         if !rules_only && file.is_some() {
@@ -1201,7 +1226,8 @@ impl<'t> Renderer<'t> {
                 if let Some((start, end)) = self.span_in_file(key_node_id)
                     && parent_span.is_some_and(|(parent_start, parent_end)| parent_start <= start && end <= parent_end)
                     && self.starts_line(start)
-                    && self.context_of(key_node_id).is_ok_and(|base_ctx| base_ctx.mode == *mode)
+                    && (!self.template_of(key_node_id, Side::Base).ok().flatten().is_some_and(|template| template.reads_context)
+                        || self.context_of(key_node_id).is_ok_and(|base_ctx| base_ctx.mode == *mode))
                 {
                     // D126 : le parent écrit ailleurs que dans la source (un `elif` devenu le `if` d'un bloc `else:`) : l'indentation de
                     // l'élément suit celle du parent
@@ -1401,7 +1427,8 @@ impl<'t> Renderer<'t> {
                     let prefix = self.prefix_of(node_id, side, ctx)?;
                     out.push(&prefix);
                     let mut child_out = Out::new(out.recording);
-                    child_out.reindent = out.reindent.clone();
+                    // à une autre indentation (une méthode sortie au fichier rangée dans une classe neuve) : ses lignes suivent (D122)
+                    child_out.reindent = self.reindent_of(node_id, &prefix).or_else(|| out.reindent.clone());
                     self.render_node(node_id, ctx, &mut child_out)?;
                     out.append_trimmed(child_out);
                     return Ok(());
@@ -1447,7 +1474,7 @@ impl<'t> Renderer<'t> {
             return Ok(None);
         }
         let key_node_id = self.base_key(node_id);
-        if self.active.borrow().contains(&key_node_id) {
+        if self.active.borrow().contains(&key_node_id) || !self.template_of(key_node_id, Side::Base)?.is_some_and(|template| template.reads_context) {
             return Ok(None);
         }
         let base_ctx = self.context_of(key_node_id)?;
@@ -1779,9 +1806,18 @@ impl<'t> Renderer<'t> {
         parents.dedup();
         let mut found = Ctx { indent: indent.clone(), ..Ctx::default() };
         for (_, parent_node_id) in parents {
-            let (parent_start, _) = self.span_in_file(parent_node_id).unwrap_or((0, 0));
-            let parent_ctx = Ctx { indent: self.line_indent(parent_start), ..Ctx::default() };
-            if let Some(tokens) = self.trace(parent_node_id, Side::Base, &parent_ctx)?
+            let known = self.parent_traces.borrow().get(&parent_node_id).cloned();
+            let tokens = match known {
+                Some(tokens) => tokens,
+                None => {
+                    let (parent_start, _) = self.span_in_file(parent_node_id).unwrap_or((0, 0));
+                    let parent_ctx = Ctx { indent: self.line_indent(parent_start), ..Ctx::default() };
+                    let tokens = self.trace(parent_node_id, Side::Base, &parent_ctx)?.map(Rc::new);
+                    self.parent_traces.borrow_mut().insert(parent_node_id, tokens.clone());
+                    tokens
+                }
+            };
+            if let Some(tokens) = tokens
                 && let Some(ctx) = tokens.iter().find_map(|token| match token {
                     Token::Child(child_node_id, ctx) if *child_node_id == node_id => Some(ctx.clone()),
                     _ => None,
@@ -1833,7 +1869,11 @@ impl<'t> Renderer<'t> {
         // D126 : la suite de la base est lue dans le contexte que la base donnait au nœud, son mode et ses voisins (un `si` écrit
         // `elif` dans la source, sorti du `sinon` de son parent : la base trace `elif `, la version `if ` ; le morceau qui diffère est
         // réécrit)
-        let base_ctx = Ctx { indent: trace_ctx.indent.clone(), ..self.context_of(base_node_id)? };
+        let base_ctx = if self.template_of(base_node_id, Side::Base)?.is_some_and(|template| template.reads_context) {
+            Ctx { indent: trace_ctx.indent.clone(), ..self.context_of(base_node_id)? }
+        } else {
+            trace_ctx.clone()
+        };
         let (Some(mut base_tokens), Some(mut version_tokens)) =
             (self.trace(base_node_id, Side::Base, &base_ctx)?, self.trace(version_node_id, Side::Version, &trace_ctx)?)
         else {

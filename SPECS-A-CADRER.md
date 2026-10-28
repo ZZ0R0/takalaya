@@ -2959,3 +2959,59 @@ les mêmes paires (`&Key`, `&V`) dans le même ordre. Rien ne change pour les ap
 
 **Mesuré** (rejeu du flux, 10 passages de chaque côté en alternance) : temps processeur minimum 3,31 → 3,16 s, médiane 3,74 → 3,66 s.
 Base identique (`cmp`).
+
+# 20. Le chantier du code : les rendus faux par les seules opérations (28 octobre 2026) — D125 à D126
+
+Source : le jeu de modifications de Cortex (`../poc/code_python/jeu_operations.py`, `sens_du_rendu.py`) : chaque fichier modifié d'un
+commit de CommitPackFT (38 148) est rejoué par ses SEULES opérations, sans aucun texte donné, et le texte rendu est relu par `ast`.
+Avant ce chantier (module `b27fd17`) : 25 879 identiques au texte d'après, 258 erreurs de syntaxe, 110 « autre sens » (le texte se relit
+mais c'est un autre programme). Le rapport : `../docs/rapports-agents/2026-10-28-chantier-code-determinisme-et-fstrings.md`.
+
+## D125 — Les blancs d'une partie retirée ou remplacée, et d'une partie existante sous un parent écrit par sa règle `✅` · codé (28 octobre 2026)
+
+**Les défauts, sur des cas réels.** Une partie faite de blancs (une ligne vide, D107) commence juste après l'instruction qui la précède
+(`x = 1` puis `\n\n`) : ses blancs de tête sont rangés dans le texte du gabarit du parent, pas dans le texte source entre les deux parties.
+(1) Retirée devant une définition (dont la règle met une ligne vide quand son voisin n'en est pas une) : la réécriture recopiait le bord
+source d'avant la partie retirée — vide — et écrivait `return Nonedef parse_html_value(html):` (environ 80 fichiers de CommitPackFT).
+(2) Remplacée par une autre (`lignes: 2` → `1`) : les deux suites de la ligne vide, sans leurs blancs de tête, étaient vides et égales ; le
+texte source de l'ancienne était recopié en plus des blancs de la neuve (trois lignes vides au lieu d'une). (3) Une instruction existante
+réécrite (déplacée, modifiée) sous un parent écrit par sa règle (une méthode rangée dans une classe neuve) : `hybrid` laisse ses blancs de
+tête au texte du parent, que la règle du parent n'écrivait pas : `self.costumes = []def addCostume(…)`.
+
+**La règle.** (1) Le bord d'avant une partie retirée faite de blancs n'est pas recopié de la source : le morceau est réécrit, le texte du
+gabarit y reste. (2) Une partie faite de blancs n'est pas réécrite au plus près : elle est écrite par sa règle ; une ancre faite de blancs
+retire de chaque côté les blancs de SON nœud (celui de la base pour la base, celui de la version pour la version). (3) Sous un parent écrit
+par sa règle, une partie existante qui n'est pas recopiée telle quelle reçoit les blancs de tête de sa règle une fois, puis son rendu sans
+les siens ; ses lignes suivent sa nouvelle indentation (D122).
+
+**Exemple** (T11.61) : `x = 1\n\n\ndef b:` sans ses lignes vides → `x = 1\n\ndef b:` ; deux lignes vides remplacées par une →
+`x = 1\n\ndef b:` ; `x = 1` rangé dans une définition neuve `c` après `z = 3` → `def c:\n    z = 3\n    x = 1`. **Codé** : `render.rs`
+(`emit`, `emit_region`, `hybrid`, `render_replacement`).
+
+## D126 — Un nœud recopié dans un autre contexte que celui de la source est réécrit `✅` · codé (28 octobre 2026)
+
+**Les défauts, sur des cas réels.** Le texte qu'un gabarit écrit pour un nœud dépend de son contexte : le mode que lui donne son parent
+(`{?»elif}elif{:}if{;}`) et ses voisins (`{?←attribut:sorte≠mot_clé_seul}*, {;}`). Un nœud existant recopié par son texte source garde le
+texte de son ancien contexte : (1) un `si` écrit `elif` dans le `sinon` de son parent (son étendue `ast` commence à `elif`), devenu une
+instruction du corps : `elif "SUCCESSFUL" in stroutput:` sans `if` devant, une erreur de syntaxe ; rangé dans un bloc `else:` : `else:\nelif
+b:` ; (2) un paramètre écrit `*, b=1` comme premier mot-clé seul, qui ne l'est plus quand `c` est ajouté devant : `def f(a, *, c, *, b=1)` ;
+(3) l'indentation d'un bloc lue sur un élément existant : celle d'un `elif` est celle de son parent, pas celle du bloc ; et un bloc dont le
+parent est écrit à une autre indentation garde l'ancienne.
+
+**La règle.** (1) Un nœud existant recopié (sous un parent écrit par sa règle, une partie neuve d'une réécriture, une ancre) dont le
+contexte reçu (mode, voisins) n'est pas celui que la base lui donnait (`context_of`) est tracé dans les deux contextes ; si les deux suites
+diffèrent (aux blancs de tête près), il est réécrit au plus près, la base lue dans SON contexte d'origine, sinon par sa règle ; ses lignes
+suivent sa nouvelle indentation (D122), les textes du gabarit aussi (`push_template`), sauf le texte d'un nœud sans partie (le contenu
+d'une chaîne sur plusieurs lignes ne bouge pas). (2) `hybrid` trace toujours la base dans le contexte que la base donnait au nœud. (3)
+L'indentation d'un bloc ne se lit que sur un élément écrit dans le même mode que celui du bloc ; si le parent est écrit à une autre
+indentation que sa ligne source, celle de l'élément suit (l'écart entre les deux est gardé).
+
+**Exemple** (T11.62) : `if t:\n    a\nelif s:\n    b` dont le `elif` devient l'instruction du fichier → `if s:\n    b` ; le parent écrit
+son `sinon` dans un bloc `else:` (attribut `sinon_bloc`, un choix de Cortex : `ast` ne distingue pas `else:` + `if` de `elif`) →
+`else:\n    if s:\n        b` ; `def f(x, *, k)` + un mot-clé seul `j` devant `k` → `def f(x, *, j, k)`. **Codé** : `render.rs`
+(`rewritten_for_context`, `same_tokens`, `hybrid`, `block_indent`, `Out::push_template`, `synthesize`).
+
+**Mesures de D125 et D126** (Cortex, CommitPackFT rendu par les seules opérations, 38 148 fichiers ; avec les attributs que l'analyseur
+de Cortex ajoute en même temps : `parenthèses` d'une classe vide, d'un `from … import (…)` et d'un n-uplet ; `sinon_bloc` ; l'étendue d'un
+paramètre qui couvre son `*`) : identiques 25 879 → 26 528, erreurs de syntaxe 258 → 72, autre sens 110 → 38 ; git (331 fichiers) :
+identiques 92 → 94, autre sens 8 → 5, erreurs 2 → 2.

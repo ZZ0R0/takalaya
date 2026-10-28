@@ -675,6 +675,13 @@ bords, indentation d'un bloc, D121) ; un nœud existant sous un parent neuf gard
 indentation (D122) ; `version_rename_calque` (D123). Tests T11.43,
 T11.44 (perf), T11.54 (suit D120), T11.58, T11.59, T11.60 ; le jeu de modifications de Cortex identique octet pour octet.
 
+
+## Pas 17 — Les rendus faux par les seules opérations (D125, D126)
+
+Les blancs d'une partie retirée ou remplacée et d'une partie existante sous un parent écrit par sa règle (D125) ; un nœud recopié dans un
+autre contexte que celui de la source — mode, voisins, indentation du bloc — est réécrit (D126). Tests T11.61, T11.62 ; Cortex :
+CommitPackFT rendu par les seules opérations, erreurs de syntaxe 258 → 72, autre sens 110 → 38.
+
 ---
 
 ## Fin d'étape
