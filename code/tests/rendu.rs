@@ -686,3 +686,64 @@ fn t11_62_a_node_copied_in_another_context() {
     t.version_accumulate(v, f, params[2], pk, 1).unwrap();
     assert_eq!(t.render_source(file, Some(v)).unwrap(), "if t:\n    a\nelif s:\n    b\ndef f(x, *, j, k):\n    pass\n");
 }
+
+// ═══════════════════════════════ T11.63 — une liste neuve coupée à une largeur (D127) ═══════════════════════════════
+
+/// T11.63 — D127 : un tableau écrit par ses seules règles, sur une ligne s'il tient dans la largeur (`{?≤N}`), sinon son contenu sur
+/// une ligne à lui (un pas plus loin), sinon un élément par ligne (`{R¶PAS¶SÉP}`) ; ou rempli, chaque ligne continuée sous la colonne
+/// notée (`{⇤}`, `{R⇥SÉP}`) ; `{?≤}` lit la largeur de la plus longue ligne du texte source du fichier, `{?≤N+}` la plus grande des
+/// deux.
+#[test]
+fn t11_63_a_new_list_cut_at_a_width() {
+    let mut t = Takalaya::new("en", FAMILIES);
+    let s = Schema::new(&mut t, "schéma:tableaux");
+    let (document, tableau, nombre, rempli) = (s.ty(&mut t, "document"), s.ty(&mut t, "tableau"), s.ty(&mut t, "nombre"), s.ty(&mut t, "rempli"));
+    let texte = s.role(&mut t, "attribut:texte");
+    s.role(&mut t, "élément");
+    let elements: Vec<NodeId> = (1..=6).map(|rank| s.ranked(&mut t, "élément", rank)).collect();
+    template(&mut t, nombre, "{attribut:texte}").unwrap();
+    template(&mut t, tableau, "{?≤20}\\[{élément*, }\\]{:}{?≤20}\\[\\n    {élément*, }\\n\\]{:}\\[{élément¶    ¶,},\\n\\]{;}{;}").unwrap();
+    template(&mut t, rempli, "{?≤20}\\[{élément*, }\\]{:}\\[{⇤}{élément⇥, }\\]{;}").unwrap();
+    let doc = t.create_calque(None, document, "d.json").unwrap();
+    let liste = |t: &mut Takalaya, head: NodeId, valeurs: &[&str]| {
+        let parts: Vec<(NodeId, NodeId)> = valeurs.iter().enumerate().map(|(index, valeur)| {
+            let word = t.intern(valeur).unwrap();
+            (elements[index], t.compound_in(doc, nombre, &[(texte, word)], 1).unwrap().0)
+        }).collect();
+        t.compound_in(doc, head, &parts, 1).unwrap().0
+    };
+    let court = liste(&mut t, tableau, &["1", "2", "3"]);
+    assert_eq!(t.render_rules(court, None).unwrap(), "[1, 2, 3]");
+    // le contenu sur une ligne à lui : `nom_long = [10, 20, 30]` (24 colonnes) ne tient pas, `    10, 20, 30` (14) tient
+    let affectation = s.ty(&mut t, "affectation");
+    let valeur = s.role(&mut t, "valeur");
+    template(&mut t, affectation, "nom_long = {valeur}").unwrap();
+    let moyen = liste(&mut t, tableau, &["10", "20", "30"]);
+    let affecte = t.compound_in(doc, affectation, &[(valeur, moyen)], 1).unwrap().0;
+    assert_eq!(t.render_rules(affecte, None).unwrap(), "nom_long = [\n    10, 20, 30\n]");
+    let long = liste(&mut t, tableau, &["100000", "200000", "300000"]);
+    assert_eq!(t.render_rules(long, None).unwrap(), "[\n    100000,\n    200000,\n    300000,\n]");
+    let plein = liste(&mut t, rempli, &["1000", "2000", "3000", "4000", "5000", "6000"]);
+    assert_eq!(t.render_rules(plein, None).unwrap(), "[1000, 2000, 3000,\n 4000, 5000, 6000]");
+    // `{?≤}` : la largeur de la plus longue ligne du fichier source (ici 40) ; `{?≤N+}` : au moins N
+    let (fichier, ligne) = (s.ty(&mut t, "fichier"), s.ty(&mut t, "ligne"));
+    s.role(&mut t, "corps");
+    let corps1 = s.ranked(&mut t, "corps", 1);
+    template(&mut t, fichier, "{corps*}").unwrap();
+    template(&mut t, ligne, "{?≤}\\[{élément*, }\\]{:}\\[{élément¶  ¶,}\\n\\]{;}").unwrap();
+    let source = "x".repeat(40) + "\n";
+    let file = t.create_calque(None, fichier, "f.txt").unwrap();
+    t.set_source(file, &source).unwrap();
+    t.set_span(file, file, 0, source.len() as u32).unwrap();
+    let parts: Vec<(NodeId, NodeId)> = ["aaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbbb"].iter().enumerate().map(|(index, valeur)| {
+        let word = t.intern(valeur).unwrap();
+        (elements[index], t.compound_in(file, nombre, &[(texte, word)], 1).unwrap().0)
+    }).collect();
+    let neuf = t.compound_in(file, ligne, &parts, 1).unwrap().0;
+    t.accumulate(file, corps1, neuf, 1).unwrap();
+    assert_eq!(t.render_rules(file, None).unwrap(), "[\n  aaaaaaaaaaaaaaaaaaaa,\n  bbbbbbbbbbbbbbbbbbbbbbbbb\n]"); // 47 > 40
+    let au_moins = s.ty(&mut t, "ligne_au_moins");
+    template(&mut t, au_moins, "{?≤50+}\\[{élément*, }\\]{:}\\[{élément¶  ¶,}\\n\\]{;}").unwrap();
+    let neuf_large = t.compound_in(file, au_moins, &parts, 1).unwrap().0;
+    assert_eq!(t.render_rules(neuf_large, None).unwrap(), "[aaaaaaaaaaaaaaaaaaaa, bbbbbbbbbbbbbbbbbbbbbbbbb]"); // 47 ≤ max(50, 40)
+}

@@ -62,6 +62,12 @@ pub(crate) enum Form {
     Block(String),
     Each(Vec<Piece>, Vec<Piece>),
     Repeat(String),
+    /// D127 : `{R¶PAS¶SÉP}` — un élément par ligne, indenté d'un pas de plus que le nœud, séparés par SÉP (écrit après chaque élément
+    /// sauf le dernier).
+    Lines(String, Vec<Piece>),
+    /// D127 : `{R⇥SÉP}` — les éléments à la suite, séparés par SÉP ; un élément qui ne tient plus dans la largeur en vigueur passe à la
+    /// ligne suivante, à la colonne notée par `{⇤}` (le séparateur perd ses blancs de fin).
+    Fill(Vec<Piece>),
 }
 
 /// Une partie d'un gabarit : `{R1|R2»mode@N*, }`.
@@ -92,6 +98,9 @@ pub(crate) enum TermKind {
     TypeIs(Vec<RoleRef>, NodeId),
     Count(Vec<RoleRef>, usize),
     Mode(String),
+    /// D127 : `≤N` — la branche « alors » tient-elle dans N colonnes ? `≤` : dans la largeur de la plus longue ligne du fichier source ;
+    /// `≤N+` : dans la plus grande des deux. N'a de sens que seul dans sa condition ; évalué en écrivant (`run`), vrai partout ailleurs.
+    Fits(Option<u32>, bool),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -116,6 +125,8 @@ pub(crate) enum Piece {
     Prec(PrecDecl),
     /// `[ … ]` : écrit si chaque partie qu'il nomme directement est présente.
     Group(Vec<Piece>),
+    /// D127 : `{⇤}` : la colonne courante notée, où une liste remplie (`{R⇥SÉP}`) continue ses lignes.
+    Align,
     /// `{?COND}…{:}…{;}` : une disjonction de conjonctions, puis les deux branches.
     Cond(Vec<Vec<Term>>, Vec<Piece>, Vec<Piece>),
     Slot(Slot),
@@ -168,7 +179,7 @@ struct Parser<'p> {
 }
 
 /// Les caractères qui terminent un nom de rôle dans une partie.
-const ROLE_END: [char; 8] = ['|', '»', '@', '*', '%', '/', '×', '}'];
+const ROLE_END: [char; 10] = ['|', '»', '@', '*', '%', '/', '×', '¶', '⇥', '}'];
 
 impl<'p> Parser<'p> {
     fn peek(&self) -> Option<char> {
@@ -260,6 +271,11 @@ impl<'p> Parser<'p> {
                     if self.starts_with("{$}") {
                         self.at += 3;
                         pieces.push(Piece::OwnName);
+                        continue;
+                    }
+                    if self.starts_with("{⇤}") {
+                        self.at += 3;
+                        pieces.push(Piece::Align);
                         continue;
                     }
                     self.at += 1;
@@ -371,7 +387,7 @@ impl<'p> Parser<'p> {
             self.at += 1;
             let mut mode_name = String::new();
             while let Some(character) = self.peek() {
-                if ['@', '*', '%', '/', '×', '}'].contains(&character) {
+                if ['@', '*', '%', '/', '×', '¶', '⇥', '}'].contains(&character) {
                     break;
                 }
                 mode_name.push(character);
@@ -418,6 +434,16 @@ impl<'p> Parser<'p> {
             Some('×') => {
                 self.at += 1;
                 Form::Repeat(self.plain_until_brace()?)
+            }
+            Some('⇥') => {
+                self.at += 1;
+                Form::Fill(self.text_pieces_until_brace()?)
+            }
+            Some('¶') => {
+                self.at += 1;
+                let raw = self.raw_until_brace()?;
+                let (step, separator) = raw.split_once('¶').ok_or_else(|| self.error("{R¶PAS¶SÉP} attendu"))?;
+                Form::Lines(unescape(step), text_pieces(separator))
             }
             Some('%') => {
                 self.at += 1;
@@ -497,6 +523,15 @@ impl<'p> Parser<'p> {
         };
         if let Some(mode) = rest.strip_prefix('»') {
             return Ok(Term { sibling, kind: TermKind::Mode(unescape(mode)) });
+        }
+        if let Some(width) = rest.strip_prefix('≤') {
+            let width = width.trim();
+            let (width, at_least) = match width.strip_suffix('+') {
+                Some(number) => (number, true),
+                None => (width, false),
+            };
+            let width = if width.is_empty() { None } else { Some(width.parse::<u32>().map_err(|_| format!("≤N : « {width} » n'est pas un nombre"))?) };
+            return Ok(Term { sibling, kind: TermKind::Fits(width, at_least) });
         }
         if let Some(path_text) = rest.strip_prefix('!') {
             return Ok(Term { sibling, kind: TermKind::Absent(self.path(path_text)?) });
@@ -630,6 +665,8 @@ pub(crate) struct Out {
     /// commence par l'ancienne indentation reçoit la nouvelle, sauf dans les étendues protégées (un texte sur plusieurs lignes d'une feuille :
     /// une chaîne entre triples guillemets garde sa valeur).
     reindent: Option<Reindent>,
+    /// D127 : la colonne où ce rendu commence (un rendu écrit à part puis ajouté à son parent) : de quoi savoir où tombe sa première ligne.
+    column_base: usize,
 }
 
 /// D122 : (ancienne indentation, nouvelle, étendues protégées dans le texte source).
@@ -643,6 +680,32 @@ struct Reindent {
 impl Out {
     fn new(recording: bool) -> Out {
         Out { recording, ..Out::default() }
+    }
+
+    /// at_column — Ce qu'elle fait (D127) : un rendu à part qui commence à la colonne `column` de son parent.
+    fn at_column(recording: bool, column: usize) -> Out {
+        Out { recording, column_base: column, ..Out::default() }
+    }
+
+    /// column — Ce qu'elle fait (D127) : la colonne (en caractères) où le prochain texte sera écrit.
+    fn column(&self) -> usize {
+        match self.text.rfind('\n') {
+            Some(at) => self.text[at + 1..].chars().count(),
+            None => self.column_base + self.text.chars().count(),
+        }
+    }
+
+    /// append — Ce qu'elle fait (D127) : ajoute un autre rendu tel quel, ses endroits et morceaux décalés.
+    fn append(&mut self, other: Out) {
+        if self.stopped {
+            return;
+        }
+        let base = self.text.len() as u32;
+        self.text.push_str(&other.text);
+        if self.recording {
+            self.records.extend(other.records.into_iter().map(|(node_id, start, end)| (node_id, base + start, base + end)));
+            self.segments.extend(other.segments.into_iter().map(|(out_start, source_start, length)| (base + out_start, source_start, length)));
+        }
     }
 
     fn prefix_mode() -> Out {
@@ -827,6 +890,8 @@ struct Frame<'f> {
     default_prec: u32,
     own_prec: Option<u32>,
     element: Option<(NodeId, f64)>,
+    /// D127 : la colonne notée par `{⇤}`, où une liste remplie (`{R⇥SÉP}`) continue ses lignes.
+    align: Option<usize>,
 }
 
 /// Où va ce qu'un gabarit écrit : le texte, ou la suite de morceaux.
@@ -888,6 +953,10 @@ pub(crate) struct Renderer<'t> {
     contexts: RefCell<FxHashMap<NodeId, Ctx>>,
     /// D126 : la suite de la base de chaque parent lu par `context_of` (sans elle, chaque enfant d'un fichier retraçait le fichier).
     parent_traces: RefCell<FxHashMap<NodeId, Option<Rc<Vec<Token>>>>>,
+    /// D127 : la largeur (en caractères) de la plus longue ligne du texte source du fichier — ce que `{?≤}` lit.
+    width: Option<usize>,
+    /// D127 : la largeur de la condition `{?≤…}` dont on écrit la branche « sinon » : celle que remplit `{R⇥SÉP}`.
+    fill_width: std::cell::Cell<Option<usize>>,
     depth: RefCell<usize>,
 }
 
@@ -934,6 +1003,8 @@ impl<'t> Renderer<'t> {
             generals: RefCell::new(FxHashMap::default()),
             contexts: RefCell::new(FxHashMap::default()),
             parent_traces: RefCell::new(FxHashMap::default()),
+            width: source.lines().map(|line| line.chars().count()).max(),
+            fill_width: std::cell::Cell::new(None),
             depth: RefCell::new(0),
         };
         if !rules_only && file.is_some() {
@@ -1161,6 +1232,7 @@ impl<'t> Renderer<'t> {
                 Sibling::Own => frame.ctx.mode.as_deref() == Some(mode.as_str()),
                 _ => false,
             },
+            TermKind::Fits(..) => true,
         }
     }
 
@@ -1283,6 +1355,11 @@ impl<'t> Renderer<'t> {
                     }
                 }
                 Piece::DefaultContext(number) => frame.default_prec = *number,
+                Piece::Align => {
+                    if let Sink::Render(out) = sink {
+                        frame.align = Some(out.column());
+                    }
+                }
                 Piece::Prec(_) => {}
                 Piece::Group(inner) => {
                     if self.group_present(inner, frame) {
@@ -1290,6 +1367,30 @@ impl<'t> Renderer<'t> {
                     }
                 }
                 Piece::Cond(condition, then_pieces, else_pieces) => {
+                    if let Some((limit, at_least)) = fits_limit(condition)
+                        && let Sink::Render(out) = sink
+                        && !out.prefix_only
+                    {
+                        // D127 : la branche « alors » écrite à part, à la colonne courante ; gardée si chacune de ses lignes tient
+                        let limit = match (limit, at_least) {
+                            (Some(width), true) => Some(self.width.unwrap_or(0).max(width as usize)),
+                            (Some(width), false) => Some(width as usize),
+                            (None, _) => self.width,
+                        };
+                        let mut trial = Out::at_column(out.recording, out.column());
+                        trial.reindent = out.reindent.clone();
+                        let mut trial_frame = frame.clone();
+                        self.run(then_pieces, &mut trial_frame, &mut Sink::Render(&mut trial))?;
+                        if limit.is_none_or(|limit| fits(&trial, limit)) {
+                            out.append(trial);
+                        } else {
+                            let previous = self.fill_width.replace(limit);
+                            let result = self.run(else_pieces, frame, sink);
+                            self.fill_width.set(previous);
+                            result?;
+                        }
+                        continue;
+                    }
                     let branch = if self.evaluate(condition, frame) { then_pieces } else { else_pieces };
                     self.run(branch, frame, sink)?;
                 }
@@ -1357,6 +1458,51 @@ impl<'t> Renderer<'t> {
                     let element_ctx = Ctx { previous, next, ..frame.ctx.clone() };
                     let mut element_frame = Frame { ctx: &element_ctx, element: Some((node_id, rank)), ..frame.clone() };
                     self.run_each(template, &mut element_frame, sink, slot, position + 1)?;
+                }
+            }
+            Form::Fill(separator) => {
+                // D127 : remplir la ligne ; un élément qui dépasse la largeur va à la ligne, sous la colonne notée par `{⇤}`
+                let (limit, align) = (self.fill_width.get(), frame.align);
+                for (position, &(_, node_id)) in targets.iter().enumerate() {
+                    let (previous, next) = neighbours(position);
+                    let ctx = child_ctx(&frame_indent, position + 1, previous, next);
+                    let (Sink::Render(out), Some(limit), Some(align)) = (&mut *sink, limit, align) else {
+                        if position > 0 {
+                            self.run(separator, frame, sink)?;
+                        }
+                        self.emit(node_id, frame.side, &ctx, sink)?;
+                        continue;
+                    };
+                    let mut glue = Out::new(false);
+                    if position > 0 {
+                        self.run(separator, frame, &mut Sink::Render(&mut glue))?;
+                    }
+                    let mut element = Out::at_column(out.recording, out.column() + glue.text.chars().count());
+                    self.emit(node_id, frame.side, &ctx, &mut Sink::Render(&mut element))?;
+                    let first_line = element.text.split('\n').next().unwrap_or("").chars().count();
+                    if position > 0 && out.column() + glue.text.chars().count() + first_line > limit {
+                        out.push(glue.text.trim_end());
+                        out.push("\n");
+                        out.push(&" ".repeat(align));
+                        element.column_base = align;
+                    } else {
+                        out.push(&glue.text);
+                    }
+                    out.append(element);
+                }
+            }
+            Form::Lines(step, separator) => {
+                // D127 : chaque élément sur sa ligne, un pas plus loin que le nœud
+                let indent = format!("{frame_indent}{step}");
+                for (position, &(_, node_id)) in targets.iter().enumerate() {
+                    if position > 0 {
+                        self.run(separator, frame, sink)?;
+                    }
+                    sink.text("\n");
+                    sink.text(&indent);
+                    let (previous, next) = neighbours(position);
+                    let ctx = child_ctx(&indent, position + 1, previous, next);
+                    self.emit(node_id, frame.side, &ctx, sink)?;
                 }
             }
             Form::Repeat(text) => {
@@ -1524,7 +1670,7 @@ impl<'t> Renderer<'t> {
     /// entre parenthèses (`(a, b)` d'un n-uplet).
     fn needs_parens(&self, node_id: NodeId, ctx: &Ctx) -> Result<bool, TakalayaError> {
         let Some(template) = self.template_of(node_id, Side::Base)? else { return Ok(false) };
-        let frame = Frame { node: node_id, side: Side::Base, ctx, default_prec: 0, own_prec: None, element: None };
+        let frame = Frame { node: node_id, side: Side::Base, ctx, default_prec: 0, own_prec: None, element: None, align: None };
         let Some(own_prec) = self.own_precedence(&template.pieces, &frame) else { return Ok(false) };
         if ctx.prec <= own_prec {
             return Ok(false);
@@ -1612,7 +1758,7 @@ impl<'t> Renderer<'t> {
     fn trace(&self, node_id: NodeId, side: Side, ctx: &Ctx) -> Result<Option<Vec<Token>>, TakalayaError> {
         let Some(template) = self.template_of(node_id, side)? else { return Ok(None) };
         let mut tokens = Vec::new();
-        let mut frame = Frame { node: node_id, side, ctx, default_prec: 0, own_prec: None, element: None };
+        let mut frame = Frame { node: node_id, side, ctx, default_prec: 0, own_prec: None, element: None, align: None };
         frame.own_prec = self.own_precedence(&template.pieces, &frame);
         self.run(&template.pieces, &mut frame, &mut Sink::Trace(&mut tokens))?;
         Ok(Some(tokens))
@@ -1630,7 +1776,7 @@ impl<'t> Renderer<'t> {
                 return Err(TakalayaError::NoText(node_id));
             }
         }
-        let mut frame = Frame { node: node_id, side, ctx, default_prec: 0, own_prec: None, element: None };
+        let mut frame = Frame { node: node_id, side, ctx, default_prec: 0, own_prec: None, element: None, align: None };
         frame.own_prec = self.own_precedence(&template.pieces, &frame);
         let wrap = frame.own_prec.is_some_and(|own_prec| ctx.prec > own_prec);
         if wrap {
@@ -2150,7 +2296,7 @@ impl<'t> Renderer<'t> {
             let child_out = match self.rewritten_for_context(*node_id, ctx, out.recording)? {
                 Some(rewritten) => rewritten,
                 None => {
-                    let mut child_out = Out::new(out.recording);
+                    let mut child_out = Out::at_column(out.recording, out.column());
                     // D126 : une partie existante rangée à une autre indentation (un `try` sorti d'un `if`) : ses lignes suivent (D122)
                     if !self.rules_only && self.written_from_source(*node_id) && !self.source_starts_blank(*node_id) {
                         child_out.reindent = self.reindent_of(*node_id, &self.prefix_of(*node_id, Side::Version, ctx)?);
@@ -2245,6 +2391,23 @@ fn wrapped_in_parens(text: &str) -> bool {
     false
 }
 
+/// fits_limit — Ce qu'elle fait (D127) : la largeur d'une condition faite du seul terme `≤N` (`None` pour `≤`, et vrai pour `≤N+`),
+/// sinon rien.
+fn fits_limit(condition: &[Vec<Term>]) -> Option<(Option<u32>, bool)> {
+    match condition {
+        [conjunction] => match conjunction.as_slice() {
+            [Term { sibling: Sibling::Own, kind: TermKind::Fits(width, at_least) }] => Some((*width, *at_least)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// fits — Ce qu'elle fait (D127) : chaque ligne d'un rendu (la première à partir de sa colonne de départ) tient dans `limit` colonnes.
+fn fits(out: &Out, limit: usize) -> bool {
+    out.text.split('\n').enumerate().all(|(index, line)| (if index == 0 { out.column_base } else { 0 }) + line.chars().count() <= limit)
+}
+
 /// without_trailing — Ce qu'elle fait : la suite de morceaux sans `suffix` à la fin de son dernier texte (s'il y est).
 fn without_trailing(tokens: &[Token], suffix: &str) -> Vec<Token> {
     let mut tokens = tokens.to_vec();
@@ -2312,9 +2475,15 @@ impl Takalaya {
     /// Exemple : `render_rules(dates, None)` rend tout `dates.py` réécrit par les gabarits de `schéma:python` (sans commentaires,
     /// guillemets et nombres des littéraux tels qu'écrits) ; `render_rules(paramètre_neuf, Some(v))` rend `strict: bool=False`.
     /// Refus : un nœud sans gabarit ni nom (`NoText`), un gabarit illisible (`Schema(BadTemplate)`).
-    /// Ce qu'elle fait : un `Renderer` sans texte source, sur la version si elle est donnée ; `render_alone`.
+    /// Ce qu'elle fait : un `Renderer` sans texte source, sur la version si elle est donnée ; `render_alone`. La largeur que lit `{?≤}`
+    /// (D127) est celle du texte source du fichier du nœud (le nœud lui-même s'il est un fichier), s'il en a un.
     pub fn render_rules(&self, node_id: NodeId, version_id: Option<VersionId>) -> Result<String, TakalayaError> {
-        Renderer::new(self, None, version_id, true)?.render_alone(node_id)
+        let mut renderer = Renderer::new(self, None, version_id, true)?;
+        let file = self.memory.span(node_id).map(|(file_node_id, _, _)| file_node_id).unwrap_or(node_id);
+        if let Some(text) = self.memory.source(file) {
+            renderer.width = text.lines().map(|line| line.chars().count()).max();
+        }
+        renderer.render_alone(node_id)
     }
 
     /// render_node — À quoi ça sert (D89) : le texte d'un nœud tel qu'une version le voit : un nœud existant, son texte source (ses

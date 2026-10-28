@@ -3103,3 +3103,39 @@ paramètre qui couvre son `*`, les f-strings écrites exactement) : identiques 2
 110 → 38 ; git (331 fichiers) : identiques 92 → 94, autre sens 8 → 5, erreurs 2 → 2. **Vitesse** : `render_source` sur 120 fichiers du
 jeu git, minimum de dix rendus, l'ancien et le neuf lancés en même temps sur deux cœurs (la machine est chargée) : rapport neuf / ancien
 0,997, 1,025, 1,009 ; sans le cache des suites des parents de `context_of`, 1,27.
+
+## D127 — Une liste neuve coupée à une largeur : `{?≤N}`, `{R¶PAS¶SÉP}`, `{⇤}` et `{R⇥SÉP}` `✅` · codé (28 octobre 2026)
+
+**Le besoin.** Un nœud neuf était toujours écrit sur une ligne par son gabarit : un appel neuf de 140 colonnes restait sur une ligne,
+même dans un fichier dont toutes les lignes tiennent en 79 (poc/ écrit par les seules règles : 6 292 lignes coupées dans la source,
+écrites sur une seule). Le moteur ne sait rien de Python : la coupure est dans les données du gabarit.
+
+**La règle.** Quatre morceaux de gabarit :
+1. `{?≤N}…{:}…{;}` : en écrivant (pas en traçant la suite d'un nœud existant, qui garde la forme sur une ligne), la branche « alors » est
+   écrite à part, à la colonne courante ; elle est gardée si chacune de ses lignes tient dans N colonnes, sinon la branche « sinon » est
+   écrite. `{?≤}` : N = la largeur de la plus longue ligne du texte source du fichier (pas de limite sans texte source) ; `{?≤N+}` : la
+   plus grande des deux. Le terme doit être seul dans sa condition (ailleurs il vaut vrai).
+2. `{R¶PAS¶SÉP}` : un élément par ligne, indenté de PAS de plus que le nœud, SÉP après chaque élément sauf le dernier.
+3. `{⇤}` : la colonne courante notée ; `{R⇥SÉP}` : les éléments à la suite, séparés par SÉP ; un élément dont la première ligne ne tient
+   plus dans la largeur de la condition `{?≤…}` en cours va à la ligne, sous la colonne notée (SÉP sans ses blancs de fin).
+4. Un rendu écrit à part (une partie neuve d'une réécriture au plus près) connaît sa colonne de départ ; `render_rules` lit la largeur du
+   fichier du nœud.
+
+**Exemple** (T11.63) : à 20 colonnes, `[1, 2, 3]` ; `nom_long = [\n    10, 20, 30\n]` ; `[\n    100000,\n    200000,\n    300000,\n]` ;
+rempli : `[1000, 2000, 3000,\n 4000, 5000, 6000]`. Les gabarits de Python de Cortex (`schema.py`, `_coupee`) : un appel, une liste, les
+paramètres d'une fonction, un `from … import` ; le style choisit la largeur et la forme (`unparse` : `≤79+`, alignée ; `pep8` : `≤79`,
+le contenu puis un élément par ligne).
+
+**Mesures** (Cortex, rendu par les seules opérations ; style `unparse`) :
+
+| largeur, forme | CommitPackFT identiques (38 148) | git identiques (331) | poc/ par les seules règles : lignes perdues (dont coupées) |
+|---|---|---|---|
+| sans coupure (avant D127) | 26 621 | 95 | 8 870 (6 292) |
+| `≤` (le fichier), alignée | 25 777 | 96 | 8 390 (5 812) |
+| `≤79+`, alignée | 26 447 | 96 | 8 390 (5 812) |
+| `≤99+`, alignée | 26 543 | 96 | 8 390 (5 812) |
+| `≤79+`, contenu puis un par ligne | 26 122 | 94 | 8 730 (6 151) |
+
+Les sources de CommitPackFT gardent souvent leurs lignes longues (`print("{}: {}/{}".format(frameset.name, …))` sur 90 colonnes) : une
+coupure y fait perdre l'égalité. **Codé** : `render.rs` (`TermKind::Fits`, `Form::Lines`, `Form::Fill`, `Piece::Align`, `Out::column`,
+`Out::append`, `fits`, `Renderer::width`, `fill_width`).
