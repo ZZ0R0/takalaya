@@ -650,6 +650,30 @@ impl Out {
         }
     }
 
+    /// push_template — Ce qu'elle fait (D126) : un texte du gabarit écrit dans une réécriture au plus près, lu à l'indentation de la
+    /// source ; quand le nœud est réécrit à une autre indentation (`reindent`), chaque saut de ligne suivi de l'ancienne indentation
+    /// reçoit la nouvelle, comme un morceau recopié.
+    fn push_template(&mut self, text: &str) {
+        let Some(reindent) = self.reindent.clone().filter(|_| !self.prefix_only && text.contains('\n')) else {
+            self.push(text);
+            return;
+        };
+        let mut lines = text.split('\n');
+        if let Some(first) = lines.next() {
+            self.push(first);
+        }
+        for line in lines {
+            self.push("\n");
+            match line.strip_prefix(reindent.old.as_str()) {
+                Some(rest) if !line.is_empty() => {
+                    self.push(&reindent.new);
+                    self.push(rest);
+                }
+                _ => self.push(line),
+            }
+        }
+    }
+
     /// copy — Ce qu'elle fait : recopie `source[start..end]`, et note le morceau.
     fn copy(&mut self, source: &str, start: u32, end: u32) {
         if end <= start || self.stopped {
@@ -1167,16 +1191,28 @@ impl<'t> Renderer<'t> {
     /// était déjà dans ce nœud dans la base (le texte fait foi : 2 espaces ou une tabulation restent ce qu'ils sont), sinon l'indentation
     /// reçue plus celle du gabarit. D121 : un élément venu d'ailleurs (une instruction rangée dans le `sinon` neuf d'un `si` neuf) garde
     /// l'indentation de son ancienne place ; elle ne vaut pas pour son nouveau bloc.
-    fn block_indent(&self, targets: &[(f64, NodeId)], frame: &Frame, step: &str) -> String {
+    fn block_indent(&self, targets: &[(f64, NodeId)], frame: &Frame, step: &str, mode: &Option<String>) -> String {
         if !self.rules_only {
             let parent_span = self.span_in_file(self.base_key(frame.node));
             for &(_, node_id) in targets {
                 let key_node_id = self.base_key(node_id);
+                // D126 : un élément écrit dans un autre mode dans la source (un `elif`, à l'indentation de son parent) ne dit pas
+                // l'indentation du bloc
                 if let Some((start, end)) = self.span_in_file(key_node_id)
                     && parent_span.is_some_and(|(parent_start, parent_end)| parent_start <= start && end <= parent_end)
                     && self.starts_line(start)
+                    && self.context_of(key_node_id).is_ok_and(|base_ctx| base_ctx.mode == *mode)
                 {
-                    return self.line_indent(start);
+                    // D126 : le parent écrit ailleurs que dans la source (un `elif` devenu le `if` d'un bloc `else:`) : l'indentation de
+                    // l'élément suit celle du parent
+                    let element_indent = self.line_indent(start);
+                    if let Some((parent_start, _)) = parent_span {
+                        let parent_indent = self.line_indent(parent_start);
+                        if parent_indent != frame.ctx.indent && element_indent.starts_with(&parent_indent) {
+                            return format!("{}{}", frame.ctx.indent, &element_indent[parent_indent.len()..]);
+                        }
+                    }
+                    return element_indent;
                 }
             }
         }
@@ -1275,7 +1311,7 @@ impl<'t> Renderer<'t> {
                 }
             }
             Form::Block(step) => {
-                let indent = self.block_indent(&targets, frame, step);
+                let indent = self.block_indent(&targets, frame, step, &slot.mode);
                 for (position, &(_, node_id)) in targets.iter().enumerate() {
                     let (previous, next) = neighbours(position);
                     let ctx = child_ctx(&indent, position + 1, previous, next);
@@ -1345,8 +1381,30 @@ impl<'t> Renderer<'t> {
             Sink::Render(out) => {
                 // une partie existante écrite par son texte source sous un parent écrit par sa règle : son texte ne porte pas les blancs
                 // que la règle met devant (le saut de ligne et l'indentation d'une instruction) ; on les écrit
-                if self.rules_only || !self.written_from_source(node_id) || self.source_starts_blank(node_id) {
+                if self.rules_only || self.source_starts_blank(node_id) {
                     return self.render_node(node_id, ctx, out);
+                }
+                // D126 : un nœud existant que son parent écrit dans un autre mode que dans la source (un `elif` devenu `if`) : réécrit
+                if let Some(child_out) = self.rewritten_for_context(node_id, ctx, out.recording)? {
+                    let prefix = self.prefix_of(node_id, side, ctx)?;
+                    out.push(&prefix);
+                    out.append_trimmed(child_out);
+                    return Ok(());
+                }
+                if !self.written_from_source(node_id) {
+                    // D125 : un nœud existant réécrit (au plus près, remplacé, déplacé dans un calque neuf) : sa réécriture ne porte pas
+                    // toujours ses blancs de tête (`hybrid` les laisse au texte du parent) ; on les écrit une fois, puis le rendu sans les
+                    // siens — une méthode déplacée dans une classe neuve : `self.costumes = []` puis `\n\n    def addCostume…`
+                    if self.span_in_file(self.base_key(node_id)).is_none() {
+                        return self.render_node(node_id, ctx, out);
+                    }
+                    let prefix = self.prefix_of(node_id, side, ctx)?;
+                    out.push(&prefix);
+                    let mut child_out = Out::new(out.recording);
+                    child_out.reindent = out.reindent.clone();
+                    self.render_node(node_id, ctx, &mut child_out)?;
+                    out.append_trimmed(child_out);
+                    return Ok(());
                 }
                 let prefix = self.prefix_of(node_id, side, ctx)?;
                 out.push(&prefix);
@@ -1376,6 +1434,58 @@ impl<'t> Renderer<'t> {
                 Ok(())
             }
         }
+    }
+
+    /// rewritten_for_context — À quoi ça sert (D126) : un nœud existant, écrit par son texte source, que son parent écrit maintenant
+    /// dans un autre contexte que celui de la source : un autre mode (un `si` écrit `elif` dans le `sinon` de son parent, devenu une
+    /// instruction du corps : `if`), d'autres voisins (le paramètre `b=1` écrit `*, b=1` comme premier mot-clé seul, qui ne l'est plus
+    /// quand `c` est ajouté avant lui). Recopier sa source écrirait `elif`, `*, `. Rend sa réécriture au plus près dans le contexte
+    /// reçu (la base lue dans son ancien contexte), ou son gabarit ; rien si son gabarit donne la même suite dans les deux contextes
+    /// (aux blancs de tête près : ils sont dans le texte du parent).
+    fn rewritten_for_context(&self, node_id: NodeId, ctx: &Ctx, recording: bool) -> Result<Option<Out>, TakalayaError> {
+        if self.rules_only || !self.written_from_source(node_id) || self.source_starts_blank(node_id) {
+            return Ok(None);
+        }
+        let key_node_id = self.base_key(node_id);
+        if self.active.borrow().contains(&key_node_id) {
+            return Ok(None);
+        }
+        let base_ctx = self.context_of(key_node_id)?;
+        if base_ctx.mode == ctx.mode && base_ctx.previous == ctx.previous.map(|n| self.base_key(n)) && base_ctx.next == ctx.next.map(|n| self.base_key(n)) {
+            return Ok(None);
+        }
+        let indent = ctx.indent.clone();
+        let (Some(base_tokens), Some(version_tokens)) = (
+            self.trace(key_node_id, Side::Base, &Ctx { indent: indent.clone(), ..base_ctx })?,
+            self.trace(node_id, Side::Version, &Ctx { indent, ..ctx.clone() })?,
+        ) else {
+            return Ok(None);
+        };
+        if self.same_tokens(&base_tokens, &version_tokens) {
+            return Ok(None);
+        }
+        let mut child_out = Out::new(recording);
+        // à une autre indentation (`elif` au niveau du parent → `if` dans le bloc `else:`) : les lignes recopiées suivent (D122)
+        child_out.reindent = self.reindent_of(node_id, &self.prefix_of(node_id, Side::Version, ctx)?);
+        self.active.borrow_mut().push(key_node_id);
+        let done = self.hybrid(key_node_id, node_id, ctx, &mut child_out);
+        self.active.borrow_mut().pop();
+        if !done? {
+            child_out = Out::new(recording);
+            self.render_rule(node_id, Side::Version, ctx, &mut child_out)?;
+        }
+        Ok(Some(child_out))
+    }
+
+    /// same_tokens — Ce qu'elle fait : deux suites de gabarit égales, aux blancs de tête près, les parties comparées par le nœud de la
+    /// base qu'elles remplacent.
+    fn same_tokens(&self, left: &[Token], right: &[Token]) -> bool {
+        left.len() == right.len()
+            && left.iter().zip(right).enumerate().all(|(index, pair)| match pair {
+                (Token::Text(a), Token::Text(b)) => if index == 0 { a.trim_start() == b.trim_start() } else { a == b },
+                (Token::Child(a, _), Token::Child(b, _)) => self.base_key(*a) == self.base_key(*b),
+                _ => false,
+            })
     }
 
     /// needs_parens — Ce qu'elle fait (D122) : vrai si un nœud existant, recopié sous un parent écrit par sa règle, doit être entouré de
@@ -1604,7 +1714,9 @@ impl<'t> Renderer<'t> {
             return Err(TakalayaError::NoText(replacement_node_id));
         }
         let same_type = type_of(self.reader(side), replacement_node_id) == type_of(self.base, old_node_id);
-        if same_type && self.hybrid(old_node_id, replacement_node_id, ctx, out)? {
+        // D125 : un nœud fait de blancs (une ligne vide) n'est pas réécrit au plus près : ses blancs de tête, rangés dans le texte de
+        // son parent, sont tout son texte — les deux suites seraient vides et le texte source de l'ancien serait recopié
+        if same_type && !self.source_starts_blank(old_node_id) && self.hybrid(old_node_id, replacement_node_id, ctx, out)? {
             return Ok(());
         }
         self.render_rule(replacement_node_id, side, ctx, out)
@@ -1718,8 +1830,12 @@ impl<'t> Renderer<'t> {
     fn hybrid(&self, base_node_id: NodeId, version_node_id: NodeId, ctx: &Ctx, out: &mut Out) -> Result<bool, TakalayaError> {
         let Some((node_start, node_end)) = self.span_in_file(base_node_id) else { return Ok(false) };
         let trace_ctx = Ctx { indent: self.line_indent(node_start), ..ctx.clone() };
+        // D126 : la suite de la base est lue dans le contexte que la base donnait au nœud, son mode et ses voisins (un `si` écrit
+        // `elif` dans la source, sorti du `sinon` de son parent : la base trace `elif `, la version `if ` ; le morceau qui diffère est
+        // réécrit)
+        let base_ctx = Ctx { indent: trace_ctx.indent.clone(), ..self.context_of(base_node_id)? };
         let (Some(mut base_tokens), Some(mut version_tokens)) =
-            (self.trace(base_node_id, Side::Base, &trace_ctx)?, self.trace(version_node_id, Side::Version, &trace_ctx)?)
+            (self.trace(base_node_id, Side::Base, &base_ctx)?, self.trace(version_node_id, Side::Version, &trace_ctx)?)
         else {
             return Ok(false);
         };
@@ -1769,6 +1885,9 @@ impl<'t> Renderer<'t> {
             }
         }
         let anchors = longest_common(&base_children.iter().map(|&(_, node_id, _, _)| node_id).collect::<Vec<_>>(), &version_children.iter().map(|&(_, node_id)| node_id).collect::<Vec<_>>());
+        // D126 : un nœud sans partie (un littéral) n'a que le texte de ses attributs : réécrit à une autre indentation, ce texte ne bouge
+        // pas (le contenu d'une chaîne sur plusieurs lignes)
+        let saved_reindent = if base_children.is_empty() && version_children.is_empty() { out.reindent.take() } else { None };
         let start = out.len();
         let mut previous_base: Option<usize> = None; // indice dans base_children
         let mut previous_version: Option<usize> = None;
@@ -1785,12 +1904,15 @@ impl<'t> Renderer<'t> {
             let blank_anchor = anchor.map(|(base_index, _)| base_children[base_index].1).filter(|&node_id| self.source_starts_blank(node_id));
             let (base_region, version_region) = match blank_anchor {
                 Some(anchor_node_id) => {
-                    let anchor_ctx = match &version_tokens[version_to] {
-                        Token::Child(_, child_ctx) => child_ctx.clone(),
-                        Token::Text(_) => Ctx::default(),
+                    // D125 : chaque côté retire les blancs de SON nœud — une ligne vide remplacée par une autre (`lignes: 2` → `1`) n'a
+                    // pas le même préfixe que celle de la base
+                    let (version_anchor_node_id, anchor_ctx) = match &version_tokens[version_to] {
+                        Token::Child(child_node_id, child_ctx) => (*child_node_id, child_ctx.clone()),
+                        Token::Text(_) => (anchor_node_id, Ctx::default()),
                     };
-                    let prefix = self.prefix_of(anchor_node_id, Side::Version, &anchor_ctx)?;
-                    (without_trailing(&base_tokens[base_from..base_to], &prefix), without_trailing(&version_tokens[version_from..version_to], &prefix))
+                    let base_prefix = self.prefix_of(anchor_node_id, Side::Version, &anchor_ctx)?;
+                    let version_prefix = self.prefix_of(version_anchor_node_id, Side::Version, &anchor_ctx)?;
+                    (without_trailing(&base_tokens[base_from..base_to], &base_prefix), without_trailing(&version_tokens[version_from..version_to], &version_prefix))
                 }
                 None => (base_tokens[base_from..base_to].to_vec(), version_tokens[version_from..version_to].to_vec()),
             };
@@ -1800,10 +1922,16 @@ impl<'t> Renderer<'t> {
                     Token::Child(_, child_ctx) => child_ctx.clone(),
                     Token::Text(_) => Ctx::default(),
                 };
-                self.render_node(base_children[base_index].1, &child_ctx, out)?;
+                match self.rewritten_for_context(base_children[base_index].1, &child_ctx, out.recording)? {
+                    Some(rewritten) => out.append_trimmed(rewritten), // D126 : l'ancre dans un autre mode (`elif` → `else:` + `if`)
+                    None => self.render_node(base_children[base_index].1, &child_ctx, out)?,
+                }
                 previous_base = Some(base_index);
                 previous_version = Some(version_index);
             }
+        }
+        if saved_reindent.is_some() {
+            out.reindent = saved_reindent;
         }
         out.record(version_node_id, start);
         Ok(true)
@@ -1851,7 +1979,7 @@ impl<'t> Renderer<'t> {
             if base_texts[0] == version_texts[0] {
                 return self.copy_with_edits(source_from, source_to, out);
             }
-            out.push(&version_texts[0]);
+            out.push_template(&version_texts[0]);
             return Ok(());
         }
         if removed_count == 0 {
@@ -1876,7 +2004,10 @@ impl<'t> Renderer<'t> {
                 let (from, to) = gap(removed_count);
                 return self.copy_with_edits(from, to, out);
             }
-            if version_texts[0] == base_texts[0] {
+            // D125 : le bord d'avant une partie retirée faite de blancs n'a pas de texte source (les blancs sont dans la partie, et le
+            // texte du gabarit les porte) : il n'est pas recopié — `return 1` / lignes vides / `def b` sans les lignes vides donnerait
+            // `return 1def b`
+            if version_texts[0] == base_texts[0] && !self.source_starts_blank(removed[0].0) {
                 let (from, to) = gap(0);
                 return self.copy_with_edits(from, to, out);
             }
@@ -1972,8 +2103,18 @@ impl<'t> Renderer<'t> {
             self.write_form(text, out);
         }
         for (node_id, ctx) in children {
-            let mut child_out = Out::new(out.recording);
-            self.render_node(*node_id, ctx, &mut child_out)?;
+            let child_out = match self.rewritten_for_context(*node_id, ctx, out.recording)? {
+                Some(rewritten) => rewritten,
+                None => {
+                    let mut child_out = Out::new(out.recording);
+                    // D126 : une partie existante rangée à une autre indentation (un `try` sorti d'un `if`) : ses lignes suivent (D122)
+                    if !self.rules_only && self.written_from_source(*node_id) && !self.source_starts_blank(*node_id) {
+                        child_out.reindent = self.reindent_of(*node_id, &self.prefix_of(*node_id, Side::Version, ctx)?);
+                    }
+                    self.render_node(*node_id, ctx, &mut child_out)?;
+                    child_out
+                }
+            };
             out.append_trimmed(child_out);
             if let Some(text) = texts.next() {
                 self.write_form(text, out);
@@ -1985,7 +2126,7 @@ impl<'t> Renderer<'t> {
     /// write_form — Ce qu'elle fait (D121) : un texte du gabarit, ou le morceau du texte source qui en tient lieu (recopié et noté).
     fn write_form(&self, written: &Written, out: &mut Out) {
         match written {
-            Written::Text(text) => out.push(text),
+            Written::Text(text) => out.push_template(text),
             Written::Source(from, to) => out.copy(self.source, *from, *to),
         }
     }

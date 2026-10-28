@@ -558,3 +558,131 @@ fn t11_60_a_calque_renamed_in_a_version() {
     assert_eq!(t.resolve_name("g", file), Some(function));
     assert_eq!(t.name(function), Some("g"));
 }
+
+// ═══════════════════════════════ T11.61 — les blancs d'une partie retirée ou remplacée (D125) ═══════════════════════════════
+
+/// T11.61 — D125 : (1) les lignes vides retirées devant une définition (dont la règle met une ligne vide quand son voisin n'est pas
+/// une ligne vide) : la définition garde un saut de ligne et la ligne vide de sa règle, au lieu de `x = 1def b` ; (2) des lignes vides
+/// remplacées par d'autres (`lignes: 2` → `1`) : le texte de la neuve, pas celui de l'ancienne ; (3) une instruction existante rangée
+/// dans une définition neuve écrite par sa règle, après une instruction neuve : ses blancs de tête écrits.
+#[test]
+fn t11_61_the_blanks_of_a_removed_or_replaced_part() {
+    let mut t = Takalaya::new("en", FAMILIES);
+    let s = Schema::new(&mut t, "schéma:bloc");
+    let (fichier, instr, vide, def) = (s.ty(&mut t, "fichier"), s.ty(&mut t, "instr"), s.ty(&mut t, "vide"), s.ty(&mut t, "déf"));
+    let (texte, lignes) = (s.role(&mut t, "attribut:texte"), s.role(&mut t, "attribut:lignes"));
+    let corps: Vec<NodeId> = (1..=4).map(|rank| s.ranked(&mut t, "corps", rank)).collect();
+    template(&mut t, fichier, "{corps*}\\N").unwrap();
+    template(&mut t, instr, "\\n{attribut:texte}").unwrap();
+    template(&mut t, vide, "{attribut:lignes×\n}").unwrap();
+    template(&mut t, def, "{?←~vide|←!}{:}\\N{;}\\n{attribut:texte}:{corps/    }").unwrap();
+    let source = "x = 1\n\n\ndef b:\n    pass\n";
+    let file = t.create_calque(None, fichier, "m.py").unwrap();
+    t.set_source(file, source).unwrap();
+    t.set_span(file, file, 0, source.len() as u32).unwrap();
+    let (w_x, w_b, w_pass, w_z, deux, un) =
+        (t.intern("x = 1").unwrap(), t.intern("def b").unwrap(), t.intern("pass").unwrap(), t.intern("z = 3").unwrap(), t.number("2").unwrap(), t.number("1").unwrap());
+    let x = t.occurrence_in(file, instr, &[(texte, w_x)], file, 0, 5).unwrap();
+    let blancs = t.occurrence_in(file, vide, &[(lignes, deux)], file, 5, 7).unwrap();
+    let b = t.create_calque(Some(file), def, "b").unwrap();
+    t.set_span(b, file, 8, source.len() as u32 - 1).unwrap();
+    t.accumulate(b, texte, w_b, 1).unwrap();
+    let pass = t.occurrence_in(b, instr, &[(texte, w_pass)], file, 19, 23).unwrap();
+    t.accumulate(b, corps[0], pass, 1).unwrap();
+    for (rank, node) in [(0, x), (1, blancs), (2, b)] {
+        t.accumulate(file, corps[rank], node, 1).unwrap();
+    }
+    assert_eq!(t.render_source(file, None).unwrap(), source);
+    // (1) les lignes vides retirées : la règle de la définition remet sa ligne vide
+    let v = t.open_version(Some(file)).unwrap();
+    t.version_set(v, file, corps[1], blancs, 0).unwrap();
+    t.version_set(v, file, corps[2], b, 0).unwrap();
+    t.version_accumulate(v, file, corps[1], b, 1).unwrap();
+    assert_eq!(t.render_source(file, Some(v)).unwrap(), "x = 1\n\ndef b:\n    pass\n");
+    t.drop_version(v).unwrap();
+    // (2) deux lignes vides remplacées par une
+    let v = t.open_version(Some(file)).unwrap();
+    let une = t.version_occurrence_in(v, file, vide, &[(lignes, un)]).unwrap();
+    t.version_replace(v, blancs, une).unwrap();
+    assert_eq!(t.render_source(file, Some(v)).unwrap(), "x = 1\n\ndef b:\n    pass\n");
+    t.drop_version(v).unwrap();
+    // (3) `x = 1` rangé dans une définition neuve `c`, après une instruction neuve `z = 3`
+    let v = t.open_version(Some(file)).unwrap();
+    let c = t.version_create_calque(v, file, def, "c").unwrap();
+    let w_c = t.intern("def c").unwrap();
+    t.version_accumulate(v, c, texte, w_c, 1).unwrap();
+    let z = t.version_occurrence_in(v, c, instr, &[(texte, w_z)]).unwrap();
+    t.version_set(v, file, corps[0], x, 0).unwrap();
+    t.version_accumulate(v, file, corps[0], c, 1).unwrap();
+    t.version_accumulate(v, c, corps[0], z, 1).unwrap();
+    t.version_accumulate(v, c, corps[1], x, 1).unwrap();
+    assert_eq!(t.render_source(file, Some(v)).unwrap(), "def c:\n    z = 3\n    x = 1\n\n\ndef b:\n    pass\n");
+}
+
+// ═══════════════════════════════ T11.62 — un nœud recopié dans un autre contexte (D126) ═══════════════════════════════
+
+/// T11.62 — D126 : un `si` écrit `elif` dans le `sinon` de son parent (son étendue commence à `elif`) : (1) devenu une instruction du
+/// fichier, il s'écrit `if` ; (2) rangé dans un bloc `else:` (le parent marqué `sinon_bloc`), il s'écrit `if`, à l'indentation du bloc,
+/// ses lignes réindentées ; (3) un paramètre écrit `*, b` comme premier mot-clé seul, qui ne l'est plus : `b`.
+#[test]
+fn t11_62_a_node_copied_in_another_context() {
+    let mut t = Takalaya::new("en", FAMILIES);
+    let s = Schema::new(&mut t, "schéma:bloc");
+    let (fichier, instr, si, fonction, parametre) =
+        (s.ty(&mut t, "fichier"), s.ty(&mut t, "instr"), s.ty(&mut t, "si"), s.ty(&mut t, "fonction"), s.ty(&mut t, "paramètre"));
+    let (texte, condition, bloc, sorte) = (s.role(&mut t, "attribut:texte"), s.role(&mut t, "attribut:condition"), s.role(&mut t, "attribut:sinon_bloc"), s.role(&mut t, "attribut:sorte"));
+    s.role(&mut t, "sinon");
+    s.role(&mut t, "paramètre");
+    let corps: Vec<NodeId> = (1..=2).map(|rank| s.ranked(&mut t, "corps", rank)).collect();
+    let sinon1 = s.ranked(&mut t, "sinon", 1);
+    let params: Vec<NodeId> = (1..=3).map(|rank| s.ranked(&mut t, "paramètre", rank)).collect();
+    template(&mut t, fichier, "{corps*}\\N").unwrap();
+    template(&mut t, instr, "\\n{attribut:texte}").unwrap();
+    template(&mut t, si, "\\n{?»elif}elif{:}if{;} {attribut:condition}:{corps/    }{?sinon~si&!attribut:sinon_bloc}{sinon»elif*}{:}[\\nelse:{sinon/    }]{;}").unwrap();
+    template(&mut t, fonction, "\\ndef f({paramètre*, }):{corps/    }").unwrap();
+    template(&mut t, parametre, "{?attribut:sorte=kw&←attribut:sorte≠kw}*, {;}{attribut:texte}").unwrap();
+    let source = "if t:\n    a\nelif s:\n    b\ndef f(x, *, k):\n    pass\n";
+    let at = |text: &str| source.find(text).unwrap() as u32;
+    let file = t.create_calque(None, fichier, "m.py").unwrap();
+    t.set_source(file, source).unwrap();
+    t.set_span(file, file, 0, source.len() as u32).unwrap();
+    let word = |t: &mut Takalaya, text: &str| t.intern(text).unwrap();
+    let (w_t, w_s, w_a, w_b) = (word(&mut t, "t"), word(&mut t, "s"), word(&mut t, "a"), word(&mut t, "b"));
+    let a = t.occurrence_in(file, instr, &[(texte, w_a)], file, at("a\n"), at("a\n") + 1).unwrap();
+    let b = t.occurrence_in(file, instr, &[(texte, w_b)], file, at("b\n"), at("b\n") + 1).unwrap();
+    let interieur = t.occurrence_in(file, si, &[(condition, w_s), (corps[0], b)], file, at("elif"), at("b\n") + 1).unwrap();
+    let exterieur = t.occurrence_in(file, si, &[(condition, w_t), (corps[0], a), (sinon1, interieur)], file, 0, at("b\n") + 1).unwrap();
+    t.accumulate(file, corps[0], exterieur, 1).unwrap();
+    let f = t.create_calque(Some(file), fonction, "f").unwrap();
+    t.set_span(f, file, at("def"), source.len() as u32 - 1).unwrap();
+    let (w_x, w_k, w_pass, pos, kw) = (word(&mut t, "x"), word(&mut t, "k"), word(&mut t, "pass"), word(&mut t, "pos"), word(&mut t, "kw"));
+    let px = t.occurrence_in(f, parametre, &[(texte, w_x), (sorte, pos)], file, at("x,"), at("x,") + 1).unwrap();
+    let pk = t.occurrence_in(f, parametre, &[(texte, w_k), (sorte, kw)], file, at("*, k"), at("*, k") + 4).unwrap();
+    let pass = t.occurrence_in(f, instr, &[(texte, w_pass)], file, at("pass"), at("pass") + 4).unwrap();
+    for (role, node) in [(params[0], px), (params[1], pk), (corps[0], pass)] {
+        t.accumulate(f, role, node, 1).unwrap();
+    }
+    t.accumulate(file, corps[1], f, 1).unwrap();
+    assert_eq!(t.render_source(file, None).unwrap(), source);
+    // (1) le `elif s` devient l'instruction du fichier
+    let v = t.open_version(Some(file)).unwrap();
+    t.version_set(v, file, corps[0], exterieur, 0).unwrap();
+    t.version_accumulate(v, file, corps[0], interieur, 1).unwrap();
+    assert_eq!(t.render_source(file, Some(v)).unwrap(), "if s:\n    b\ndef f(x, *, k):\n    pass\n");
+    t.drop_version(v).unwrap();
+    // (2) le parent écrit son `sinon` dans un bloc `else:`
+    let v = t.open_version(Some(file)).unwrap();
+    let vrai = t.intern("True").unwrap();
+    let neuf = t.version_occurrence_in(v, file, si, &[(condition, w_t), (corps[0], a), (sinon1, interieur), (bloc, vrai)]).unwrap();
+    t.version_replace(v, exterieur, neuf).unwrap();
+    assert_eq!(t.render_source(file, Some(v)).unwrap(), "if t:\n    a\nelse:\n    if s:\n        b\ndef f(x, *, k):\n    pass\n");
+    t.drop_version(v).unwrap();
+    // (3) un mot-clé seul neuf `j` avant `k` : `*, j, k`
+    let v = t.open_version(Some(file)).unwrap();
+    let w_j = word(&mut t, "j");
+    let pj = t.version_occurrence_in(v, f, parametre, &[(texte, w_j), (sorte, kw)]).unwrap();
+    t.version_set(v, f, params[1], pk, 0).unwrap();
+    t.version_accumulate(v, f, params[1], pj, 1).unwrap();
+    t.version_accumulate(v, f, params[2], pk, 1).unwrap();
+    assert_eq!(t.render_source(file, Some(v)).unwrap(), "if t:\n    a\nelif s:\n    b\ndef f(x, *, j, k):\n    pass\n");
+}
