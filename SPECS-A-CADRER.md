@@ -3003,8 +3003,10 @@ contexte reçu (mode, voisins) n'est pas celui que la base lui donnait (`context
 diffèrent (aux blancs de tête près), il est réécrit au plus près, la base lue dans SON contexte d'origine, sinon par sa règle ; ses lignes
 suivent sa nouvelle indentation (D122), les textes du gabarit aussi (`push_template`), sauf le texte d'un nœud sans partie (le contenu
 d'une chaîne sur plusieurs lignes ne bouge pas). (2) `hybrid` trace toujours la base dans le contexte que la base donnait au nœud. (3)
-L'indentation d'un bloc ne se lit que sur un élément écrit dans le même mode que celui du bloc ; si le parent est écrit à une autre
-indentation que sa ligne source, celle de l'élément suit (l'écart entre les deux est gardé).
+L'indentation d'un bloc ne se lit que sur un élément qui était une partie de ce nœud dans la base (pas sur le nœud de la base qu'une
+partie neuve remplace : un `if` neuf du corps qui remplace un `if` intérieur, plus indenté, décalait tout le corps — un défaut d'avant ce
+chantier) et qui y était écrit dans le même mode que celui du bloc ; si le parent est écrit à une autre indentation que sa ligne source,
+celle de l'élément suit (l'écart entre les deux est gardé).
 
 **Exemple** (T11.62) : `if t:\n    a\nelif s:\n    b` dont le `elif` devient l'instruction du fichier → `if s:\n    b` ; le parent écrit
 son `sinon` dans un bloc `else:` (attribut `sinon_bloc`, un choix de Cortex : `ast` ne distingue pas `else:` + `if` de `elif`) →
@@ -3013,5 +3015,7 @@ son `sinon` dans un bloc `else:` (attribut `sinon_bloc`, un choix de Cortex : `a
 
 **Mesures de D125 et D126** (Cortex, CommitPackFT rendu par les seules opérations, 38 148 fichiers ; avec les attributs que l'analyseur
 de Cortex ajoute en même temps : `parenthèses` d'une classe vide, d'un `from … import (…)` et d'un n-uplet ; `sinon_bloc` ; l'étendue d'un
-paramètre qui couvre son `*`) : identiques 25 879 → 26 528, erreurs de syntaxe 258 → 72, autre sens 110 → 38 ; git (331 fichiers) :
-identiques 92 → 94, autre sens 8 → 5, erreurs 2 → 2.
+paramètre qui couvre son `*`, les f-strings écrites exactement) : identiques 25 879 → 26 621, erreurs de syntaxe 258 → 58, autre sens
+110 → 38 ; git (331 fichiers) : identiques 92 → 94, autre sens 8 → 5, erreurs 2 → 2. **Vitesse** : `render_source` sur 120 fichiers du
+jeu git, minimum de dix rendus, l'ancien et le neuf lancés en même temps sur deux cœurs (la machine est chargée) : rapport neuf / ancien
+0,997, 1,025, 1,009 ; sans le cache des suites des parents de `context_of`, 1,27.

@@ -1218,14 +1218,18 @@ impl<'t> Renderer<'t> {
     /// l'indentation de son ancienne place ; elle ne vaut pas pour son nouveau bloc.
     fn block_indent(&self, targets: &[(f64, NodeId)], frame: &Frame, step: &str, mode: &Option<String>) -> String {
         if !self.rules_only {
-            let parent_span = self.span_in_file(self.base_key(frame.node));
+            let parent_key = self.base_key(frame.node);
+            let parent_span = self.span_in_file(parent_key);
+            let base_parts = self.targets_of(parent_key, Side::Base);
             for &(_, node_id) in targets {
                 let key_node_id = self.base_key(node_id);
                 // D126 : un élément écrit dans un autre mode dans la source (un `elif`, à l'indentation de son parent) ne dit pas
-                // l'indentation du bloc
+                // l'indentation du bloc ; ni un nœud de la base qui n'était pas une partie de ce nœud (un `if` intérieur que remplace
+                // le `if` neuf du corps : son indentation est celle de son ancien bloc)
                 if let Some((start, end)) = self.span_in_file(key_node_id)
                     && parent_span.is_some_and(|(parent_start, parent_end)| parent_start <= start && end <= parent_end)
                     && self.starts_line(start)
+                    && base_parts.values().flatten().any(|&(_, part_node_id)| part_node_id == key_node_id)
                     && (!self.template_of(key_node_id, Side::Base).ok().flatten().is_some_and(|template| template.reads_context)
                         || self.context_of(key_node_id).is_ok_and(|base_ctx| base_ctx.mode == *mode))
                 {
