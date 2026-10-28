@@ -164,6 +164,23 @@ impl Symbols {
         Ok(label_id)
     }
 
+    /// undenote_scoped — À quoi ça sert (D105) : retirer un nom de la portée d'un calque (une fonction déplacée hors de sa classe, à
+    /// `fold_into`). Exemple : `undenote_scoped(0, "normaliser", classe, 7001)` : la classe ne connaît plus `normaliser` ; rend vrai si
+    /// le nom désignait ce nœud. Ce qu'elle fait : si `scoped` lie (langue, étiquette, calque) à ce nœud : retiré de `scoped` et de
+    /// `scoped_by_label` (`of_notion` garde l'étiquette : le nœud porte toujours ce nom ailleurs).
+    pub fn undenote_scoped(&mut self, lang_id: LangId, text: &str, calque_node_id: NodeId, node_id: NodeId) -> bool {
+        let Some(label_id) = self.label_of(lang_id, text) else { return false };
+        let key = (lang_id, label_id, calque_node_id);
+        if self.scoped.get(&key) != Some(&node_id) || self.scoped_homonyms.contains_key(&key) {
+            return false;
+        }
+        self.scoped.remove(&key);
+        if let Some(entries) = self.scoped_by_label.get_mut(&(lang_id, label_id)) {
+            entries.retain(|&(calque, node)| (calque, node) != (calque_node_id, node_id));
+        }
+        true
+    }
+
     /// denote_scoped_homonym — À quoi ça sert (D76) : écrire un SECOND nœud sous un nom déjà pris dans un calque. Symbols ne sait pas
     /// pourquoi deux nœuds peuvent partager un nom : la façade ne l'appelle que pour deux entrées d'un schéma de natures différentes
     /// (le type `paramètre`, le rôle `paramètre`), dans la table du vocabulaire.

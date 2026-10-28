@@ -1067,6 +1067,23 @@ impl PyTakalaya {
     fn version_create_calque(&mut self, version: u32, parent: u32, type_node: u32, name: &str) -> PyResult<u32> {
         Ok(self.0.version_create_calque(version, parent, type_node, name)?)
     }
+    /// version_resolve_name — Exemple (D105) : `m.version_resolve_name(v, "total", est_date)` : la variable neuve que la version a
+    /// dénotée. Ce qu'elle fait : la façade.
+    fn version_resolve_name(&self, version: u32, text: &str, from_node: u32) -> PyResult<Option<u32>> {
+        Ok(self.0.version_resolve_name(version, text, from_node)?)
+    }
+    /// version_denote_in_calque — Exemple (D105) : `m.version_denote_in_calque(v, est_date, "total", variable)`. Ce qu'elle fait : la
+    /// façade.
+    fn version_denote_in_calque(&mut self, version: u32, calque: u32, text: &str, node: u32) -> PyResult<()> {
+        Ok(self.0.version_denote_in_calque(version, calque, text, node)?)
+    }
+    /// version_move_calque — Exemple (D105) : `m.version_move_calque(v, normaliser, dates)` : la méthode sortie de sa classe ;
+    /// `new_name` : son nom dans le nouveau parent. Ce
+    /// qu'elle fait : la façade.
+    #[pyo3(signature = (version, calque, new_parent, new_name=None))]
+    fn version_move_calque(&mut self, version: u32, calque: u32, new_parent: u32, new_name: Option<&str>) -> PyResult<()> {
+        Ok(self.0.version_move_calque(version, calque, new_parent, new_name)?)
+    }
     /// version_occurrence_in — Exemple (D91) : `m.version_occurrence_in(v, est_date, nom, [(attr_nom, strict)])` : une occurrence neuve,
     /// distincte de toute autre. Ce qu'elle fait : la façade.
     fn version_occurrence_in(&mut self, version: u32, calque: u32, head: u32, parts: Vec<(u32, u32)>) -> PyResult<u32> {

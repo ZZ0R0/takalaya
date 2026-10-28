@@ -2530,3 +2530,33 @@ le texte ne change pas.
 **Codé** : `render.rs` (`source_starts_blank`, `without_trailing`, `record`, `append_trimmed`, `render_alone`), `version.rs`
 (`version_link`). Tests T11.34 (le saut de tête) et T11.35 ; T11.32 suit le gabarit de `fonction` de Cortex (`{?←}\N{;}` : une ligne
 vide seulement après un voisin). 175 tests, clippy 0 avec et sans `--features python`, Python 13/13.
+
+## D105 — Les noms d'une version : une variable neuve dénotée, un calque déplacé, la résolution à travers la version `✅` · codé (28 octobre 2026)
+
+**Le défaut, sur deux cas réels.** (1) En monde B, le modèle écrit `total = 1` en tête de `f` dans une version : la `variable` `total`
+n'est dénotée nulle part (la portée n'est pas versionnée, D78 ; seuls les calques créés dans une version reçoivent leur nom à
+`fold_into`, D91) ; `resolve_name("total", f)` rend encore le `total` du fichier, et la lecture `return total` de `f` le vise.
+(2) Une méthode sortie de sa classe (le jeu de modifications de Cortex l'apparie à l'ancienne, à la GumTree) : ses liens de structure
+changent (`délier C corps#1`, `lier fichier corps#3`), pas son `dans→` : `calque_parent(m)` reste la classe, et son nom y reste dénoté.
+
+**La règle.**
+1. Une version porte, étape par étape (gelées puis ouverte), des **changements de noms** : (portée, nom, nœud, écrit ou retiré) ;
+   `commit_version` les gèle, `rewind_version` oublie ceux de l'étape ouverte, `fold_into` les écrit dans la portée (`denote_scoped`, ou
+   `undenote_scoped` : un nom retiré de la portée d'un calque).
+2. `version_denote_in_calque(v, calque, nom, nœud)` : un nom neuf dans la portée d'un calque, vu par la version. Refus : `ScopeTaken` si le
+   nom y désigne déjà un autre nœud (dans la base ou la version), `NotACalque`, `OutsideVersion`.
+3. `version_move_calque(v, calque, parent, nom)` : `dans→ ancien` posé à 0, `dans→ parent` ajouté (famille nature) ; le nom du calque
+   retiré de l'ancien parent et écrit dans le nouveau (sous `nom` s'il est donné : une compréhension `<genexpr>` près d'une autre).
+   Refus : la règle `contient` du parent, un parent qui est le calque ou l'un de ses descendants (`Reflexive`), un nom pris. À
+   `fold_into`, l'arête `dans→ ancien` (à 0) est effacée : l'ancien parent ne liste plus le calque parmi ses membres.
+4. `version_resolve_name(v, nom, depuis)` : la recherche de portée de la base (`resolve_scoped`, avec ses règles `invisible_depuis` et
+   `puis`) sur le lecteur de la version, chaque portée lue avec les changements de noms de la version.
+
+**Exemple** (T11.36) : la version dénote `total` dans `f` : `version_resolve_name(v, "total", f)` rend la variable, `resolve_name` non ;
+un second `total` dans `f` est refusé ; la méthode `normaliser` déplacée de `C` au fichier : `version_resolve_name(v, "normaliser", C)`
+la trouve dans le fichier ; `rewind_version` oublie le déplacement, pas la variable (une étape gelée) ; après `fold_into` :
+`calque_parent(normaliser) = m.py`, `C` ne la liste plus.
+
+**Codé** : `version.rs` (`NameChange`, `version_names`, `version_scope_candidates`, `version_resolve_name`, `version_denote_in_calque`,
+`version_move_calque`, `fold_into`), `symbols.rs` (`undenote_scoped`), pont Python. Côté Cortex : `poc/code_python/portee_neuve.py` (les
+liaisons et les renvois des nœuds neufs), l'opération `déplacer` du jeu (`differences.py`).

@@ -415,3 +415,47 @@ fn t11_35_a_node_made_of_blanks_keeps_its_text() {
     t.version_set(v, file, corps[3], w, 0).unwrap();
     assert_eq!(t.render_source(file, Some(v)).unwrap(), texte_neuf);
 }
+
+// ═══════════════════════════════ T11.36 — les noms d'une version (D105) ═══════════════════════════════
+
+/// T11.36 — une variable neuve dénotée dans une version se résout à travers elle (pas dans la base avant `fold_into`, puis dans la
+/// base) ; `rewind_version` l'oublie ; un calque déplacé (une méthode sortie de sa classe) a son `dans→` et son nom dans le nouveau
+/// parent ; refus : un nom pris, un parent descendant du calque.
+#[test]
+fn t11_36_the_names_of_a_version() {
+    let mut t = Takalaya::new("en", FAMILIES);
+    let s = Schema::new(&mut t, "schéma:mini");
+    let (fichier, classe, fonction, variable) = (s.ty(&mut t, "fichier"), s.ty(&mut t, "classe"), s.ty(&mut t, "fonction"), s.ty(&mut t, "variable"));
+    let nom = s.role(&mut t, "attribut:nom");
+    let file = t.create_calque(None, fichier, "m.py").unwrap();
+    let c = t.create_calque(Some(file), classe, "C").unwrap();
+    let m = t.create_calque(Some(c), fonction, "normaliser").unwrap();
+    let f = t.create_calque(Some(file), fonction, "f").unwrap();
+    let interne = t.create_calque(Some(c), fonction, "interne").unwrap();
+    // une variable neuve dans f
+    let v = t.open_version(Some(file)).unwrap();
+    let w_total = t.intern("total").unwrap();
+    let total = t.version_occurrence_in(v, f, variable, &[(nom, w_total)]).unwrap();
+    t.version_denote_in_calque(v, f, "total", total).unwrap();
+    assert_eq!(t.version_resolve_name(v, "total", f).unwrap(), Some(total));
+    assert_ne!(t.resolve_name("total", f), Some(total)); // la base ne voit pas la variable (le mot « total » seulement)
+    let autre = t.version_occurrence_in(v, f, variable, &[(nom, w_total)]).unwrap();
+    assert!(matches!(t.version_denote_in_calque(v, f, "total", autre), Err(TakalayaError::Symbol(_)))); // le nom est pris
+    t.commit_version(v).unwrap();
+    // la méthode sortie de sa classe
+    t.version_move_calque(v, m, file, None).unwrap();
+    assert_eq!(t.version_resolve_name(v, "normaliser", file).unwrap(), Some(m));
+    assert_eq!(t.version_resolve_name(v, "normaliser", c).unwrap(), Some(m)); // vue depuis la classe : dans le fichier
+    assert_ne!(t.resolve_name("normaliser", file), Some(m));
+    assert!(t.version_move_calque(v, c, interne, None).is_err()); // un parent descendant du calque : refusé
+    t.rewind_version(v).unwrap(); // l'étape du déplacement oubliée, la variable reste
+    assert_ne!(t.version_resolve_name(v, "normaliser", file).unwrap(), Some(m));
+    assert_eq!(t.version_resolve_name(v, "total", f).unwrap(), Some(total));
+    t.version_move_calque(v, m, file, None).unwrap();
+    t.fold_into(v).unwrap();
+    assert_eq!(t.resolve_name("total", f), Some(total));
+    assert_eq!(t.calque_parent(m), Some(file));
+    assert_eq!(t.resolve_name("normaliser", file), Some(m));
+    assert_eq!(t.resolve_name("normaliser", c), Some(m)); // la classe ne le porte plus : trouvé dans le fichier
+    assert!(!t.calque_members(c, None).contains(&m));
+}
