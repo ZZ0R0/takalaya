@@ -2935,7 +2935,7 @@ autre nœud (`ScopeTaken`), hors de la version.
 `g` ; après `fold_into`, `resolve_name("g", fichier)` et `name(f) = « g »`. **Codé** : `version.rs` (`version_rename_calque`,
 `NameChange.primary`, `version_name`, `fold_into`), `symbols.rs` (`make_primary`), pont Python.
 
-# 19. L'écriture (28 octobre 2026) — D124 à …
+# 19. L'écriture (28 octobre 2026) — D124, D127 à D130 (D125 et D126 : partie 20)
 
 Source : PLAN-REFLEXION §4 (le plan 1 ; priorité de l'utilisateur : l'écriture), le constat de la bascule V3
 (`../docs/rapports-agents/2026-10-28-plan1-bascule-v3.md` §5 : un événement ~6,5 µs par le pont, un lien ~1,2 µs ; lots de 2,4 événements
@@ -2959,6 +2959,90 @@ les mêmes paires (`&Key`, `&V`) dans le même ordre. Rien ne change pour les ap
 
 **Mesuré** (rejeu du flux, 10 passages de chaque côté en alternance) : temps processeur minimum 3,31 → 3,16 s, médiane 3,74 → 3,66 s.
 Base identique (`cmp`).
+
+## D127 — L'ordre d'une clé se calcule en une comparaison de 128 bits `✅` · codé (28 octobre 2026)
+
+**Le défaut.** `Key` (famille `u8`, rôle `u32`, cible `u32`) dérivait `Ord` : trois comparaisons enchaînées, avec leurs branchements, à
+chaque pas de chaque recherche dans une table (l'arbre B d'une grande table en fait une quarantaine par écriture).
+
+**La règle.** `Ord` et `PartialOrd` de `Key` comparent `famille << 64 | rôle << 32 | cible` (`Key::packed`) : le même ordre
+lexicographique (famille, puis rôle, puis cible), en une comparaison d'entiers. La forme archivée garde son ordre dérivé (les mêmes
+champs, le même ordre). **Mesuré** (rejeu, 10 passages en alternance) : médiane 3,42 → 3,01 s. Base identique (`cmp`).
+
+## D128 — Une grande table est un tableau trié en morceaux, pas un arbre B `✅` · codé (28 octobre 2026)
+
+**Le défaut.** Au-delà de 8 entrées (`PROMOTE_AT`), une table était un `BTreeMap` : sur le flux réel, ~40 % du temps de takalaya dans
+sa recherche (six à sept étages de nœuds de 11 clés de 12 octets, chacun un défaut de cache). Les grandes tables reçoivent ~4 millions
+d'écritures sur 2wiki-contextes : les tables entrantes des verbes (structure : une clé neuve par événement, toujours en fin de sa
+tranche, l'id neuf étant le plus grand ; comptée : une par (rôle, partie)), la table entrante de `notion` (une par mot, en fin de table),
+les tables des mots fréquents. Sur ~3,7 millions de clés neuves, 2,6 millions arrivent en fin de leur tranche.
+
+**La règle.** Jusqu'à 512 entrées (`PROMOTE_AT` = `CHUNK_MAX`, 8 avant), une table est un seul tableau trié (`Small`) ; au-delà,
+`Adj::Large(Box<Chunked>)` : la table triée coupée en morceaux contigus d'au plus `CHUNK_MAX` = 512 entrées, et l'index des
+premières clés des morceaux. Une recherche : deux recherches binaires (l'index, puis le morceau) ; une clé plus grande que la dernière de
+son morceau se range à la fin sans recherche (le cas des ids neufs) ; un morceau plein se coupe en deux, sauf pour une clé en tête ou en
+fin de morceau, qui ouvre un morceau neuf (les ajouts en fin de tranche remplissent leurs morceaux). Les lectures (`iter`, `slice`,
+`family`, `famrole_range`) rendent les mêmes paires dans le même ordre ; sur le disque, rien ne change (D92 : une table s'écrit comme le
+tableau trié de ses entrées, quelle que soit sa disposition). Un tableau rechargé (un `Small` de 150 000 entrées) se recoupe en morceaux
+de 384 à sa première clé neuve. Deux erreurs trouvées par la mesure et corrigées : (1) un `Chunked` d'un seul morceau coûte trois accès
+dépendants (l'index, la liste des morceaux, le morceau) contre deux pour l'arbre B : T8.7 (des tables de 20) 2,5 → 3,2 à 6,4 ms ; d'où
+le seuil à 512 (un tableau simple : un accès) ; (2) la variante `Large(Chunked)` faisait passer chaque `Adj` de 32 à 64 octets (deux par
+nœud) : +44 Mo pour charger la canonique de 2wiki-contextes ; d'où la boîte (−15 Mo par rapport à avant D128). **Mesuré** (charge 8, 10
+passages en alternance, D124, D127 et D128 ensemble) : le rejeu du flux réel 3,02 → 2,53 s en médiane (−16 %) ; par appel, `event` 3,1–3,3 →
+2,5–2,7 µs, `accumulate` 0,58–0,63 → 0,48–0,54 µs ; T1.18 (2 M liens) 1,82–1,91 → 1,53–1,57 s ; MOY.1 construction 2,96–2,99 →
+2,34–2,91 s, `save` 491–540 → 363–463 ms ; T8.7 2,2–3,6 → 1,6–2,4 ms ; la pointe du rejeu 672 → 612 Mo ; `load` de la canonique dans un
+processus neuf +402 → +387 Mo. **Preuve** : T12.1 (`memory/tests.rs`, 60 000 écritures pseudo-aléatoires — fins de tranche, fin de
+table, milieu, comptes, retraits — comparées à un `BTreeMap` sur toutes les lectures, puis le gel) ; base du flux réel identique (`cmp`) ; MOY.4 (l'empreinte des lectures) égale avant / après
+(`dd87e6b598e2e5c1`) ; MOY.3 (l'empreinte de la base après la nuit) égale (`2d7cd2ee1789a6f3`), la nuit à 600 000 événements 47–57 →
+36 s, pic 2,37–2,40 → 2,00–2,01 Go.
+
+## D129 — L'écriture par lots nommés : `write_batch` `✅` · codé (28 octobre 2026)
+
+**Le défaut.** L'écrivain de Cortex par lots (D101 : `event_batch`, `accumulate_batch`) ne passe que des ids. Un id neuf est alloué au
+premier `intern` d'un mot, et deux écritures font la même base si elles font les mêmes appels dans le même ordre : le lot doit donc être
+écrit avant chaque mot, rôle ou date pas encore vus. Sur 2wiki-contextes, les lots font 2,4 événements et 4,2 liens en moyenne, et
+l'écriture par lots est plus lente que un à un.
+
+**La règle.** `write_batch(ops)` (façade `src/batch.rs`, pont Python) : chaque opération donne ses nœuds par leur NOM, résolus par
+takalaya au moment où elle est écrite, par l'appel un à un qui leur correspond :
+- les noms : un id ; un mot (`intern`) ; un rôle (`role`) ; un nombre (`number`) ; une étiquette dans une langue (`intern_in`) ; une
+  quantité (`quantity`, ses trois noms dans l'ordre) ; l'id rendu par une opération plus tôt dans le lot (`Earlier(k)`) ; un nom gardé
+  dans le **cache de la session** sous une clé choisie par l'appelant (`Cached(clé, nom)` : la première rencontre de la clé fait l'appel,
+  les suivantes rendent l'id gardé sans appel) ;
+- les opérations : `Resolve(nom)` ; `Accumulate(source, rôle, cible, compte)` (les trois noms dans cet ordre) ; `Event(verbe, parties,
+  document)` (chaque partie : son rôle puis sa valeur ; puis le verbe ; puis le document ; une paire répétée écrite une fois ; puis
+  `allocated` / `event` / `allocated` / `add_provenance`) ;
+- le résultat, par opération : l'id, « écrit », (l'id de l'événement, neuf ou non), ou le refus (la première étape refusée) ; le lot
+  continue après un refus. En Python : `(ids, refus [(index, message)], événements neufs)` ; une forme fausse lève `ValueError` avant
+  toute écriture ; l'écriture se fait GIL relâché.
+
+**Pourquoi un cache de session.** Une quantité n'est pas un mot : `quantity` sur une quantité existante compte une lecture de plus (le
+hash-consing de `compound`). L'écrivain de Cortex garde ses dates par leur TEXTE (`dates_cache`) : deux textes de même valeur appellent
+`quantity` deux fois. Mesuré : sans ce cache (une quantité « retrouvée sans être recomptée »), la base de 2wiki-contextes diffère. Le
+cache vit avec l'objet `Takalaya` (non sauvé : une base rechargée l'a vide ; vidé par la nuit quand elle fusionne des alias), pour que les
+OUVRIERS de l'ingestion puissent écrire les opérations de lot sans connaître l'état de l'écrivain.
+
+**Preuve.** T12.2 (`tests/batch.rs` : titre, mots neufs, deux textes de date de même valeur, partie répétée, événement nié et relu, lien
+réflexif refusé, valeur fermée refusée, référence sans id refusée — base égale octet pour octet aux appels un à un) ; T12.3 (le cache
+d'un lot à l'autre ; vide après `load`) ; `test_ecriture_par_lots_nommes` (Python, mêmes octets ; formes fausses refusées sans rien
+écrire) ; sur le flux réel de 2wiki-contextes : la base écrite par une copie de l'écrivain de Cortex sur `write_batch` (1 ou 1 000
+documents par appel) est identique (`cmp`) à la canonique, et son rapport aussi (sauf `roles`, la taille du cache de rôles de Cortex).
+
+**Mesuré.** Par le pont, sur 2 193 452 opérations : l'écrivain de Cortex un à un 6,7 à 7,0 s ; `write_batch` avec la conversion faite par
+l'écrivain lui-même, 6,7 à 6,9 s (aucun gain : la conversion en Python coûte autant que la boucle un à un) ; `write_batch` avec la
+conversion faite d'avance (le travail des ouvriers), 1 000 documents par appel : l'écrivain principal **5,40 s** (dont l'extraction des
+objets Python ~1,0 s, l'écriture ~4,0 s). En Rust seul (le flux rejoué par lots, ids connus) : dans le bruit du rejeu un à un.
+
+## D130 — Les miroirs comptés mis en attente pendant un lot `❌` · essayé, mesuré, retiré (28 octobre 2026)
+
+**L'idée.** Pendant un `write_batch`, ranger les miroirs de la famille comptée (la table entrante de la cible de chaque lien compté) dans
+un tampon, puis les verser triés par (cible, clé) à la fin du lot : un passage par grande table au lieu d'un accès au hasard par écriture.
+Restreint à la famille comptée parce que le cache des offices (D86) se calcule au premier besoin depuis les tables entrantes des
+structures : la garde de debug posée sur toute lecture d'un miroir pendant un lot l'a attrapé au premier test.
+
+**Mesuré.** Rejeu par lots de 1 000 opérations, 8 passages en alternance : avec l'attente min 3,30, médiane 3,95 s ; sans, 3,43 / 4,34 s ;
+le rejeu un à un 3,43 / 3,84 s. Dans le bruit. **Décidé** : retiré (un état de plus dans `Memory` et des gardes, pour un gain que la
+mesure ne voit pas).
 
 # 20. Le chantier du code : les rendus faux par les seules opérations (28 octobre 2026) — D125 à D126
 
