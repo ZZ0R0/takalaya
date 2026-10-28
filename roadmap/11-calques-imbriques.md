@@ -651,6 +651,18 @@ lui-même (`{?←~T}`, `{?←}`, `{?←!}`, D106) ; un nœud fait de blancs gard
 `fold_into`), `render_alone` ne retire qu'un saut de tête (D107). `src/version.rs` : `version_set` est un compte exact (D107) ; les noms
 d'une version — `version_denote_in_calque`, `version_move_calque`, `version_resolve_name` (D108). Tests T11.40 à T11.42.
 
+## Pas 15 — Les APIs de l'environnement de réflexion récursive (D109 à D116)
+
+> **Fait le 28 octobre 2026** (Cortex `docs/PLAN-REFLEXION.md` §10.10 ; rapport `docs/rapports-agents/2026-10-28-takalaya-apis-reflexion.md`).
+
+`src/version.rs` : les lectures à travers une version (`version_links_typed`, `version_head`, `version_calque_path`, `version_calque_type`,
+`version_name`…, D109) ; le parent de structure (`structure_parent`, `version_structure_parent`, D110) ; revenir à une étape gardée
+(`rewind_to`, `version_step_count`, D111) ; les versions à ids propres, renumérotées à `fold_into` (`open_version_with`, `fold_into_ids` ;
+le numéro d'une version jetée est redonné, D112) ; pas de version posée sur une version (D113) ; les règles du schéma sur un lien écrit
+dans une version (D114). `src/schema.rs` : `check_link_rules`, `is_part_role`, `import_schema`, `schema_admits` (D114, D115).
+`src/layer.rs` : `consolidate_in_place_with` (la consolidation qui renumérote, D112). `src/exits.rs` : les sorties d'un nœud en un appel
+(`exits`, `version_exits`, `ArchivedView::exits`, D116). Tests T11.50 à T11.57 (`tests/reflexion.rs`), T11.27b adapté (D114) ; Python
+`test_reflexion`.
 
 ## Pas 16 — La vitesse des versions et du schéma, les liens de structure (D117 à D120)
 
@@ -681,6 +693,9 @@ T11.44 (perf), T11.54 (suit D120), T11.58 ; le jeu de modifications de Cortex id
       11/11 ; `poc/tests -k code_python` 38 verts — le 28 octobre 2026.
 - [x] Pas 14 (D106 à D108) : `cargo test` 176 verts, 16 ignorés ; clippy 0 avec et sans `--features python` ; `test_takalaya.py`
       13/13 ; T11.34 (`occurrence_in`) et T8.7 (le pli) en alternance avec `cb20779` dans le bruit (charge 40 à 47) — le 28 octobre 2026.
+- [x] Pas 15 (D109 à D116) : `cargo test` 184 verts, 16 ignorés ; clippy 0 avec et sans `--features python` ; `test_takalaya.py`
+      14/14 ; Cortex `poc/tests -k "code_python or reflexion or pilote"` (au commit HEAD, `.so` de la branche) : mêmes résultats qu'avec le
+      `.so` installé — le 28 octobre 2026.
 - [x] D61 à D73 dans `SPECS-A-CADRER.md`, avec les mesures avant / après de D61 (trois binaires en alternance).
 - [ ] La bascule de Cortex (les `.rkyv` d'avant le pas 1 ne se relisent plus ; le module V3 n'est pas installé dans `Cortex/.venv`) :
       à faire au moment convenu avec l'utilisateur — un entraînement tournait sur les bases actuelles le 27 octobre au soir.

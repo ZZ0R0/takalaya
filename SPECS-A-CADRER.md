@@ -2669,9 +2669,17 @@ ne bouge pas. Avec une version ordinaire, les ids diffèrent. Deux versions ouve
 `fold_into_ids` : l'appel neuf a l'étendue « double(d) », `resolve_name("triple", b.py)` rend l'id traduit, l'octet de naissance de la
 lecture neuve est un nombre négatif au-dessus de −2³¹ ; deux versions successives de même place, même occurrence neuve : deux nœuds.
 
-**Mesuré sur l'environnement réel** (Cortex `poc/` au commit HEAD, instantané `ae2d2a56aee0`, 490 042 ids ; tâches sans pytest) : voir le
-rapport `../docs/rapports-agents/2026-10-28-takalaya-apis-reflexion.md` §2.4 — ids propres sans rechargement : trajectoires identiques
-(action, retour, fenêtre, éléments) à celles des tâches jouées seules ; ids de la base sans rechargement : 1 sur 6 seulement.
+**Mesuré sur l'environnement réel** (Cortex `poc/` au commit HEAD, instantané `ae2d2a56aee0`, 490 042 ids ; 60 tâches paramètre et
+renommage, sans pytest ; rapport `../docs/rapports-agents/2026-10-28-takalaya-apis-reflexion.md` §2.4) : ids propres, les 60 tâches à la
+suite sans rechargement : 60 / 60 trajectoires identiques (action, retour, fenêtre, éléments) à celles des tâches jouées seules ; versions
+ordinaires sans rechargement : 1 / 60. Temps, les deux modes en alternance tâche par tâche : 36,9 s → 14,5 s (÷ 2,5 ; rechargement
+médian 0,356 s, tâche 0,213 s avec rechargement, 0,192 s sans).
+
+**Le coût sur la nuit** (la consolidation est commune, D94) : la table de traduction n'est lue que si elle n'est pas vide, et le rôle
+n'est traduit que pour une renumérotation. En alternance avec `8176ef2` (charge de la machine 30 à 73) : T8.19, cinq passes, médianes
+893 ms (branche) contre 921 ms ; MOY.3 nuit, quatre passes dont deux dans l'ordre inverse, 38,0 / 44,7 / 33,9 / 39,0 s contre 36,1 /
+38,1 / 37,1 / 64,1 s (dans le bruit ; l'écart suit l'ordre de passage) ; T8.7 et T11.34 dans le bruit ; l'empreinte de la base après
+MOY.3 est la même des deux côtés (`2d7cd2ee1789a6f3`).
 
 ## D113 — Pas de version posée sur une version : une seule version du code, et `rewind_to` `✅` (décidé, 28 octobre 2026)
 

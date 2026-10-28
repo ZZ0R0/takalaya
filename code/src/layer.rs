@@ -984,8 +984,16 @@ pub fn consolidate_in_place_with(
     let structure_family = merged_memory.layout().families.structure;
     let mut alias: FxHashMap<NodeId, NodeId> = seed;
     let mut merged_count = 0;
-    let translate = |alias: &FxHashMap<NodeId, NodeId>, node_id: NodeId| -> NodeId { *alias.get(&node_id).unwrap_or(&node_id) };
-    let translate_key = |alias: &FxHashMap<NodeId, NodeId>, key: &Key| -> Key { Key::new(key.family(), translate(alias, key.role()), translate(alias, key.node)) };
+    // une table vide (la nuit, une version ordinaire sans réunion) : aucune recherche
+    let translate = |alias: &FxHashMap<NodeId, NodeId>, node_id: NodeId| -> NodeId {
+        if alias.is_empty() { node_id } else { *alias.get(&node_id).unwrap_or(&node_id) }
+    };
+    // le rôle n'est traduit que pour une renumérotation (D112 : un rôle peut être né dans une version à ids propres) ; ailleurs, la
+    // table ne contient que des composés, jamais un rôle
+    let renumbering = !alias.is_empty();
+    let translate_key = |alias: &FxHashMap<NodeId, NodeId>, key: &Key| -> Key {
+        if renumbering { Key::new(key.family(), translate(alias, key.role()), translate(alias, key.node)) } else { key.with_node(translate(alias, key.node)) }
+    };
     for layer in layers {
         // 1. les composés du calque, par id croissant (les parties avant les contenants)
         let mut compound_node_ids: Vec<NodeId> = layer.adds.ids().into_iter().filter(|&node_id| layer.adds.is_compound(node_id)).collect();
