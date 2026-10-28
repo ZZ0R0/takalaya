@@ -3124,7 +3124,7 @@ même dans un fichier dont toutes les lignes tiennent en 79 (poc/ écrit par les
 **Exemple** (T11.63) : à 20 colonnes, `[1, 2, 3]` ; `nom_long = [\n    10, 20, 30\n]` ; `[\n    100000,\n    200000,\n    300000,\n]` ;
 rempli : `[1000, 2000, 3000,\n 4000, 5000, 6000]`. Les gabarits de Python de Cortex (`schema.py`, `_coupee`) : un appel, une liste, les
 paramètres d'une fonction, un `from … import` ; le style choisit la largeur et la forme (`unparse` : `≤79+`, alignée ; `pep8` : `≤79`,
-le contenu puis un élément par ligne).
+alignée ; une largeur absente : jamais coupée).
 
 **Mesures** (Cortex, rendu par les seules opérations ; style `unparse`) :
 
@@ -3135,6 +3135,9 @@ le contenu puis un élément par ligne).
 | `≤79+`, alignée | 26 447 | 96 | 8 390 (5 812) |
 | `≤99+`, alignée | 26 543 | 96 | 8 390 (5 812) |
 | `≤79+`, contenu puis un par ligne | 26 122 | 94 | 8 730 (6 151) |
+| style `pep8` sans coupure | 26 628 | 103 | — |
+| style `pep8`, `≤79`, contenu puis un par ligne | 25 790 | 63 | — |
+| style `pep8`, `≤79`, alignée | 26 281 | 78 | — |
 
 Les sources de CommitPackFT gardent souvent leurs lignes longues (`print("{}: {}/{}".format(frameset.name, …))` sur 90 colonnes) : une
 coupure y fait perdre l'égalité. **Codé** : `render.rs` (`TermKind::Fits`, `Form::Lines`, `Form::Fill`, `Piece::Align`, `Out::column`,
