@@ -1,5 +1,5 @@
 //! Étape 11, pas 15 (D109 à D115) : les APIs de l'environnement de réflexion récursive (Cortex `docs/PLAN-REFLEXION.md` §10.10) —
-//! T11.50 à T11.56. Les tests jouent l'environnement : une tâche modifie un petit fichier Python dans une version, lit ce qu'elle a écrit,
+//! T11.50 à T11.58. Les tests jouent l'environnement : une tâche modifie un petit fichier Python dans une version, lit ce qu'elle a écrit,
 //! revient en arrière, écrit ses faits dans le calque de la tâche.
 #[path = "common/profile.rs"]
 mod profile;
@@ -453,6 +453,7 @@ fn t11_54_rules_on_a_link() {
     );
     let (nom, parametre, appel, litteral, argument_nomme) = (p.ty("nom"), p.ty("paramètre"), p.ty("appel"), p.ty("littéral"), p.ty("argument_nommé"));
     let (file, double, quadruple, returned, inner, param_x) = (p.file, p.double, p.quadruple, p.returned, p.inner, p.param_x);
+    let (inner_name, r_arg1) = (p.inner_name, p.role("argument#1"));
     let words: Vec<NodeId> = ["strict", "paramètre", "False", "lecture"].iter().map(|w| p.t.intern(w).unwrap()).collect();
     let t = &mut p.t;
     let v = t.open_version(Some(file)).unwrap();
@@ -466,14 +467,21 @@ fn t11_54_rules_on_a_link() {
     let before = t.version_links_typed(v, double).unwrap();
     t.version_accumulate(v, double, r_param2, strict, 1).unwrap();
     assert!(t.version_links_typed(v, double).unwrap().contains(&(r_param2, strict, 1)));
-    // sur un composé : `corps` est un rôle de structure qu'`appel` n'accepte pas ; un second `fonction` dépasse « au plus 1 »
-    assert_eq!(t.version_accumulate(v, inner, r_corps1, returned, 1), schema_error(SchemaError::RoleNotAccepted { head_type: appel, role: p_role(t, "corps") }));
-    assert_eq!(t.version_set(v, inner, r_fonction, double, 1), schema_error(SchemaError::TooMany { head_type: appel, role: r_fonction, at_most: 1, found: 2 }));
-    // un mot-clé : vers un `argument_nommé`, il passe (sa règle de rendu est l'affaire du rendu) ; vers un `return`, refusé
+    // sur le calque : `mot_clé` est un rôle de structure que `fonction` n'accepte pas ; un second `nom` dépasse « au plus 1 »
     let false_ = t.version_occurrence_in(v, quadruple, litteral, &[(r_texte, words[2])]).unwrap();
     let keyword = t.version_occurrence_in(v, quadruple, argument_nomme, &[(r_attr_nom, words[0]), (r_valeur, false_)]).unwrap();
+    assert_eq!(t.version_accumulate(v, double, r_mot_cle1, keyword, 1), schema_error(SchemaError::RoleNotAccepted { head_type: fonction, role: p_role(t, "mot_clé") }));
+    assert_eq!(t.version_set(v, double, r_nom, name_strict, 1), schema_error(SchemaError::TooMany { head_type: fonction, role: r_nom, at_most: 1, found: 2 }));
+    // sur un composé (D120) : ses parties sont son squelette — un lien de structure est refusé, même accepté par son type (un mot-clé
+    // vers un `argument_nommé`) ; on crée l'appel neuf puis `version_replace` ; une cible hors `vers` est refusée d'abord
     assert_eq!(t.version_accumulate(v, inner, r_mot_cle1, returned, 1), schema_error(SchemaError::WrongTarget { role: p_role(t, "mot_clé"), target: returned }));
-    t.version_accumulate(v, inner, r_mot_cle1, keyword, 1).unwrap();
+    assert_eq!(t.version_accumulate(v, inner, r_mot_cle1, keyword, 1), schema_error(SchemaError::PartOfACompound { compound: inner, role: r_mot_cle1 }));
+    assert_eq!(t.version_accumulate(v, inner, r_corps1, returned, 1), schema_error(SchemaError::PartOfACompound { compound: inner, role: r_corps1 }));
+    assert_eq!(t.version_set(v, inner, r_fonction, double, 1), schema_error(SchemaError::PartOfACompound { compound: inner, role: r_fonction }));
+    let read_strict_arg = t.version_occurrence_in(v, quadruple, nom, &[(r_attr_nom, words[0]), (r_contexte, words[3])]).unwrap();
+    let new_inner = t.version_occurrence_in(v, quadruple, appel, &[(r_fonction, inner_name), (r_arg1, read_strict_arg), (r_mot_cle1, keyword)]).unwrap();
+    t.version_replace(v, inner, new_inner).unwrap();
+    assert_eq!(t.render_source(file, Some(v)).unwrap(), SOURCE.replace("double(x):", "double(x, strict):").replace("double(double(x))", "double(double(strict, strict=False))"));
     // un renvoi et un rôle hors du schéma passent
     let read_strict = t.version_occurrence_in(v, quadruple, nom, &[(r_attr_nom, words[0]), (r_contexte, words[3])]).unwrap();
     t.version_accumulate(v, read_strict, r_reference, param_x, 1).unwrap();
@@ -484,15 +492,35 @@ fn t11_54_rules_on_a_link() {
     let after: Vec<_> = t.version_links_typed(v, double).unwrap().into_iter().filter(|&(role, _, _)| role != assoc && role != r_param2).collect();
     assert_eq!(after, before);
     assert!(!t.version_links_typed(v, inner).unwrap().iter().any(|&(role, _, _)| role == r_corps1 || role == r_fonction));
-    // une règle écrite dans une version (posée sur toute la base : le schéma est hors de `b.py`) : `appel` y accepte `corps` ; la
+    // une règle écrite dans une version (posée sur toute la base : le schéma est hors de `b.py`) : `fonction` y accepte `mot_clé` ; la
     // version de `b.py`, non
-    let corps = p_role(t, "corps");
+    let mot_cle = p_role(t, "mot_clé");
     let w = t.open_version(None).unwrap();
-    t.version_write_rule(w, appel, &takalaya::schema::RuleSpec::new(ORDONNE).target(corps)).unwrap();
-    t.version_accumulate(w, inner, r_corps1, returned, 1).unwrap();
-    assert_eq!(t.version_accumulate(v, inner, r_corps1, returned, 1), schema_error(SchemaError::RoleNotAccepted { head_type: appel, role: corps }));
+    t.version_write_rule(w, fonction, &takalaya::schema::RuleSpec::new(ORDONNE).target(mot_cle)).unwrap();
+    let false_w = t.version_occurrence_in(w, quadruple, litteral, &[(r_texte, words[2])]).unwrap();
+    let keyword_w = t.version_occurrence_in(w, quadruple, argument_nomme, &[(r_attr_nom, words[0]), (r_valeur, false_w)]).unwrap();
+    t.version_accumulate(w, double, r_mot_cle1, keyword_w, 1).unwrap();
+    assert_eq!(t.version_accumulate(v, double, r_mot_cle1, keyword, 1), schema_error(SchemaError::RoleNotAccepted { head_type: fonction, role: mot_cle }));
     // la base n'est pas vérifiée (D114 : l'analyseur l'écrit, l'aller-retour le contrôle ; le modèle écrit dans une version)
     t.accumulate(inner, r_corps1, returned, 1).unwrap();
+}
+
+/// T11.58 — D120 : une projection n'est pas une partie. Un calque partie d'un composé reçoit `calque →rôle→ tête` (la projection d'un
+/// composé, D44) : une lambda en valeur d'une affectation a `valeur→ affectation`. Le lien `valeur` que la version lui donne ensuite est le
+/// premier : « au plus 1 » ne compte pas la projection (le rendu la saute aussi). Avant D120 : `TooMany { found: 2 }` (98 fichiers du jeu
+/// de modifications de CommitPackFT, des lambdas et des compréhensions).
+#[test]
+fn t11_58_a_projection_is_not_a_part() {
+    let mut p = projet();
+    let (renvoi, r_valeur, file, quadruple, read_x) = (p.ty("renvoi"), p.role("valeur"), p.file, p.quadruple, p.read_x);
+    let t = &mut p.t;
+    let v = t.open_version(Some(file)).unwrap();
+    let corps_lambda = t.version_create_calque(v, quadruple, renvoi, "<lambda>").unwrap();         // un calque qui accepte une valeur
+    t.version_occurrence_in(v, quadruple, renvoi, &[(r_valeur, corps_lambda)]).unwrap();           // il est la valeur d'un composé
+    assert!(t.version_links_typed(v, corps_lambda).unwrap().contains(&(r_valeur, renvoi, 1)));    // la projection
+    t.version_accumulate(v, corps_lambda, r_valeur, read_x, 1).unwrap();
+    assert_eq!(t.version_accumulate(v, corps_lambda, r_valeur, quadruple, 1),
+        Err(TakalayaError::Schema(SchemaError::TooMany { head_type: renvoi, role: r_valeur, at_most: 1, found: 2 })));
 }
 
 /// Le type d'un nom de `schéma:python` (la fixture le déclare ; `declare_type` rend le même nœud).

@@ -57,6 +57,11 @@ pub enum SchemaError {
     /// Le rôle est ordonné et la partie n'a pas de rang : `argument` au lieu de `argument#1`.
     #[error("le type #{head_type} demande un rang pour le rôle #{role}")]
     RankRequired { head_type: NodeId, role: NodeId },
+    /// D120 : un lien de structure posé sur un composé (`lier #appel mot_clé#1 $2`) : les parties d'un composé sont son squelette (D42 :
+    /// ce qui le fait lui-même) ; un lien de plus ne serait ni rendu ni compté parmi ses parties. On crée le composé neuf (ses parties
+    /// et la nouvelle), puis on le met à la place de l'ancien (`version_replace`, D78).
+    #[error("le composé #{compound} ne reçoit pas de lien de structure (rôle #{role}) : créer le composé neuf, puis remplacer")]
+    PartOfACompound { compound: NodeId, role: NodeId },
     /// `vers` : la cible n'a pas le type attendu (ni un type qui en hérite) : une `fonction` qui vise une variable.
     #[error("la cible #{target} du rôle #{role} n'a pas le type attendu")]
     WrongTarget { role: NodeId, target: NodeId },
@@ -636,10 +641,10 @@ pub fn is_part_role<R: Read + ?Sized>(reader: &R, general_role_node_id: NodeId) 
 ///   1. rien pour un rôle du noyau, une source sans type, un type hors de tout schéma, un rôle qui n'est pas un rôle d'un schéma que le
 ///      schéma de la source admet (D115) : comme avant, ces liens ne regardent pas le schéma ;
 ///   2. les règles `vers` du rôle : le type de la cible (ou un ancêtre) doit en être une (`WrongTarget`) — pour tout lien de ce rôle ;
-///   3. un renvoi (`is_part_role` faux) : rien de plus ;
+///   3. un renvoi (`is_part_role` faux) : rien de plus ; un rôle de structure sur un composé : `PartOfACompound` (D120) ;
 ///   4. un rôle de structure, vérifié comme une partie du type de la source : propre à un autre type (`RoleOfAnotherType`), non accepté
 ///      par un type qui a des règles d'acceptation (`RoleNotAccepted`), ordonné sans rang (`RankRequired`), et la borne haute : les
-///      parties du composé et ses liens vivants de ce rôle général (rangs compris), plus celui-ci s'il est neuf, au plus `au_plus`
+///      liens vivants du calque de ce rôle général (rangs compris, projections exclues, D120), plus celui-ci s'il est neuf, au plus `au_plus`
 ///      (`TooMany`). La borne basse ne se vérifie pas sur un lien (un calque se remplit lien par lien).
 pub fn check_link_rules<R: Read + ?Sized>(reader: &R, resolver: Resolver, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId) -> Result<(), SchemaError> {
     if is_kernel(role_node_id) {
@@ -665,6 +670,9 @@ pub fn check_link_rules<R: Read + ?Sized>(reader: &R, resolver: Resolver, source
     if !is_part_role(reader, general_node_id) {
         return Ok(());
     }
+    if reader.is_compound(source_node_id) {
+        return Err(SchemaError::PartOfACompound { compound: source_node_id, role: role_node_id }); // D120 : ses parties sont son squelette
+    }
     if let Some(owner_node_id) = role_rules.owner_type
         && !type_rules.ancestors.contains(&owner_node_id)
     {
@@ -688,7 +696,9 @@ pub fn check_link_rules<R: Read + ?Sized>(reader: &R, resolver: Resolver, source
             reader
                 .links_typed(source_node_id)
                 .into_iter()
-                .filter(|&(_, _, count)| count > 0)
+                // D120 : sans les projections (un calque partie d'un composé reçoit `calque →rôle→ tête` : une lambda en valeur d'une
+                // affectation a `valeur→ affectation`) — une tête est un type du schéma, une partie ne l'est jamais (le rendu les saute aussi)
+                .filter(|&(_, target_node_id, count)| count > 0 && !is_schema_type(reader, target_node_id))
                 .map(|(role_node_id, target_node_id, _)| (role_node_id, target_node_id))
                 .filter(of_this_role),
         );

@@ -2837,3 +2837,28 @@ avant les parties), sinon la partie `sorte` du composé (une règle retirée ou 
 `add_rules([(ancre, sorte, cible, au_moins, au_plus, pour), …])` rend les ids, comme autant d'`add_rule` dans l'ordre ; au premier
 refus, l'erreur (les règles d'avant sont écrites). Cortex (`vers_v3.py`, `declarer`) écrit ainsi les règles de `contient`, `partie`,
 `invisible_depuis` et `puis`, le lot vidé avant chaque rôle neuf (l'ordre des ids ne change pas). Mesure : `declarer` 4,1–4,6 → 4,0 ms.
+
+## D120 — Les liens de structure d'une version : une projection n'est pas une partie ; un composé ne reçoit pas de lien de structure `✅` · codé (28 octobre 2026)
+
+**Deux défauts, sur des cas réels.** (1) D114 vérifie la borne haute d'un lien de structure en comptant les liens vivants du calque ;
+elle comptait aussi les **projections** (D44 : un calque partie d'un composé reçoit `calque →rôle→ tête` — une lambda en valeur d'une
+affectation porte `valeur→ affectation`) : le premier lien `valeur` qu'une version donne à une lambda neuve était refusé, `TooMany
+{ at_most: 1, found: 2 }` (98 fichiers du jeu de modifications de CommitPackFT, des lambdas ; 10 des compréhensions). (2) L'agent du
+plan 3 de Cortex : `lier #appel mot_clé#1 $2` rendait `ok`, et le texte ne changeait pas : un lien compté sur un **composé** n'est pas une
+de ses parties (le rendu, le hachage du composé, `fold_into` lisent son squelette, D42), il n'était ni écrit ni refusé.
+
+**La règle.** (1) Le compte de la borne haute saute les liens vers un type du schéma (une tête : une partie n'en est jamais une ; le rendu
+les saute aussi). (2) Un lien d'un rôle de structure (`is_part_role`, D114) posé sur un composé dans une version est refusé :
+`PartOfACompound { compound, rôle }` — « créer le composé neuf, puis remplacer » (`version_replace`, D78 : les parents sont reconstruits ;
+le rendu au plus près, D89, n'écrit que ce qui change). Un renvoi (`référence`, `appelle`) sur un composé passe, comme avant ; la base
+n'est pas vérifiée (D114).
+
+**Pourquoi refuser plutôt qu'écrire.** Écrire ce lien voudrait dire qu'un composé a deux sortes de parties : celles de son squelette (qui
+font son identité : deux appels de mêmes parties sont un seul nœud) et des liens ajoutés ensuite, que le rendu, la comparaison et
+`fold_into` devraient fusionner — et l'id de l'appel ne dirait plus ce qu'il contient. Le chemin « composé neuf puis remplacer » existe déjà
+et garde l'invariant « l'arbre = le texte » (D78) ; le jeu de modifications de Cortex et l'opération `copier` du plan 3 le prennent déjà.
+
+**Exemple** (T11.54) : `lier #appel mot_clé#1 $kw` rend `PartOfACompound` ; l'appel neuf `appel{fonction, argument#1, mot_clé#1: $kw}`
+mis à la place de l'ancien : `double(double(strict, strict=False))` ; `fonction` (un calque) qui reçoit `mot_clé#1` : `RoleNotAccepted` ;
+un second `nom` : `TooMany`. T11.58 : une lambda neuve, valeur d'un composé (sa projection `valeur→ renvoi`), reçoit son premier lien
+`valeur` (passe), puis un second (`TooMany { found: 2 }`). **Codé** : `schema.rs` (`check_link_rules`, `SchemaError::PartOfACompound`).
