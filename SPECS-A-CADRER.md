@@ -2870,3 +2870,25 @@ et garde l'invariant « l'arbre = le texte » (D78) ; le jeu de modifications de
 mis à la place de l'ancien : `double(double(strict, strict=False))` ; `fonction` (un calque) qui reçoit `mot_clé#1` : `RoleNotAccepted` ;
 un second `nom` : `TooMany`. T11.58 : une lambda neuve, valeur d'un composé (sa projection `valeur→ renvoi`), reçoit son premier lien
 `valeur` (passe), puis un second (`TooMany { found: 2 }`). **Codé** : `schema.rs` (`check_link_rules`, `SchemaError::PartOfACompound`).
+
+## D121 — La réécriture au plus près garde la forme de la source : séparateurs, bords, indentation d'un bloc `✅` · codé (28 octobre 2026)
+
+**Les défauts, sur des cas réels** (le jeu de modifications de Cortex, rendu par les seules opérations). (1) Une liste écrite un élément
+par ligne (`f(\n    a,\n    b\n)`, un dictionnaire, des paramètres) qui reçoit un élément : le séparateur écrit était celui du gabarit,
+`b, c` au lieu de `b,\n    c`. (2) Un n-uplet entre parenthèses dont la première partie change (`[(f"{r(c)} …", n) for …]` →
+`[(r(c), n) for …]`) : le morceau réécrit partait du gabarit, qui ne trace pas la parenthèse (elle vient de la priorité) : `[r(c), n) for
+…]`, une erreur de syntaxe. (3) Une instruction existante rangée dans le `sinon` neuf d'un `si` neuf (`g = Graphe.lire_dossier(d)` de
+`penser.py`) gardait l'indentation de son ancienne place : le `sinon` était écrit à 4 espaces au lieu de 8 — un autre programme.
+
+**La règle.** Dans la réécriture au plus près (D89) :
+1. chaque texte du gabarit écrit à côté d'une partie neuve prend la forme qu'il a dans la source de ce nœud : le texte source entre deux
+   parties consécutives de la base dont le gabarit écrit ce même texte (le plus proche) ; sinon le texte du gabarit ;
+2. dans un morceau réécrit (des parties retirées et ajoutées), un texte du gabarit égal à celui de la base au même bord garde le texte
+   source de ce bord (la parenthèse du n-uplet), un texte du milieu égal à un texte de la base garde le sien ;
+3. l'indentation d'un bloc se lit sur un élément existant qui commence sa ligne seulement s'il était déjà dans ce nœud dans la base (son
+   étendue dans celle du nœud) ; sinon l'indentation reçue plus celle du gabarit.
+
+**Exemple** (T11.59) : `def f(\n    a,\n    b,\n):` + `paramètre#3 c` → `def f(\n    a,\n    b,\n    c,\n):` (la virgule finale de la
+source gardée) ; le `return a` de `f` rangé dans une fonction neuve `g` de `f` : `    def g():\n        return a`. **Mesures** (Cortex) :
+CommitPackFT, fichiers rejoués par les seules opérations 22 987 → 25 424 sur 35 094 ; git 77 → 91 sur 331. **Codé** : `render.rs`
+(`block_indent`, `hybrid` : `separators`, `emit_region`, `Written`, `write_form`).

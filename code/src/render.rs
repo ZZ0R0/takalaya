@@ -720,6 +720,12 @@ struct Ctx {
     next: Option<NodeId>,
 }
 
+/// Ce qu'on écrit entre deux parties neuves d'une réécriture au plus près (D121) : un texte du gabarit, ou un morceau du texte source.
+enum Written {
+    Text(String),
+    Source(u32, u32),
+}
+
 /// Un morceau de la suite qu'un gabarit donne d'un nœud (D89) : du texte, ou une partie (avec son contexte).
 #[derive(Clone, Debug)]
 enum Token {
@@ -1119,13 +1125,17 @@ impl<'t> Renderer<'t> {
         bytes[line_start..position].iter().all(|&byte| byte == b' ' || byte == b'\t')
     }
 
-    /// block_indent — Ce qu'elle fait : l'indentation des éléments d'un bloc : celle d'un élément existant qui commence sa ligne (le
-    /// texte fait foi : 2 espaces ou une tabulation restent ce qu'ils sont), sinon l'indentation reçue plus celle du gabarit.
+    /// block_indent — Ce qu'elle fait : l'indentation des éléments d'un bloc : celle d'un élément existant qui commence sa ligne et qui
+    /// était déjà dans ce nœud dans la base (le texte fait foi : 2 espaces ou une tabulation restent ce qu'ils sont), sinon l'indentation
+    /// reçue plus celle du gabarit. D121 : un élément venu d'ailleurs (une instruction rangée dans le `sinon` neuf d'un `si` neuf) garde
+    /// l'indentation de son ancienne place ; elle ne vaut pas pour son nouveau bloc.
     fn block_indent(&self, targets: &[(f64, NodeId)], frame: &Frame, step: &str) -> String {
         if !self.rules_only {
+            let parent_span = self.span_in_file(self.base_key(frame.node));
             for &(_, node_id) in targets {
                 let key_node_id = self.base_key(node_id);
-                if let Some((start, _)) = self.span_in_file(key_node_id)
+                if let Some((start, end)) = self.span_in_file(key_node_id)
+                    && parent_span.is_some_and(|(parent_start, parent_end)| parent_start <= start && end <= parent_end)
                     && self.starts_line(start)
                 {
                     return self.line_indent(start);
@@ -1642,6 +1652,19 @@ impl<'t> Renderer<'t> {
                 _ => None,
             })
             .collect();
+        // D121 : le texte source entre deux parties consécutives de la base, pour chaque texte du gabarit (`, ` → `,\n    ` dans une
+        // liste écrite sur plusieurs lignes) : la forme qu'un séparateur écrit par le gabarit prend dans ce nœud
+        let mut separators: Vec<(u32, String, String)> = Vec::new();
+        for pair in base_children.windows(2) {
+            let ((index_a, node_a, _, end_a), (index_b, node_b, start_b, _)) = (pair[0], pair[1]);
+            if index_b == index_a + 2
+                && let Token::Text(text) = &base_tokens[index_a + 1]
+                && !self.source_starts_blank(node_a)
+                && !self.source_starts_blank(node_b)
+            {
+                separators.push((end_a, text.clone(), self.source[end_a as usize..start_b as usize].to_string()));
+            }
+        }
         let anchors = longest_common(&base_children.iter().map(|&(_, node_id, _, _)| node_id).collect::<Vec<_>>(), &version_children.iter().map(|&(_, node_id)| node_id).collect::<Vec<_>>());
         let start = out.len();
         let mut previous_base: Option<usize> = None; // indice dans base_children
@@ -1668,7 +1691,7 @@ impl<'t> Renderer<'t> {
                 }
                 None => (base_tokens[base_from..base_to].to_vec(), version_tokens[version_from..version_to].to_vec()),
             };
-            self.emit_region(&base_region, &version_region, source_from, source_to, out)?;
+            self.emit_region(&base_region, &version_region, source_from, source_to, &separators, out)?;
             if let Some((base_index, version_index)) = anchor {
                 let child_ctx = match &version_tokens[version_children[version_index].0] {
                     Token::Child(_, child_ctx) => child_ctx.clone(),
@@ -1689,7 +1712,7 @@ impl<'t> Renderer<'t> {
     /// gabarit.
     /// Exemple : entre P1 (`base: str`) et RET (`bool`), base `) -> `, version `, ` P2 `) -> ` : `, strict: bool=False` puis `) -> `
     /// recopié.
-    fn emit_region(&self, base_tokens: &[Token], version_tokens: &[Token], source_from: u32, source_to: u32, out: &mut Out) -> Result<(), TakalayaError> {
+    fn emit_region(&self, base_tokens: &[Token], version_tokens: &[Token], source_from: u32, source_to: u32, separators: &[(u32, String, String)], out: &mut Out) -> Result<(), TakalayaError> {
         let split = |tokens: &[Token]| -> (Vec<String>, Vec<(NodeId, Ctx)>) {
             let mut texts = vec![String::new()];
             let mut children = Vec::new();
@@ -1708,6 +1731,19 @@ impl<'t> Renderer<'t> {
         let (version_texts, inserted) = split(version_tokens);
         let removed_count = removed.len();
         let inserted_count = inserted.len();
+        // D121 : un texte du gabarit écrit à côté d'une partie neuve prend la forme qu'il a dans la source de ce nœud (le séparateur le plus
+        // proche de même texte), sinon il reste celui du gabarit
+        let separator_form = |text: &str| -> Written {
+            if text.is_empty() {
+                return Written::Text(String::new());
+            }
+            separators
+                .iter()
+                .filter(|(_, gabarit, _)| gabarit == text)
+                .min_by_key(|(at, _, _)| at.abs_diff(source_from))
+                .map(|(_, _, form)| Written::Text(form.clone()))
+                .unwrap_or_else(|| Written::Text(text.to_string()))
+        };
         if removed_count == 0 && inserted_count == 0 {
             if base_texts[0] == version_texts[0] {
                 return self.copy_with_edits(source_from, source_to, out);
@@ -1717,12 +1753,14 @@ impl<'t> Renderer<'t> {
         }
         if removed_count == 0 {
             if version_texts[inserted_count] == base_texts[0] {
-                self.synthesize(&version_texts[..inserted_count], &inserted, false, out)?;
+                let forms: Vec<Written> = version_texts[..inserted_count].iter().map(|text| separator_form(text)).collect();
+                self.synthesize(&forms, &inserted, false, out)?;
                 return self.copy_with_edits(source_from, source_to, out);
             }
             if version_texts[0] == base_texts[0] {
                 self.copy_with_edits(source_from, source_to, out)?;
-                return self.synthesize(&version_texts[1..], &inserted, true, out);
+                let forms: Vec<Written> = version_texts[1..].iter().map(|text| separator_form(text)).collect();
+                return self.synthesize(&forms, &inserted, true, out);
             }
         }
         if inserted_count == 0 {
@@ -1740,26 +1778,62 @@ impl<'t> Renderer<'t> {
                 return self.copy_with_edits(from, to, out);
             }
         }
-        self.synthesize(&version_texts, &inserted, false, out)
+        // le morceau réécrit : un texte du gabarit égal à celui de la base au même bord garde le texte source de ce bord (la parenthèse
+        // d'un n-uplet, que le gabarit ne trace pas : `[(r(c), n) for …]` dont la première partie change) ; un texte du milieu égal à un
+        // texte de la base garde le sien ; sinon la forme des séparateurs (D121)
+        let slot = |index: usize| -> (u32, u32) {
+            let from = if index == 0 { source_from } else { self.span_in_file(removed[index - 1].0).map(|(_, end)| end).unwrap_or(source_from) };
+            let to = if index == removed_count { source_to } else { self.span_in_file(removed[index].0).map(|(start, _)| start).unwrap_or(source_to) };
+            (from, to.max(from))
+        };
+        let forms: Vec<Written> = version_texts
+            .iter()
+            .enumerate()
+            .map(|(index, text)| {
+                let same_slot = if index == 0 {
+                    Some(0)
+                } else if index == inserted_count {
+                    Some(removed_count)
+                } else {
+                    (1..removed_count).find(|&base_index| base_texts[base_index] == *text)
+                };
+                match same_slot {
+                    Some(base_index) if base_texts[base_index] == *text => {
+                        let (from, to) = slot(base_index);
+                        Written::Source(from, to)
+                    }
+                    _ => separator_form(text),
+                }
+            })
+            .collect();
+        self.synthesize(&forms, &inserted, false, out)
     }
 
     /// synthesize — Ce qu'elle fait : écrit les textes du gabarit et les parties neuves en alternance (texte, partie, texte…) ;
     /// `children_first` : la suite commence par une partie. Une partie écrite sans ses blancs de tête (ils sont dans le texte qui la
     /// précède).
-    fn synthesize(&self, texts: &[String], children: &[(NodeId, Ctx)], children_first: bool, out: &mut Out) -> Result<(), TakalayaError> {
+    fn synthesize(&self, texts: &[Written], children: &[(NodeId, Ctx)], children_first: bool, out: &mut Out) -> Result<(), TakalayaError> {
         let mut texts = texts.iter();
         if !children_first && let Some(text) = texts.next() {
-            out.push(text);
+            self.write_form(text, out);
         }
         for (node_id, ctx) in children {
             let mut child_out = Out::new(out.recording);
             self.render_node(*node_id, ctx, &mut child_out)?;
             out.append_trimmed(child_out);
             if let Some(text) = texts.next() {
-                out.push(text);
+                self.write_form(text, out);
             }
         }
         Ok(())
+    }
+
+    /// write_form — Ce qu'elle fait (D121) : un texte du gabarit, ou le morceau du texte source qui en tient lieu (recopié et noté).
+    fn write_form(&self, written: &Written, out: &mut Out) {
+        match written {
+            Written::Text(text) => out.push(text),
+            Written::Source(from, to) => out.copy(self.source, *from, *to),
+        }
     }
 
     // ════ les entrées ════

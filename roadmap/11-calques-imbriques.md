@@ -664,14 +664,15 @@ dans une version (D114). `src/schema.rs` : `check_link_rules`, `is_part_role`, `
 (`exits`, `version_exits`, `ArchivedView::exits`, D116). Tests T11.50 à T11.57 (`tests/reflexion.rs`), T11.27b adapté (D114) ; Python
 `test_reflexion`.
 
-## Pas 16 — La vitesse des versions et du schéma, les liens de structure (D117 à D120)
+## Pas 16 — La vitesse des versions et du schéma, les liens de structure, la forme de la source (D117 à D121)
 
 > **Fait le 28 octobre 2026** (le chantier du code de Cortex : rendu et vitesse).
 
 `src/version.rs` : le résolveur d'une version servi par le cache de la base tant qu'elle n'a écrit aucune règle (D117) ; `src/memory` :
 le cache de lecture ne tombe que pour une règle `office` ou `parmi` (D118) ; `src/python.rs` : `add_rules` (D119). `src/schema.rs` : une projection n'est pas
-une partie, un composé ne reçoit pas de lien de structure (D120). Tests T11.43,
-T11.44 (perf), T11.54 (suit D120), T11.58 ; le jeu de modifications de Cortex identique octet pour octet.
+une partie, un composé ne reçoit pas de lien de structure (D120). `src/render.rs` : la réécriture au plus près garde la forme de la source (séparateurs,
+bords, indentation d'un bloc, D121). Tests T11.43,
+T11.44 (perf), T11.54 (suit D120), T11.58, T11.59 ; le jeu de modifications de Cortex identique octet pour octet.
 
 ---
 

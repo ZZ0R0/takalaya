@@ -461,3 +461,68 @@ fn t11_42_the_names_of_a_version() {
     assert_eq!(t.resolve_name("normaliser", c), Some(m)); // la classe ne le porte plus : trouvé dans le fichier
     assert!(!t.calque_members(c, None).contains(&m));
 }
+
+// ═══════════════════════════════ T11.59 — la réécriture au plus près garde la forme de la source (D121) ═══════════════════════════════
+
+/// T11.59 — une fonction dont les paramètres sont écrits un par ligne reçoit un paramètre de plus dans une version : le séparateur écrit
+/// est celui de la source (`,\n    `, avec la virgule finale gardée), pas celui du gabarit (`, `) ; une instruction rangée dans une
+/// fonction neuve prend l'indentation de son nouveau bloc, pas celle de son ancienne place.
+#[test]
+fn t11_59_the_near_rewrite_keeps_the_source_form() {
+    const MULTI: &str = "def f(\n    a,\n    b,\n):\n    return a\n";
+    let mut t = Takalaya::new("en", FAMILIES);
+    let python = Schema::new(&mut t, "schéma:python");
+    let (fichier, fonction, parametre, nom, renvoi) =
+        (python.ty(&mut t, "fichier"), python.ty(&mut t, "fonction"), python.ty(&mut t, "paramètre"), python.ty(&mut t, "nom"), python.ty(&mut t, "renvoi"));
+    let (r_corps, r_nom, r_param, r_valeur, r_attr_nom, r_contexte) = (python.role(&mut t, "corps"), python.role(&mut t, "nom"),
+        python.role(&mut t, "paramètre"), python.role(&mut t, "valeur"), python.role(&mut t, "attribut:nom"), python.role(&mut t, "attribut:contexte"));
+    let _ = (r_corps, r_param);
+    let (r_corps1, r_param1, r_param2, r_param3) = (python.ranked(&mut t, "corps", 1), python.ranked(&mut t, "paramètre", 1),
+        python.ranked(&mut t, "paramètre", 2), python.ranked(&mut t, "paramètre", 3));
+    template(&mut t, fichier, "{corps*}").unwrap();
+    template(&mut t, fonction, "{@4}{?←}\\N{;}\\ndef {nom}({paramètre*, }):{corps/    }").unwrap();
+    template(&mut t, parametre, "{nom}").unwrap();
+    template(&mut t, nom, "{attribut:nom}").unwrap();
+    template(&mut t, renvoi, "\\nreturn[ {valeur}]").unwrap();
+    let file = t.create_calque(None, fichier, "m.py").unwrap();
+    t.set_source(file, MULTI).unwrap();
+    t.set_span(file, file, 0, MULTI.len() as u32).unwrap();
+    let function = t.create_calque(Some(file), fonction, "f").unwrap();
+    t.set_span(function, file, 0, MULTI.len() as u32 - 1).unwrap();
+    let at = |text: &str| MULTI.find(text).unwrap() as u32;
+    let occurrence = |t: &mut Takalaya, calque: NodeId, name: &str, context: &str, start: u32| {
+        let (word, ctx) = (t.intern(name).unwrap(), t.intern(context).unwrap());
+        t.occurrence_in(calque, nom, &[(r_attr_nom, word), (r_contexte, ctx)], file, start, start + name.len() as u32).unwrap()
+    };
+    let name_f = occurrence(&mut t, function, "f", "définition", 4);
+    let name_a = occurrence(&mut t, function, "a", "paramètre", at("a,"));
+    let name_b = occurrence(&mut t, function, "b", "paramètre", at("b,"));
+    let param_a = t.occurrence_in(function, parametre, &[(r_nom, name_a)], file, at("a,"), at("a,") + 1).unwrap();
+    let param_b = t.occurrence_in(function, parametre, &[(r_nom, name_b)], file, at("b,"), at("b,") + 1).unwrap();
+    let read_a = occurrence(&mut t, function, "a", "lecture", at("return a") + 7);
+    let returned = t.occurrence_in(function, renvoi, &[(r_valeur, read_a)], file, at("return a"), at("return a") + 8).unwrap();
+    for (role, target) in [(r_nom, name_f), (r_param1, param_a), (r_param2, param_b), (r_corps1, returned)] {
+        t.accumulate(function, role, target, 1).unwrap();
+    }
+    t.accumulate(file, r_corps1, function, 1).unwrap();
+    assert_eq!(t.render_source(file, None).unwrap(), MULTI);
+    // un paramètre de plus : le séparateur de la source
+    let v = t.open_version(Some(file)).unwrap();
+    let (word_c, word_p) = (t.intern("c").unwrap(), t.intern("paramètre").unwrap());
+    let name_c = t.version_occurrence_in(v, function, nom, &[(r_attr_nom, word_c), (r_contexte, word_p)]).unwrap();
+    let param_c = t.version_occurrence_in(v, function, parametre, &[(r_nom, name_c)]).unwrap();
+    t.version_accumulate(v, function, r_param3, param_c, 1).unwrap();
+    assert_eq!(t.render_source(file, Some(v)).unwrap(), "def f(\n    a,\n    b,\n    c,\n):\n    return a\n");
+    t.drop_version(v).unwrap();
+    // le `return a` rangé dans une fonction neuve `g` imbriquée dans `f` : l'indentation de son nouveau bloc (8 espaces), pas l'ancienne (4)
+    let w = t.open_version(Some(file)).unwrap();
+    let g = t.version_create_calque(w, function, fonction, "g").unwrap();
+    let word_g = t.intern("g").unwrap();
+    let word_def = t.intern("définition").unwrap();
+    let name_g = t.version_occurrence_in(w, g, nom, &[(r_attr_nom, word_g), (r_contexte, word_def)]).unwrap();
+    t.version_accumulate(w, g, r_nom, name_g, 1).unwrap();
+    t.version_set(w, function, r_corps1, returned, 0).unwrap();
+    t.version_accumulate(w, function, r_corps1, g, 1).unwrap();
+    t.version_accumulate(w, g, r_corps1, returned, 1).unwrap();
+    assert_eq!(t.render_source(file, Some(w)).unwrap(), "def f(\n    a,\n    b,\n):\n    def g():\n        return a\n");
+}
