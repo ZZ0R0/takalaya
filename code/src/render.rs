@@ -1281,7 +1281,15 @@ impl<'t> Renderer<'t> {
     /// devient son nom ; un enfant, ses blancs de tête (lus par son gabarit) puis le morceau « partie ».
     fn emit(&self, node_id: NodeId, side: Side, ctx: &Ctx, sink: &mut Sink) -> Result<(), TakalayaError> {
         match sink {
-            Sink::Render(out) => self.render_node(node_id, ctx, out),
+            Sink::Render(out) => {
+                // une partie existante écrite par son texte source sous un parent écrit par sa règle : son texte ne porte pas les blancs
+                // que la règle met devant (le saut de ligne et l'indentation d'une instruction) ; on les écrit
+                if !self.rules_only && self.written_from_source(node_id) {
+                    let prefix = self.prefix_of(node_id, side, ctx)?;
+                    out.push(&prefix);
+                }
+                self.render_node(node_id, ctx, out)
+            }
             Sink::Trace(tokens) => {
                 if self.is_leaf(node_id, side)? {
                     push_text(tokens, self.t.name(node_id).unwrap_or(""));
@@ -1295,6 +1303,20 @@ impl<'t> Renderer<'t> {
         }
     }
 
+    /// written_from_source — Ce qu'elle fait : vrai si `render_node` écrira ce nœud par son texte source tel quel (un nœud existant, ou
+    /// un parent reconstruit par D78, ni remplacé, ni réécrit, sans texte donné).
+    fn written_from_source(&self, node_id: NodeId) -> bool {
+        if self.texts.contains_key(&node_id) {
+            return false;
+        }
+        let key_node_id = self.base_key(node_id);
+        (key_node_id == node_id || self.rebuilt_origins.contains_key(&node_id))
+            && self.span_in_file(key_node_id).is_some()
+            && self.final_replacement(key_node_id).is_none()
+            && !self.dirty.contains(&key_node_id)
+            && !self.texts.contains_key(&key_node_id)
+    }
+
     /// is_leaf — Ce qu'elle fait : une notion qu'on écrit par son nom (pas d'étendue dans ce fichier, pas de gabarit).
     fn is_leaf(&self, node_id: NodeId, side: Side) -> Result<bool, TakalayaError> {
         Ok(self.span_in_file(self.base_key(node_id)).is_none() && !self.texts.contains_key(&node_id) && self.template_of(node_id, side)?.is_none())
@@ -1304,7 +1326,10 @@ impl<'t> Renderer<'t> {
     /// l'indentation d'une instruction).
     fn prefix_of(&self, node_id: NodeId, side: Side, ctx: &Ctx) -> Result<String, TakalayaError> {
         if let Some(text) = self.texts.get(&node_id) {
-            return Ok(text[..text.len() - text.trim_start().len()].to_string());
+            let leading = &text[..text.len() - text.trim_start().len()];
+            if !leading.is_empty() {
+                return Ok(leading.to_string()); // le texte donné porte ses blancs de tête (des lignes vides avant une instruction)
+            }
         }
         let mut out = Out::prefix_mode();
         if self.template_of(node_id, side)?.is_some() {

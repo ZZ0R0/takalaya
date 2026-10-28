@@ -2232,7 +2232,8 @@ règle (`version_retire_rule`).
 2. `version_occurrence_in(v, calque, tête, parties)` : le composé avec la partie `octet` (D74) d'un nombre **négatif**, −(un id
    neuf de l'`IdSpace`) : unique pour toujours (l'`IdSpace` est sauvé), jamais égal à l'octet d'un texte (un octet est positif). Deux
    lectures neuves de `x` sont deux nœuds ; `fold_into` leur donne leurs étendues (D90).
-3. `version_retire(v, composé)` : son compte posé à 0 dans la version (un fait d'exécuteur invalidé, PLAN-AGENT §11) ; ce qui le
+3. `version_retire(v, composé)` (et ses deux lectures, `version_compound_count`, `version_parts` : un fait écrit dans la version n'est
+   pas dans la base) : son compte posé à 0 dans la version (un fait d'exécuteur invalidé, PLAN-AGENT §11) ; ce qui le
    visait le voit retiré ; `rewind_version` le rétablit.
 
 **Exemple.** Le `strict` lu dans `if strict:` est `version_occurrence_in(v, est_date, nom, [(attribut:nom, «strict»),
@@ -2252,6 +2253,12 @@ seuls gabarits, **186 / 186 ont le même arbre `ast` que l'original** ; 127 / 18
 source) caractère pour caractère, les 59 autres ne diffèrent que dans des f-strings (deux f-strings collées écrites en une, les
 expressions intérieures écrites par les règles) ; rendu des 186 fichiers : 0,63 s (1,8 µs par nœud).
 
+**Corrigé en chemin (28 octobre 2026, le jeu des modifications de Cortex, PLAN-AGENT §11.3)** : (1) une partie existante écrite par son
+texte source sous un parent écrit par sa règle recevait son texte sans le saut de ligne et l'indentation que la règle met devant (`…)assert
+…` dans une fonction neuve qui reprend une instruction existante) : le rendu écrit désormais les blancs de tête de la règle devant elle ;
+(2) un nœud neuf dont le texte donné (`version_set_text`) n'a pas de blancs de tête recevait aussi ceux de la règle : `prefix_of` ne prend
+les blancs du texte donné que s'il en a. Sur les 100 commits de Cortex, 331 / 331 fichiers modifiés et, sur CommitPackFT Python (licences
+permissives), 34 731 / 35 094 fichiers analysables se rejouent octet pour octet (Cortex `poc/code_python/jeu_operations.py`).
 # 15. Le plan 1 d'optimisation (28 octobre 2026) — D92 à …
 
 Source : `../docs/PLAN-REFLEXION.md` §4 (le plan 1 : « diviser par deux le temps de run de takalaya et du modèle ») et l'audit

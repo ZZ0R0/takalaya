@@ -1029,6 +1029,15 @@ impl PyTakalaya {
     fn version_occurrence_in(&mut self, version: u32, calque: u32, head: u32, parts: Vec<(u32, u32)>) -> PyResult<u32> {
         Ok(self.0.version_occurrence_in(version, calque, head, &parts)?)
     }
+    /// version_parts — Exemple : `m.version_parts(v, fait)` : les parties d'un composé écrit dans la version. Ce qu'elle fait : la façade.
+    fn version_parts(&self, version: u32, compound: u32) -> PyResult<Vec<(u32, u32)>> {
+        Ok(self.0.version_parts(version, compound)?)
+    }
+    /// version_compound_count — Exemple (D91) : `m.version_compound_count(v, fait)` rend 0 pour un fait retiré dans la version. Ce
+    /// qu'elle fait : la façade.
+    fn version_compound_count(&self, version: u32, compound: u32) -> PyResult<Option<u32>> {
+        Ok(self.0.version_compound_count(version, compound)?)
+    }
     /// version_retire — Exemple (D91) : `m.version_retire(v, fait)` : le composé ne vaut plus dans la version. Ce qu'elle fait : la
     /// façade.
     fn version_retire(&mut self, version: u32, compound: u32) -> PyResult<()> {

@@ -837,6 +837,21 @@ impl Takalaya {
         Ok(self.version_reader(version_id)?.weight(source_node_id, role_node_id, target_node_id))
     }
 
+    /// version_parts — À quoi ça sert : les parties d'un composé tel que la version le voit (un composé écrit dans la version — un fait
+    /// d'exécuteur — n'existe pas dans la base). Exemple : `version_parts(v, fait)` rend `[(site, #appel), (receveur, «builtins.str»)…]`.
+    /// Ce qu'elle fait : `version_reader(v)?.parts(…)`.
+    pub fn version_parts(&self, version_id: VersionId, compound_node_id: NodeId) -> Result<Vec<(NodeId, NodeId)>, TakalayaError> {
+        Ok(self.version_reader(version_id)?.parts(compound_node_id))
+    }
+
+    /// version_compound_count — À quoi ça sert (D91) : le compte d'un composé tel que la version le voit : 0 pour un fait retiré dans la
+    /// version (`version_retire`), le compte de la base sinon.
+    /// Exemple : après `version_retire(v, fait)`, `version_compound_count(v, fait)` rend `Some(0)` ; `compound_count(fait)` (la base) rend
+    /// son compte d'avant. Ce qu'elle fait : `version_reader(v)?.compound_count(…)`.
+    pub fn version_compound_count(&self, version_id: VersionId, compound_node_id: NodeId) -> Result<Option<Count>, TakalayaError> {
+        Ok(self.version_reader(version_id)?.compound_count(compound_node_id))
+    }
+
     /// version_matching — À quoi ça sert : `matching` à travers une version (les composés de la version et ceux de la base).
     /// Exemple : dans la version de la conversation, `version_matching(v, Some(mother), &[(of, jeunet)])` rend les deux faits.
     /// Ce qu'elle fait : les contraintes de `matching` (rôles développés en leurs rangs), `calque::matching_any` sur le pli, triées par
