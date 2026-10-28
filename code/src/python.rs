@@ -18,6 +18,7 @@ use crate::{Families, Takalaya, TakalayaError};
 use pyo3::create_exception;
 use pyo3::exceptions::{PyException, PyValueError};
 use pyo3::prelude::*;
+use pyo3::types::{PyString, PyTuple};
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -113,6 +114,147 @@ fn prose_to_py(prose: Prose) -> HashMap<&'static str, u32> {
 type BatchEvent = (u32, Vec<(u32, u32)>, Option<u32>);
 /// Ce que `event_batch` rend pour un événement : (l'id ou rien, vrai si le composé est neuf, le message d'un refus).
 type BatchEventResult = (Option<u32>, bool, Option<String>);
+
+/// Ce que `write_batch` rend (D129) : (l'id de chaque opération ou rien, les refus (index, message), le nombre d'événements neufs).
+type PyBatchResults = (Vec<Option<u32>>, Vec<(usize, String)>, usize);
+
+/// Un nom d'un lot lu depuis Python (D129), ses textes rangés dans l'arène du lot (début, fin) : la forme `Name` de `batch.rs` sans
+/// emprunt (l'écriture se fait GIL relâché, sur des textes recopiés une fois).
+enum RawName {
+    Id(u32),
+    Word(usize, usize),
+    Role(usize, usize),
+    Number(usize, usize),
+    In(usize, usize, usize, usize),
+    Quantity(Box<RawName>, Box<RawName>, Option<Box<RawName>>),
+    Earlier(usize),
+    Cached(usize, usize, Box<RawName>),
+}
+
+/// Une opération d'un lot lue depuis Python (D129).
+enum RawOp {
+    Resolve(RawName),
+    Accumulate(RawName, RawName, RawName, u32),
+    Event(RawName, Vec<(RawName, RawName)>, Option<RawName>),
+}
+
+/// arena_text — Ce qu'elle fait : recopie une chaîne Python dans l'arène, rend (début, fin).
+fn arena_text(item: &Bound<'_, PyAny>, arena: &mut String) -> PyResult<(usize, usize)> {
+    let text = item.cast::<PyString>()?.to_str()?;
+    let start = arena.len();
+    arena.push_str(text);
+    Ok((start, arena.len()))
+}
+
+/// raw_name — À quoi ça sert (D129) : lire un nom d'un lot. Exemple : `"army"` (un mot ; en position de rôle, un nom de rôle) ; `57`
+/// (un id) ; `("role", "agent")`, `("word", "agent")`, `("number", "18770513")`, `("in", "doc", "Fame")`, `("quantity", date, ("number",
+/// "18770513"))` (un comparateur en quatrième), `("ref", 0)` (l'id rendu par l'opération 0 du lot), `("cache", "d:1877-05-13", nom)` (le
+/// nom gardé dans le cache de la session sous cette clé : résolu la première fois seulement).
+/// Ce qu'elle fait : une chaîne, un entier, ou un tuple dont le premier élément dit la sorte ; autre chose lève `ValueError`.
+fn raw_name(item: &Bound<'_, PyAny>, role_position: bool, arena: &mut String) -> PyResult<RawName> {
+    if item.cast::<PyString>().is_ok() {
+        let (start, end) = arena_text(item, arena)?;
+        return Ok(if role_position { RawName::Role(start, end) } else { RawName::Word(start, end) });
+    }
+    if let Ok(tuple) = item.cast::<PyTuple>() {
+        let tag_item = tuple.get_item(0)?;
+        let tag = tag_item.cast::<PyString>()?.to_str()?;
+        let text_of = |index: usize, arena: &mut String| -> PyResult<(usize, usize)> { arena_text(&tuple.get_item(index)?, arena) };
+        return match (tag, tuple.len()) {
+            ("word", 2) => text_of(1, arena).map(|(start, end)| RawName::Word(start, end)),
+            ("role", 2) => text_of(1, arena).map(|(start, end)| RawName::Role(start, end)),
+            ("number", 2) => text_of(1, arena).map(|(start, end)| RawName::Number(start, end)),
+            ("in", 3) => {
+                let (lang_start, lang_end) = text_of(1, arena)?;
+                let (start, end) = text_of(2, arena)?;
+                Ok(RawName::In(lang_start, lang_end, start, end))
+            }
+            ("quantity", 3) | ("quantity", 4) => {
+                let unit = raw_name(&tuple.get_item(1)?, false, arena)?;
+                let number = raw_name(&tuple.get_item(2)?, false, arena)?;
+                let comparator = if tuple.len() == 4 { Some(Box::new(raw_name(&tuple.get_item(3)?, false, arena)?)) } else { None };
+                Ok(RawName::Quantity(Box::new(unit), Box::new(number), comparator))
+            }
+            ("ref", 2) => Ok(RawName::Earlier(tuple.get_item(1)?.extract()?)),
+            ("cache", 3) => {
+                let (start, end) = text_of(1, arena)?;
+                Ok(RawName::Cached(start, end, Box::new(raw_name(&tuple.get_item(2)?, role_position, arena)?)))
+            }
+            _ => Err(PyValueError::new_err(format!("nom de lot inconnu : {tuple}"))),
+        };
+    }
+    Ok(RawName::Id(item.extract()?))
+}
+
+/// raw_op — Ce qu'elle fait (D129) : lit une opération d'un lot : `("resolve", nom)`, `("accumulate", source, rôle, cible, compte)`,
+/// `("event", verbe, [(rôle, valeur), …], document ou None)` ; autre chose lève `ValueError`.
+fn raw_op(item: &Bound<'_, PyAny>, arena: &mut String) -> PyResult<RawOp> {
+    let tuple = item.cast::<PyTuple>()?;
+    let tag_item = tuple.get_item(0)?;
+    let tag = tag_item.cast::<PyString>()?.to_str()?;
+    match (tag, tuple.len()) {
+        ("resolve", 2) => Ok(RawOp::Resolve(raw_name(&tuple.get_item(1)?, false, arena)?)),
+        ("accumulate", 5) => Ok(RawOp::Accumulate(
+            raw_name(&tuple.get_item(1)?, false, arena)?,
+            raw_name(&tuple.get_item(2)?, true, arena)?,
+            raw_name(&tuple.get_item(3)?, false, arena)?,
+            tuple.get_item(4)?.extract()?,
+        )),
+        ("event", 4) => {
+            let verb = raw_name(&tuple.get_item(1)?, false, arena)?;
+            let mut parts = Vec::new();
+            for part in tuple.get_item(2)?.try_iter()? {
+                let part = part?;
+                let pair = part.cast::<PyTuple>()?;
+                if pair.len() != 2 {
+                    return Err(PyValueError::new_err(format!("une partie est un couple (rôle, valeur) : {pair}")));
+                }
+                parts.push((raw_name(&pair.get_item(0)?, true, arena)?, raw_name(&pair.get_item(1)?, false, arena)?));
+            }
+            let doc_item = tuple.get_item(3)?;
+            let doc = if doc_item.is_none() { None } else { Some(raw_name(&doc_item, false, arena)?) };
+            Ok(RawOp::Event(verb, parts, doc))
+        }
+        _ => Err(PyValueError::new_err(format!("opération de lot inconnue : {tuple}"))),
+    }
+}
+
+impl RawName {
+    /// named — Ce qu'elle fait : le `Name` de `batch.rs`, ses textes empruntés à l'arène.
+    fn named<'a>(&self, arena: &'a str) -> crate::batch::Name<'a> {
+        use crate::batch::Name;
+        match self {
+            RawName::Id(node_id) => Name::Id(*node_id),
+            RawName::Word(start, end) => Name::Word(&arena[*start..*end]),
+            RawName::Role(start, end) => Name::Role(&arena[*start..*end]),
+            RawName::Number(start, end) => Name::Number(&arena[*start..*end]),
+            RawName::In(lang_start, lang_end, start, end) => Name::In(&arena[*lang_start..*lang_end], &arena[*start..*end]),
+            RawName::Quantity(unit, number, comparator) => Name::Quantity(
+                Box::new(unit.named(arena)),
+                Box::new(number.named(arena)),
+                comparator.as_ref().map(|comparator| Box::new(comparator.named(arena))),
+            ),
+            RawName::Earlier(index) => Name::Earlier(*index),
+            RawName::Cached(start, end, inner) => Name::Cached(&arena[*start..*end], Box::new(inner.named(arena))),
+        }
+    }
+}
+
+impl RawOp {
+    /// named — Ce qu'elle fait : la `BatchOp` de `batch.rs`, ses textes empruntés à l'arène.
+    fn named<'a>(&self, arena: &'a str) -> crate::batch::BatchOp<'a> {
+        use crate::batch::BatchOp;
+        match self {
+            RawOp::Resolve(name) => BatchOp::Resolve(name.named(arena)),
+            RawOp::Accumulate(source, role, target, count) => BatchOp::Accumulate(source.named(arena), role.named(arena), target.named(arena), *count),
+            RawOp::Event(verb, parts, doc) => BatchOp::Event(
+                verb.named(arena),
+                parts.iter().map(|(role, value)| (role.named(arena), value.named(arena))).collect(),
+                doc.as_ref().map(|doc| doc.named(arena)),
+            ),
+        }
+    }
+}
 
 /// Les sorties d'un nœud (D116) en Python : `(liens, événements)`, `liens = [(rôle, cibles, compte)]`, `événements = [(tête, rôle,
 /// autre_rôle, composés, compte)]`.
@@ -363,6 +505,35 @@ impl PyTakalaya {
             .into_iter()
             .map(|(source, role, target, count)| self.0.accumulate(source, role, target, count).err().map(|error| error.to_string()))
             .collect()
+    }
+    /// write_batch — À quoi ça sert (D129) : un document entier en un appel, ses mots neufs compris, avec les ids et les octets des appels
+    /// un à un dans le même ordre (`Takalaya::write_batch`).
+    /// Exemple : `m.write_batch([("resolve", ("in", "doc", "Fame")), ("accumulate", "fame", "alias", "fame (1936 film)", 1),
+    /// ("event", "direct", [("agent", "charles brabin"), ("moment", ("quantity", date, ("number", "1936")))], ("ref", 0))])` rend
+    /// `([d, None, e], [], 1)` ; un lien réflexif rend `(…, [(1, "lien réflexif")], …)` et les suivants sont écrits ; une date donnée
+    /// en `("cache", "d:1936", ("quantity", date, ("number", "1936")))` n'appelle `quantity` qu'à la première rencontre de sa clé.
+    /// Ce qu'elle fait : lit tout le lot (une erreur de forme lève `ValueError` avant toute écriture), recopie ses textes dans une
+    /// arène, écrit GIL relâché, rend (l'id de chaque opération ou rien, les refus (index, message), le nombre d'événements neufs).
+    fn write_batch(&mut self, py: Python<'_>, ops: &Bound<'_, PyAny>) -> PyResult<PyBatchResults> {
+        let mut arena = String::new();
+        let mut raw_ops: Vec<RawOp> = Vec::new();
+        for item in ops.try_iter()? {
+            raw_ops.push(raw_op(&item?, &mut arena)?);
+        }
+        let named: Vec<crate::batch::BatchOp<'_>> = raw_ops.iter().map(|op| op.named(&arena)).collect();
+        let results = py.detach(|| self.0.write_batch(&named));
+        let mut ids = Vec::with_capacity(results.len());
+        let mut refusals = Vec::new();
+        let mut new_events = 0;
+        for (index, result) in results.into_iter().enumerate() {
+            ids.push(result.id());
+            match result {
+                crate::batch::BatchResult::Event { new: true, .. } => new_events += 1,
+                crate::batch::BatchResult::Refused(error) => refusals.push((index, error.to_string())),
+                _ => {}
+            }
+        }
+        Ok((ids, refusals, new_events))
     }
     /// group — Exemple : `m.group(mouse, [(attribut, blue)])`. Ce qu'elle fait : `Ok(self.0.group(noun, &parts)?)`. À quoi ça sert : la façade.
     fn group(&mut self, noun: u32, parts: Vec<(u32, u32)>) -> PyResult<u32> {

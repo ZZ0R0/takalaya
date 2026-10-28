@@ -414,6 +414,47 @@ def test_ecritures_par_lots():
     assert rendus[0][1] and not rendus[1][1] and rendus[0][0] == rendus[1][0] and rendus[2][0] is None and rendus[2][2] and rendus[3][1]
     assert refus[0] is None and refus[1] and refus[2] is None
 
+def test_ecriture_par_lots_nommes():
+    # D129 : write_batch, mots et rôles donnés par leur nom, écrit la même base que les appels un à un (octet pour octet) ; une date
+    # gardée dans le cache de la session n'appelle quantity qu'une fois ; les refus sont rendus à leur place, le lot continue
+    def remplir(nomme):
+        m = tk.Takalaya("en", **FAMILIES)
+        m.prose()
+        date, polarite, non = m.intern("date"), m.vocabulary_id("polarité"), m.vocabulary_id("non")
+        if nomme:
+            q = ("cache", "d:1936", ("quantity", date, ("number", "1936")))
+            ids, refus, neufs = m.write_batch([
+                ("resolve", ("in", "doc", "Fame")),
+                ("accumulate", "fame", "alias", "fame (1936 film)", 1),
+                ("event", "direct", [("agent", "charles brabin"), ("moment", q), (polarite, non)], ("ref", 0)),
+                ("event", "direct", [("agent", "charles brabin"), ("moment", q), (polarite, non)], ("in", "doc", "Fame")),
+                ("accumulate", "fame", "alias", "fame", 1),
+                ("accumulate", "fame (1936 film)", ("role", "naissance"), q, 1),
+            ])
+            rendus = (ids[0], ids[2], ids[3], neufs, [i for i, _ in refus])
+        else:
+            doc = m.intern_in("doc", "Fame")
+            fame, alias, film = m.intern("fame"), m.role("alias"), m.intern("fame (1936 film)")
+            m.accumulate(fame, alias, film, 1)
+            agent, brabin, moment = m.role("agent"), m.intern("charles brabin"), m.role("moment")
+            q = m.quantity(date, m.number("1936"), None)
+            direct = m.intern("direct")
+            e1 = m.event(direct, [(agent, brabin), (moment, q), (polarite, non)]); m.add_provenance(e1, doc)
+            e2 = m.event(direct, [(agent, brabin), (moment, q), (polarite, non)]); m.add_provenance(e2, doc)
+            try: m.accumulate(fame, alias, fame, 1)
+            except Exception: pass
+            m.accumulate(film, m.role("naissance"), q, 1)
+            rendus = (doc, e1, e2, 1, [4])
+        p = os.path.join(tempfile.gettempdir(), f"takalaya_py_nomme_{nomme}.rkyv"); m.save(p)
+        octets = open(p, "rb").read(); os.remove(p)
+        return rendus, octets
+    assert remplir(False) == remplir(True)
+    m = tk.Takalaya("en", **FAMILIES)
+    for mauvais in ([("ecrire", "a")], [("accumulate", "a", "b")], [("resolve", ("quantite", 1, 2))]):
+        try: m.write_batch(mauvais); raise AssertionError(mauvais)
+        except ValueError: pass
+    assert m.allocated() == tk.Takalaya("en", **FAMILIES).allocated()   # une forme fausse : rien n'est écrit
+
 def test_gil_relache():
     # D99 : pendant save et load, le GIL est relâché : un autre fil Python avance d'au moins 35 % de ce qu'il ferait libre.
     # Mesuré le 28 octobre : avant D99, 4 à 19 % (il ne tourne que dans les tranches de 5 ms autour de l'appel) ; après, 72 à 104 %.
@@ -529,4 +570,4 @@ def test_reflexion():
     chemin = os.path.join(tempfile.gettempdir(), "takalaya_py_exits.rkyv"); p.drop_version(w); p.save(chemin)
     assert tk.Archive.open(chemin).exits(army) == p.exits(army); os.remove(chemin)
 
-for t in (t10_01, t10_02, t10_03, t10_04_scope, t10_05_walk, t10_10, test_archive, test_calques, test_occurrences_et_portee, test_regles_recette, test_rendu, test_ecritures_par_lots, test_gil_relache, test_reflexion): t(); print(t.__name__, "ok")
+for t in (t10_01, t10_02, t10_03, t10_04_scope, t10_05_walk, t10_10, test_archive, test_calques, test_occurrences_et_portee, test_regles_recette, test_rendu, test_ecritures_par_lots, test_ecriture_par_lots_nommes, test_gil_relache, test_reflexion): t(); print(t.__name__, "ok")

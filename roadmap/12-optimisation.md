@@ -48,6 +48,17 @@ cargo test --release --test moyeux -- --ignored --nocapture --test-threads=1    
 - [x] **Pas 9 — l'allocateur (D103)** : features `jemalloc` / `mimalloc` ; mêmes octets ; par le module Python, `load` −23 % ;
       proposé : `cargo build --profile dist --features python,jemalloc` pour le module installé (mimalloc : deux fois la mémoire).
 
+- [x] **Pas 10 — l'écriture (D124, D127 à D129, 28 octobre ; D130 essayé et retiré)** : le flux réel de l'écrivain de Cortex (4 136 058
+      appels pendant l'ingestion de `2wiki-contextes`) rejoué en Rust sans Python, base identique (`cmp`). Les tranches sans allocation
+      (D124 : 6 des 11,1 M allocations en moins) ; l'ordre d'une clé en une comparaison de 128 bits (D127) ; les grandes tables (plus de
+      512 entrées) en morceaux triés, les autres en un seul tableau (D128). Ensemble : le rejeu 3,02 → 2,53 s (médianes, charge 8),
+      `event` 3,1–3,3 → 2,5–2,7 µs, `accumulate` 0,58–0,63 → 0,48–0,54 µs ; la pointe de mémoire 672 → 612 Mo. `write_batch`, l'écriture
+      par lots nommés (D129) : un document ou mille en un appel, mots neufs compris, mêmes octets que un à un ; l'écrivain principal de
+      Cortex 7,0 → 5,4 s si les ouvriers construisent les lots. Tests T12.1 à T12.3, `test_ecriture_par_lots_nommes`. Le rapport :
+      `../../docs/rapports-agents/2026-10-28-plan1-takalaya-ecriture.md`.
+- MOY.2 (`moyeux_deterministe`) échoue sur `b27fd17` comme après ce pas : « chargé puis resauvé : un autre fichier » (deux constructions
+  sont identiques ; une base chargée puis resauvée ne l'est pas). Non corrigé ici : à regarder (la cause n'est pas cherchée).
+
 ## Ce qui reste
 
 - Le choix de l'allocateur du module installé (D103, proposé : jemalloc).
@@ -58,6 +69,9 @@ cargo test --release --test moyeux -- --ignored --nocapture --test-threads=1    
 - Le pli : `Fold::matching` lit encore toutes les listes (la forme d'avant D102) ; `Fold::closests` hache ses candidats.
 - Mesurer sur la canonique réelle une fois la bascule faite (`2wiki-contextes` reconstruite en V3) : MOY.1 à MOY.4 sur une base générée
   ne remplacent pas cette mesure.
+
+- L'écrivain de Cortex sur `write_batch` (D129) : les ouvriers construisent les lots (les mots par leur nom, les dates par
+  `("cache", texte, ("quantity", …))`), l'écrivain principal appelle `write_batch` par tâche ; à faire dans `poc/` (pas fait ici).
 
 ## Ce que ça change pour Cortex
 

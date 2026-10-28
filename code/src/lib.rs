@@ -22,6 +22,7 @@ static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
 pub mod archive;
+pub mod batch;
 pub mod calque;
 pub mod export;
 pub mod ids;
@@ -168,6 +169,9 @@ pub enum TakalayaError {
     // ── D76 : un nom de schéma porté par un type ET un rôle, cherché sans dire la nature ──
     #[error("le nom « {text} » désigne plusieurs nœuds dans le calque #{calque} ({candidates:?}) : dire la nature cherchée (type ou rôle)")]
     AmbiguousName { text: String, calque: NodeId, candidates: Vec<NodeId> },
+    // ── D129 : l'écriture par lots nommés ──
+    #[error("l'opération {0} du lot n'a pas d'id (refusée, sans id, ou pas encore écrite)")]
+    BatchReference(usize),
 }
 
 /// Ce que la nuit rapporte (étape 8) : le nombre d'alias fusionnés, d'arêtes ≈ écrites, de schémas, d'exceptions, de motifs posés.
@@ -201,6 +205,10 @@ pub struct Takalaya {
     /// Les règles résolues (D86) : un cache, pas une donnée (non sauvé, vidé à toute écriture qui change une résolution).
     #[rkyv(with = rkyv::with::Skip)]
     pub(crate) rule_cache: schema::RuleCache,
+    /// Le cache des noms d'une session d'écriture (D129) : clé choisie par l'appelant → id, rempli par `write_batch` (`Name::Cached`).
+    /// Jamais sauvé (`Skip` : une base rechargée l'a vide), vidé par la nuit quand elle fusionne des alias.
+    #[rkyv(with = rkyv::with::Skip)]
+    pub(crate) name_cache: FxHashMap<Box<str>, NodeId>,
 }
 
 impl Takalaya {
@@ -236,6 +244,7 @@ impl Takalaya {
             versions: FxHashMap::default(),
             prose_cache: None,
             rule_cache: schema::RuleCache::default(),
+            name_cache: FxHashMap::default(),
         };
         // les 39 réservés, ids 1..=39 dans l'ordre de RESERVED (pas notion_in : NOTION n'existe pas encore)
         for reserved_name in RESERVED {
@@ -1528,6 +1537,7 @@ impl Takalaya {
                 night::merge_aliases(&self.memory, &self.alias).expect("la fusion rejoue des arêtes existantes");
             self.memory = merged_memory;
             self.forget_rules();
+            self.name_cache.clear(); // D129 : un id gardé peut désigner un nœud fusionné
             self.symbols.redirect(&compound_alias);
             report.aliases = self.alias.len();
             self.alias.clear();
