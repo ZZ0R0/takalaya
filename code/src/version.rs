@@ -169,6 +169,11 @@ impl Takalaya {
         }
         if as_set {
             delta_memory.set(source_node_id, family, role_node_id, target_node_id, count)?;
+            // un compte exact (D104) : l'ajout que l'ouvert portait déjà sur cette arête est ramené à 0 (`version_accumulate` puis
+            // `version_set(…, 0)` dans la même étape : l'arête vaut 0, comme `version_put`)
+            if version.open.adds.weight(source_node_id, family, role_node_id, target_node_id).is_some() {
+                version.open.adds.set(source_node_id, family, role_node_id, target_node_id, 0)?;
+            }
         } else {
             delta_memory.link(source_node_id, family, role_node_id, target_node_id, count)?;
         }
@@ -187,7 +192,8 @@ impl Takalaya {
         self.version_link(version_id, stats_family, false, (source_node_id, role_node_id, target_node_id), count)
     }
 
-    /// version_set — À quoi ça sert : `replace` dans une version : un compte exact, qui masque tout ce qui est en dessous.
+    /// version_set — À quoi ça sert : `replace` dans une version : un compte exact, qui masque tout ce qui est en dessous — et ce que
+    /// l'étape ouverte avait déjà ajouté sur cette arête (D104 : lier puis délier dans la même étape ne laisse rien).
     /// Exemple : `version_set(v, guitare, ASSOC, luthier, 0)` : la version lit 0, même si un calque plus ancien ajoutait 2.
     /// Ce qu'elle fait : `version_check_value`, puis `version_link` dans la famille comptée, en remplacement.
     pub fn version_set(&mut self, version_id: VersionId, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId, count: Count) -> Result<(), TakalayaError> {

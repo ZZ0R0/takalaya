@@ -650,13 +650,14 @@ impl Out {
     }
 
     /// record — Ce qu'elle fait : note l'endroit d'un nœud écrit depuis `start`, ses blancs de tête exclus (une étendue commence au
-    /// premier caractère du nœud).
+    /// premier caractère du nœud) — sauf pour un nœud fait de blancs (des lignes vides, D104) : son étendue est ce texte.
     fn record(&mut self, node_id: NodeId, start: usize) {
         if !self.recording || self.prefix_only {
             return;
         }
         let end = self.text.len();
-        let leading = self.text[start..end].len() - self.text[start..end].trim_start().len();
+        let written = &self.text[start..end];
+        let leading = if written.trim_start().is_empty() { 0 } else { written.len() - written.trim_start().len() };
         self.records.push((node_id, (start + leading) as u32, end as u32));
     }
 
@@ -676,7 +677,15 @@ impl Out {
         if !self.recording {
             return;
         }
+        // un rendu fait de blancs (des lignes vides, D104) : le texte qui le précède les porte déjà (la suite du gabarit du parent) ;
+        // ses nœuds y prennent leur endroit
+        let blank_tail = cut as usize == other.text.len() && !other.text.is_empty() && self.text.ends_with(&other.text);
         for (node_id, start, end) in other.records {
+            if blank_tail {
+                let tail = base - cut;
+                self.records.push((node_id, tail + start, tail + end));
+                continue;
+            }
             if end <= cut && end > start {
                 continue;
             }
@@ -1288,7 +1297,7 @@ impl<'t> Renderer<'t> {
             Sink::Render(out) => {
                 // une partie existante écrite par son texte source sous un parent écrit par sa règle : son texte ne porte pas les blancs
                 // que la règle met devant (le saut de ligne et l'indentation d'une instruction) ; on les écrit
-                if !self.rules_only && self.written_from_source(node_id) {
+                if !self.rules_only && self.written_from_source(node_id) && !self.source_starts_blank(node_id) {
                     let prefix = self.prefix_of(node_id, side, ctx)?;
                     out.push(&prefix);
                 }
@@ -1319,6 +1328,13 @@ impl<'t> Renderer<'t> {
             && self.final_replacement(key_node_id).is_none()
             && !self.dirty.contains(&key_node_id)
             && !self.texts.contains_key(&key_node_id)
+    }
+
+    /// source_starts_blank — Ce qu'elle fait : vrai si le texte source du nœud commence par un blanc : un nœud fait de blancs (les lignes
+    /// vides d'un bloc, D104), dont le texte porte déjà ce que la règle mettrait devant lui.
+    fn source_starts_blank(&self, node_id: NodeId) -> bool {
+        self.span_in_file(self.base_key(node_id))
+            .is_some_and(|(start, end)| end > start && self.source.as_bytes().get(start as usize).is_some_and(|byte| byte.is_ascii_whitespace()))
     }
 
     /// is_leaf — Ce qu'elle fait : une notion qu'on écrit par son nom (pas d'étendue dans ce fichier, pas de gabarit).
@@ -1639,7 +1655,20 @@ impl<'t> Renderer<'t> {
             };
             let source_from = previous_base.map(|index| base_children[index].3).unwrap_or(node_start);
             let source_to = anchor.map(|(base_index, _)| base_children[base_index].2).unwrap_or(node_end);
-            self.emit_region(&base_tokens[base_from..base_to], &version_tokens[version_from..version_to], source_from, source_to, out)?;
+            // une ancre faite de blancs (des lignes vides, D104) écrit elle-même ses blancs : la suite du gabarit ne les répète pas
+            let blank_anchor = anchor.map(|(base_index, _)| base_children[base_index].1).filter(|&node_id| self.source_starts_blank(node_id));
+            let (base_region, version_region) = match blank_anchor {
+                Some(anchor_node_id) => {
+                    let anchor_ctx = match &version_tokens[version_to] {
+                        Token::Child(_, child_ctx) => child_ctx.clone(),
+                        Token::Text(_) => Ctx::default(),
+                    };
+                    let prefix = self.prefix_of(anchor_node_id, Side::Version, &anchor_ctx)?;
+                    (without_trailing(&base_tokens[base_from..base_to], &prefix), without_trailing(&version_tokens[version_from..version_to], &prefix))
+                }
+                None => (base_tokens[base_from..base_to].to_vec(), version_tokens[version_from..version_to].to_vec()),
+            };
+            self.emit_region(&base_region, &version_region, source_from, source_to, out)?;
             if let Some((base_index, version_index)) = anchor {
                 let child_ctx = match &version_tokens[version_children[version_index].0] {
                     Token::Child(_, child_ctx) => child_ctx.clone(),
@@ -1760,14 +1789,27 @@ impl<'t> Renderer<'t> {
         }
     }
 
-    /// render_alone — À quoi ça sert : le texte d'un seul nœud (`render_rules`, `render_node`) ; les sauts de ligne de tête retirés (un
-    /// fichier écrit par les règles ne commence pas par une ligne vide : `ast.unparse` non plus).
+    /// render_alone — À quoi ça sert : le texte d'un seul nœud (`render_rules`, `render_node`) ; UN saut de ligne de tête retiré : celui
+    /// que la règle d'une instruction met devant elle (`\nreturn …`) — les lignes vides d'un nœud `ligne_vide` du début d'un fichier
+    /// restent (D104).
     pub(crate) fn render_alone(&self, node_id: NodeId) -> Result<String, TakalayaError> {
         let mut out = Out::new(false);
         let ctx = if self.rules_only { Ctx::default() } else { self.context_of(node_id)? };
         self.render_node(node_id, &ctx, &mut out)?;
-        Ok(out.text.trim_start_matches('\n').to_string())
+        Ok(out.text.strip_prefix('\n').unwrap_or(&out.text).to_string())
     }
+}
+
+/// without_trailing — Ce qu'elle fait : la suite de morceaux sans `suffix` à la fin de son dernier texte (s'il y est).
+fn without_trailing(tokens: &[Token], suffix: &str) -> Vec<Token> {
+    let mut tokens = tokens.to_vec();
+    if let Some(Token::Text(last)) = tokens.last_mut()
+        && !suffix.is_empty()
+        && last.ends_with(suffix)
+    {
+        last.truncate(last.len() - suffix.len());
+    }
+    tokens
 }
 
 /// longest_common — Ce qu'elle fait : la plus longue suite commune de deux listes d'ids, en paires d'indices (programmation

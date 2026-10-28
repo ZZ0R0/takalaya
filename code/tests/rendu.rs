@@ -170,7 +170,7 @@ fn mini() -> Mini {
         roles.push((format!("{name}#{rank}"), python.ranked(&mut t, name, rank)));
     }
     template(&mut t, fichier, "{corps*}").unwrap();
-    template(&mut t, fonction, "{@4}\\N\\ndef {nom}({paramètre*, })[ -> {retour}]:{corps/    }").unwrap();
+    template(&mut t, fonction, "{@4}{?←}\\N{;}\\ndef {nom}({paramètre*, })[ -> {retour}]:{corps/    }").unwrap();
     template(&mut t, parametre, "{nom}[: {annotation}][={défaut}]").unwrap();
     template(&mut t, nom, "{attribut:nom}").unwrap();
     template(&mut t, renvoi, "\\nreturn[ {valeur}]").unwrap();
@@ -356,4 +356,62 @@ fn t11_34_condition_on_the_neighbour_itself() {
     assert_eq!(rendre(&mut t, &[x, deux, f]), "x = 1\n\n\ndef f"); // les lignes vides sont celles du nœud
     assert_eq!(rendre(&mut t, &[x, c_note, f]), "x = 1\n# aide\ndef f"); // une note juste au-dessus : collée
     assert_eq!(rendre(&mut t, &[x, zero, f]), "x = 1\ndef f"); // « aucune ligne vide ici » : un nœud de zéro ligne
+    // D104 : un nœud écrit seul perd UN saut de ligne de tête (celui de sa première instruction), pas les lignes vides du début
+    assert_eq!(rendre(&mut t, &[deux, x]), "\n\nx = 1");
+}
+
+// ═══════════════════════════════ T11.35 — un nœud fait de blancs garde son texte (D104) ═══════════════════════════════
+
+/// T11.35 — les lignes vides d'un bloc sont un nœud dont l'étendue est leur texte (`\n\n`) : une instruction neuve insérée après elles,
+/// le nœud déplacé ailleurs, puis consolidé : jamais de blancs doublés ni perdus ; après `fold_into`, son étendue est encore son texte.
+#[test]
+fn t11_35_a_node_made_of_blanks_keeps_its_text() {
+    let mut t = Takalaya::new("en", FAMILIES);
+    let s = Schema::new(&mut t, "schéma:bloc");
+    let (fichier, instr, vide) = (s.ty(&mut t, "fichier"), s.ty(&mut t, "instr"), s.ty(&mut t, "vide"));
+    let (texte, lignes) = (s.role(&mut t, "attribut:texte"), s.role(&mut t, "attribut:lignes"));
+    let corps: Vec<NodeId> = (1..=4).map(|rank| s.ranked(&mut t, "corps", rank)).collect();
+    template(&mut t, fichier, "{corps*}\\N").unwrap();
+    template(&mut t, instr, "\\n{attribut:texte}").unwrap();
+    template(&mut t, vide, "{attribut:lignes×\n}").unwrap();
+    let source = "x = 1\n\n\ny = 2\n";
+    let file = t.create_calque(None, fichier, "m.py").unwrap();
+    t.set_source(file, source).unwrap();
+    t.set_span(file, file, 0, source.len() as u32).unwrap();
+    let (w_x, w_y, w_z, deux) = (t.intern("x = 1").unwrap(), t.intern("y = 2").unwrap(), t.intern("z = 3").unwrap(), t.number("2").unwrap());
+    let x = t.occurrence_in(file, instr, &[(texte, w_x)], file, 0, 5).unwrap();
+    let blancs = t.occurrence_in(file, vide, &[(lignes, deux)], file, 5, 7).unwrap(); // « \n\n » : la fin de la ligne de x, la ligne vide
+    let y = t.occurrence_in(file, instr, &[(texte, w_y)], file, 8, 13).unwrap();
+    for (rank, node) in [(0, x), (1, blancs), (2, y)] {
+        t.accumulate(file, corps[rank], node, 1).unwrap();
+    }
+    assert_eq!(t.render_rules(file, None).unwrap(), source);
+    // une instruction neuve après les lignes vides
+    let v = t.open_version(Some(file)).unwrap();
+    let z = t.version_occurrence_in(v, file, instr, &[(texte, w_z)]).unwrap();
+    t.version_set(v, file, corps[2], y, 0).unwrap();
+    t.version_accumulate(v, file, corps[2], z, 1).unwrap();
+    t.version_accumulate(v, file, corps[3], y, 1).unwrap();
+    assert_eq!(t.render_source(file, Some(v)).unwrap(), "x = 1\n\n\nz = 3\ny = 2\n");
+    t.fold_into(v).unwrap();
+    let (_, debut, fin) = t.span(blancs).unwrap();
+    assert_eq!((debut, fin), (5, 7));
+    // les lignes vides déplacées après z, dans une seconde version : leur texte va avec elles
+    let v = t.open_version(Some(file)).unwrap();
+    t.version_set(v, file, corps[1], blancs, 0).unwrap();
+    t.version_set(v, file, corps[2], z, 0).unwrap();
+    t.version_accumulate(v, file, corps[1], z, 1).unwrap();
+    t.version_accumulate(v, file, corps[2], blancs, 1).unwrap();
+    assert_eq!(t.render_source(file, Some(v)).unwrap(), "x = 1\nz = 3\n\n\ny = 2\n");
+    t.fold_into(v).unwrap();
+    let texte_neuf = t.render_source(file, None).unwrap();
+    assert_eq!(texte_neuf, "x = 1\nz = 3\n\n\ny = 2\n");
+    let (_, debut, fin) = t.span(blancs).unwrap();
+    assert_eq!(&texte_neuf[debut as usize..fin as usize], "\n\n"); // l'étendue est encore le texte des lignes vides
+    // lier puis délier dans la même étape d'une version : rien ne reste (`version_set` est un compte exact, D104)
+    let v = t.open_version(Some(file)).unwrap();
+    let w = t.version_occurrence_in(v, file, instr, &[(texte, w_y)]).unwrap();
+    t.version_accumulate(v, file, corps[3], w, 1).unwrap();
+    t.version_set(v, file, corps[3], w, 0).unwrap();
+    assert_eq!(t.render_source(file, Some(v)).unwrap(), texte_neuf);
 }

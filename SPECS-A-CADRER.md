@@ -2498,3 +2498,35 @@ ici », là où la règle en mettrait une).
 
 **Codé** : `render.rs` (`path` accepte le chemin vide ; `path_targets` rend le sujet). Test T11.34. Côté Cortex, les gabarits de
 `fonction` et `classe` de `schéma:python` s'en servent (`poc/code_python/schema.py`, `STYLES`).
+
+## D104 — Un nœud fait de blancs garde son texte ; un nœud écrit seul perd un seul saut de tête ; `version_set` est un compte exact `✅` · codé (28 octobre 2026)
+
+**Le défaut, sur un cas réel.** Cortex range les lignes vides d'un bloc en nœuds `ligne_vide{lignes: 2}` (Cortex PLAN-AGENT §11.7). Avec
+une étendue vide (le texte des sauts de ligne laissé entre les nœuds voisins), une ligne vide rangée ailleurs par une version laissait
+ses sauts de ligne à l'ancienne place et en écrivait d'autres à la nouvelle : sur le commit `dcff5a6` de Cortex (une fonction
+`_triplet_champs` insérée entre deux fonctions), quatre lignes vides au lieu de deux. Trois autres défauts sont venus avec :
+(1) `render_rules` d'un fichier retirait TOUS les sauts de ligne de tête (`trim_start_matches('\n')`) : un fichier qui commence par
+une ligne vide n'était plus le même (799 des 38 148 fichiers d'après de CommitPackFT commencent par une ligne vide, 879 des fichiers d'avant) ; (2) dans la réécriture au plus
+près (D89), le morceau de gabarit qui précède une ancre porte les blancs que la règle de l'ancre met devant elle ; l'ancre faite de
+blancs les écrivait une seconde fois ; (3) `version_accumulate(v, f, corps#3, w, 1)` puis `version_set(v, f, corps#3, w, 0)` dans la
+même étape laissait le lien (le pli lit « remplacement + ajouts de la même étape ») : un modèle qui lie puis délie dans la même étape
+voyait encore le nœud.
+
+**La règle.**
+1. **Un nœud dont le texte source commence par un blanc** (un nœud fait de blancs : des lignes vides) porte ses blancs : on ne met pas
+   devant lui les blancs que sa règle écrirait (`emit`, `source_starts_blank`) ; dans la réécriture au plus près, le texte de gabarit
+   qui précède une telle ancre perd ces blancs (`without_trailing`) ; `fold_into` lui donne pour étendue tout son texte (`record` ne
+   coupe pas les blancs d'un texte qui n'est fait que de blancs ; un rendu de blancs ajouté sans ses blancs prend l'endroit du texte qui
+   le précède, `append_trimmed`).
+2. **`render_alone` retire UN saut de ligne de tête** : celui que la règle d'une instruction met devant elle (`\nreturn …`) ; les lignes
+   vides d'un nœud `ligne_vide` en tête d'un fichier restent.
+3. **`version_set` est un compte exact** : l'ajout que l'étape ouverte portait déjà sur l'arête est ramené à 0 (comme `version_put`, D78).
+
+**Exemple** (T11.35) : `x = 1` / ligne vide / `y = 2`, les lignes vides `vide{lignes: 2}` d'étendue `\n\n` (octets 5 à 7) ; une version
+insère `z = 3` après elles → `x = 1` / ligne vide / `z = 3` / `y = 2` ; consolidée, l'étendue des lignes vides est encore `\n\n` ; une
+seconde version les range après `z` → `x = 1` / `z = 3` / ligne vide / `y = 2` ; lier `w` en corps#4 puis le délier dans la même étape :
+le texte ne change pas.
+
+**Codé** : `render.rs` (`source_starts_blank`, `without_trailing`, `record`, `append_trimmed`, `render_alone`), `version.rs`
+(`version_link`). Tests T11.34 (le saut de tête) et T11.35 ; T11.32 suit le gabarit de `fonction` de Cortex (`{?←}\N{;}` : une ligne
+vide seulement après un voisin). 175 tests, clippy 0 avec et sans `--features python`, Python 13/13.
