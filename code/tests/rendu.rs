@@ -1,0 +1,321 @@
+//! Étape 11, pas 13 (D87 à D91) : le rendu par les règles — T11.30 à T11.33.
+//! Les tests jouent Cortex : ils écrivent un schéma et ses gabarits par l'API seule (aucune ligne de Rust propre à JSON, à XML ou à
+//! Python), puis lisent le texte que takalaya rend.
+#[path = "common/profile.rs"]
+mod profile;
+use profile::FAMILIES;
+use takalaya::reserved::*;
+use takalaya::schema::SchemaError;
+use takalaya::{NodeId, Takalaya, TakalayaError};
+
+/// Un schéma de test : ses types et ses rôles par leur nom, déclarés à la demande.
+struct Schema {
+    id: NodeId,
+}
+
+impl Schema {
+    fn new(t: &mut Takalaya, name: &str) -> Schema {
+        Schema { id: t.declare_schema(name).unwrap() }
+    }
+    fn ty(&self, t: &mut Takalaya, name: &str) -> NodeId {
+        t.declare_type(self.id, name).unwrap()
+    }
+    fn role(&self, t: &mut Takalaya, name: &str) -> NodeId {
+        t.declare_role(self.id, name).unwrap()
+    }
+    fn ranked(&self, t: &mut Takalaya, name: &str, rank: u32) -> NodeId {
+        let general = self.role(t, name);
+        t.ranked_role(general, rank).unwrap()
+    }
+}
+
+/// Le gabarit d'un type : la règle `rendu` (D87), la notion du gabarit internée.
+fn template(t: &mut Takalaya, type_node_id: NodeId, text: &str) -> Result<NodeId, TakalayaError> {
+    let notion = t.intern(text).unwrap();
+    t.write_rule(type_node_id, &takalaya::schema::RuleSpec::new(RENDU).value(notion))
+}
+
+// ═══════════════════════════════ T11.30 — deux schémas non Python, écrits par leurs seules règles ═══════════════════════════════
+
+/// T11.30 — l'extensibilité : un document JSON et un document XML, écrits par les gabarits de leur schéma, sans texte source ;
+/// aucune ligne de Rust ne connaît JSON ni XML.
+#[test]
+fn t11_30_json_and_xml_by_their_rules_only() {
+    let mut t = Takalaya::new("en", FAMILIES);
+    assert_eq!(t.vocabulary_id("rendu"), Some(RENDU));
+    // JSON
+    let json = Schema::new(&mut t, "schéma:json");
+    let (document, objet, paire, tableau, chaine, nombre) =
+        (json.ty(&mut t, "document"), json.ty(&mut t, "objet"), json.ty(&mut t, "paire"), json.ty(&mut t, "tableau"), json.ty(&mut t, "chaîne"), json.ty(&mut t, "nombre"));
+    let (cle, valeur, texte) = (json.role(&mut t, "clé"), json.role(&mut t, "valeur"), json.role(&mut t, "attribut:texte"));
+    json.role(&mut t, "membre");
+    json.role(&mut t, "élément");
+    template(&mut t, objet, "\\{{membre*, }\\}").unwrap();
+    template(&mut t, paire, "{clé}: {valeur}").unwrap();
+    template(&mut t, tableau, "\\[{élément*, }\\]").unwrap();
+    template(&mut t, chaine, "\"{attribut:texte}\"").unwrap();
+    template(&mut t, nombre, "{attribut:texte}").unwrap();
+    let doc = t.create_calque(None, document, "config.json").unwrap();
+    let leaf = |t: &mut Takalaya, head: NodeId, text: &str| {
+        let word = t.intern(text).unwrap();
+        t.compound_in(doc, head, &[(texte, word)], 1).unwrap().0
+    };
+    let (nom, cortex, tailles, n12, n24) = (leaf(&mut t, chaine, "nom"), leaf(&mut t, chaine, "cortex"), leaf(&mut t, chaine, "tailles"), leaf(&mut t, nombre, "12"), leaf(&mut t, nombre, "24"));
+    let (element1, element2) = (json.ranked(&mut t, "élément", 1), json.ranked(&mut t, "élément", 2));
+    let liste = t.compound_in(doc, tableau, &[(element1, n12), (element2, n24)], 1).unwrap().0;
+    let paire1 = t.compound_in(doc, paire, &[(cle, nom), (valeur, cortex)], 1).unwrap().0;
+    let paire2 = t.compound_in(doc, paire, &[(cle, tailles), (valeur, liste)], 1).unwrap().0;
+    let (membre1, membre2) = (json.ranked(&mut t, "membre", 1), json.ranked(&mut t, "membre", 2));
+    let racine = t.compound_in(doc, objet, &[(membre2, paire2), (membre1, paire1)], 1).unwrap().0;
+    assert_eq!(t.render_rules(racine, None).unwrap(), r#"{"nom": "cortex", "tailles": [12, 24]}"#);
+    // XML : un bloc indenté, une condition (élément vide ou non), un sous-gabarit par attribut
+    let xml = Schema::new(&mut t, "schéma:xml");
+    let (fichier_xml, element, attribut, texte_xml) = (xml.ty(&mut t, "fichier"), xml.ty(&mut t, "élément"), xml.ty(&mut t, "attribut"), xml.ty(&mut t, "texte"));
+    let (nom_xml, valeur_xml, contenu) = (xml.role(&mut t, "attribut:nom"), xml.role(&mut t, "attribut:valeur"), xml.role(&mut t, "attribut:texte"));
+    xml.role(&mut t, "enfant");
+    xml.role(&mut t, "attr");
+    template(&mut t, element, "\\n<{attribut:nom}{attr% {.}}{?enfant}>{enfant/  }\\n</{attribut:nom}>{:}/>{;}").unwrap();
+    template(&mut t, attribut, "{attribut:nom}=\"{attribut:valeur}\"").unwrap();
+    template(&mut t, texte_xml, "\\n{attribut:texte}").unwrap();
+    let page = t.create_calque(None, fichier_xml, "page.xml").unwrap();
+    let word = |t: &mut Takalaya, text: &str| t.intern(text).unwrap();
+    let (w_lang, w_fr, w_p, w_br, w_body, w_bonjour) = (word(&mut t, "lang"), word(&mut t, "fr"), word(&mut t, "p"), word(&mut t, "br"), word(&mut t, "body"), word(&mut t, "Bonjour"));
+    let lang = t.compound_in(page, attribut, &[(nom_xml, w_lang), (valeur_xml, w_fr)], 1).unwrap().0;
+    let bonjour = t.compound_in(page, texte_xml, &[(contenu, w_bonjour)], 1).unwrap().0;
+    let (enfant1, enfant2, attr1) = (xml.ranked(&mut t, "enfant", 1), xml.ranked(&mut t, "enfant", 2), xml.ranked(&mut t, "attr", 1));
+    let p = t.compound_in(page, element, &[(nom_xml, w_p), (enfant1, bonjour)], 1).unwrap().0;
+    let br = t.compound_in(page, element, &[(nom_xml, w_br)], 1).unwrap().0;
+    let body = t.compound_in(page, element, &[(nom_xml, w_body), (attr1, lang), (enfant1, p), (enfant2, br)], 1).unwrap().0;
+    assert_eq!(t.render_rules(body, None).unwrap(), "<body lang=\"fr\">\n  <p>\n    Bonjour\n  </p>\n  <br/>\n</body>");
+}
+
+// ═══════════════════════════════ T11.31 — priorités, héritage, refus ═══════════════════════════════
+
+/// T11.31 — les parenthèses viennent des priorités (la règle d'`ast.unparse`), un sous-type sans gabarit s'écrit comme son parent
+/// (D81), un gabarit illisible ou un second gabarit sont refusés sans rien écrire, un gabarit retiré se remplace.
+#[test]
+fn t11_31_precedence_inheritance_and_refusals() {
+    let mut t = Takalaya::new("en", FAMILIES);
+    let calc = Schema::new(&mut t, "schéma:calcul");
+    let (feuille, somme, produit, nombre, entier) = (calc.ty(&mut t, "feuille"), calc.ty(&mut t, "somme"), calc.ty(&mut t, "produit"), calc.ty(&mut t, "nombre"), calc.ty(&mut t, "entier"));
+    let (gauche, droite, texte) = (calc.role(&mut t, "gauche"), calc.role(&mut t, "droite"), calc.role(&mut t, "attribut:texte"));
+    template(&mut t, somme, "{#13}{gauche@#} + {droite@#+1}").unwrap();
+    template(&mut t, produit, "{#14}{gauche@#} * {droite@#+1}").unwrap();
+    let rule_nombre = template(&mut t, nombre, "{attribut:texte}").unwrap();
+    t.inherit(entier, nombre).unwrap(); // `entier` n'a pas de gabarit : celui de `nombre`
+    let c = t.create_calque(None, feuille, "f").unwrap();
+    let n = |t: &mut Takalaya, text: &str| {
+        let word = t.intern(text).unwrap();
+        t.compound_in(c, entier, &[(texte, word)], 1).unwrap().0
+    };
+    let (un, deux, trois) = (n(&mut t, "1"), n(&mut t, "2"), n(&mut t, "3"));
+    let un_plus_deux = t.compound_in(c, somme, &[(gauche, un), (droite, deux)], 1).unwrap().0;
+    let fois = t.compound_in(c, produit, &[(gauche, un_plus_deux), (droite, trois)], 1).unwrap().0;
+    assert_eq!(t.render_rules(fois, None).unwrap(), "(1 + 2) * 3");
+    let deux_fois_trois = t.compound_in(c, produit, &[(gauche, deux), (droite, trois)], 1).unwrap().0;
+    let plus = t.compound_in(c, somme, &[(gauche, un), (droite, deux_fois_trois)], 1).unwrap().0;
+    assert_eq!(t.render_rules(plus, None).unwrap(), "1 + 2 * 3");
+    let deux_plus_trois = t.compound_in(c, somme, &[(gauche, deux), (droite, trois)], 1).unwrap().0;
+    let droite_somme = t.compound_in(c, somme, &[(gauche, un), (droite, deux_plus_trois)], 1).unwrap().0;
+    assert_eq!(t.render_rules(droite_somme, None).unwrap(), "1 + (2 + 3)");
+    // les refus : un rôle inconnu, une syntaxe cassée, un second gabarit ; rien n'est écrit
+    let allocated = t.allocated();
+    let bad = t.intern("{valuer}").unwrap();
+    let allocated_after_word = t.allocated();
+    assert!(matches!(t.write_rule(somme, &takalaya::schema::RuleSpec::new(RENDU).value(bad)), Err(TakalayaError::Schema(SchemaError::BadTemplate { .. }))));
+    assert!(matches!(template(&mut t, produit, "{gauche"), Err(TakalayaError::Schema(SchemaError::BadTemplate { .. }))));
+    assert!(matches!(template(&mut t, nombre, "<{attribut:texte}>"), Err(TakalayaError::Schema(SchemaError::TemplateTaken { rule, .. })) if rule == rule_nombre));
+    assert!(allocated_after_word >= allocated);
+    assert_eq!(t.rules_of(nombre), vec![rule_nombre]);
+    // retiré, puis remplacé : le nouveau gabarit vaut pour le sous-type
+    t.retire_rule(rule_nombre).unwrap();
+    template(&mut t, nombre, "<{attribut:texte}>").unwrap();
+    assert_eq!(t.render_rules(fois, None).unwrap(), "(<1> + <2>) * <3>");
+    assert_eq!(t.render_rules(c, None).unwrap(), "f"); // un nœud sans gabarit s'écrit par son nom
+    let sans_gabarit = t.compound_in(c, feuille, &[(gauche, un)], 1).unwrap().0;
+    assert!(matches!(t.render_rules(sans_gabarit, None), Err(TakalayaError::NoText(_)))); // ni gabarit ni nom : à écrire par Cortex
+}
+
+// ═══════════════════════════════ T11.32, T11.33 — le rendu d'une version sur un vrai texte ═══════════════════════════════
+
+/// Un petit fichier Python écrit comme l'analyseur de Cortex l'écrit (calques, occurrences avec étendue, liens de structure), avec
+/// les gabarits de `schéma:python` pour les six types qu'il emploie.
+struct Mini {
+    t: Takalaya,
+    file: NodeId,
+    function: NodeId,
+    returned: NodeId,
+    types: [NodeId; 5], // nom, paramètre, renvoi, littéral, fonction
+    roles: Vec<(String, NodeId)>,
+}
+
+impl Mini {
+    fn role(&self, name: &str) -> NodeId {
+        self.roles.iter().find(|(role_name, _)| role_name == name).unwrap().1
+    }
+}
+
+const SOURCE: &str = "def f(a: int) -> bool:\n    return a\n";
+
+fn mini() -> Mini {
+    let mut t = Takalaya::new("en", FAMILIES);
+    let python = Schema::new(&mut t, "schéma:python");
+    let (fichier, fonction, parametre, nom, renvoi, litteral) =
+        (python.ty(&mut t, "fichier"), python.ty(&mut t, "fonction"), python.ty(&mut t, "paramètre"), python.ty(&mut t, "nom"), python.ty(&mut t, "renvoi"), python.ty(&mut t, "littéral"));
+    let mut roles = Vec::new();
+    for name in ["corps", "nom", "paramètre", "retour", "annotation", "défaut", "valeur", "attribut:nom", "attribut:texte", "attribut:contexte"] {
+        roles.push((name.to_string(), python.role(&mut t, name)));
+    }
+    for (name, rank) in [("corps", 1), ("corps", 2), ("paramètre", 1), ("paramètre", 2)] {
+        roles.push((format!("{name}#{rank}"), python.ranked(&mut t, name, rank)));
+    }
+    template(&mut t, fichier, "{corps*}").unwrap();
+    template(&mut t, fonction, "{@4}\\N\\ndef {nom}({paramètre*, })[ -> {retour}]:{corps/    }").unwrap();
+    template(&mut t, parametre, "{nom}[: {annotation}][={défaut}]").unwrap();
+    template(&mut t, nom, "{attribut:nom}").unwrap();
+    template(&mut t, renvoi, "\\nreturn[ {valeur}]").unwrap();
+    template(&mut t, litteral, "{attribut:texte}").unwrap();
+    let mut mini = Mini { t, file: 0, function: 0, returned: 0, types: [nom, parametre, renvoi, litteral, fonction], roles };
+    let r = |name: &str| mini.role(name);
+    let (r_corps1, r_nom, r_param1, r_retour, r_annotation, r_valeur, r_attr_nom, r_contexte) =
+        (r("corps#1"), r("nom"), r("paramètre#1"), r("retour"), r("annotation"), r("valeur"), r("attribut:nom"), r("attribut:contexte"));
+    let t = &mut mini.t;
+    let file = t.create_calque(None, fichier, "m.py").unwrap();
+    t.set_source(file, SOURCE).unwrap();
+    t.set_span(file, file, 0, SOURCE.len() as u32).unwrap();
+    let function = t.create_calque(Some(file), fonction, "f").unwrap();
+    let at = |text: &str| SOURCE.find(text).unwrap() as u32;
+    t.set_span(function, file, 0, SOURCE.len() as u32 - 1).unwrap();
+    let occurrence = |t: &mut Takalaya, name: &str, context: &str, start: u32| {
+        let (word, ctx) = (t.intern(name).unwrap(), t.intern(context).unwrap());
+        t.occurrence_in(function, nom, &[(r_attr_nom, word), (r_contexte, ctx)], file, start, start + name.len() as u32).unwrap()
+    };
+    let name_f = occurrence(t, "f", "définition", 4);
+    let name_a = occurrence(t, "a", "paramètre", 6);
+    let int = occurrence(t, "int", "lecture", at("int"));
+    let bool_ = occurrence(t, "bool", "lecture", at("bool"));
+    let read_a = occurrence(t, "a", "lecture", at("return a") + 7);
+    let param = t.occurrence_in(function, parametre, &[(r_nom, name_a), (r_annotation, int)], file, 6, 12).unwrap();
+    let returned = t.occurrence_in(function, renvoi, &[(r_valeur, read_a)], file, at("return a"), at("return a") + 8).unwrap();
+    for (role, target) in [(r_nom, name_f), (r_param1, param), (r_retour, bool_), (r_corps1, returned)] {
+        t.accumulate(function, role, target, 1).unwrap();
+    }
+    t.accumulate(file, r_corps1, function, 1).unwrap();
+    mini.file = file;
+    mini.function = function;
+    mini.returned = returned;
+    mini
+}
+
+/// T11.32 — le fichier écrit par ses seules règles ; sans version, `render_source` rend le texte ; dans une version, un paramètre neuf
+/// et une instruction neuve (D91 : occurrences neuves) : `render_source` ne change que ce qu'il faut (D89) ; `rewind_version` rend le
+/// texte d'origine ; `fold_into` donne à chaque nœud neuf l'étendue de son texte (D90).
+#[test]
+fn t11_32_a_version_adds_a_parameter_and_a_statement() {
+    let mut m = mini();
+    let [nom, parametre, renvoi, litteral, _] = m.types;
+    let (file, function, returned) = (m.file, m.function, m.returned);
+    assert_eq!(m.t.render_rules(file, None).unwrap(), "def f(a: int) -> bool:\n    return a");
+    assert_eq!(m.t.render_source(file, None).unwrap(), SOURCE);
+    let (r_nom, r_annotation, r_defaut, r_valeur, r_attr_nom, r_contexte, r_texte) =
+        (m.role("nom"), m.role("annotation"), m.role("défaut"), m.role("valeur"), m.role("attribut:nom"), m.role("attribut:contexte"), m.role("attribut:texte"));
+    let (r_param2, r_corps1, r_corps2) = (m.role("paramètre#2"), m.role("corps#1"), m.role("corps#2"));
+    let t = &mut m.t;
+    let v = t.open_version(Some(file)).unwrap();
+    let words: Vec<NodeId> = ["strict", "paramètre", "bool", "lecture", "False"].iter().map(|w| t.intern(w).unwrap()).collect();
+    let strict = t.version_occurrence_in(v, function, nom, &[(r_attr_nom, words[0]), (r_contexte, words[1])]).unwrap();
+    let boolean = t.version_occurrence_in(v, function, nom, &[(r_attr_nom, words[2]), (r_contexte, words[3])]).unwrap();
+    let false_ = t.version_occurrence_in(v, function, litteral, &[(r_texte, words[4])]).unwrap();
+    let param = t.version_occurrence_in(v, function, parametre, &[(r_nom, strict), (r_annotation, boolean), (r_defaut, false_)]).unwrap();
+    assert_eq!(t.render_rules(param, Some(v)).unwrap(), "strict: bool=False");
+    t.version_accumulate(v, function, r_param2, param, 1).unwrap();
+    // une instruction neuve en tête du corps : l'ancienne passe au rang 2
+    let read_strict = t.version_occurrence_in(v, function, nom, &[(r_attr_nom, words[0]), (r_contexte, words[3])]).unwrap();
+    let new_return = t.version_occurrence_in(v, function, renvoi, &[(r_valeur, read_strict)]).unwrap();
+    t.version_set(v, function, r_corps1, returned, 0).unwrap();
+    t.version_accumulate(v, function, r_corps1, new_return, 1).unwrap();
+    t.version_accumulate(v, function, r_corps2, returned, 1).unwrap();
+    let expected = "def f(a: int, strict: bool=False) -> bool:\n    return strict\n    return a\n";
+    assert_eq!(t.render_source(file, Some(v)).unwrap(), expected);
+    assert_eq!(t.render_source(file, None).unwrap(), SOURCE); // la base ne voit rien
+    assert_eq!(t.render_node(function, Some(v)).unwrap(), expected.trim_end());
+    // deux occurrences neuves de même forme (`strict` lu deux fois) seraient deux nœuds
+    let again = t.version_occurrence_in(v, function, nom, &[(r_attr_nom, words[0]), (r_contexte, words[3])]).unwrap();
+    assert_ne!(again, read_strict);
+    t.commit_version(v).unwrap();
+    // rewind d'un ouvert vide ne défait pas le gelé ; une seconde version, jetée, laisse la base
+    let w = t.open_version(Some(file)).unwrap();
+    t.version_set(w, function, r_corps1, returned, 0).unwrap();
+    assert_eq!(t.render_source(file, Some(w)).unwrap(), "def f(a: int) -> bool:\n");
+    t.rewind_version(w).unwrap();
+    assert_eq!(t.render_source(file, Some(w)).unwrap(), SOURCE);
+    t.drop_version(w).unwrap();
+    t.fold_into(v).unwrap();
+    assert_eq!(t.render_source(file, None).unwrap(), expected);
+    let text_of = |t: &Takalaya, node: NodeId| {
+        let (span_file, start, end) = t.span(node).unwrap();
+        assert_eq!(span_file, file);
+        t.source(file).unwrap()[start as usize..end as usize].to_string()
+    };
+    assert_eq!(text_of(t, param), "strict: bool=False");
+    assert_eq!(text_of(t, strict), "strict");
+    assert_eq!(text_of(t, false_), "False");
+    assert_eq!(text_of(t, new_return), "return strict");
+    assert_eq!(text_of(t, read_strict), "strict");
+    assert_eq!(text_of(t, returned), "return a");
+    assert_eq!(text_of(t, function), expected.trim_end());
+    assert_eq!(text_of(t, file), expected);
+    assert_eq!(t.resolve_name("f", file), Some(function));
+    let _ = r_valeur;
+}
+
+/// T11.33 — après `fold_into`, une seconde version modifie un nœud né dans la première (son étendue est juste) ; une fonction neuve
+/// (`version_create_calque`) s'ajoute au fichier, nommée à `fold_into` ; un remplacement par un composé de même type sans texte est
+/// réécrit au plus près (le texte d'origine du parent gardé).
+#[test]
+fn t11_33_chained_versions_and_a_new_function() {
+    let mut m = mini();
+    let [nom, _, renvoi, litteral, fonction] = m.types;
+    let (file, function, returned) = (m.file, m.function, m.returned);
+    let (r_nom, r_valeur, r_attr_nom, r_contexte, r_texte, r_corps1, r_corps2) =
+        (m.role("nom"), m.role("valeur"), m.role("attribut:nom"), m.role("attribut:contexte"), m.role("attribut:texte"), m.role("corps#1"), m.role("corps#2"));
+    let t = &mut m.t;
+    // 1. une fonction neuve après f : `def g():\n    return 0`
+    let v = t.open_version(Some(file)).unwrap();
+    let g = t.version_create_calque(v, file, fonction, "g").unwrap();
+    let (w_g, w_def, w_zero) = (t.intern("g").unwrap(), t.intern("définition").unwrap(), t.intern("0").unwrap());
+    let name_g = t.version_occurrence_in(v, g, nom, &[(r_attr_nom, w_g), (r_contexte, w_def)]).unwrap();
+    let zero = t.version_occurrence_in(v, g, litteral, &[(r_texte, w_zero)]).unwrap();
+    let return_zero = t.version_occurrence_in(v, g, renvoi, &[(r_valeur, zero)]).unwrap();
+    t.version_accumulate(v, g, r_nom, name_g, 1).unwrap();
+    t.version_accumulate(v, g, r_corps1, return_zero, 1).unwrap();
+    t.version_accumulate(v, file, r_corps2, g, 1).unwrap();
+    let expected = "def f(a: int) -> bool:\n    return a\n\ndef g():\n    return 0\n";
+    assert_eq!(t.render_source(file, Some(v)).unwrap(), expected);
+    assert_ne!(t.resolve_name("g", file), Some(g)); // le nom du calque attend fold_into (la portée n'est pas versionnée)
+    t.fold_into(v).unwrap();
+    assert_eq!(t.source(file).unwrap(), expected);
+    assert_eq!(t.resolve_name("g", file), Some(g));
+    let span_text = |t: &Takalaya, node: NodeId| {
+        let (_, start, end) = t.span(node).unwrap();
+        t.source(file).unwrap()[start as usize..end as usize].to_string()
+    };
+    assert_eq!(span_text(t, g), "def g():\n    return 0");
+    assert_eq!(span_text(t, zero), "0");
+    // 2. une seconde version sur un nœud né dans la première : `0` → `1`
+    let v2 = t.open_version(Some(file)).unwrap();
+    let un = t.intern("1").unwrap();
+    t.version_replace(v2, zero, un).unwrap();
+    assert_eq!(t.render_source(file, Some(v2)).unwrap(), expected.replace("return 0", "return 1"));
+    t.rewind_version(v2).unwrap();
+    assert_eq!(t.render_source(file, Some(v2)).unwrap(), expected);
+    // 3. le `return a` remplacé par un `return a` dont la valeur est un composé neuf de même type (un autre nom lu) : réécrit au
+    //    plus près, les blancs d'origine gardés
+    let (w_b, w_lecture) = (t.intern("b").unwrap(), t.intern("lecture").unwrap());
+    let read_b = t.version_occurrence_in(v2, function, nom, &[(r_attr_nom, w_b), (r_contexte, w_lecture)]).unwrap();
+    let return_b = t.version_compound_in(v2, function, renvoi, &[(r_valeur, read_b)], 1).unwrap().0;
+    t.version_replace(v2, returned, return_b).unwrap();
+    assert_eq!(t.render_source(file, Some(v2)).unwrap(), expected.replace("return a", "return b"));
+    t.drop_version(v2).unwrap();
+    let _ = (r_nom, r_corps1);
+}

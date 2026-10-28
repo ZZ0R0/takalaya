@@ -1,0 +1,1820 @@
+//! Le rendu par les règles (D87 à D90) : un nœud écrit à partir de son type, de ses parties, et du **gabarit** que le schéma range
+//! dans le calque de ce type (la règle `rendu`, D87). takalaya ne connaît aucun langage : les mots-clés, les séparateurs, les
+//! priorités des opérateurs et l'indentation sont dans le texte des gabarits, écrits par le schéma (pour Python :
+//! `Cortex/poc/code_python/schema.py`).
+//!
+//! Trois cas (D89) :
+//! - un nœud **existant** (une étendue dans le texte de la base) garde son texte source, chaque descendant modifié réécrit à sa place ;
+//! - un nœud **neuf** s'écrit par son gabarit, ses parties existantes gardant leur texte ;
+//! - un nœud existant **dont les parties ont changé** dans la version est réécrit au plus près : son gabarit, lu sur la base et sur la
+//!   version, donne deux suites (texte, partie, texte…) ; les parties communes servent d'ancres ; entre deux ancres, le texte source
+//!   est recopié si rien n'a changé, ou si l'ajout (le retrait) est au bord d'une ancre ; sinon le morceau est écrit par le gabarit.
+//!
+//! Exemple : `est_date` reçoit le paramètre#2 `strict` dans une version ; `def est_date(base: str) -> bool:` devient `def
+//! est_date(base: str, strict: bool=False) -> bool:`, le reste du fichier inchangé octet pour octet.
+use crate::calque::{general_role, is_schema_type, path, type_of};
+use crate::layer::{Fold, Read};
+use crate::memory::Memory;
+use crate::reserved::{ROLE, TYPE};
+use crate::schema::{is_a_type, resolve, SchemaError};
+use crate::version::VersionId;
+use crate::{NodeId, Takalaya, TakalayaError};
+use rustc_hash::{FxHashMap, FxHashSet};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+/// La garde des chaînes de remplacements et de la récursion (une base abîmée ne fait pas tourner en rond).
+const GUARD: usize = 4_096;
+
+// ═══════════════════════════════ le gabarit lu (D88) ═══════════════════════════════
+
+/// Un rôle nommé dans un gabarit, résolu en id à la lecture du gabarit : un rôle du schéma, l'élément courant (`{.}`), ou la partie
+/// de même rang que l'élément courant (`{clé#.}`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RoleRef {
+    Role(NodeId),
+    Current,
+    SameRank(NodeId),
+}
+
+/// La priorité de contexte qu'une partie donne à son enfant (`@N`, `@N+`, `@#`, `@#+K`, `@#+`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PrecSpec {
+    Default,
+    Absolute(u32),
+    AbsolutePlusIndex(u32),
+    Own(u32),
+    OwnPlusIndex,
+}
+
+/// La priorité d'un nœud (`{#13}`, ou `{#attribut:opérateur +=13 -=13 …}` : selon le nom de la cible d'un rôle).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PrecDecl {
+    Fixed(u32),
+    ByRole(RoleRef, Vec<(String, u32)>),
+}
+
+/// La forme d'une partie : seule, en liste séparée, en bloc indenté, chaque élément par un sous-gabarit, ou un texte répété.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Form {
+    Single,
+    List(Vec<Piece>),
+    Block(String),
+    Each(Vec<Piece>, Vec<Piece>),
+    Repeat(String),
+}
+
+/// Une partie d'un gabarit : `{R1|R2»mode@N*, }`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Slot {
+    alternatives: Vec<RoleRef>,
+    mode: Option<String>,
+    prec: PrecSpec,
+    form: Form,
+}
+
+/// Le sujet d'un terme de condition : le nœud, ou son voisin dans la liste où il est écrit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Sibling {
+    Own,
+    Previous,
+    Next,
+}
+
+/// Un terme de condition (D88) : présence, absence, égalité ou différence du nom de la cible, type de la seule cible, nombre de
+/// cibles, mode reçu.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum TermKind {
+    Present(Vec<RoleRef>),
+    Absent(Vec<RoleRef>),
+    Equals(Vec<RoleRef>, String),
+    Differs(Vec<RoleRef>, String),
+    TypeIs(Vec<RoleRef>, NodeId),
+    Count(Vec<RoleRef>, usize),
+    Mode(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Term {
+    sibling: Sibling,
+    kind: TermKind,
+}
+
+/// Un morceau de gabarit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Piece {
+    Text(String),
+    /// `\n` : un saut de ligne suivi de l'indentation courante.
+    Fill,
+    /// `\N` : un saut de ligne seul.
+    Newline,
+    /// `{$}` : le nom du nœud.
+    OwnName,
+    /// `{@N}` : la priorité de contexte par défaut des parties de ce gabarit.
+    DefaultContext(u32),
+    /// `{#…}` : la priorité du nœud.
+    Prec(PrecDecl),
+    /// `[ … ]` : écrit si chaque partie qu'il nomme directement est présente.
+    Group(Vec<Piece>),
+    /// `{?COND}…{:}…{;}` : une disjonction de conjonctions, puis les deux branches.
+    Cond(Vec<Vec<Term>>, Vec<Piece>, Vec<Piece>),
+    Slot(Slot),
+}
+
+/// Un gabarit lu : ses morceaux, noms résolus.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Template {
+    pieces: Vec<Piece>,
+}
+
+/// Où s'arrête une suite de morceaux.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stop {
+    End,
+    Bracket,
+    Else,
+    EndCond,
+    Percent,
+    Brace,
+}
+
+/// Le lecteur de gabarits : le texte en caractères, la position, et les deux recherches de noms (rôle, type) du schéma du type.
+struct Parser<'p> {
+    chars: Vec<char>,
+    at: usize,
+    role_of: &'p dyn Fn(&str) -> Option<NodeId>,
+    type_of: &'p dyn Fn(&str) -> Option<NodeId>,
+}
+
+/// Les caractères qui terminent un nom de rôle dans une partie.
+const ROLE_END: [char; 8] = ['|', '»', '@', '*', '%', '/', '×', '}'];
+
+impl<'p> Parser<'p> {
+    fn peek(&self) -> Option<char> {
+        self.chars.get(self.at).copied()
+    }
+
+    fn starts_with(&self, text: &str) -> bool {
+        let wanted: Vec<char> = text.chars().collect();
+        self.chars.len() >= self.at + wanted.len() && self.chars[self.at..self.at + wanted.len()] == wanted[..]
+    }
+
+    fn error(&self, message: &str) -> String {
+        format!("{message} (caractère {})", self.at)
+    }
+
+    /// sequence — Ce qu'elle fait : les morceaux jusqu'à l'une des fins permises ; rend les morceaux et la fin trouvée.
+    fn sequence(&mut self, stops: &[Stop]) -> Result<(Vec<Piece>, Stop), String> {
+        let mut pieces: Vec<Piece> = Vec::new();
+        let mut text = String::new();
+        let flush = |text: &mut String, pieces: &mut Vec<Piece>| {
+            if !text.is_empty() {
+                pieces.push(Piece::Text(std::mem::take(text)));
+            }
+        };
+        loop {
+            let Some(character) = self.peek() else {
+                if stops.contains(&Stop::End) {
+                    flush(&mut text, &mut pieces);
+                    return Ok((pieces, Stop::End));
+                }
+                return Err(self.error("fin du gabarit inattendue"));
+            };
+            match character {
+                '\\' => {
+                    self.at += 1;
+                    match self.peek() {
+                        Some('n') => {
+                            flush(&mut text, &mut pieces);
+                            pieces.push(Piece::Fill);
+                        }
+                        Some('N') => {
+                            flush(&mut text, &mut pieces);
+                            pieces.push(Piece::Newline);
+                        }
+                        Some(escaped) => text.push(escaped),
+                        None => return Err(self.error("échappement en fin de gabarit")),
+                    }
+                    self.at += 1;
+                }
+                '[' => {
+                    self.at += 1;
+                    flush(&mut text, &mut pieces);
+                    let (inner, _) = self.sequence(&[Stop::Bracket])?;
+                    pieces.push(Piece::Group(inner));
+                }
+                ']' if stops.contains(&Stop::Bracket) => {
+                    self.at += 1;
+                    flush(&mut text, &mut pieces);
+                    return Ok((pieces, Stop::Bracket));
+                }
+                ']' => return Err(self.error("crochet fermant sans ouvrant")),
+                '%' if stops.contains(&Stop::Percent) => {
+                    self.at += 1;
+                    flush(&mut text, &mut pieces);
+                    return Ok((pieces, Stop::Percent));
+                }
+                '}' if stops.contains(&Stop::Brace) => {
+                    self.at += 1;
+                    flush(&mut text, &mut pieces);
+                    return Ok((pieces, Stop::Brace));
+                }
+                '}' => return Err(self.error("accolade fermante sans ouvrante")),
+                '{' => {
+                    flush(&mut text, &mut pieces);
+                    if self.starts_with("{:}") {
+                        if !stops.contains(&Stop::Else) {
+                            return Err(self.error("{:} hors d'une condition"));
+                        }
+                        self.at += 3;
+                        return Ok((pieces, Stop::Else));
+                    }
+                    if self.starts_with("{;}") {
+                        if !stops.contains(&Stop::EndCond) {
+                            return Err(self.error("{;} hors d'une condition"));
+                        }
+                        self.at += 3;
+                        return Ok((pieces, Stop::EndCond));
+                    }
+                    if self.starts_with("{$}") {
+                        self.at += 3;
+                        pieces.push(Piece::OwnName);
+                        continue;
+                    }
+                    self.at += 1;
+                    match self.peek() {
+                        Some('?') => {
+                            self.at += 1;
+                            let condition_text = self.raw_until_brace()?;
+                            let condition = self.condition(&condition_text)?;
+                            let (then_pieces, stop) = self.sequence(&[Stop::Else, Stop::EndCond])?;
+                            let else_pieces = if stop == Stop::Else { self.sequence(&[Stop::EndCond])?.0 } else { Vec::new() };
+                            pieces.push(Piece::Cond(condition, then_pieces, else_pieces));
+                        }
+                        Some('#') => {
+                            self.at += 1;
+                            let declaration = self.raw_until_brace()?;
+                            pieces.push(Piece::Prec(self.precedence(&declaration)?));
+                        }
+                        Some('@') => {
+                            self.at += 1;
+                            let number = self.raw_until_brace()?;
+                            pieces.push(Piece::DefaultContext(number.trim().parse().map_err(|_| self.error("{@N} : N n'est pas un nombre"))?));
+                        }
+                        _ => pieces.push(Piece::Slot(self.slot()?)),
+                    }
+                }
+                other => {
+                    text.push(other);
+                    self.at += 1;
+                }
+            }
+        }
+    }
+
+    /// raw_until_brace — Ce qu'elle fait : le texte jusqu'à l'accolade fermante (consommée), les échappements gardés tels quels.
+    fn raw_until_brace(&mut self) -> Result<String, String> {
+        let mut text = String::new();
+        loop {
+            match self.peek() {
+                None => return Err(self.error("accolade fermante manquante")),
+                Some('}') => {
+                    self.at += 1;
+                    return Ok(text);
+                }
+                Some('\\') => {
+                    text.push('\\');
+                    self.at += 1;
+                    if let Some(escaped) = self.peek() {
+                        text.push(escaped);
+                        self.at += 1;
+                    }
+                }
+                Some(character) => {
+                    text.push(character);
+                    self.at += 1;
+                }
+            }
+        }
+    }
+
+    /// text_pieces_until_brace — Ce qu'elle fait : un séparateur : du texte, `\n` et `\N`, jusqu'à l'accolade fermante (consommée).
+    fn text_pieces_until_brace(&mut self) -> Result<Vec<Piece>, String> {
+        let raw = self.raw_until_brace()?;
+        Ok(text_pieces(&raw))
+    }
+
+    /// plain_until_brace — Ce qu'elle fait : un texte simple (l'indentation d'un bloc, le texte répété), échappements résolus.
+    fn plain_until_brace(&mut self) -> Result<String, String> {
+        let raw = self.raw_until_brace()?;
+        Ok(unescape(&raw))
+    }
+
+    fn role_ref(&self, name: &str) -> Result<RoleRef, String> {
+        if name == "." {
+            return Ok(RoleRef::Current);
+        }
+        if let Some(general) = name.strip_suffix("#.") {
+            return (self.role_of)(general).map(RoleRef::SameRank).ok_or_else(|| format!("rôle inconnu « {general} »"));
+        }
+        (self.role_of)(name).map(RoleRef::Role).ok_or_else(|| format!("rôle inconnu « {name} »"))
+    }
+
+    /// slot — Ce qu'elle fait : une partie, après son accolade ouvrante : les rôles (`|`), le mode, la priorité, la forme.
+    fn slot(&mut self) -> Result<Slot, String> {
+        let mut alternatives = Vec::new();
+        let mut name = String::new();
+        loop {
+            match self.peek() {
+                None => return Err(self.error("partie non fermée")),
+                Some(character) if ROLE_END.contains(&character) => {
+                    if name.is_empty() {
+                        return Err(self.error("partie sans rôle"));
+                    }
+                    alternatives.push(self.role_ref(&name)?);
+                    name.clear();
+                    if character == '|' {
+                        self.at += 1;
+                        continue;
+                    }
+                    break;
+                }
+                Some(character) => {
+                    name.push(character);
+                    self.at += 1;
+                }
+            }
+        }
+        let mut mode = None;
+        if self.peek() == Some('»') {
+            self.at += 1;
+            let mut mode_name = String::new();
+            while let Some(character) = self.peek() {
+                if ['@', '*', '%', '/', '×', '}'].contains(&character) {
+                    break;
+                }
+                mode_name.push(character);
+                self.at += 1;
+            }
+            mode = Some(mode_name);
+        }
+        let mut prec = PrecSpec::Default;
+        if self.peek() == Some('@') {
+            self.at += 1;
+            if self.peek() == Some('#') {
+                self.at += 1;
+                if self.peek() == Some('+') {
+                    self.at += 1;
+                    let digits = self.digits();
+                    prec = if digits.is_empty() { PrecSpec::OwnPlusIndex } else { PrecSpec::Own(digits.parse().unwrap_or(0)) };
+                } else {
+                    prec = PrecSpec::Own(0);
+                }
+            } else {
+                let digits = self.digits();
+                let number: u32 = digits.parse().map_err(|_| self.error("@ sans nombre"))?;
+                if self.peek() == Some('+') {
+                    self.at += 1;
+                    prec = PrecSpec::AbsolutePlusIndex(number);
+                } else {
+                    prec = PrecSpec::Absolute(number);
+                }
+            }
+        }
+        let form = match self.peek() {
+            Some('}') => {
+                self.at += 1;
+                Form::Single
+            }
+            Some('*') => {
+                self.at += 1;
+                Form::List(self.text_pieces_until_brace()?)
+            }
+            Some('/') => {
+                self.at += 1;
+                Form::Block(self.plain_until_brace()?)
+            }
+            Some('×') => {
+                self.at += 1;
+                Form::Repeat(self.plain_until_brace()?)
+            }
+            Some('%') => {
+                self.at += 1;
+                let (template, stop) = self.sequence(&[Stop::Percent, Stop::Brace])?;
+                let separator = if stop == Stop::Percent { self.text_pieces_until_brace()? } else { Vec::new() };
+                Form::Each(template, separator)
+            }
+            _ => return Err(self.error("forme de partie inconnue")),
+        };
+        Ok(Slot { alternatives, mode, prec, form })
+    }
+
+    fn digits(&mut self) -> String {
+        let mut digits = String::new();
+        while let Some(character) = self.peek() {
+            if !character.is_ascii_digit() {
+                break;
+            }
+            digits.push(character);
+            self.at += 1;
+        }
+        digits
+    }
+
+    /// path — Ce qu'elle fait : un chemin de rôles d'une condition : `R`, `R.S`, `.` (l'élément), `R#.` (le même rang).
+    fn path(&self, text: &str) -> Result<Vec<RoleRef>, String> {
+        if text.is_empty() {
+            return Err("condition sans rôle".to_string());
+        }
+        if text == "." {
+            return Ok(vec![RoleRef::Current]);
+        }
+        let segments: Vec<&str> = text.split('.').collect();
+        let mut path = Vec::new();
+        let mut index = 0;
+        while index < segments.len() {
+            let segment = segments[index];
+            if let Some(general) = segment.strip_suffix('#')
+                && index + 1 < segments.len()
+                && segments[index + 1].is_empty()
+            {
+                path.push((self.role_of)(general).map(RoleRef::SameRank).ok_or_else(|| format!("rôle inconnu « {general} »"))?);
+                index += 2;
+                continue;
+            }
+            if segment.is_empty() {
+                path.push(RoleRef::Current);
+            } else {
+                path.push(self.role_ref(segment)?);
+            }
+            index += 1;
+        }
+        Ok(path)
+    }
+
+    /// condition — Ce qu'elle fait : `A&B|C` en disjonction de conjonctions de termes (échappements respectés).
+    fn condition(&self, text: &str) -> Result<Vec<Vec<Term>>, String> {
+        let mut disjunction = Vec::new();
+        for alternative in split_escaped(text, '|') {
+            let mut conjunction = Vec::new();
+            for term_text in split_escaped(&alternative, '&') {
+                conjunction.push(self.term(&term_text)?);
+            }
+            disjunction.push(conjunction);
+        }
+        Ok(disjunction)
+    }
+
+    fn term(&self, text: &str) -> Result<Term, String> {
+        let (sibling, rest) = if let Some(rest) = text.strip_prefix('←') {
+            (Sibling::Previous, rest)
+        } else if let Some(rest) = text.strip_prefix('→') {
+            (Sibling::Next, rest)
+        } else {
+            (Sibling::Own, text)
+        };
+        if let Some(mode) = rest.strip_prefix('»') {
+            return Ok(Term { sibling, kind: TermKind::Mode(unescape(mode)) });
+        }
+        if let Some(path_text) = rest.strip_prefix('!') {
+            return Ok(Term { sibling, kind: TermKind::Absent(self.path(path_text)?) });
+        }
+        if let Some(count_text) = rest.strip_prefix('#') {
+            let (path_text, count) = count_text.split_once('=').ok_or("#R=K attendu")?;
+            let count: usize = count.trim().parse().map_err(|_| "#R=K : K n'est pas un nombre".to_string())?;
+            return Ok(Term { sibling, kind: TermKind::Count(self.path(path_text)?, count) });
+        }
+        let operator_at = rest.char_indices().find(|&(_, character)| ['≠', '~', '='].contains(&character));
+        let kind = match operator_at {
+            None => TermKind::Present(self.path(rest)?),
+            Some((at, operator)) => {
+                let path = self.path(&rest[..at])?;
+                let value = unescape(&rest[at + operator.len_utf8()..]);
+                match operator {
+                    '≠' => TermKind::Differs(path, value),
+                    '=' => TermKind::Equals(path, value),
+                    _ => TermKind::TypeIs(path, (self.type_of)(&value).ok_or_else(|| format!("type inconnu « {value} »"))?),
+                }
+            }
+        };
+        Ok(Term { sibling, kind })
+    }
+
+    /// precedence — Ce qu'elle fait : `13` ou `attribut:opérateur +=13 -=13 **=16` (la valeur coupée au dernier `=`).
+    fn precedence(&self, text: &str) -> Result<PrecDecl, String> {
+        let mut tokens = text.split_whitespace();
+        let first = tokens.next().ok_or("{#} vide")?;
+        if let Ok(number) = first.parse::<u32>() {
+            return Ok(PrecDecl::Fixed(number));
+        }
+        let role = self.role_ref(first)?;
+        let mut table = Vec::new();
+        for token in tokens {
+            let (value, number) = token.rsplit_once('=').ok_or_else(|| format!("priorité « {token} » sans =N"))?;
+            table.push((unescape(value), number.parse::<u32>().map_err(|_| format!("priorité « {token} » : N n'est pas un nombre"))?));
+        }
+        Ok(PrecDecl::ByRole(role, table))
+    }
+}
+
+/// unescape — Ce qu'elle fait : `\x` → `x` (le texte d'une valeur, d'une indentation).
+fn unescape(text: &str) -> String {
+    let mut result = String::new();
+    let mut characters = text.chars();
+    while let Some(character) = characters.next() {
+        if character == '\\' {
+            if let Some(escaped) = characters.next() {
+                result.push(escaped);
+            }
+        } else {
+            result.push(character);
+        }
+    }
+    result
+}
+
+/// text_pieces — Ce qu'elle fait : un séparateur en morceaux : texte, `\n` (saut et indentation), `\N` (saut seul).
+fn text_pieces(raw: &str) -> Vec<Piece> {
+    let mut pieces = Vec::new();
+    let mut text = String::new();
+    let mut characters = raw.chars();
+    while let Some(character) = characters.next() {
+        if character != '\\' {
+            text.push(character);
+            continue;
+        }
+        match characters.next() {
+            Some(marker @ ('n' | 'N')) => {
+                if !text.is_empty() {
+                    pieces.push(Piece::Text(std::mem::take(&mut text)));
+                }
+                pieces.push(if marker == 'n' { Piece::Fill } else { Piece::Newline });
+            }
+            Some(escaped) => text.push(escaped),
+            None => {}
+        }
+    }
+    if !text.is_empty() {
+        pieces.push(Piece::Text(text));
+    }
+    pieces
+}
+
+/// split_escaped — Ce qu'elle fait : coupe au séparateur non échappé ; les échappements restent dans les morceaux.
+fn split_escaped(text: &str, separator: char) -> Vec<String> {
+    let mut parts = vec![String::new()];
+    let mut characters = text.chars();
+    while let Some(character) = characters.next() {
+        if character == '\\' {
+            parts.last_mut().unwrap().push('\\');
+            if let Some(escaped) = characters.next() {
+                parts.last_mut().unwrap().push(escaped);
+            }
+        } else if character == separator {
+            parts.push(String::new());
+        } else {
+            parts.last_mut().unwrap().push(character);
+        }
+    }
+    parts
+}
+
+/// parse_template — À quoi ça sert (D88) : lire un gabarit, ses noms résolus par les deux recherches données (celles du schéma du
+/// type). Exemple : `parse_template("\\nreturn[ {valeur}]", …)` rend `[Fill, Text("return"), Group([Text(" "), Slot(valeur)])]`.
+/// Ce qu'elle fait : la suite de morceaux jusqu'à la fin ; une erreur dit quoi et où.
+pub(crate) fn parse_template(text: &str, role_of: &dyn Fn(&str) -> Option<NodeId>, type_of: &dyn Fn(&str) -> Option<NodeId>) -> Result<Template, String> {
+    let mut parser = Parser { chars: text.chars().collect(), at: 0, role_of, type_of };
+    let (pieces, _) = parser.sequence(&[Stop::End])?;
+    Ok(Template { pieces })
+}
+
+// ═══════════════════════════════ ce qu'on écrit : le texte, les endroits, les morceaux recopiés ═══════════════════════════════
+
+/// Le texte rendu, avec (si on le demande) l'endroit où chaque nœud a été écrit et chaque morceau de texte source recopié tel quel
+/// (D90 : ce que `fold_into` lit pour donner leurs étendues aux nœuds).
+#[derive(Default)]
+pub(crate) struct Out {
+    pub(crate) text: String,
+    /// (nœud, début, fin) dans `text`.
+    pub(crate) records: Vec<(NodeId, u32, u32)>,
+    /// (début dans `text`, début dans le texte source, longueur).
+    pub(crate) segments: Vec<(u32, u32, u32)>,
+    recording: bool,
+    /// Le mode « préfixe » : on n'écrit que les blancs du début, et on s'arrête au premier caractère qui n'en est pas un.
+    prefix_only: bool,
+    stopped: bool,
+}
+
+impl Out {
+    fn new(recording: bool) -> Out {
+        Out { recording, ..Out::default() }
+    }
+
+    fn prefix_mode() -> Out {
+        Out { prefix_only: true, ..Out::default() }
+    }
+
+    fn len(&self) -> usize {
+        self.text.len()
+    }
+
+    /// push — Ce qu'elle fait : ajoute un texte ; en mode préfixe, ses blancs de tête seulement, puis s'arrête.
+    fn push(&mut self, text: &str) {
+        if self.stopped {
+            return;
+        }
+        if self.prefix_only {
+            for character in text.chars() {
+                if character.is_whitespace() {
+                    self.text.push(character);
+                } else {
+                    self.stopped = true;
+                    return;
+                }
+            }
+        } else {
+            self.text.push_str(text);
+        }
+    }
+
+    /// copy — Ce qu'elle fait : recopie `source[start..end]`, et note le morceau.
+    fn copy(&mut self, source: &str, start: u32, end: u32) {
+        if end <= start || self.stopped {
+            return;
+        }
+        if self.recording && !self.prefix_only {
+            self.segments.push((self.text.len() as u32, start, end - start));
+        }
+        self.push(&source[start as usize..end as usize]);
+    }
+
+    /// record — Ce qu'elle fait : note l'endroit d'un nœud écrit depuis `start`, ses blancs de tête exclus (une étendue commence au
+    /// premier caractère du nœud).
+    fn record(&mut self, node_id: NodeId, start: usize) {
+        if !self.recording || self.prefix_only {
+            return;
+        }
+        let end = self.text.len();
+        let leading = self.text[start..end].len() - self.text[start..end].trim_start().len();
+        self.records.push((node_id, (start + leading) as u32, end as u32));
+    }
+
+    /// append_trimmed — Ce qu'elle fait : ajoute un autre rendu sans ses blancs de tête, ses endroits et morceaux décalés (ceux qui
+    /// tombent dans les blancs coupés sont rognés).
+    fn append_trimmed(&mut self, other: Out) {
+        if self.stopped {
+            return;
+        }
+        let cut = (other.text.len() - other.text.trim_start().len()) as u32;
+        let base = self.text.len() as u32;
+        if self.prefix_only {
+            self.push(&other.text[cut as usize..]);
+            return;
+        }
+        self.text.push_str(&other.text[cut as usize..]);
+        if !self.recording {
+            return;
+        }
+        for (node_id, start, end) in other.records {
+            if end <= cut && end > start {
+                continue;
+            }
+            self.records.push((node_id, base + start.max(cut) - cut, base + end.max(cut) - cut));
+        }
+        for (out_start, source_start, length) in other.segments {
+            if out_start + length <= cut {
+                continue;
+            }
+            let skip = cut.saturating_sub(out_start);
+            self.segments.push((base + out_start + skip - cut, source_start + skip, length - skip));
+        }
+    }
+}
+
+// ═══════════════════════════════ le moteur ═══════════════════════════════
+
+/// Ce qu'on lit : la base, ou la version (le pli de sa pile).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Side {
+    Base,
+    Version,
+}
+
+/// Le contexte d'un nœud écrit : l'indentation de sa ligne, le mode reçu, la priorité de contexte, ses voisins dans la liste.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Ctx {
+    indent: String,
+    mode: Option<String>,
+    prec: u32,
+    previous: Option<NodeId>,
+    next: Option<NodeId>,
+}
+
+/// Un morceau de la suite qu'un gabarit donne d'un nœud (D89) : du texte, ou une partie (avec son contexte).
+#[derive(Clone, Debug)]
+enum Token {
+    Text(String),
+    Child(NodeId, Ctx),
+}
+
+/// L'état d'un gabarit en cours d'écriture : le nœud, le côté lu, le contexte reçu, la priorité par défaut des parties, la priorité
+/// du nœud, l'élément courant d'un sous-gabarit (nœud, rang, position).
+#[derive(Clone)]
+struct Frame<'f> {
+    node: NodeId,
+    side: Side,
+    ctx: &'f Ctx,
+    default_prec: u32,
+    own_prec: Option<u32>,
+    element: Option<(NodeId, f64)>,
+}
+
+/// Où va ce qu'un gabarit écrit : le texte, ou la suite de morceaux.
+enum Sink<'s> {
+    Render(&'s mut Out),
+    Trace(&'s mut Vec<Token>),
+}
+
+/// push_text — Ce qu'elle fait : ajoute du texte à une suite de morceaux (collé au texte précédent).
+fn push_text(tokens: &mut Vec<Token>, text: &str) {
+    if let Some(Token::Text(last)) = tokens.last_mut() {
+        last.push_str(text);
+    } else if !text.is_empty() {
+        tokens.push(Token::Text(text.to_string()));
+    }
+}
+
+impl Sink<'_> {
+    fn text(&mut self, text: &str) {
+        match self {
+            Sink::Render(out) => out.push(text),
+            Sink::Trace(tokens) => push_text(tokens, text),
+        }
+    }
+
+    fn stopped(&self) -> bool {
+        matches!(self, Sink::Render(out) if out.stopped)
+    }
+}
+
+/// Les cibles d'un nœud, par rôle général : (rang, cible), triées (la partie sans rang en premier, rang 0).
+type Targets = FxHashMap<NodeId, Vec<(f64, NodeId)>>;
+
+/// Le cache des gabarits lus : (type, côté) → le gabarit, ou rien (un type sans règle `rendu`).
+type TemplateCache = FxHashMap<(NodeId, Side), Option<Rc<Template>>>;
+
+/// Le moteur de rendu d'un fichier (ou d'un nœud) : la base, la version et ce qu'elle a changé, les caches d'une écriture.
+pub(crate) struct Renderer<'t> {
+    t: &'t Takalaya,
+    base: &'t Memory,
+    fold: Option<Fold<'t>>,
+    /// Les seules règles : aucun texte source (`render_rules`).
+    rules_only: bool,
+    file: Option<NodeId>,
+    source: &'t str,
+    replacements: FxHashMap<NodeId, NodeId>,
+    origins: FxHashMap<NodeId, NodeId>,
+    /// Les parents reconstruits par D78 : nœud neuf → l'ancien, dont il a le texte.
+    rebuilt_origins: FxHashMap<NodeId, NodeId>,
+    texts: FxHashMap<NodeId, Box<str>>,
+    /// Les nœuds réécrits au plus près (D89 point 4), et les éditions du fichier triées : (début, fin, nœud).
+    dirty: FxHashSet<NodeId>,
+    edits: Vec<(u32, u32, NodeId)>,
+    /// Les nœuds en cours d'écriture (un remplaçant qui contient l'ancien, une partie qui contient son parent de même étendue).
+    active: RefCell<Vec<NodeId>>,
+    templates: RefCell<TemplateCache>,
+    targets: RefCell<FxHashMap<(NodeId, Side), Rc<Targets>>>,
+    generals: RefCell<FxHashMap<NodeId, (NodeId, f64)>>,
+    contexts: RefCell<FxHashMap<NodeId, Ctx>>,
+    depth: RefCell<usize>,
+}
+
+impl<'t> Renderer<'t> {
+    /// new — À quoi ça sert : préparer l'écriture d'un fichier (ou d'un nœud hors fichier) telle qu'une version la voit.
+    /// Exemple : `Renderer::new(t, Some(dates), Some(v), false)` ; `.render_file()` rend le texte de `dates.py` vu par `v`.
+    /// Ce qu'elle fait : le pli de la version, ses remplacements (et leur miroir : nœud neuf → ancien, parents reconstruits
+    /// compris), ses textes ; puis, pour le fichier, les éditions : chaque ancien nœud remplacé, et chaque nœud touché par la version
+    /// dont le gabarit lu sur la base et sur la version ne donne pas la même suite (D89 point 4).
+    pub(crate) fn new(t: &'t Takalaya, file: Option<NodeId>, version_id: Option<VersionId>, rules_only: bool) -> Result<Renderer<'t>, TakalayaError> {
+        let (fold, replacements, texts, rebuilt, touched) = match version_id {
+            Some(version_id) => {
+                let data = t.version_render_data(version_id)?;
+                (Some(t.version_reader(version_id)?), data.replacements, data.texts, data.rebuilt, data.touched)
+            }
+            None => (None, FxHashMap::default(), FxHashMap::default(), Vec::new(), FxHashSet::default()),
+        };
+        let mut origins: FxHashMap<NodeId, NodeId> = FxHashMap::default();
+        for (&old_node_id, &new_node_id) in &replacements {
+            origins.insert(new_node_id, old_node_id);
+        }
+        let mut rebuilt_origins: FxHashMap<NodeId, NodeId> = FxHashMap::default();
+        for &(old_node_id, rebuilt_node_id) in &rebuilt {
+            origins.entry(rebuilt_node_id).or_insert(old_node_id);
+            rebuilt_origins.entry(rebuilt_node_id).or_insert(old_node_id);
+        }
+        let source = file.and_then(|file_node_id| t.memory.source(file_node_id)).unwrap_or("");
+        let mut renderer = Renderer {
+            t,
+            base: &t.memory,
+            fold,
+            rules_only,
+            file,
+            source,
+            replacements,
+            origins,
+            rebuilt_origins,
+            texts,
+            dirty: FxHashSet::default(),
+            edits: Vec::new(),
+            active: RefCell::new(Vec::new()),
+            templates: RefCell::new(FxHashMap::default()),
+            targets: RefCell::new(FxHashMap::default()),
+            generals: RefCell::new(FxHashMap::default()),
+            contexts: RefCell::new(FxHashMap::default()),
+            depth: RefCell::new(0),
+        };
+        if !rules_only && file.is_some() {
+            let mut edits: Vec<(u32, u32, NodeId)> = Vec::new();
+            for &old_node_id in renderer.replacements.keys().chain(renderer.texts.keys()) {
+                if let Some((start, end)) = renderer.span_in_file(old_node_id) {
+                    edits.push((start, end, old_node_id));
+                }
+            }
+            let mut candidates: Vec<NodeId> = touched.into_iter().collect();
+            candidates.sort_unstable();
+            let mut dirty = FxHashSet::default();
+            for candidate_node_id in candidates {
+                if renderer.replacements.contains_key(&candidate_node_id) {
+                    continue;
+                }
+                if let Some((start, end)) = renderer.span_in_file(candidate_node_id)
+                    && renderer.is_dirty(candidate_node_id)?
+                {
+                    dirty.insert(candidate_node_id);
+                    edits.push((start, end, candidate_node_id));
+                }
+            }
+            edits.sort_by(|left, right| left.0.cmp(&right.0).then(right.1.cmp(&left.1)).then(right.2.cmp(&left.2)));
+            edits.dedup();
+            renderer.dirty = dirty;
+            renderer.edits = edits;
+        }
+        Ok(renderer)
+    }
+
+    fn reader(&self, side: Side) -> &dyn Read {
+        match (side, &self.fold) {
+            (Side::Version, Some(fold)) => fold,
+            _ => self.base,
+        }
+    }
+
+    /// side — Ce qu'elle fait : le côté des nœuds neufs : la version s'il y en a une.
+    fn side(&self) -> Side {
+        if self.fold.is_some() { Side::Version } else { Side::Base }
+    }
+
+    /// span_in_file — Ce qu'elle fait : l'étendue d'un nœud dans le texte de la base de ce fichier, ou rien.
+    fn span_in_file(&self, node_id: NodeId) -> Option<(u32, u32)> {
+        let file_node_id = self.file?;
+        match self.base.span(node_id) {
+            Some((span_file_node_id, start, end)) if span_file_node_id == file_node_id && (end as usize) <= self.source.len() => Some((start, end)),
+            _ => None,
+        }
+    }
+
+    /// final_replacement — Ce qu'elle fait : le dernier remplaçant d'une chaîne de remplacements (A → B, B → C : C), ou rien.
+    fn final_replacement(&self, node_id: NodeId) -> Option<NodeId> {
+        let mut current_node_id = node_id;
+        for _ in 0..GUARD {
+            match self.replacements.get(&current_node_id) {
+                Some(&next_node_id) if next_node_id != current_node_id && next_node_id != node_id => current_node_id = next_node_id,
+                _ => break,
+            }
+        }
+        if current_node_id == node_id { None } else { Some(current_node_id) }
+    }
+
+    /// base_key — Ce qu'elle fait : le nœud de la base qu'un nœud de la version remplace (remplacement ou parent reconstruit, en
+    /// chaîne), ou lui-même.
+    fn base_key(&self, node_id: NodeId) -> NodeId {
+        let mut current_node_id = node_id;
+        for _ in 0..GUARD {
+            if self.span_in_file(current_node_id).is_some() {
+                return current_node_id;
+            }
+            match self.origins.get(&current_node_id) {
+                Some(&old_node_id) if old_node_id != current_node_id => current_node_id = old_node_id,
+                _ => return current_node_id,
+            }
+        }
+        current_node_id
+    }
+
+    // ════ les gabarits et les parties ════
+
+    /// template_of — À quoi ça sert : le gabarit du type d'un nœud, lu (et ses noms résolus) une fois par type.
+    /// Exemple : le gabarit de `renvoi` pour un `return` ; rien pour une notion (`«n»`, un nombre) ou un nœud sans type.
+    /// Ce qu'elle fait : `type_of` ; la résolution des règles (D81 : le plus proche gagne) ; le nom de la notion du gabarit ;
+    /// `compile_template` dans le schéma du type.
+    fn template_of(&self, node_id: NodeId, side: Side) -> Result<Option<Rc<Template>>, TakalayaError> {
+        let reader = self.reader(side);
+        let Some(type_node_id) = type_of(reader, node_id) else { return Ok(None) };
+        if let Some(cached) = self.templates.borrow().get(&(type_node_id, side)) {
+            return Ok(cached.clone());
+        }
+        let template_node_id = match side {
+            Side::Base => self.t.resolved_template(type_node_id),
+            Side::Version => resolve(reader, type_node_id).template,
+        };
+        let template = match template_node_id.and_then(|template_node_id| self.t.name(template_node_id)) {
+            Some(text) => Some(Rc::new(self.t.compile_template(type_node_id, text).map_err(|message| {
+                TakalayaError::Schema(SchemaError::BadTemplate { anchor: type_node_id, message })
+            })?)),
+            None => None,
+        };
+        self.templates.borrow_mut().insert((type_node_id, side), template.clone());
+        Ok(template)
+    }
+
+    /// general_of — Ce qu'elle fait : (rôle général, rang) d'un rôle : `argument#2` → (argument, 2) ; `fonction` → (fonction, 0).
+    fn general_of(&self, role_node_id: NodeId) -> (NodeId, f64) {
+        if let Some(&known) = self.generals.borrow().get(&role_node_id) {
+            return known;
+        }
+        let general_node_id = general_role(self.base, role_node_id);
+        let rank = if general_node_id == role_node_id { 0.0 } else { self.base.numeric(role_node_id).unwrap_or(0.0) };
+        self.generals.borrow_mut().insert(role_node_id, (general_node_id, rank));
+        (general_node_id, rank)
+    }
+
+    /// targets_of — À quoi ça sert : les parties d'un nœud par rôle général : celles d'un composé, ou les liens comptés d'un calque
+    /// (D62 : les parties d'un calque sont des liens), compte > 0.
+    /// Exemple : `est_date` (calque) → {paramètre: [(1, base)], corps: [(1, docstring), (2, return)], nom: [(0, «est_date»)]…}.
+    fn targets_of(&self, node_id: NodeId, side: Side) -> Rc<Targets> {
+        if let Some(cached) = self.targets.borrow().get(&(node_id, side)) {
+            return cached.clone();
+        }
+        let reader = self.reader(side);
+        let pairs: Vec<(NodeId, NodeId)> = if reader.is_compound(node_id) {
+            reader.parts(node_id)
+        } else {
+            // les liens comptés d'un calque : ses parties (D62), sans les projections des composés qui le contiennent (un calque partie
+            // d'un composé reçoit `calque →rôle→ tête` : une lambda en valeur d'une affectation a `valeur→ affectation`) — une tête
+            // est un type du schéma, une partie ne l'est jamais
+            reader
+                .links_typed(node_id)
+                .into_iter()
+                .filter(|&(_, target_node_id, count)| count > 0 && !is_schema_type(reader, target_node_id))
+                .map(|(role_node_id, target_node_id, _)| (role_node_id, target_node_id))
+                .collect()
+        };
+        let mut targets: Targets = FxHashMap::default();
+        for (role_node_id, target_node_id) in pairs {
+            let (general_node_id, rank) = self.general_of(role_node_id);
+            targets.entry(general_node_id).or_default().push((rank, target_node_id));
+        }
+        for list in targets.values_mut() {
+            list.sort_by(|left, right| left.0.partial_cmp(&right.0).unwrap_or(std::cmp::Ordering::Equal).then(left.1.cmp(&right.1)));
+        }
+        let targets = Rc::new(targets);
+        self.targets.borrow_mut().insert((node_id, side), targets.clone());
+        targets
+    }
+
+    /// role_targets — Ce qu'elle fait : les cibles (rang, nœud) qu'un rôle du gabarit désigne dans un cadre : un rôle du nœud,
+    /// l'élément courant, la partie de même rang.
+    fn role_targets(&self, role: RoleRef, frame: &Frame, subject_node_id: NodeId) -> Vec<(f64, NodeId)> {
+        match role {
+            RoleRef::Current => frame.element.map(|(node_id, rank)| vec![(rank, node_id)]).unwrap_or_default(),
+            RoleRef::SameRank(general_node_id) => {
+                let Some((_, rank)) = frame.element else { return Vec::new() };
+                self.targets_of(subject_node_id, frame.side)
+                    .get(&general_node_id)
+                    .map(|list| list.iter().filter(|&&(target_rank, _)| target_rank == rank).copied().collect())
+                    .unwrap_or_default()
+            }
+            RoleRef::Role(general_node_id) => self.targets_of(subject_node_id, frame.side).get(&general_node_id).cloned().unwrap_or_default(),
+        }
+    }
+
+    /// slot_targets — Ce qu'elle fait : les cibles de la première alternative présente d'une partie.
+    fn slot_targets(&self, slot: &Slot, frame: &Frame) -> Vec<(f64, NodeId)> {
+        for &role in &slot.alternatives {
+            let targets = self.role_targets(role, frame, frame.node);
+            if !targets.is_empty() {
+                return targets;
+            }
+        }
+        Vec::new()
+    }
+
+    /// path_targets — Ce qu'elle fait : les cibles d'un chemin de condition (`objet.attribut:sorte`), depuis le nœud, l'élément, ou un
+    /// voisin.
+    fn path_targets(&self, path: &[RoleRef], sibling: Sibling, frame: &Frame) -> Vec<NodeId> {
+        let subject_node_id = match sibling {
+            Sibling::Own => Some(frame.node),
+            Sibling::Previous => frame.ctx.previous,
+            Sibling::Next => frame.ctx.next,
+        };
+        let Some(subject_node_id) = subject_node_id else { return Vec::new() };
+        let mut current: Vec<NodeId> = Vec::new();
+        for (index, &role) in path.iter().enumerate() {
+            let from_node_id = if index == 0 {
+                subject_node_id
+            } else {
+                match current.first() {
+                    Some(&node_id) => node_id,
+                    None => return Vec::new(),
+                }
+            };
+            let sub_frame = Frame { node: from_node_id, ..frame.clone() };
+            current = self.role_targets(role, &sub_frame, from_node_id).into_iter().map(|(_, node_id)| node_id).collect();
+        }
+        current
+    }
+
+    fn evaluate(&self, condition: &[Vec<Term>], frame: &Frame) -> bool {
+        condition.iter().any(|conjunction| conjunction.iter().all(|term| self.evaluate_term(term, frame)))
+    }
+
+    fn evaluate_term(&self, term: &Term, frame: &Frame) -> bool {
+        let name_is = |targets: &[NodeId], value: &str| targets.first().and_then(|&node_id| self.t.name(node_id)).is_some_and(|name| name == value);
+        match &term.kind {
+            TermKind::Present(path) => !self.path_targets(path, term.sibling, frame).is_empty(),
+            TermKind::Absent(path) => self.path_targets(path, term.sibling, frame).is_empty(),
+            TermKind::Equals(path, value) => name_is(&self.path_targets(path, term.sibling, frame), value),
+            TermKind::Differs(path, value) => !name_is(&self.path_targets(path, term.sibling, frame), value),
+            TermKind::Count(path, count) => self.path_targets(path, term.sibling, frame).len() == *count,
+            TermKind::TypeIs(path, expected_type_node_id) => {
+                let targets = self.path_targets(path, term.sibling, frame);
+                targets.len() == 1
+                    && type_of(self.reader(frame.side), targets[0]).is_some_and(|type_node_id| is_a_type(self.base, type_node_id, *expected_type_node_id))
+            }
+            TermKind::Mode(mode) => match term.sibling {
+                Sibling::Own => frame.ctx.mode.as_deref() == Some(mode.as_str()),
+                _ => false,
+            },
+        }
+    }
+
+    /// own_precedence — Ce qu'elle fait : la priorité du nœud que son gabarit déclare (`{#…}`), conditions évaluées, avant d'écrire :
+    /// de quoi savoir s'il faut l'entourer de parenthèses.
+    fn own_precedence(&self, pieces: &[Piece], frame: &Frame) -> Option<u32> {
+        for piece in pieces {
+            match piece {
+                Piece::Prec(PrecDecl::Fixed(number)) => return Some(*number),
+                Piece::Prec(PrecDecl::ByRole(role, table)) => {
+                    let targets = self.role_targets(*role, frame, frame.node);
+                    let name = targets.first().and_then(|&(_, node_id)| self.t.name(node_id));
+                    return name.and_then(|name| table.iter().find(|(value, _)| value == name).map(|&(_, number)| number));
+                }
+                Piece::Cond(condition, then_pieces, else_pieces) => {
+                    let branch = if self.evaluate(condition, frame) { then_pieces } else { else_pieces };
+                    if let Some(number) = self.own_precedence(branch, frame) {
+                        return Some(number);
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    /// group_present — Ce qu'elle fait : un groupe `[ … ]` s'écrit si chaque partie qu'il nomme directement a une cible.
+    fn group_present(&self, pieces: &[Piece], frame: &Frame) -> bool {
+        pieces.iter().all(|piece| match piece {
+            Piece::Slot(slot) => !self.slot_targets(slot, frame).is_empty(),
+            _ => true,
+        })
+    }
+
+    /// line_indent — Ce qu'elle fait : les blancs du début de la ligne du texte source où se trouve l'octet `position`.
+    fn line_indent(&self, position: u32) -> String {
+        let bytes = self.source.as_bytes();
+        let position = (position as usize).min(bytes.len());
+        let line_start = bytes[..position].iter().rposition(|&byte| byte == b'\n').map(|at| at + 1).unwrap_or(0);
+        let indent_length = bytes[line_start..position].iter().take_while(|&&byte| byte == b' ' || byte == b'\t').count();
+        self.source[line_start..line_start + indent_length].to_string()
+    }
+
+    /// starts_line — Ce qu'elle fait : vrai si l'octet `position` est le premier caractère non blanc de sa ligne.
+    fn starts_line(&self, position: u32) -> bool {
+        let bytes = self.source.as_bytes();
+        let position = (position as usize).min(bytes.len());
+        let line_start = bytes[..position].iter().rposition(|&byte| byte == b'\n').map(|at| at + 1).unwrap_or(0);
+        bytes[line_start..position].iter().all(|&byte| byte == b' ' || byte == b'\t')
+    }
+
+    /// block_indent — Ce qu'elle fait : l'indentation des éléments d'un bloc : celle d'un élément existant qui commence sa ligne (le
+    /// texte fait foi : 2 espaces ou une tabulation restent ce qu'ils sont), sinon l'indentation reçue plus celle du gabarit.
+    fn block_indent(&self, targets: &[(f64, NodeId)], frame: &Frame, step: &str) -> String {
+        if !self.rules_only {
+            for &(_, node_id) in targets {
+                let key_node_id = self.base_key(node_id);
+                if let Some((start, _)) = self.span_in_file(key_node_id)
+                    && self.starts_line(start)
+                {
+                    return self.line_indent(start);
+                }
+            }
+        }
+        format!("{}{}", frame.ctx.indent, step)
+    }
+
+    fn child_prec(&self, spec: PrecSpec, frame: &Frame, index: usize) -> u32 {
+        match spec {
+            PrecSpec::Default => frame.default_prec,
+            PrecSpec::Absolute(number) => number,
+            PrecSpec::AbsolutePlusIndex(number) => number + index as u32,
+            PrecSpec::Own(offset) => frame.own_prec.unwrap_or(0) + offset,
+            PrecSpec::OwnPlusIndex => frame.own_prec.unwrap_or(0) + index as u32,
+        }
+    }
+
+    // ════ l'interprète ════
+
+    /// run — À quoi ça sert : écrire les morceaux d'un gabarit pour le nœud du cadre, dans le texte ou dans la suite de morceaux.
+    /// Ce qu'elle fait : le texte recopié, `\n` en saut et indentation, les groupes et les conditions évalués, chaque partie écrite par
+    /// `emit` (le rendu de l'enfant, ou un morceau de la suite).
+    fn run(&self, pieces: &[Piece], frame: &mut Frame, sink: &mut Sink) -> Result<(), TakalayaError> {
+        for piece in pieces {
+            if sink.stopped() {
+                return Ok(());
+            }
+            match piece {
+                Piece::Text(text) => sink.text(text),
+                Piece::Fill => {
+                    sink.text("\n");
+                    let indent = frame.ctx.indent.clone();
+                    sink.text(&indent);
+                }
+                Piece::Newline => sink.text("\n"),
+                Piece::OwnName => {
+                    if let Some(name) = self.t.name(frame.node) {
+                        sink.text(name);
+                    }
+                }
+                Piece::DefaultContext(number) => frame.default_prec = *number,
+                Piece::Prec(_) => {}
+                Piece::Group(inner) => {
+                    if self.group_present(inner, frame) {
+                        self.run(inner, frame, sink)?;
+                    }
+                }
+                Piece::Cond(condition, then_pieces, else_pieces) => {
+                    let branch = if self.evaluate(condition, frame) { then_pieces } else { else_pieces };
+                    self.run(branch, frame, sink)?;
+                }
+                Piece::Slot(slot) => self.run_slot(slot, frame, sink)?,
+            }
+        }
+        Ok(())
+    }
+
+    fn run_slot(&self, slot: &Slot, frame: &mut Frame, sink: &mut Sink) -> Result<(), TakalayaError> {
+        let targets = self.slot_targets(slot, frame);
+        if targets.is_empty() {
+            return Ok(());
+        }
+        let (default_prec, own_prec) = (frame.default_prec, frame.own_prec);
+        let prec_of = |index: usize| match slot.prec {
+            PrecSpec::Default => default_prec,
+            PrecSpec::Absolute(number) => number,
+            PrecSpec::AbsolutePlusIndex(number) => number + index as u32,
+            PrecSpec::Own(offset) => own_prec.unwrap_or(0) + offset,
+            PrecSpec::OwnPlusIndex => own_prec.unwrap_or(0) + index as u32,
+        };
+        let child_ctx = |indent: &str, index: usize, previous: Option<NodeId>, next: Option<NodeId>| Ctx {
+            indent: indent.to_string(),
+            mode: slot.mode.clone(),
+            prec: prec_of(index),
+            previous,
+            next,
+        };
+        let neighbours = |position: usize| -> (Option<NodeId>, Option<NodeId>) {
+            let previous = if position > 0 { Some(targets[position - 1].1) } else { None };
+            let next = targets.get(position + 1).map(|&(_, node_id)| node_id);
+            (previous, next)
+        };
+        let frame_indent = frame.ctx.indent.clone();
+        match &slot.form {
+            Form::Single => {
+                let ctx = child_ctx(&frame_indent, 1, None, None);
+                self.emit(targets[0].1, frame.side, &ctx, sink)?;
+            }
+            Form::List(separator) => {
+                for (position, &(_, node_id)) in targets.iter().enumerate() {
+                    if position > 0 {
+                        self.run(separator, frame, sink)?;
+                    }
+                    let (previous, next) = neighbours(position);
+                    let ctx = child_ctx(&frame_indent, position + 1, previous, next);
+                    self.emit(node_id, frame.side, &ctx, sink)?;
+                }
+            }
+            Form::Block(step) => {
+                let indent = self.block_indent(&targets, frame, step);
+                for (position, &(_, node_id)) in targets.iter().enumerate() {
+                    let (previous, next) = neighbours(position);
+                    let ctx = child_ctx(&indent, position + 1, previous, next);
+                    self.emit(node_id, frame.side, &ctx, sink)?;
+                }
+            }
+            Form::Each(template, separator) => {
+                for (position, &(rank, node_id)) in targets.iter().enumerate() {
+                    if position > 0 {
+                        self.run(separator, frame, sink)?;
+                    }
+                    let (previous, next) = neighbours(position);
+                    let element_ctx = Ctx { previous, next, ..frame.ctx.clone() };
+                    let mut element_frame = Frame { ctx: &element_ctx, element: Some((node_id, rank)), ..frame.clone() };
+                    self.run_each(template, &mut element_frame, sink, slot, position + 1)?;
+                }
+            }
+            Form::Repeat(text) => {
+                let count = self.reader(frame.side).numeric(targets[0].1).or_else(|| self.t.name(targets[0].1).and_then(|name| name.parse().ok())).unwrap_or(0.0);
+                for _ in 0..(count.max(0.0) as usize).min(GUARD) {
+                    sink.text(text);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// run_each — Ce qu'elle fait : le sous-gabarit d'un élément ; `{.}` y écrit l'élément avec la priorité de la partie englobante si
+    /// la sienne n'est pas donnée.
+    fn run_each(&self, pieces: &[Piece], frame: &mut Frame, sink: &mut Sink, outer: &Slot, index: usize) -> Result<(), TakalayaError> {
+        for piece in pieces {
+            if sink.stopped() {
+                return Ok(());
+            }
+            match piece {
+                Piece::Slot(slot) if slot.alternatives == [RoleRef::Current] && slot.form == Form::Single => {
+                    let (node_id, _) = frame.element.expect("élément courant");
+                    let spec = if slot.prec == PrecSpec::Default { outer.prec } else { slot.prec };
+                    let ctx = Ctx {
+                        indent: frame.ctx.indent.clone(),
+                        mode: slot.mode.clone().or_else(|| outer.mode.clone()),
+                        prec: self.child_prec(spec, frame, index),
+                        previous: frame.ctx.previous,
+                        next: frame.ctx.next,
+                    };
+                    self.emit(node_id, frame.side, &ctx, sink)?;
+                }
+                Piece::Group(inner) => {
+                    if self.group_present(inner, frame) {
+                        self.run_each(inner, frame, sink, outer, index)?;
+                    }
+                }
+                Piece::Cond(condition, then_pieces, else_pieces) => {
+                    let branch = if self.evaluate(condition, frame) { then_pieces } else { else_pieces };
+                    self.run_each(branch, frame, sink, outer, index)?;
+                }
+                other => self.run(std::slice::from_ref(other), frame, sink)?,
+            }
+        }
+        Ok(())
+    }
+
+    /// emit — Ce qu'elle fait : une partie : rendue (le texte de l'enfant), ou dans une suite de morceaux : une notion sans gabarit
+    /// devient son nom ; un enfant, ses blancs de tête (lus par son gabarit) puis le morceau « partie ».
+    fn emit(&self, node_id: NodeId, side: Side, ctx: &Ctx, sink: &mut Sink) -> Result<(), TakalayaError> {
+        match sink {
+            Sink::Render(out) => self.render_node(node_id, ctx, out),
+            Sink::Trace(tokens) => {
+                if self.is_leaf(node_id, side)? {
+                    push_text(tokens, self.t.name(node_id).unwrap_or(""));
+                    return Ok(());
+                }
+                let prefix = self.prefix_of(node_id, side, ctx)?;
+                push_text(tokens, &prefix);
+                tokens.push(Token::Child(node_id, ctx.clone()));
+                Ok(())
+            }
+        }
+    }
+
+    /// is_leaf — Ce qu'elle fait : une notion qu'on écrit par son nom (pas d'étendue dans ce fichier, pas de gabarit).
+    fn is_leaf(&self, node_id: NodeId, side: Side) -> Result<bool, TakalayaError> {
+        Ok(self.span_in_file(self.base_key(node_id)).is_none() && !self.texts.contains_key(&node_id) && self.template_of(node_id, side)?.is_none())
+    }
+
+    /// prefix_of — Ce qu'elle fait : les blancs que le gabarit d'un enfant écrit avant son premier caractère (le saut de ligne et
+    /// l'indentation d'une instruction).
+    fn prefix_of(&self, node_id: NodeId, side: Side, ctx: &Ctx) -> Result<String, TakalayaError> {
+        if let Some(text) = self.texts.get(&node_id) {
+            return Ok(text[..text.len() - text.trim_start().len()].to_string());
+        }
+        let mut out = Out::prefix_mode();
+        if self.template_of(node_id, side)?.is_some() {
+            self.render_rule(node_id, side, ctx, &mut out)?;
+        }
+        Ok(out.text)
+    }
+
+    /// trace — À quoi ça sert (D89 point 4) : la suite (texte, partie, texte…) que le gabarit d'un nœud donne, lu d'un côté.
+    /// Exemple : `est_date` sur la base : `def `, NOM, `(`, P1, `) -> `, RET, `:` + saut, CORPS1, saut, CORPS2.
+    fn trace(&self, node_id: NodeId, side: Side, ctx: &Ctx) -> Result<Option<Vec<Token>>, TakalayaError> {
+        let Some(template) = self.template_of(node_id, side)? else { return Ok(None) };
+        let mut tokens = Vec::new();
+        let mut frame = Frame { node: node_id, side, ctx, default_prec: 0, own_prec: None, element: None };
+        frame.own_prec = self.own_precedence(&template.pieces, &frame);
+        self.run(&template.pieces, &mut frame, &mut Sink::Trace(&mut tokens))?;
+        Ok(Some(tokens))
+    }
+
+    /// render_rule — À quoi ça sert : écrire un nœud par son gabarit, entre parenthèses si la priorité que son parent lui donne
+    /// dépasse la sienne (`ast.unparse`, `require_parens`).
+    /// Exemple : `a + b` comme opérande gauche de `*` (contexte 14, priorité 13) : `(a + b)`.
+    fn render_rule(&self, node_id: NodeId, side: Side, ctx: &Ctx, out: &mut Out) -> Result<(), TakalayaError> {
+        let Some(template) = self.template_of(node_id, side)? else { return Err(TakalayaError::NoText(node_id)) };
+        {
+            let mut depth = self.depth.borrow_mut();
+            *depth += 1;
+            if *depth > GUARD {
+                return Err(TakalayaError::NoText(node_id));
+            }
+        }
+        let mut frame = Frame { node: node_id, side, ctx, default_prec: 0, own_prec: None, element: None };
+        frame.own_prec = self.own_precedence(&template.pieces, &frame);
+        let wrap = frame.own_prec.is_some_and(|own_prec| ctx.prec > own_prec);
+        if wrap {
+            out.push("(");
+        }
+        let start = out.len();
+        let result = self.run(&template.pieces, &mut frame, &mut Sink::Render(out));
+        out.record(node_id, start);
+        if wrap {
+            out.push(")");
+        }
+        *self.depth.borrow_mut() -= 1;
+        result
+    }
+
+    // ════ le rendu d'un nœud (D89) ════
+
+    /// render_node — À quoi ça sert : écrire un nœud tel que la version le voit.
+    /// Ce qu'elle fait : 1. un texte donné par la version (`version_set_text`) ; 2. un nœud existant : son remplaçant s'il est
+    /// remplacé, sa réécriture au plus près s'il a changé, sinon son texte source (éditions comprises) ; 3. un nœud neuf : son
+    /// remplaçant, sinon son gabarit, sinon son nom ; sinon `NoText`.
+    fn render_node(&self, node_id: NodeId, ctx: &Ctx, out: &mut Out) -> Result<(), TakalayaError> {
+        if out.stopped {
+            return Ok(());
+        }
+        let start = out.len();
+        if let Some(text) = self.texts.get(&node_id) {
+            out.push(text);
+            out.record(node_id, start);
+            return Ok(());
+        }
+        let active = self.active.borrow().contains(&node_id);
+        if !self.rules_only
+            && let Some((span_start, span_end)) = self.span_in_file(node_id)
+        {
+            if out.prefix_only && self.final_replacement(node_id).is_none() {
+                out.copy(self.source, span_start, span_end); // les blancs de tête seulement : le texte source, sans ses éditions
+                return Ok(());
+            }
+            if !active {
+                if let Some(replacement_node_id) = self.final_replacement(node_id) {
+                    self.active.borrow_mut().push(node_id);
+                    let result = self.render_replacement(replacement_node_id, node_id, ctx, out);
+                    self.active.borrow_mut().pop();
+                    return result;
+                }
+                if self.dirty.contains(&node_id) {
+                    self.active.borrow_mut().push(node_id);
+                    let done = self.hybrid(node_id, node_id, ctx, out);
+                    let result = match done {
+                        Ok(true) => Ok(()),
+                        Ok(false) => self.render_rule(node_id, Side::Version, ctx, out),
+                        Err(error) => Err(error),
+                    };
+                    self.active.borrow_mut().pop();
+                    return result;
+                }
+            }
+            self.active.borrow_mut().push(node_id);
+            let result = self.copy_with_edits(span_start, span_end, out);
+            self.active.borrow_mut().pop();
+            out.record(node_id, start);
+            return result;
+        }
+        if !self.rules_only
+            && let Some((file_node_id, span_start, span_end)) = self.base.span(node_id)
+            && Some(file_node_id) != self.file
+            && let Some(text) = self.base.source(file_node_id)
+        {
+            out.push(&text[span_start as usize..span_end as usize]);
+            out.record(node_id, start);
+            return Ok(());
+        }
+        if !active && let Some(replacement_node_id) = self.final_replacement(node_id) {
+            self.active.borrow_mut().push(node_id);
+            let result = self.render_node(replacement_node_id, ctx, out);
+            self.active.borrow_mut().pop();
+            return result;
+        }
+        if !self.rules_only
+            && let Some(&old_node_id) = self.rebuilt_origins.get(&node_id)
+            && self.span_in_file(old_node_id).is_some()
+        {
+            return self.render_node(old_node_id, ctx, out); // un parent reconstruit (D78) : le texte de l'ancien, éditions comprises
+        }
+        if self.template_of(node_id, self.side())?.is_some() {
+            return self.render_rule(node_id, self.side(), ctx, out);
+        }
+        if let Some(name) = self.t.name(node_id) {
+            out.push(name);
+            out.record(node_id, start);
+            return Ok(());
+        }
+        Err(TakalayaError::NoText(node_id))
+    }
+
+    /// render_replacement — Ce qu'elle fait : le texte du remplaçant d'un nœud existant : son texte donné, son étendue (du code
+    /// déplacé), son nom (une notion), sa réécriture au plus près contre l'ancien (même type), sinon son gabarit.
+    fn render_replacement(&self, replacement_node_id: NodeId, old_node_id: NodeId, ctx: &Ctx, out: &mut Out) -> Result<(), TakalayaError> {
+        let start = out.len();
+        if self.texts.contains_key(&replacement_node_id) || self.base.span(replacement_node_id).is_some() {
+            return self.render_node(replacement_node_id, ctx, out);
+        }
+        let side = self.side();
+        let template = self.template_of(replacement_node_id, side)?;
+        if template.is_none() {
+            if let Some(name) = self.t.name(replacement_node_id) {
+                out.push(name);
+                out.record(replacement_node_id, start);
+                return Ok(());
+            }
+            return Err(TakalayaError::NoText(replacement_node_id));
+        }
+        let same_type = type_of(self.reader(side), replacement_node_id) == type_of(self.base, old_node_id);
+        if same_type && self.hybrid(old_node_id, replacement_node_id, ctx, out)? {
+            return Ok(());
+        }
+        self.render_rule(replacement_node_id, side, ctx, out)
+    }
+
+    /// copy_with_edits — À quoi ça sert : recopier un morceau du texte source, chaque édition qu'il contient (un nœud remplacé, un
+    /// nœud réécrit) écrite à sa place — l'épissure de D70, emboîtée.
+    /// Ce qu'elle fait : les éditions de `[start, end)` par début croissant (la plus englobante d'abord), sauf celles qui chevauchent
+    /// la précédente et celles en cours d'écriture ; le texte entre elles recopié.
+    fn copy_with_edits(&self, start: u32, end: u32, out: &mut Out) -> Result<(), TakalayaError> {
+        let mut cursor = start;
+        let first = self.edits.partition_point(|&(edit_start, _, _)| edit_start < start);
+        let mut index = first;
+        while index < self.edits.len() {
+            let (edit_start, edit_end, edit_node_id) = self.edits[index];
+            index += 1;
+            if edit_start >= end {
+                break;
+            }
+            if edit_start < cursor || edit_end > end || self.active.borrow().contains(&edit_node_id) {
+                continue;
+            }
+            out.copy(self.source, cursor, edit_start);
+            let ctx = self.context_of(edit_node_id)?;
+            self.render_node(edit_node_id, &ctx, out)?;
+            cursor = edit_end;
+        }
+        out.copy(self.source, cursor, end);
+        Ok(())
+    }
+
+    /// context_of — À quoi ça sert : le contexte d'un nœud existant réécrit au milieu du texte : la priorité et le mode que lui donne
+    /// son parent, ses voisins, l'indentation de sa ligne.
+    /// Ce qu'elle fait : les parents possibles (les composés qui l'ont en partie, les calques qui le lient) dont l'étendue l'englobe,
+    /// le plus petit d'abord ; la suite du gabarit du parent sur la base ; le contexte de son morceau « partie ».
+    fn context_of(&self, node_id: NodeId) -> Result<Ctx, TakalayaError> {
+        if let Some(known) = self.contexts.borrow().get(&node_id) {
+            return Ok(known.clone());
+        }
+        let Some((start, end)) = self.span_in_file(node_id) else { return Ok(Ctx::default()) };
+        let indent = self.line_indent(start);
+        // une garde contre la réentrée (le parent lu pour son contexte contient ce nœud) : le contexte de la ligne en attendant
+        self.contexts.borrow_mut().insert(node_id, Ctx { indent: indent.clone(), ..Ctx::default() });
+        let families = self.base.layout().families;
+        let mut parents: Vec<(u32, NodeId)> = Vec::new();
+        for family in [families.structure, families.stats] {
+            for (parent_node_id, _) in self.base.sources_all(node_id, family) {
+                if parent_node_id == node_id {
+                    continue;
+                }
+                if let Some((parent_start, parent_end)) = self.span_in_file(parent_node_id)
+                    && parent_start <= start
+                    && parent_end >= end
+                {
+                    parents.push((parent_end - parent_start, parent_node_id));
+                }
+            }
+        }
+        parents.sort_unstable();
+        parents.dedup();
+        let mut found = Ctx { indent: indent.clone(), ..Ctx::default() };
+        for (_, parent_node_id) in parents {
+            let (parent_start, _) = self.span_in_file(parent_node_id).unwrap_or((0, 0));
+            let parent_ctx = Ctx { indent: self.line_indent(parent_start), ..Ctx::default() };
+            if let Some(tokens) = self.trace(parent_node_id, Side::Base, &parent_ctx)?
+                && let Some(ctx) = tokens.iter().find_map(|token| match token {
+                    Token::Child(child_node_id, ctx) if *child_node_id == node_id => Some(ctx.clone()),
+                    _ => None,
+                })
+            {
+                found = Ctx { indent: if ctx.indent.is_empty() { indent } else { ctx.indent.clone() }, ..ctx };
+                break;
+            }
+        }
+        self.contexts.borrow_mut().insert(node_id, found.clone());
+        Ok(found)
+    }
+
+    /// is_dirty — À quoi ça sert (D89 point 4) : « la version a-t-elle changé les parties de ce nœud ? » : la suite de son gabarit
+    /// sur la base et sur la version, les parties de la version ramenées au nœud de la base qu'elles remplacent.
+    /// Exemple : `est_date` après l'ajout du lien paramètre#2 : vrai ; `est_annee` après le renommage de `n` (son `return` reconstruit
+    /// par D78, le même nœud de la base) : faux.
+    fn is_dirty(&self, node_id: NodeId) -> Result<bool, TakalayaError> {
+        let Some((start, _)) = self.span_in_file(node_id) else { return Ok(false) };
+        let ctx = Ctx { indent: self.line_indent(start), ..Ctx::default() };
+        let (Some(base_tokens), Some(version_tokens)) = (self.trace(node_id, Side::Base, &ctx)?, self.trace(node_id, Side::Version, &ctx)?) else {
+            return Ok(false);
+        };
+        if base_tokens.len() != version_tokens.len() {
+            return Ok(true);
+        }
+        for (base_token, version_token) in base_tokens.iter().zip(&version_tokens) {
+            let same = match (base_token, version_token) {
+                (Token::Text(left), Token::Text(right)) => left == right,
+                (Token::Child(left, _), Token::Child(right, _)) => *left == self.base_key(*right),
+                _ => false,
+            };
+            if !same {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// hybrid — À quoi ça sert (D89 point 4) : réécrire au plus près un nœud dont les parties ont changé : son texte source gardé
+    /// partout où rien n'a changé ; rend faux si ce n'est pas possible (pas de gabarit, une partie de la base sans étendue ou hors
+    /// d'ordre), et l'appelant écrit alors le nœud par son gabarit.
+    /// Ce qu'elle fait : les deux suites (base, version) ; les ancres = la plus longue suite commune des parties (une partie de la
+    /// version vaut le nœud de la base qu'elle remplace) ; pour chaque morceau entre deux ancres : `emit_region` ; chaque ancre
+    /// écrite par `render_node` (son texte source, ses propres éditions).
+    fn hybrid(&self, base_node_id: NodeId, version_node_id: NodeId, ctx: &Ctx, out: &mut Out) -> Result<bool, TakalayaError> {
+        let Some((node_start, node_end)) = self.span_in_file(base_node_id) else { return Ok(false) };
+        let trace_ctx = Ctx { indent: self.line_indent(node_start), ..ctx.clone() };
+        let (Some(mut base_tokens), Some(mut version_tokens)) =
+            (self.trace(base_node_id, Side::Base, &trace_ctx)?, self.trace(version_node_id, Side::Version, &trace_ctx)?)
+        else {
+            return Ok(false);
+        };
+        // les blancs de tête du nœud lui-même (le saut de ligne et l'indentation d'une instruction) sont dans le texte de son parent
+        for tokens in [&mut base_tokens, &mut version_tokens] {
+            if let Some(Token::Text(first)) = tokens.first_mut() {
+                *first = first.trim_start().to_string();
+            }
+        }
+        // les parties de la base : chacune une étendue, dans l'ordre du texte, dans le nœud
+        let mut base_children: Vec<(usize, NodeId, u32, u32)> = Vec::new();
+        let mut cursor = node_start;
+        for (index, token) in base_tokens.iter().enumerate() {
+            if let Token::Child(child_node_id, _) = token {
+                let Some((child_start, child_end)) = self.span_in_file(*child_node_id) else { return Ok(false) };
+                if child_start < cursor || child_end > node_end {
+                    return Ok(false);
+                }
+                cursor = child_end;
+                base_children.push((index, *child_node_id, child_start, child_end));
+            }
+        }
+        let version_children: Vec<(usize, NodeId)> = version_tokens
+            .iter()
+            .enumerate()
+            .filter_map(|(index, token)| match token {
+                Token::Child(child_node_id, _) => Some((index, self.base_key(*child_node_id))),
+                _ => None,
+            })
+            .collect();
+        let anchors = longest_common(&base_children.iter().map(|&(_, node_id, _, _)| node_id).collect::<Vec<_>>(), &version_children.iter().map(|&(_, node_id)| node_id).collect::<Vec<_>>());
+        let start = out.len();
+        let mut previous_base: Option<usize> = None; // indice dans base_children
+        let mut previous_version: Option<usize> = None;
+        for anchor in anchors.iter().map(|&(base_index, version_index)| Some((base_index, version_index))).chain(std::iter::once(None)) {
+            let base_from = previous_base.map(|index| base_children[index].0 + 1).unwrap_or(0);
+            let version_from = previous_version.map(|index| version_children[index].0 + 1).unwrap_or(0);
+            let (base_to, version_to) = match anchor {
+                Some((base_index, version_index)) => (base_children[base_index].0, version_children[version_index].0),
+                None => (base_tokens.len(), version_tokens.len()),
+            };
+            let source_from = previous_base.map(|index| base_children[index].3).unwrap_or(node_start);
+            let source_to = anchor.map(|(base_index, _)| base_children[base_index].2).unwrap_or(node_end);
+            self.emit_region(&base_tokens[base_from..base_to], &version_tokens[version_from..version_to], source_from, source_to, out)?;
+            if let Some((base_index, version_index)) = anchor {
+                let child_ctx = match &version_tokens[version_children[version_index].0] {
+                    Token::Child(_, child_ctx) => child_ctx.clone(),
+                    Token::Text(_) => Ctx::default(),
+                };
+                self.render_node(base_children[base_index].1, &child_ctx, out)?;
+                previous_base = Some(base_index);
+                previous_version = Some(version_index);
+            }
+        }
+        out.record(version_node_id, start);
+        Ok(true)
+    }
+
+    /// emit_region — À quoi ça sert (D89 point 4) : le morceau entre deux ancres. Rien n'a changé : le texte source. Des parties
+    /// ajoutées au bord d'une ancre (le texte du gabarit de part et d'autre est celui de la base) : le texte source, et la partie neuve
+    /// écrite à côté avec son séparateur. Des parties retirées au bord : le texte source du côté gardé. Sinon : le morceau écrit par le
+    /// gabarit.
+    /// Exemple : entre P1 (`base: str`) et RET (`bool`), base `) -> `, version `, ` P2 `) -> ` : `, strict: bool=False` puis `) -> `
+    /// recopié.
+    fn emit_region(&self, base_tokens: &[Token], version_tokens: &[Token], source_from: u32, source_to: u32, out: &mut Out) -> Result<(), TakalayaError> {
+        let split = |tokens: &[Token]| -> (Vec<String>, Vec<(NodeId, Ctx)>) {
+            let mut texts = vec![String::new()];
+            let mut children = Vec::new();
+            for token in tokens {
+                match token {
+                    Token::Text(text) => texts.last_mut().unwrap().push_str(text),
+                    Token::Child(node_id, ctx) => {
+                        children.push((*node_id, ctx.clone()));
+                        texts.push(String::new());
+                    }
+                }
+            }
+            (texts, children)
+        };
+        let (base_texts, removed) = split(base_tokens);
+        let (version_texts, inserted) = split(version_tokens);
+        let removed_count = removed.len();
+        let inserted_count = inserted.len();
+        if removed_count == 0 && inserted_count == 0 {
+            if base_texts[0] == version_texts[0] {
+                return self.copy_with_edits(source_from, source_to, out);
+            }
+            out.push(&version_texts[0]);
+            return Ok(());
+        }
+        if removed_count == 0 {
+            if version_texts[inserted_count] == base_texts[0] {
+                self.synthesize(&version_texts[..inserted_count], &inserted, false, out)?;
+                return self.copy_with_edits(source_from, source_to, out);
+            }
+            if version_texts[0] == base_texts[0] {
+                self.copy_with_edits(source_from, source_to, out)?;
+                return self.synthesize(&version_texts[1..], &inserted, true, out);
+            }
+        }
+        if inserted_count == 0 {
+            let gap = |index: usize| -> (u32, u32) {
+                let from = if index == 0 { source_from } else { self.span_in_file(removed[index - 1].0).map(|(_, end)| end).unwrap_or(source_from) };
+                let to = if index == removed_count { source_to } else { self.span_in_file(removed[index].0).map(|(start, _)| start).unwrap_or(source_to) };
+                (from, to)
+            };
+            if version_texts[0] == base_texts[removed_count] {
+                let (from, to) = gap(removed_count);
+                return self.copy_with_edits(from, to, out);
+            }
+            if version_texts[0] == base_texts[0] {
+                let (from, to) = gap(0);
+                return self.copy_with_edits(from, to, out);
+            }
+        }
+        self.synthesize(&version_texts, &inserted, false, out)
+    }
+
+    /// synthesize — Ce qu'elle fait : écrit les textes du gabarit et les parties neuves en alternance (texte, partie, texte…) ;
+    /// `children_first` : la suite commence par une partie. Une partie écrite sans ses blancs de tête (ils sont dans le texte qui la
+    /// précède).
+    fn synthesize(&self, texts: &[String], children: &[(NodeId, Ctx)], children_first: bool, out: &mut Out) -> Result<(), TakalayaError> {
+        let mut texts = texts.iter();
+        if !children_first && let Some(text) = texts.next() {
+            out.push(text);
+        }
+        for (node_id, ctx) in children {
+            let mut child_out = Out::new(out.recording);
+            self.render_node(*node_id, ctx, &mut child_out)?;
+            out.append_trimmed(child_out);
+            if let Some(text) = texts.next() {
+                out.push(text);
+            }
+        }
+        Ok(())
+    }
+
+    // ════ les entrées ════
+
+    /// render_file — À quoi ça sert : le texte d'un fichier tel que la version le voit (`render_source`, `fold_into`).
+    /// Ce qu'elle fait : le calque du fichier écrit par `render_node` s'il a une étendue, sinon son texte source avec ses éditions.
+    pub(crate) fn render_file(&self) -> Result<Out, TakalayaError> {
+        let file_node_id = self.file.ok_or(TakalayaError::NoSource(0))?;
+        let mut out = Out::new(false);
+        self.write_file(file_node_id, &mut out)?;
+        Ok(out)
+    }
+
+    /// render_file_recorded — Ce qu'elle fait : comme `render_file`, en notant l'endroit de chaque nœud écrit et chaque morceau
+    /// recopié (D90).
+    pub(crate) fn render_file_recorded(&self) -> Result<Out, TakalayaError> {
+        let file_node_id = self.file.ok_or(TakalayaError::NoSource(0))?;
+        let mut out = Out::new(true);
+        self.write_file(file_node_id, &mut out)?;
+        Ok(out)
+    }
+
+    fn write_file(&self, file_node_id: NodeId, out: &mut Out) -> Result<(), TakalayaError> {
+        match self.span_in_file(file_node_id) {
+            Some((0, end)) if end as usize == self.source.len() => self.render_node(file_node_id, &Ctx::default(), out),
+            _ => self.copy_with_edits(0, self.source.len() as u32, out),
+        }
+    }
+
+    /// render_alone — À quoi ça sert : le texte d'un seul nœud (`render_rules`, `render_node`) ; les sauts de ligne de tête retirés (un
+    /// fichier écrit par les règles ne commence pas par une ligne vide : `ast.unparse` non plus).
+    pub(crate) fn render_alone(&self, node_id: NodeId) -> Result<String, TakalayaError> {
+        let mut out = Out::new(false);
+        let ctx = if self.rules_only { Ctx::default() } else { self.context_of(node_id)? };
+        self.render_node(node_id, &ctx, &mut out)?;
+        Ok(out.text.trim_start_matches('\n').to_string())
+    }
+}
+
+/// longest_common — Ce qu'elle fait : la plus longue suite commune de deux listes d'ids, en paires d'indices (programmation
+/// dynamique ; à égalité, la première occurrence de la base).
+fn longest_common(left: &[NodeId], right: &[NodeId]) -> Vec<(usize, usize)> {
+    let (rows, columns) = (left.len(), right.len());
+    if rows == 0 || columns == 0 {
+        return Vec::new();
+    }
+    let mut table = vec![0u32; (rows + 1) * (columns + 1)];
+    for row in (0..rows).rev() {
+        for column in (0..columns).rev() {
+            table[row * (columns + 1) + column] = if left[row] == right[column] {
+                table[(row + 1) * (columns + 1) + column + 1] + 1
+            } else {
+                table[(row + 1) * (columns + 1) + column].max(table[row * (columns + 1) + column + 1])
+            };
+        }
+    }
+    let mut pairs = Vec::new();
+    let (mut row, mut column) = (0, 0);
+    while row < rows && column < columns {
+        if left[row] == right[column] {
+            pairs.push((row, column));
+            row += 1;
+            column += 1;
+        } else if table[(row + 1) * (columns + 1) + column] >= table[row * (columns + 1) + column + 1] {
+            row += 1;
+        } else {
+            column += 1;
+        }
+    }
+    pairs
+}
+
+impl Takalaya {
+    /// compile_template — À quoi ça sert (D87, D88) : lire le gabarit d'un type, ses noms cherchés dans le schéma du type : le calque
+    /// du type, puis ceux qui le contiennent jusqu'au schéma (un rôle propre à un type, D80).
+    /// Exemple : `compile_template(renvoi, "\\nreturn[ {valeur}]")` rend le gabarit ; `"{valuer}"` rend « rôle inconnu « valuer » ».
+    /// Ce qu'elle fait : `parse_template` avec deux recherches par `schema_entry` (nature rôle, nature type) le long de `path`.
+    pub(crate) fn compile_template(&self, type_node_id: NodeId, text: &str) -> Result<Template, String> {
+        let containers = path(&self.memory, type_node_id);
+        let role_of = |name: &str| containers.iter().find_map(|&container_node_id| self.schema_entry(container_node_id, name, ROLE));
+        let type_of_name = |name: &str| containers.iter().find_map(|&container_node_id| self.schema_entry(container_node_id, name, TYPE));
+        parse_template(text, &role_of, &type_of_name)
+    }
+
+    /// resolved_template — Ce qu'elle fait : la notion du gabarit qui vaut pour un type (D87), par le cache des règles résolues.
+    pub(crate) fn resolved_template(&self, type_node_id: NodeId) -> Option<NodeId> {
+        self.rule_cache.get(&self.memory, type_node_id).template
+    }
+
+    /// render_rules — À quoi ça sert (D89 point 5) : un nœud écrit par les SEULES règles de son schéma, sans aucun texte source :
+    /// ce que les gabarits savent écrire (la mesure de Cortex : les 181 fichiers de poc/ comparés à `ast.unparse`).
+    /// Exemple : `render_rules(dates, None)` rend tout `dates.py` réécrit par les gabarits de `schéma:python` (sans commentaires,
+    /// guillemets et nombres des littéraux tels qu'écrits) ; `render_rules(paramètre_neuf, Some(v))` rend `strict: bool=False`.
+    /// Refus : un nœud sans gabarit ni nom (`NoText`), un gabarit illisible (`Schema(BadTemplate)`).
+    /// Ce qu'elle fait : un `Renderer` sans texte source, sur la version si elle est donnée ; `render_alone`.
+    pub fn render_rules(&self, node_id: NodeId, version_id: Option<VersionId>) -> Result<String, TakalayaError> {
+        Renderer::new(self, None, version_id, true)?.render_alone(node_id)
+    }
+
+    /// render_node — À quoi ça sert (D89) : le texte d'un nœud tel qu'une version le voit : un nœud existant, son texte source (ses
+    /// descendants modifiés réécrits) ; un nœud neuf, par la règle de son type. Ce que Cortex montre au modèle (« le code de cette
+    /// fonction »).
+    /// Exemple : dans la version de D89, `render_node(est_date, Some(v))` rend la fonction avec `strict` ; `render_node(p2, Some(v))`
+    /// rend `strict: bool=False`.
+    /// Ce qu'elle fait : le fichier du nœud (son étendue, ou le premier calque de son chemin qui a un texte source) ; un `Renderer` ;
+    /// `render_alone`.
+    pub fn render_node(&self, node_id: NodeId, version_id: Option<VersionId>) -> Result<String, TakalayaError> {
+        let reader: &dyn Read = &self.memory;
+        let file_node_id = self
+            .memory
+            .span(node_id)
+            .map(|(file_node_id, _, _)| file_node_id)
+            .or_else(|| path(reader, node_id).into_iter().find(|&calque_node_id| self.memory.source(calque_node_id).is_some()));
+        Renderer::new(self, file_node_id, version_id, false)?.render_alone(node_id)
+    }
+}

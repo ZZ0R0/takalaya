@@ -141,15 +141,16 @@ Le graphe ne contient que des entiers. Les noms sont dans `Symbols`, une table p
 périphérique) est une étiquette qui dénote deux nœuds, chacun avec son nombre d'emplois. Un composé n'a pas de nom : `render(61)`
 l'écrit à partir de son squelette, `build{agent: army, patient: dam}`.
 
-## 2.6 — Les 38 réservés (D84, depuis le 28 octobre 2026)
+## 2.6 — Les 39 réservés (D84, D87, depuis le 28 octobre 2026)
 
 `new` crée en premier 38 nœuds, aux ids 1 à 38, dans un ordre fixe : le squelette (`kind` = 1, `est` = 2, `réservé`, `notion` = 4,
 `composé`, `rôle` = 6, `nombre`), les calques (`calque` = 8, `type` = 9, `schéma`, `dans` = 11, `importe`, `rang`, `octet` = 14), ce
 que la nuit écrit (`≈` = 15, `instance`, `exception`), la règle et ses parties (`règle` = 18, `sorte`, `cible`, `au_moins`, `au_plus`,
-`pour`), les neuf sortes de règle (`contient` = 24 … `office` = 32) et les six offices (`office:négation` = 33 … `office:mesure` = 38).
+`pour`), les neuf sortes de règle (`contient` = 24 … `office` = 32), les six offices (`office:négation` = 33 … `office:mesure` = 38),
+puis la dixième sorte, `rendu` = 39 (D87 : le gabarit qui écrit un nœud d'un type).
 Ce sont les seuls noms qu'une fonction de takalaya écrit ou lit par son id. Le vocabulaire d'un corpus n'y est plus : la prose
 (`polarité`, `non`, `is_a`, `verbe`…) est une donnée de `schéma:prose`, créée au premier besoin (ses noms restent dans la table du
-vocabulaire) ; Python a `schéma:python`. Le premier mot d'un texte reçoit l'id 39 (70 du pas 7 de l'étape 11 au 28 octobre 2026). Une
+vocabulaire) ; Python a `schéma:python`. Le premier mot d'un texte reçoit l'id 40 (39 avant D87, 70 du pas 7 de l'étape 11 au 28 octobre 2026). Une
 règle de schéma est un nœud (D79) : `règle{sorte: contient, cible: fonction, dans: fonction}`.
 
 ---

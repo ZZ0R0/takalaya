@@ -12,12 +12,13 @@
 //! **Le rendu** (`render_source`) : le texte source d'un calque fichier, où chaque nœud remplacé dans la version est remplacé par le
 //! texte de son remplaçant ; tout le reste garde ses octets. `fold_into` réécrit le texte et décale les étendues.
 use crate::calque::{is_calque, is_in_subtree, with_ranks};
+use crate::render::Renderer;
 use crate::layer::{consolidate_into_base, freeze, stack_compound, Fold, Layer, Read};
 use crate::memory::{MemoryError, Skeleton};
-use crate::reserved::{DANS, EST, KIND, OCTET, REGLE};
-use crate::schema::{check_closed_value, check_compound_rules, is_rule, read_rule, uncached, RuleSpec};
+use crate::reserved::{CALQUE, DANS, EST, KIND, OCTET, REGLE, TYPE};
+use crate::schema::{check_closed_value, check_compound_rules, check_contains_rule, is_rule, read_rule, uncached, RuleSpec};
 use crate::{Count, NodeId, Takalaya, TakalayaError};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::sync::Arc;
 
 /// Le numéro d'une version ouverte dans une façade : rendu par `open_version`, passé à toutes les fonctions `version_*`.
@@ -46,6 +47,23 @@ pub struct Version {
     frozen_rebuilt: Vec<Vec<(NodeId, NodeId)>>,
     /// Les parents reconstruits de l'ouvert.
     open_rebuilt: Vec<(NodeId, NodeId)>,
+    /// D89 : les nœuds dont la version a écrit une arête sortante (un lien ajouté, retiré, remplacé), par calque gelé, puis l'ouvert :
+    /// les candidats à la réécriture au plus près (un calque dont un lien de structure a changé).
+    frozen_touched: Vec<FxHashSet<NodeId>>,
+    open_touched: FxHashSet<NodeId>,
+    /// D91 : les calques créés dans la version (calque, parent, nom), par calque gelé, puis l'ouvert ; le nom est dénoté dans la portée
+    /// du parent à `fold_into` (la portée n'est pas versionnée).
+    frozen_calques: Vec<Vec<(NodeId, NodeId, String)>>,
+    open_calques: Vec<(NodeId, NodeId, String)>,
+}
+
+/// Ce que le rendu lit d'une version (D89) : ses remplacements (le plus récent gagne), ses textes, ses parents reconstruits (D78),
+/// les nœuds touchés.
+pub(crate) struct RenderData {
+    pub(crate) replacements: FxHashMap<NodeId, NodeId>,
+    pub(crate) texts: FxHashMap<NodeId, Box<str>>,
+    pub(crate) rebuilt: Vec<(NodeId, NodeId)>,
+    pub(crate) touched: FxHashSet<NodeId>,
 }
 
 impl Takalaya {
@@ -77,6 +95,10 @@ impl Takalaya {
                 open_texts: FxHashMap::default(),
                 frozen_rebuilt: Vec::new(),
                 open_rebuilt: Vec::new(),
+                frozen_touched: Vec::new(),
+                open_touched: FxHashSet::default(),
+                frozen_calques: Vec::new(),
+                open_calques: Vec::new(),
             },
         );
         Ok(version_id)
@@ -140,6 +162,7 @@ impl Takalaya {
         self.check_version_exists(version_id, &[source_node_id, role_node_id, target_node_id])?;
         self.check_version_node(version_id, source_node_id)?;
         let version = self.versions.get_mut(&version_id).ok_or(TakalayaError::NoVersion(version_id))?;
+        version.open_touched.insert(source_node_id);
         let delta_memory = if as_set { &mut version.open.sets } else { &mut version.open.adds };
         for node_id in [source_node_id, role_node_id, target_node_id] {
             delta_memory.touch(node_id);
@@ -242,6 +265,9 @@ impl Takalaya {
         {
             let reader = self.version_reader(version_id)?;
             self.check_rule_spec(&|node_id| reader.exists(node_id), is_calque(&reader, anchor_node_id), anchor_node_id, spec)?;
+            if spec.sort == crate::reserved::RENDU {
+                self.check_template_rule(&crate::schema::rules_in(&reader, anchor_node_id), anchor_node_id, spec)?;
+            }
         }
         let mut parts = self.rule_parts(anchor_node_id, spec)?;
         let found_node_id = self.version_reader(version_id)?.find(&Skeleton::canonical(&self.memory.layout(), REGLE, &parts));
@@ -397,6 +423,7 @@ impl Takalaya {
     fn version_put(&mut self, version_id: VersionId, family: u8, edge: (NodeId, NodeId, NodeId), value: Count) -> Result<(), TakalayaError> {
         let (source_node_id, role_node_id, target_node_id) = edge;
         let version = self.versions.get_mut(&version_id).ok_or(TakalayaError::NoVersion(version_id))?;
+        version.open_touched.insert(source_node_id);
         if version.open.adds.weight(source_node_id, family, role_node_id, target_node_id).is_some() {
             version.open.adds.set(source_node_id, family, role_node_id, target_node_id, 0)?;
         }
@@ -411,6 +438,7 @@ impl Takalaya {
     fn version_add(&mut self, version_id: VersionId, family: u8, edge: (NodeId, NodeId, NodeId), count: Count) -> Result<(), TakalayaError> {
         let (source_node_id, role_node_id, target_node_id) = edge;
         let version = self.versions.get_mut(&version_id).ok_or(TakalayaError::NoVersion(version_id))?;
+        version.open_touched.insert(source_node_id);
         for node_id in [source_node_id, role_node_id, target_node_id] {
             version.open.adds.touch(node_id);
         }
@@ -546,11 +574,15 @@ impl Takalaya {
         let open_replaced = std::mem::take(&mut version.open_replaced);
         let open_texts = std::mem::take(&mut version.open_texts);
         let open_rebuilt = std::mem::take(&mut version.open_rebuilt);
-        if !open.is_empty() || !open_replaced.is_empty() || !open_texts.is_empty() || !open_rebuilt.is_empty() {
+        let open_touched = std::mem::take(&mut version.open_touched);
+        let open_calques = std::mem::take(&mut version.open_calques);
+        if !open.is_empty() || !open_replaced.is_empty() || !open_texts.is_empty() || !open_rebuilt.is_empty() || !open_calques.is_empty() {
             version.frozen.push(freeze(open));
             version.frozen_replaced.push(open_replaced);
             version.frozen_texts.push(open_texts);
             version.frozen_rebuilt.push(open_rebuilt);
+            version.frozen_touched.push(open_touched);
+            version.frozen_calques.push(open_calques);
         }
         Ok(())
     }
@@ -568,6 +600,8 @@ impl Takalaya {
         version.open_replaced.clear();
         version.open_texts.clear();
         version.open_rebuilt.clear();
+        version.open_touched.clear();
+        version.open_calques.clear();
         Ok(())
     }
 
@@ -578,31 +612,33 @@ impl Takalaya {
     }
 
     /// fold_into — À quoi ça sert : consolider une version dans la base (les tests ont passé ; la conversation est finie) : ses
-    /// calques versés, hash-consing compris, ses colonnes recopiées, ses remplacements écrits dans les textes sources.
+    /// calques versés, hash-consing compris, ses colonnes recopiées, ses fichiers réécrits.
     /// Exemple : après la version de la conversation, `matching(mother, {of: jeunet})` sur la base rend les deux faits ; après la
     /// version de `dates.py`, `render_source(dates, None)` rend le texte modifié et l'étendue de la ligne suivante est décalée.
     /// Rend le nombre de composés de la version réunis à un composé déjà dans la base.
-    /// Ce qu'elle fait : 1. retire la version ; 2. ses calques gelés et son ouvert (s'il n'est pas vide), du plus ancien au plus
-    /// récent ; 3. `consolidate_into_base` ; 4. les colonnes de chaque calque (`absorb_columns`, ids traduits par la table d'alias
-    /// rendue) ; 5. la base remplacée ; 6. les remplacements, du plus ancien calque au plus récent (par ancien id dans un calque),
-    /// écrits par `apply_replacement`, avec les textes que la version a donnés à ses nœuds neufs (`version_set_text`, D74) ; 7. (D78)
-    /// chaque parent reconstruit reçoit l'étendue de l'ancien, qui la perd ; 8. (D78) les arêtes à 0 d'un composé retiré (hors
-    /// structure et nature) sont effacées, avec leur miroir : `sources_in_family(symbole, référence)` ne rend plus l'occurrence
-    /// remplacée.
+    /// Ce qu'elle fait : 1. (D90) chaque fichier touché rendu par la version AVANT la consolidation, avec l'endroit de chaque nœud
+    /// écrit et chaque morceau recopié ; 2. retire la version ; 3. ses calques gelés et son ouvert, du plus ancien au plus récent ;
+    /// `consolidate_into_base` ; les colonnes de chaque calque (`absorb_columns`, ids traduits par la table d'alias rendue) ; la base
+    /// remplacée ; 4. (D90) chaque fichier : son texte neuf, et les étendues (`apply_rendered`) ; 5. (D91) les noms des calques créés
+    /// dans la version, dans la portée de leur parent ; 6. (D78) chaque parent reconstruit reçoit l'étendue de l'ancien, qui la perd ;
+    /// 7. (D78) les arêtes à 0 d'un composé retiré (hors structure et nature) sont effacées, avec leur miroir :
+    /// `sources_in_family(symbole, référence)` ne rend plus l'occurrence remplacée.
     pub fn fold_into(&mut self, version_id: VersionId) -> Result<usize, TakalayaError> {
+        let mut rendered: Vec<(NodeId, crate::render::Out)> = Vec::new();
+        for file_node_id in self.version_files(version_id)? {
+            let renderer = Renderer::new(self, Some(file_node_id), Some(version_id), false)?;
+            rendered.push((file_node_id, renderer.render_file_recorded()?));
+        }
         let version = self.versions.remove(&version_id).ok_or(TakalayaError::NoVersion(version_id))?;
         let rebuilt_pairs: Vec<(NodeId, NodeId)> =
             version.frozen_rebuilt.into_iter().flatten().chain(version.open_rebuilt).collect();
+        let new_calques: Vec<(NodeId, NodeId, String)> = version.frozen_calques.into_iter().flatten().chain(version.open_calques).collect();
         let mut layers: Vec<Arc<Layer>> = version.frozen;
         let mut replaced_maps: Vec<FxHashMap<NodeId, NodeId>> = version.frozen_replaced;
         if !version.open.is_empty() {
             layers.push(freeze(version.open));
         }
         replaced_maps.push(version.open_replaced);
-        let mut texts: FxHashMap<NodeId, Box<str>> = FxHashMap::default();
-        for layer_texts in version.frozen_texts.into_iter().chain(std::iter::once(version.open_texts)) {
-            texts.extend(layer_texts); // le plus récent gagne
-        }
         let (mut merged_memory, alias) = consolidate_into_base(&self.memory, &layers)?;
         let translate = |node_id: NodeId| -> NodeId { *alias.get(&node_id).unwrap_or(&node_id) };
         for layer in &layers {
@@ -610,15 +646,22 @@ impl Takalaya {
         }
         self.memory = merged_memory;
         self.forget_rules(); // la version a pu écrire, retirer, modifier des règles (D85)
-        let texts: FxHashMap<NodeId, Box<str>> = texts.into_iter().map(|(node_id, text)| (translate(node_id), text)).collect();
         let mut retired_node_ids: Vec<NodeId> = Vec::new();
-        for replaced in replaced_maps {
-            let mut pairs: Vec<(NodeId, NodeId)> = replaced.into_iter().collect();
+        let mut replaced_old: FxHashSet<NodeId> = FxHashSet::default();
+        for replaced in &replaced_maps {
+            let mut pairs: Vec<(NodeId, NodeId)> = replaced.iter().map(|(&old_node_id, &new_node_id)| (old_node_id, new_node_id)).collect();
             pairs.sort_unstable();
-            for (old_node_id, new_node_id) in pairs {
-                self.apply_replacement(translate(old_node_id), translate(new_node_id), &texts)?;
+            for (old_node_id, _) in pairs {
+                replaced_old.insert(translate(old_node_id));
                 retired_node_ids.push(translate(old_node_id));
             }
+        }
+        for (file_node_id, out) in rendered {
+            self.apply_rendered(file_node_id, out, &replaced_old, &translate);
+        }
+        for (calque_node_id, parent_node_id, name) in new_calques {
+            let lang = self.lang;
+            self.symbols.denote_scoped(lang, &name, translate(parent_node_id), translate(calque_node_id))?;
         }
         // D78 : chaque parent neuf prend l'étendue (déjà décalée) de celui qu'il remplace, dans l'ordre de reconstruction
         for (old_parent_node_id, rebuilt_node_id) in rebuilt_pairs {
@@ -638,42 +681,152 @@ impl Takalaya {
         Ok(alias.len())
     }
 
-    /// apply_replacement — À quoi ça sert : écrire un remplacement dans le texte source de la base, et garder les étendues justes.
-    /// Exemple : `FORME_DATE = r"d:\d{4}-\d{2}-\d{2}"\n` (36 octets), le littéral (13, 35) remplacé par `r"d:\d{4}"` (10 octets) : la
-    /// ligne (0, 36) devient (0, 24) ; la ligne suivante (36, 56) devient (24, 44) ; le littéral perd son étendue, le remplaçant
-    /// reçoit (13, 23).
-    /// Ce qu'elle fait : rien si l'ancien nœud n'a pas d'étendue ou son fichier pas de texte. Sinon : le texte du remplaçant
-    /// (`text_of_in` : celui que la version lui a donné, sinon son nom, sinon son étendue) ; le texte réécrit (avant, remplaçant, après) ; δ = la différence de longueur ; pour chaque autre étendue du fichier :
-    /// commencée après la fin, décalée de δ ; englobante, sa fin décalée de δ ; finie avant le début, inchangée ; sinon (dedans, ou à
-    /// cheval) retirée. Puis l'ancien perd son étendue, le remplaçant reçoit la sienne, le fichier son texte neuf.
-    fn apply_replacement(&mut self, old_node_id: NodeId, new_node_id: NodeId, texts: &FxHashMap<NodeId, Box<str>>) -> Result<(), TakalayaError> {
-        let Some((file_node_id, start, end)) = self.memory.span(old_node_id) else {
-            return Ok(());
-        };
-        let Some(text) = self.memory.source(file_node_id) else {
-            return Ok(());
-        };
-        let new_text = self.text_of_in(new_node_id, texts)?;
-        let rewritten = format!("{}{}{}", &text[..start as usize], new_text, &text[end as usize..]);
-        let new_len = new_text.len() as i64;
-        let delta = new_len - (end as i64 - start as i64);
-        let shift = |offset: u32| -> u32 { (offset as i64 + delta) as u32 };
-        for (node_id, span_start, span_end) in self.memory.spans_in(file_node_id) {
-            if node_id == old_node_id || node_id == new_node_id {
-                continue;
-            }
-            if span_start >= end {
-                self.memory.set_span(node_id, file_node_id, shift(span_start), shift(span_end));
-            } else if span_start <= start && span_end >= end {
-                self.memory.set_span(node_id, file_node_id, span_start, shift(span_end));
-            } else if span_end > start {
-                self.memory.remove_span(node_id);
+    /// version_files — Ce qu'elle fait (D90) : les fichiers (calques à texte source) qu'une version réécrit : celui de chaque nœud
+    /// remplacé, de chaque nœud touché, de chaque nœud qui a reçu un texte, par id croissant.
+    fn version_files(&self, version_id: VersionId) -> Result<Vec<NodeId>, TakalayaError> {
+        let data = self.version_render_data(version_id)?;
+        let mut files: FxHashSet<NodeId> = FxHashSet::default();
+        let nodes = data.replacements.keys().chain(data.texts.keys()).chain(data.touched.iter());
+        for &node_id in nodes {
+            if let Some((file_node_id, _, _)) = self.memory.span(node_id)
+                && self.memory.source(file_node_id).is_some()
+            {
+                files.insert(file_node_id);
             }
         }
-        self.memory.remove_span(old_node_id);
-        self.memory.set_span(new_node_id, file_node_id, start, start + new_len as u32);
-        self.memory.set_source(file_node_id, &rewritten);
-        Ok(())
+        let mut files: Vec<NodeId> = files.into_iter().collect();
+        files.sort_unstable();
+        Ok(files)
+    }
+
+    /// apply_rendered — À quoi ça sert (D90) : après `fold_into`, le texte d'un fichier est celui que la version rendait, et chaque nœud
+    /// a l'étendue de l'endroit où il est écrit : l'arbre suit le texte, pour le neuf comme pour l'ancien.
+    /// Exemple : le paramètre neuf `strict` reçoit l'étendue de `strict: bool=False` ; `est_date` grandit d'autant ; la ligne suivante
+    /// est décalée ; le littéral remplacé de `FORME_DATE` perd la sienne.
+    /// Ce qu'elle fait : un nœud écrit (noté par le rendu) reçoit son endroit ; un ancien nœud remplacé perd son étendue ; un autre
+    /// nœud du fichier a son début et sa fin lus dans les morceaux recopiés (le début dans le morceau qui commence là, la fin dans
+    /// celui qui finit là) ; s'il n'y en a pas, il a disparu du texte : son étendue est retirée. Puis le texte neuf.
+    fn apply_rendered(&mut self, file_node_id: NodeId, out: crate::render::Out, replaced_old: &FxHashSet<NodeId>, translate: &dyn Fn(NodeId) -> NodeId) {
+        let mut placed: FxHashMap<NodeId, (u32, u32)> = FxHashMap::default();
+        let mut placed_order: Vec<NodeId> = Vec::new();
+        for &(node_id, start, end) in &out.records {
+            let node_id = translate(node_id);
+            if placed.insert(node_id, (start, end)).is_none() {
+                placed_order.push(node_id);
+            }
+        }
+        let segments = &out.segments;
+        let map_start = |position: u32| -> Option<u32> {
+            segments
+                .iter()
+                .find(|&&(_, source_start, length)| source_start <= position && position < source_start + length)
+                .or_else(|| segments.iter().find(|&&(_, source_start, length)| source_start + length == position))
+                .map(|&(out_start, source_start, _)| out_start + position - source_start)
+        };
+        let map_end = |position: u32| -> Option<u32> {
+            segments
+                .iter()
+                .find(|&&(_, source_start, length)| source_start < position && position <= source_start + length)
+                .or_else(|| segments.iter().find(|&&(_, source_start, _)| source_start == position))
+                .map(|&(out_start, source_start, _)| out_start + position - source_start)
+        };
+        for (node_id, start, end) in self.memory.spans_in(file_node_id) {
+            if placed.contains_key(&node_id) {
+                continue;
+            }
+            if replaced_old.contains(&node_id) {
+                self.memory.remove_span(node_id);
+                continue;
+            }
+            match (map_start(start), map_end(end.max(start))) {
+                (Some(new_start), Some(new_end)) if new_start <= new_end => self.memory.set_span(node_id, file_node_id, new_start, new_end),
+                (Some(new_start), _) if start == end => self.memory.set_span(node_id, file_node_id, new_start, new_start),
+                _ => self.memory.remove_span(node_id),
+            }
+        }
+        for node_id in placed_order {
+            let (start, end) = placed[&node_id];
+            self.memory.set_span(node_id, file_node_id, start, end);
+        }
+        self.memory.set_source(file_node_id, &out.text);
+    }
+
+    /// version_render_data — Ce qu'elle fait : ce que le rendu lit d'une version (D89) : remplacements, textes, parents
+    /// reconstruits (du plus ancien au plus récent), nœuds touchés.
+    pub(crate) fn version_render_data(&self, version_id: VersionId) -> Result<RenderData, TakalayaError> {
+        let version = self.version(version_id)?;
+        let rebuilt: Vec<(NodeId, NodeId)> = version.frozen_rebuilt.iter().flatten().chain(version.open_rebuilt.iter()).copied().collect();
+        let mut touched: FxHashSet<NodeId> = version.open_touched.clone();
+        for frozen_touched in &version.frozen_touched {
+            touched.extend(frozen_touched.iter().copied());
+        }
+        Ok(RenderData { replacements: self.version_replacements(version_id)?, texts: self.version_texts(version_id)?, rebuilt, touched })
+    }
+
+    // ════ D91 : les nœuds neufs d'une version ════
+
+    /// version_create_calque — À quoi ça sert (D91) : un calque neuf dans une version : la fonction que Cortex ajoute à `dates.py`.
+    /// Exemple : `version_create_calque(v, dates, fonction, "est_jour_strict")` rend #c ; à travers `v`, `calque_parent(c) = dates` et
+    /// `calque_type(c) = fonction` ; la base ne le voit pas ; après `fold_into`, `resolve_name("est_jour_strict", dates)` rend #c. Refus :
+    /// un parent hors du sous-arbre (`OutsideVersion`), qui n'est pas un calque (`NotACalque`), un type que le parent ne contient pas
+    /// (`Schema(TypeNotContained)`), un nom vide.
+    /// Ce qu'elle fait : les refus, lus à travers la version ; un id neuf (`IdSpace` de la façade), rendu existant dans l'ouvert ;
+    /// `dans→ parent`, `est→ calque`, `type→` écrits dans l'ouvert ; (calque, parent, nom) gardé avec l'ouvert.
+    pub fn version_create_calque(&mut self, version_id: VersionId, parent_node_id: NodeId, type_node_id: NodeId, name: &str) -> Result<NodeId, TakalayaError> {
+        if name.is_empty() {
+            return Err(crate::symbols::SymbolError::EmptyName.into());
+        }
+        {
+            let reader = self.version_reader(version_id)?;
+            if !reader.exists(parent_node_id) || !reader.exists(type_node_id) {
+                return Err(MemoryError::NENode.into());
+            }
+            if !is_calque(&reader, parent_node_id) {
+                return Err(TakalayaError::NotACalque(parent_node_id));
+            }
+            check_contains_rule(&reader, &uncached(&reader), parent_node_id, type_node_id, None)?;
+        }
+        self.check_version_node(version_id, parent_node_id)?;
+        let calque_node_id = self.ids.next();
+        let nature_family = self.families().nature;
+        let version = self.versions.get_mut(&version_id).ok_or(TakalayaError::NoVersion(version_id))?;
+        // les trois faits écrits ensemble dans l'ouvert : le calque n'est dans le sous-arbre qu'une fois son `dans→` posé
+        for (role_node_id, target_node_id) in [(DANS, parent_node_id), (EST, CALQUE), (TYPE, type_node_id)] {
+            for node_id in [calque_node_id, role_node_id, target_node_id] {
+                version.open.adds.touch(node_id);
+            }
+            version.open.adds.link(calque_node_id, nature_family, role_node_id, target_node_id, 1)?;
+        }
+        version.open_touched.insert(calque_node_id);
+        version.open_calques.push((calque_node_id, parent_node_id, name.to_string()));
+        Ok(calque_node_id)
+    }
+
+    /// version_occurrence_in — À quoi ça sert (D91) : une occurrence neuve écrite dans une version, distincte de toute autre : les deux
+    /// lectures neuves de `x` dans `f(x, x)` sont deux nœuds (D74), chacun avec sa future étendue.
+    /// Exemple : `version_occurrence_in(v, est_date, nom, &[(attribut:nom, «strict»), (attribut:contexte, «lecture»)])` rend
+    /// `nom{…, octet: −501234}`. Refus : ceux de `version_compound_in`.
+    /// Ce qu'elle fait : un id neuf de l'`IdSpace` (unique pour toujours : l'`IdSpace` est sauvé) ; le nombre négatif −id (`number`,
+    /// D45 : jamais l'octet d'un texte, qui est positif) ; la partie `(octet, nombre)` ajoutée ; `version_compound_in`.
+    pub fn version_occurrence_in(&mut self, version_id: VersionId, calque_node_id: NodeId, head_node_id: NodeId, parts: &[(NodeId, NodeId)]) -> Result<NodeId, TakalayaError> {
+        self.version(version_id)?;
+        let birth = self.ids.next();
+        let octet_node_id = self.number(&format!("-{birth}"))?;
+        let mut occurrence_parts = parts.to_vec();
+        occurrence_parts.push((OCTET, octet_node_id));
+        Ok(self.version_compound_in(version_id, calque_node_id, head_node_id, &occurrence_parts, 1)?.0)
+    }
+
+    /// version_retire — À quoi ça sert (D91) : un composé ne vaut plus dans la version (un fait d'exécuteur invalidé : le type relevé
+    /// sur un site d'appel d'une fonction que la version modifie) ; la base le garde ; `rewind_version` le rétablit.
+    /// Exemple : `version_retire(v, type_observé)` : à travers `v`, son compte est 0. Refus : un nœud qui n'est pas un composé
+    /// (`Memory(NENode)`), hors du sous-arbre (`OutsideVersion`).
+    /// Ce qu'elle fait : son arête de tête posée à 0 dans l'ouvert (`version_put`).
+    pub fn version_retire(&mut self, version_id: VersionId, compound_node_id: NodeId) -> Result<(), TakalayaError> {
+        let head_node_id = self.version_reader(version_id)?.head(compound_node_id).ok_or(MemoryError::NENode)?;
+        self.check_version_node(version_id, compound_node_id)?;
+        let structure_family = self.families().structure;
+        self.version_put(version_id, structure_family, (compound_node_id, KIND, head_node_id), 0)
     }
 
     // ════ lire à travers une version ════
@@ -847,62 +1000,18 @@ impl Takalaya {
         Some(1 + text.as_bytes()[..start as usize].iter().filter(|&&byte| byte == b'\n').count() as u32)
     }
 
-    /// text_of_in — À quoi ça sert : le texte qu'un nœud remplaçant écrit dans un fichier : son nom (un littéral, un identifiant), sinon
-    /// le texte de son étendue (du code déplacé). takalaya ne sait pas écrire du Python : un remplaçant sans texte est refusé.
-    /// Exemple : `text_of_in(motif2, &vide)` rend `r"d:\d{4}"` ; un composé neuf sans nom ni étendue rend `Err(NoText(id))`, sauf si
-    /// la version lui a donné un texte (`version_set_text`, D74) : `text_of_in(nombre1, &{nombre1: "nombre"})` rend « nombre ».
-    /// Ce qu'elle fait : le texte donné par la version, sinon `name`, sinon l'étendue lue dans le texte source de son fichier, sinon
-    /// `NoText`.
-    fn text_of_in(&self, node_id: NodeId, texts: &FxHashMap<NodeId, Box<str>>) -> Result<String, TakalayaError> {
-        if let Some(text) = texts.get(&node_id) {
-            return Ok(text.to_string());
-        }
-        if let Some(name) = self.name(node_id) {
-            return Ok(name.to_string());
-        }
-        if let Some((file_node_id, start, end)) = self.memory.span(node_id)
-            && let Some(text) = self.memory.source(file_node_id)
-        {
-            return Ok(text[start as usize..end as usize].to_string());
-        }
-        Err(TakalayaError::NoText(node_id))
-    }
-
-    /// render_source — À quoi ça sert : le texte d'un fichier tel qu'une version le voit (F7) : le texte source où chaque nœud
-    /// remplacé dans la version est remplacé par le texte de son remplaçant ; tout le reste garde ses octets, commentaires et blancs
-    /// compris. C'est ce qui rend l'aller-retour exact : sans version, `render_source(f, None)` rend `f` octet pour octet.
-    /// Exemple : après `version_replace(v, motif1, motif2)`, `render_source(dates, Some(v))` ne change que les octets du motif ;
-    /// `render_source(dates, Some(w))` (une version posée sur un autre fichier) rend le fichier d'origine. Refus : un calque sans texte
-    /// (`NoSource`), une version inconnue (`NoVersion`), un remplaçant sans texte (`NoText`).
-    /// Ce qu'elle fait : 1. le texte source ; 2. les remplacements de la version dont l'ancien nœud a une étendue dans ce fichier, en
-    /// (début, fin, remplaçant) ; 3. triés par début, puis par fin décroissante ; une étendue qui commence avant la fin de la
-    /// précédente prise est sautée (le plus englobant gagne) ; 4. l'épissure : les octets entre les étendues, puis le texte de chaque
-    /// remplaçant (`text_of_in`, avec les textes de la version).
+    /// render_source — À quoi ça sert : le texte d'un fichier tel qu'une version le voit (F7, D89) : le texte source où chaque nœud
+    /// remplacé est écrit par son remplaçant, chaque nœud dont la version a changé les parties réécrit au plus près, chaque nœud neuf
+    /// écrit par la règle de son type (D87) ; tout le reste garde ses octets, commentaires et blancs compris. Sans version,
+    /// `render_source(f, None)` rend `f` octet pour octet.
+    /// Exemple : après `version_replace(v, motif1, motif2)`, `render_source(dates, Some(v))` ne change que les octets du motif ; après
+    /// l'ajout du paramètre#2 `strict` à `est_date`, la ligne `def est_date(base: str, strict: bool=False) -> bool:` seule change.
+    /// Refus : un calque sans texte (`NoSource`), une version inconnue (`NoVersion`), un nœud neuf sans texte, sans nom et sans gabarit
+    /// (`NoText`).
+    /// Ce qu'elle fait : le texte source sans version ; sinon `Renderer::render_file` (render.rs).
     pub fn render_source(&self, file_calque_node_id: NodeId, version_id: Option<VersionId>) -> Result<String, TakalayaError> {
         let text = self.memory.source(file_calque_node_id).ok_or(TakalayaError::NoSource(file_calque_node_id))?;
-        let (replacements, texts) = match version_id {
-            Some(version_id) => (self.version_replacements(version_id)?, self.version_texts(version_id)?),
-            None => (FxHashMap::default(), FxHashMap::default()),
-        };
-        let mut pieces: Vec<(u32, u32, NodeId)> = replacements
-            .iter()
-            .filter_map(|(&old_node_id, &new_node_id)| match self.memory.span(old_node_id) {
-                Some((span_file_node_id, start, end)) if span_file_node_id == file_calque_node_id => Some((start, end, new_node_id)),
-                _ => None,
-            })
-            .collect();
-        pieces.sort_by(|left, right| left.0.cmp(&right.0).then(right.1.cmp(&left.1)).then(left.2.cmp(&right.2)));
-        let mut rendered = String::with_capacity(text.len());
-        let mut cursor: u32 = 0;
-        for (start, end, new_node_id) in pieces {
-            if start < cursor {
-                continue;
-            }
-            rendered.push_str(&text[cursor as usize..start as usize]);
-            rendered.push_str(&self.text_of_in(new_node_id, &texts)?);
-            cursor = end;
-        }
-        rendered.push_str(&text[cursor as usize..]);
-        Ok(rendered)
+        let Some(version_id) = version_id else { return Ok(text.to_string()) };
+        Ok(Renderer::new(self, Some(file_calque_node_id), Some(version_id), false)?.render_file()?.text)
     }
 }

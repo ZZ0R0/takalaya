@@ -1,4 +1,4 @@
-//! Le VOCABULAIRE du moteur : les 38 réservés (D84) — ce que takalaya écrit ou lit par son id, ids par construction (D51, D52, D54).
+//! Le VOCABULAIRE du moteur : les 39 réservés (D84, D87) — ce que takalaya écrit ou lit par son id, ids par construction (D51, D52, D54).
 //! Aucune famille ici (D58) : les numéros de famille appartiennent à la base, choisis par celui qui la remplit (`Families`, dans le
 //! `Layout`). `memory/` ne connaît rien de tout ça : il reçoit des numéros.
 //!
@@ -59,7 +59,9 @@ pub const OFFICE_SUPERIEUR: NodeId = 35; //  le rôle du plus grand d'une compar
 pub const OFFICE_INFERIEUR: NodeId = 36; //  le rôle du plus petit
 pub const OFFICE_AXE: NodeId = 37; //        le rôle de l'axe de la comparaison
 pub const OFFICE_MESURE: NodeId = 38; //     le rôle qui porte le nombre d'une quantité (`compare`, `quantities`)
-pub const RESERVED_COUNT: NodeId = 38;
+// la dixième sorte de règle (D87) 39 : après les offices, pour que les 38 premiers ids ne bougent pas
+pub const RENDU: NodeId = 39; //          comment s'écrit un nœud de ce type : `règle{sorte: rendu, pour: «gabarit», dans: T}`
+pub const RESERVED_COUNT: NodeId = 39;
 
 /// is_reserved_role — À quoi ça sert : « ce réservé est-il un rôle ? » : `Takalaya::new` déclare `rôle` les rôles réservés.
 /// Exemple : `is_reserved_role(KIND)` vrai ; `is_reserved_role(NOTION)` faux ; `is_reserved_role(DANS)` vrai ; `is_reserved_role(CALQUE)`
@@ -70,11 +72,12 @@ pub fn is_reserved_role(node_id: NodeId) -> bool {
     matches!(node_id, KIND | EST | TYPE) || (DANS..=EXCEPTION).contains(&node_id) || (SORTE..=POUR).contains(&node_id)
 }
 
-/// is_rule_sort — À quoi ça sert (D82) : les neuf sortes de règle, les seules que `write_rule` écrit.
-/// Exemple : `is_rule_sort(ACCEPTE)` vrai ; `is_rule_sort(PUIS)` vrai ; `is_rule_sort(DANS)` faux ; `is_rule_sort(OFFICE_AXE)` faux.
-/// Ce qu'elle fait : la plage 24..=32.
+/// is_rule_sort — À quoi ça sert (D82, D87) : les dix sortes de règle, les seules que `write_rule` écrit.
+/// Exemple : `is_rule_sort(ACCEPTE)` vrai ; `is_rule_sort(PUIS)` vrai ; `is_rule_sort(RENDU)` vrai ; `is_rule_sort(DANS)` faux ;
+/// `is_rule_sort(OFFICE_AXE)` faux.
+/// Ce qu'elle fait : la plage 24..=32, et `rendu` (39).
 pub fn is_rule_sort(node_id: NodeId) -> bool {
-    (CONTIENT..=OFFICE).contains(&node_id)
+    (CONTIENT..=OFFICE).contains(&node_id) || node_id == RENDU
 }
 
 /// is_office — À quoi ça sert (D83) : les six offices, les seules cibles d'une règle `office`.
@@ -86,7 +89,8 @@ pub fn is_office(node_id: NodeId) -> bool {
 
 /// is_kernel — À quoi ça sert : « ce nœud est-il du noyau ? » : un rôle du noyau (`dans`, `octet`, `type`…) passe toujours la
 /// vérification d'un schéma — l'ancrage `dans` est dans chaque composé écrit dans un calque.
-/// Exemple : `is_kernel(DANS)` vrai ; `is_kernel(OCTET)` vrai ; `is_kernel(39)` faux (le premier nœud d'une base neuve).
+/// Exemple : `is_kernel(DANS)` vrai ; `is_kernel(OCTET)` vrai ; `is_kernel(RENDU)` vrai ; `is_kernel(40)` faux (le premier nœud d'une
+/// base neuve).
 /// Ce qu'elle fait : vrai pour un id de 1 à `RESERVED_COUNT`.
 pub fn is_kernel(node_id: NodeId) -> bool {
     (1..=RESERVED_COUNT).contains(&node_id)

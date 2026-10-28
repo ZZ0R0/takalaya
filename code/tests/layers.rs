@@ -13,8 +13,8 @@ use takalaya::reserved::{DANS, KIND, OCTET, REGLE};
 /// La disposition des calques de test : les familles du remplisseur, et le rôle de tête du vocabulaire.
 const TEST_LAYOUT: Layout = Layout { families: FAMILIES, kind: KIND, anchor: DANS, occurrence: OCTET, rule: REGLE };
 /// Le rôle `assoc` de ces bases : D84 ne le réserve plus ; chaque base de ce fichier le crée en premier (`role("assoc")`), il reçoit
-/// le premier id libre d'une base neuve, 39.
-const ASSOC: u32 = 39;
+/// le premier id libre d'une base neuve, 40 (D87).
+const ASSOC: u32 = 40;
 use takalaya::Takalaya;
 
 fn base() -> (Takalaya, u32, u32, u32, u32) {

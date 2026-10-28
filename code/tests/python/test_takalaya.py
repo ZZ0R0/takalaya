@@ -337,4 +337,42 @@ def test_regles_recette():
     assert a.rules_of(recette) == m.rules_of(recette) and a.rule(quatre) == m.rule(quatre) and a.offices(NEGATION) == m.offices(NEGATION)
     os.remove(p)
 
-for t in (t10_01, t10_02, t10_03, t10_04_scope, t10_05_walk, t10_10, test_archive, test_calques, test_occurrences_et_portee, test_regles_recette): t(); print(t.__name__, "ok")
+def test_rendu():
+    """D87 à D91 à travers le pont : une recette écrite par les gabarits de `schéma:recette` (aucune ligne de Rust ne la connaît) ; une
+    version ajoute une étape à un texte existant : seul ce qu'il faut change, `rewind_version` rend le texte, `fold_into` donne à
+    l'étape neuve l'étendue de son texte."""
+    m = tk.Takalaya("fr", **FAMILIES)
+    RENDU = m.vocabulary_id("rendu")
+    assert RENDU == 39
+    s = m.declare_schema("schéma:recette")
+    recette, etape = m.declare_type(s, "recette"), m.declare_type(s, "étape")
+    titre, texte, contenu = m.declare_role(s, "attribut:titre"), m.declare_role(s, "attribut:texte"), m.declare_role(s, "étape")
+    m.add_rule(recette, RENDU, pour=m.intern("# {attribut:titre}{étape/}"))
+    m.add_rule(etape, RENDU, pour=m.intern("\\n- {attribut:texte}"))
+    source = "# Crêpes\n- mélanger\n- cuire\n"
+    fichier = m.create_calque(None, recette, "crepes.md")
+    m.set_source(fichier, source); m.set_span(fichier, fichier, 0, len(source.encode()))
+    m.accumulate(fichier, titre, m.intern("Crêpes"), 1)
+    def ligne(calque, mot):
+        debut = source.encode().index(mot.encode())
+        return m.occurrence_in(calque, etape, [(texte, m.intern(mot))], fichier, debut, debut + len(mot.encode()))
+    melanger, cuire = ligne(fichier, "mélanger"), ligne(fichier, "cuire")
+    # les spans des étapes couvrent « - mot »
+    for n in (melanger, cuire):
+        _, d, f = m.span(n); m.set_span(n, fichier, d - 2, f)
+    un, deux, trois = (m.ranked_role(contenu, k) for k in (1, 2, 3))
+    m.accumulate(fichier, un, melanger, 1); m.accumulate(fichier, deux, cuire, 1)
+    assert m.render_rules(fichier) == "# Crêpes\n- mélanger\n- cuire"
+    v = m.open_version(fichier)
+    reposer = m.version_occurrence_in(v, fichier, etape, [(texte, m.intern("laisser reposer"))])
+    assert m.render_rules(reposer, v) == "- laisser reposer"
+    m.version_set(v, fichier, deux, cuire, 0); m.version_accumulate(v, fichier, deux, reposer, 1); m.version_accumulate(v, fichier, trois, cuire, 1)
+    attendu = "# Crêpes\n- mélanger\n- laisser reposer\n- cuire\n"
+    assert m.render_source(fichier, v) == attendu and m.render_source(fichier) == source
+    m.commit_version(v); m.rewind_version(v); assert m.render_source(fichier, v) == attendu
+    w = m.open_version(fichier); m.version_set(w, fichier, un, melanger, 0); m.rewind_version(w); assert m.render_source(fichier, w) == source
+    m.fold_into(v)
+    _, d, f = m.span(reposer)
+    assert m.source(fichier) == attendu and attendu.encode()[d:f].decode() == "- laisser reposer"
+
+for t in (t10_01, t10_02, t10_03, t10_04_scope, t10_05_walk, t10_10, test_archive, test_calques, test_occurrences_et_portee, test_regles_recette, test_rendu): t(); print(t.__name__, "ok")

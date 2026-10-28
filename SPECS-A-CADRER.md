@@ -2097,3 +2097,157 @@ lecture atomique, puis, dans une base de prose, le rôle général et `est→ ca
 demandent pour chaque partie si le rôle a des valeurs fermées (`takes_closed_values`), là où elles lisaient une liste figée de six
 rôles ; le moteur seul, lui, est à +4 %. **Le traducteur de Cortex** (873 682 opérations, 1 550 règles-nœuds) : 4,7 s avant, 3,8 à 4,0 s
 après (le cache des règles résolues) ; la comparaison de portée (113 175 résolutions) 0,84 → 0,80 s.
+
+# 14. Le rendu par les règles et les écritures de structure dans une version (28 octobre 2026) — D87 à D91
+
+> Décidé par l'utilisateur le 28 octobre 2026 (`Cortex/docs/PLAN-AGENT.md` §8.4, point 2) : **monde B** — le modèle de Cortex voit
+> les nœuds (id, type, parties, nom) et écrit des **opérations** dans une version (remplacer, créer, retirer, renommer) ; **takalaya
+> rend le texte**. Jusqu'ici takalaya ne savait recopier que du texte existant : un nœud neuf sans texte rendait `NoText` (D70).
+> Exigences de l'utilisateur, permanentes : extensible sans Rust (les règles d'écriture d'un langage sont des données de son schéma),
+> déterministe (mêmes opérations → mêmes octets), granulaire (chaque règle a son id, se lit, se modifie, se retire). Les décisions
+> ci-dessous sont la réalisation de cette décision par l'assistant ; leur état est noté à chacune. Le plan, côté Cortex :
+> `Cortex/docs/PLAN-AGENT.md` §11.
+
+## D87 — La sorte de règle `rendu` (réservé 39) : un gabarit par type, en donnée `✅` (réalisation de §8.4 point 2)
+
+**Le défaut, sur un cas réel.** Dans une version posée sur `poc/ingestion/dates.py`, Cortex crée le paramètre `strict: bool = False`
+d'`est_date` : un composé `paramètre{nom: «strict», annotation: «bool», défaut: «False»}` neuf. Il n'a ni nom, ni étendue, ni texte
+donné par `version_set_text` : `render_source` le refuse (`NoText`, D70). takalaya ne sait pas comment s'écrit un paramètre.
+
+**La règle.**
+1. Une dixième sorte de règle, **`rendu`**, réservée (id 39, à la suite des 38 de D84 ; le premier mot d'une base neuve reçoit 40) :
+   `règle{sorte: rendu, pour: «gabarit», dans: T}`, rangée dans le calque du type T qu'elle écrit (D79). `pour` vise une notion de
+   la langue des textes dont le nom est le **gabarit** : un texte court qui dit comment écrire un nœud de type T à partir de ses parties
+   (D88). Pas de `cible`, pas de bornes.
+2. **Un gabarit par type** : la clé de la règle est (`rendu`, rien) — la valeur ne compte pas dans la clé (D81) ; le plus proche
+   ancêtre qui en a une gagne (un sous-type sans gabarit s'écrit comme son parent). Un second gabarit actif dans le même calque est
+   refusé (`SchemaError::TemplateTaken { calque, rule }`) : on retire l'ancien (`retire_rule`) puis on écrit le neuf — pas de
+   remplacement caché.
+3. **Vérifié à l'écriture** (D82) : le gabarit se lit (sa syntaxe, D88), et chaque rôle et chaque type qu'il nomme existe dans le
+   schéma du type (le calque du type, ses ancêtres de rangement, puis le schéma) ; sinon `SchemaError::BadTemplate { rule_anchor,
+   message }`, sans rien écrire.
+4. **Lu par la résolution** : `Resolved` gagne `template : Option<NodeId>` (la notion du gabarit) ; la base le sert par le cache des
+   règles résolues (D86), une version le résout sans cache.
+
+**Pourquoi une sorte de règle, et pas autre chose.** (a) Une valeur propre du type (`declare_value`, D80) n'a pas de rôle qui dise à
+quoi elle sert : le moteur devrait la chercher par son nom. (b) Un office (D83) désigne un rôle qui joue une fonction du moteur ; un
+gabarit n'est pas un rôle. (c) Un gabarit fait de nœuds (un composé par morceau) serait plus granulaire, mais un type Python a 3 à
+20 morceaux : 73 types en feraient environ 700 nœuds pour un gain nul (on modifie un gabarit en entier). La règle-nœud D79 a déjà
+tout le reste : un id, un compte, la lecture à travers une version, l'héritage, la copie déterministe. Le réservé suit D62 / D84 : le
+moteur lit cette sorte par son id.
+
+**Exemple.** `schéma:python`, type `renvoi` : `règle{sorte: rendu, pour: «\nreturn[ {valeur}]», dans: renvoi}` ; `resolve(renvoi)
+.template` rend la notion du gabarit.
+
+## D88 — Le langage des gabarits `✅` (réalisation) · ses choix d'écriture de Python `🔸` (proposés : calqués sur `ast.unparse`)
+
+Un gabarit est un texte, lu morceau par morceau. Il ne contient rien de propre à un langage : les mots-clés, les séparateurs, les
+priorités sont dans le texte du gabarit, écrit par le schéma (pour Python, `Cortex/poc/code_python/schema.py`).
+
+**Les morceaux.**
+- **Texte** : recopié. Échappements : `\{ \} \[ \] \\ \% \|` ; **`\n`** = un saut de ligne suivi de l'indentation courante ;
+  **`\N`** = un saut de ligne seul (la ligne vide avant un `def`).
+- **`{R}`** : la partie de rôle R (son rendu). **`{R1|R2}`** : la première présente. Si R a des rangs, `{R}` est son premier élément.
+  Une partie qui vise une notion sans gabarit (un mot, un nombre) s'écrit par son nom : `{attribut:nom}` écrit « base ».
+- **`{R*SEP}`** : la liste R (la partie R, puis R#1, R#2… par rang croissant), éléments séparés par SEP (texte). **`{R/IND}`** : la
+  liste en bloc, l'indentation augmentée de IND pour chaque élément. **`{R%GAB}`** et **`{R%GAB%SEP}`** : chaque élément écrit par le
+  sous-gabarit GAB, où `{.}` est l'élément et `{S#.}` la partie S de même rang (les clés d'un dictionnaire, les opérateurs d'une
+  comparaison). **`{R×TEXTE}`** : TEXTE répété autant de fois que vaut le nombre visé (les points de `from .. import`).
+- **Options d'une partie**, avant la forme de liste : **`»mode`** passe un mode à l'enfant (`elif`, `indice`) ; **`@N`** donne la
+  priorité de contexte N à l'enfant ; `@#` sa propre priorité, `@#+K` la sienne plus K, `@N+` N plus le rang de l'élément.
+- **`[ … ]`** : un groupe, écrit seulement si chaque partie qu'il nomme directement est présente : `[ -> {retour}]`.
+- **`{?COND}…{:}…{;}`** : la condition (sinon facultatif ; `{.}` est l'élément courant d'un sous-gabarit, d'où `{;}` pour la fin). COND : `R` (présente), `!R`, `R=V`, `R≠V` (le nom de la cible), `R~T` (une
+  seule cible, de type T), `#R=K` (K éléments), `»mode` (le mode reçu), `←TERME` / `→TERME` (le même terme sur l'élément précédent /
+  suivant de la liste où le nœud est écrit), `R.S=V` (la partie S de la cible de R) ; `&` (et) lie plus fort que `|` (ou).
+- **`{#N}`** ou **`{#R V1=N1 V2=N2 …}`** : la priorité du nœud (fixe, ou selon le nom de sa partie R). Un nœud est mis entre `(` et
+  `)` quand la priorité de contexte que son parent lui donne dépasse la sienne — la règle de `ast.unparse` (`require_parens`).
+  **`{@N}`** : la priorité de contexte par défaut des parties de ce gabarit (0 sinon : jamais de parenthèses).
+- **`{$}`** : le nom du nœud lui-même (un dossier, un calque).
+
+**Exemple, avec des valeurs réelles** (les gabarits de `schéma:python`, `poc/code_python/schema.py`) :
+- `fonction` : `{@4}\N{décorateur%\n@{.}}\n{?attribut:asynchrone=True}async {;}def {nom}({paramètre*, })[ -> {retour}]:{corps/    }` ;
+- `paramètre` : `{?attribut:sorte=étoile}*{;}{?attribut:sorte=double_étoile}**{;}{?attribut:sorte=mot_clé_seul&←attribut:sorte≠mot_clé_seul&←attribut:sorte≠étoile}*, {;}{nom}[: {annotation}][={défaut}]{?attribut:sorte=positionnel_seul&→attribut:sorte≠positionnel_seul}, /{;}` ;
+- `opération_binaire` : `{#attribut:opérateur +=13 -=13 *=14 …}{gauche@#} {attribut:opérateur} {droite@#+1}` (`**` : à droite).
+
+**Les parties d'un calque** sont ses liens comptés (D62) moins les projections des composés qui le contiennent : une lambda en
+valeur d'une affectation reçoit `lambda →valeur→ affectation` (la projection, D44) ; une tête est un type du schéma, une partie ne
+l'est jamais : le rendu saute les liens vers un type (mesuré : sans ce filtre, 94 fichiers de `poc/` sur 185 changeaient de sens).
+Le paramètre neuf de D87 s'écrit `strict: bool=False` : l'espace autour du `=` est celle d'`ast.unparse` (`🔸` : PEP 8 met
+`strict: bool = False` quand il y a une annotation ; changer le gabarit de `paramètre` suffit, aucune ligne de Rust).
+
+**Ce que le moteur ne fait pas** : il ne connaît ni Python ni aucun langage ; il n'échappe aucune chaîne (le texte d'un littéral est
+une donnée du nœud, `attribut:texte`) ; il ne place pas les commentaires d'un nœud neuf (un commentaire est une partie qu'aucun
+gabarit Python ne nomme : un nœud écrit par les règles seules les perd — compté côté Cortex).
+
+## D89 — Le rendu d'un nœud dans une version : le texte existant d'abord, la règle pour le neuf, la réécriture minimale pour le modifié `✅`
+
+**La règle** (`render.rs`, appelée par `render_source`) :
+1. **Un nœud existant** (une étendue dans le texte de la base) garde son texte source, octet pour octet, où chaque descendant
+   modifié est réécrit (l'épissure de D70).
+2. **Un nœud remplacé** (`version_replace`) s'écrit par son remplaçant : le texte donné (`version_set_text`), sinon son nom, sinon son
+   étendue (du code déplacé), sinon **sa règle** (D87).
+3. **Un nœud neuf** s'écrit par la règle de son type ; ses parties existantes y gardent leur texte (règle 1), ses parties neuves sont
+   écrites par leur propre règle. La priorité et l'indentation du contexte viennent du parent (le gabarit du parent dit la priorité
+   qu'il donne à cette partie ; l'indentation est celle de la ligne où le nœud est écrit).
+4. **Un nœud existant dont les parties ont changé dans la version** — un calque dont la version a ajouté ou retiré un lien de
+   structure (le paramètre#2 d'`est_date`), ou un composé remplacé par un composé de même type (un argument ajouté à un appel) — est
+   **réécrit au plus près** : son gabarit, lu sur la base et sur la version, donne deux suites (texte, partie, texte, partie…) ; les
+   parties communes (le même nœud, ou son remplaçant, ou son parent reconstruit par D78) servent d'ancres et gardent leur texte ;
+   entre deux ancres, si rien n'a changé, le texte source est recopié (blancs et commentaires compris) ; si des parties sont
+   ajoutées au bord d'une ancre, le texte source est recopié et la partie neuve écrite à côté, avec le séparateur du gabarit ; sinon
+   le morceau entre les deux ancres est écrit par le gabarit (sa mise en forme d'origine est perdue, là seulement).
+5. `render_rules(nœud, version)` : le nœud écrit par les **seules règles**, sans aucun texte source (la mesure de ce que les règles
+   savent écrire).
+
+**Exemple** (le cas de D87). `est_date` : `def est_date(base: str) -> bool:`. La version ajoute le lien `paramètre#2 → strict`. Les
+deux suites : base `def ` NOM `(` P1 `) -> ` RET `:` …, version `def ` NOM `(` P1 `, ` P2 `) -> ` RET `:` … ; entre les ancres P1 et
+RET, la version a ajouté `, ` P2 au bord de P1 : le texte source `) -> ` est recopié après : `def est_date(base: str, strict:
+bool=False) -> bool:` ; le reste du fichier ne bouge pas d'un octet.
+
+## D90 — `fold_into` donne une étendue à chaque nœud écrit : l'arbre suit le texte, pour le neuf aussi `✅`
+
+**Le défaut.** D70 donnait une étendue au seul remplaçant, et retirait celles qui tombaient dans la zone réécrite. Avec la réécriture
+au plus près (D89 point 4), la zone réécrite est la fonction entière : toutes les étendues d'`est_date` auraient été retirées, et une
+seconde opération sur `est_date` n'aurait plus trouvé son texte.
+
+**La règle.** `fold_into` rend chaque fichier touché par le même code que `render_source`, en notant (a) l'endroit du texte neuf où
+chaque nœud a été écrit (existant, remplaçant, neuf, à tous les étages) et (b) chaque morceau de texte source recopié tel quel. Puis :
+un nœud écrit reçoit son endroit ; un nœud qui n'a pas été écrit mais tombe dans un morceau recopié est décalé avec lui (son début
+et sa fin lus dans le morceau) ; un nœud remplacé perd son étendue ; tout autre nœud du fichier la perd (il a disparu du texte) ; puis
+D78 (le parent reconstruit prend l'étendue de l'ancien). Le texte neuf devient le texte source du fichier.
+
+**Exemple.** Après `fold_into` de la version de D89 : `span(P2)` = l'endroit de `strict: bool=False`, `span(nom de strict)` = celui de
+`strict`, `span(est_date)` grandit de 20 octets, la ligne suivante est décalée de 20 octets ; `render_source(dates)` = le texte neuf.
+
+## D91 — Les nœuds neufs d'une version : `version_create_calque`, `version_occurrence_in`, `version_retire` `✅`
+
+**Le défaut.** Une version ne pouvait créer ni calque (une fonction neuve) ni occurrence distincte : deux lectures neuves de `x`
+dans `f(x, x)` écrites par `version_compound_in` sont le même composé (D42) ; et aucun composé ne pouvait y être retiré sauf une
+règle (`version_retire_rule`).
+
+**La règle.**
+1. `version_create_calque(v, parent, type, nom)` : un id neuf, `est→ calque`, `type→`, `dans→ parent` dans la version (la règle
+   `contient` vérifiée à travers la version) ; le nom est gardé avec la version et dénoté dans la portée du parent à `fold_into`
+   (la portée n'est pas versionnée, D78) ; `rewind_version` l'oublie.
+2. `version_occurrence_in(v, calque, tête, parties)` : le composé avec la partie `octet` (D74) d'un nombre **négatif**, −(un id
+   neuf de l'`IdSpace`) : unique pour toujours (l'`IdSpace` est sauvé), jamais égal à l'octet d'un texte (un octet est positif). Deux
+   lectures neuves de `x` sont deux nœuds ; `fold_into` leur donne leurs étendues (D90).
+3. `version_retire(v, composé)` : son compte posé à 0 dans la version (un fait d'exécuteur invalidé, PLAN-AGENT §11) ; ce qui le
+   visait le voit retiré ; `rewind_version` le rétablit.
+
+**Exemple.** Le `strict` lu dans `if strict:` est `version_occurrence_in(v, est_date, nom, [(attribut:nom, «strict»),
+(attribut:contexte, «lecture»)])` = `nom{…, octet: −501234}` ; le paramètre `strict` en est un autre.
+
+**Codé et mesuré (28 octobre 2026, pas 13 de l'étape 11)** : `src/render.rs` (le moteur : gabarits lus, rendu par les règles, réécriture
+au plus près, endroits notés pour `fold_into`) ; `version.rs` (`render_source` et `fold_into` par le moteur, D91) ; `schema.rs` (la
+sorte `rendu`, `Resolved.template`, `BadTemplate`, `TemplateTaken`) ; réservé 39 ; pont Python (`render_rules`, `render_node`,
+`version_create_calque`, `version_occurrence_in`, `version_retire`). Tests : T11.30 (JSON et XML écrits par leurs seuls gabarits),
+T11.31 (priorités : `(1 + 2) * 3`, `1 + 2 * 3`, `1 + (2 + 3)` ; héritage ; refus), T11.32 (paramètre et instruction neufs dans une
+version : texte exact, `rewind`, étendues après `fold_into`), T11.33 (fonction neuve nommée à `fold_into`, seconde version sur un nœud
+né dans la première, remplacement réécrit au plus près) ; Python `test_rendu`. Tous les tests d'avant passent inchangés (dont T11.14,
+T11.20, T11.24 : les étendues de `fold_into` lues désormais dans les morceaux recopiés, D90), sauf trois nombres de réservés (T2.1 :
+39 noms ; le premier mot reçoit 40 ; la référence de T9.4, dans le dossier temporaire, supprimée).
+**Sur les 186 fichiers de `poc/` et `test_takalaya.py`** (Cortex `poc/code_python/rendu_regles.py`, PLAN-AGENT §11.2) : écrits par les
+seuls gabarits, **186 / 186 ont le même arbre `ast` que l'original** ; 127 / 186 ont le texte d'`ast.unparse` (littéraux de la
+source) caractère pour caractère, les 59 autres ne diffèrent que dans des f-strings (deux f-strings collées écrites en une, les
+expressions intérieures écrites par les règles) ; rendu des 186 fichiers : 0,63 s (1,8 µs par nœud).

@@ -633,6 +633,17 @@ déterministe. Les chiffres dans D86.
 
 ---
 
+## Pas 13 — Le rendu par les règles (D87 à D91)
+
+> **Fait le 28 octobre 2026** (décision de l'utilisateur, `Cortex/docs/PLAN-AGENT.md` §8.4 point 2 : monde B, takalaya rend le texte).
+
+`src/render.rs` : la sorte de règle `rendu` (réservé 39) range dans le calque d'un type le gabarit qui écrit un nœud de ce type
+(D87, D88) ; `render_source` et `fold_into` passent par le moteur : un nœud existant garde son texte, un neuf est écrit par sa règle, un
+modifié est réécrit au plus près (D89) ; `fold_into` donne une étendue à chaque nœud écrit (D90) ; une version crée des calques et des
+occurrences distinctes, et retire un composé (D91). Tests T11.30 à T11.33 (`tests/rendu.rs`), Python `test_rendu`.
+
+---
+
 ## Fin d'étape
 
 - [x] `cargo test` entier : 155 verts, 10 ignorés (les tests de performance, verts en release) ; `cargo clippy` 0 avec et sans
@@ -647,6 +658,8 @@ déterministe. Les chiffres dans D86.
 - [x] Pas 9 à 12 (D79 à D86 ; D77 remplacé) : `cargo test` 166 verts, 11 ignorés (les tests de performance, dont T5.21, verts en
       release) ; clippy 0 avec et sans `--features python` ; `test_takalaya.py` 10/10 ; `poc/tests -k code_python` 35 verts ; mesures
       en alternance avec le binaire d'avant le pas 9 dans D86 — le 28 octobre 2026 dans la nuit.
+- [x] Pas 13 (D87 à D91) : `cargo test` 170 verts, 11 ignorés ; clippy 0 avec et sans `--features python` ; `test_takalaya.py`
+      11/11 ; `poc/tests -k code_python` 38 verts — le 28 octobre 2026.
 - [x] D61 à D73 dans `SPECS-A-CADRER.md`, avec les mesures avant / après de D61 (trois binaires en alternance).
 - [ ] La bascule de Cortex (les `.rkyv` d'avant le pas 1 ne se relisent plus ; le module V3 n'est pas installé dans `Cortex/.venv`) :
       à faire au moment convenu avec l'utilisateur — un entraînement tournait sur les bases actuelles le 27 octobre au soir.

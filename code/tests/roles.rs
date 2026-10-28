@@ -28,7 +28,7 @@ fn t2_01_reserved_ids_by_construction() {
     assert_eq!(t.vocabulary_id("contient"), Some(24));
     assert_eq!(t.vocabulary_id("office"), Some(32));
     assert_eq!(t.vocabulary_id("office:mesure"), Some(38));
-    assert_eq!(RESERVED.len(), 38);
+    assert_eq!(RESERVED.len(), 39);
     for prose_name in ["assoc", "is_a", "polarité", "verbe", "non", "axe", "dénote", "alias", "unique"] {
         assert_eq!(t.vocabulary_id(prose_name), None, "{prose_name} n'est plus réservé");
     }
@@ -38,7 +38,7 @@ fn t2_01_reserved_ids_by_construction() {
     assert_eq!(t.id("kind"), None);        // D55 : un nom du vocabulaire n'est pas un mot des textes
     assert_eq!(t.notion_count(), 0);            // les réservés ne comptent pas comme notions de l'utilisateur
     assert_eq!(t.global_links_count(), 0);      // ni leurs natures comme liens de profil
-    assert_eq!(t.allocated(), 39);              // le premier mot d'une base neuve reçoit 39 (70 avant D84)
+    assert_eq!(t.allocated(), 40);              // le premier mot d'une base neuve reçoit 40 (39 avant D87, 70 avant D84)
 }
 
 /// T2.2 — un lien de profil typé : la tranche d'un rôle.

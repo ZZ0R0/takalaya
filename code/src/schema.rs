@@ -75,6 +75,12 @@ pub enum SchemaError {
     /// Une règle `office` dont la cible n'est pas un des six offices (D83).
     #[error("#{0} n'est pas un office")]
     NotAnOffice(NodeId),
+    /// Un gabarit illisible, ou qui nomme un rôle ou un type absent du schéma (D87, D88) : `{valuer}` dans le gabarit de `renvoi`.
+    #[error("gabarit du calque #{anchor} : {message}")]
+    BadTemplate { anchor: NodeId, message: String },
+    /// Un second gabarit actif dans le même calque (D87) : retirer l'ancien d'abord.
+    #[error("le calque #{calque} a déjà un gabarit actif (règle #{rule})")]
+    TemplateTaken { calque: NodeId, rule: NodeId },
 }
 
 // ═══════════════════════════════ la règle : sa forme, son écriture en parties, sa lecture ═══════════════════════════════
@@ -315,6 +321,8 @@ pub struct Resolved {
     pub then: Vec<NodeId>,
     /// `par_tête` : les natures de tête qui donnent cette nature.
     pub by_head: Vec<NodeId>,
+    /// `rendu` (D87) : la notion du gabarit qui écrit un nœud de ce type (celui du plus proche ancêtre qui en a un).
+    pub template: Option<NodeId>,
 }
 
 impl Resolved {
@@ -328,6 +336,9 @@ impl Resolved {
 /// valeur ne compte que pour un office (la négation `pour: non` et `pour: annulée` sont deux clés).
 type RuleKey = (NodeId, NodeId, NodeId);
 fn rule_key(spec: &RuleSpec) -> RuleKey {
+    if spec.sort == RENDU {
+        return (RENDU, 0, 0); // D87 : un gabarit par type, sa valeur n'entre pas dans la clé (le plus proche gagne)
+    }
     let family = if spec.sort == ORDONNE { ACCEPTE } else { spec.sort };
     (family, spec.target.unwrap_or(0), spec.value.unwrap_or(0))
 }
@@ -369,6 +380,7 @@ pub fn resolve<R: Read + ?Sized>(reader: &R, node_id: NodeId) -> Resolved {
             (INVISIBLE_DEPUIS, Some(target_node_id)) => resolved.hidden_from.push(target_node_id),
             (PUIS, Some(target_node_id)) => resolved.then.push(target_node_id),
             (PAR_TETE, Some(target_node_id)) => resolved.by_head.push(target_node_id),
+            (RENDU, _) => resolved.template = spec.value,
             _ => {}
         }
     }
@@ -1179,6 +1191,9 @@ impl Takalaya {
         if spec.target.is_some_and(|node_id| !exists(node_id)) || spec.value.is_some_and(|node_id| !exists(node_id)) {
             return Err(MemoryError::NENode.into());
         }
+        if spec.sort == RENDU && (spec.value.is_none() || spec.target.is_some() || spec.at_least.is_some() || spec.at_most.is_some()) {
+            return Err(SchemaError::BadTemplate { anchor: anchor_node_id, message: "une règle rendu a un gabarit (pour), ni cible ni bornes".to_string() }.into());
+        }
         match (spec.sort, spec.target) {
             (OFFICE, Some(target_node_id)) if !is_office(target_node_id) => return Err(SchemaError::NotAnOffice(target_node_id).into()),
             (OFFICE, None) => return Err(SchemaError::NotAnOffice(0).into()),
@@ -1203,6 +1218,9 @@ impl Takalaya {
     pub fn write_rule(&mut self, anchor_node_id: NodeId, spec: &RuleSpec) -> Result<NodeId, TakalayaError> {
         let memory = &self.memory;
         self.check_rule_spec(&|node_id| memory.exists(node_id), is_calque(memory, anchor_node_id), anchor_node_id, spec)?;
+        if spec.sort == RENDU {
+            self.check_template_rule(&rules_in(&self.memory, anchor_node_id), anchor_node_id, spec)?;
+        }
         let parts = self.rule_parts(anchor_node_id, spec)?;
         if let Some(rule_node_id) = self.find(REGLE, &parts) {
             if self.memory.compound_count(rule_node_id) == Some(0) {
@@ -1212,6 +1230,24 @@ impl Takalaya {
             return Ok(rule_node_id);
         }
         Ok(self.compound(REGLE, &parts, 1)?.0) // `compound` vide le cache : la tête est `règle`
+    }
+
+    /// check_template_rule — À quoi ça sert (D87) : les refus propres à une règle `rendu`, avant toute écriture : le gabarit se lit et
+    /// ses noms existent dans le schéma du calque (`BadTemplate`, vérifié d'abord) ; aucun autre gabarit actif dans ce calque
+    /// (`TemplateTaken`).
+    /// Exemple : `write_rule(renvoi, rendu «{valuer}»)` rend `BadTemplate { anchor: renvoi, message: "rôle inconnu « valuer » …" }`.
+    /// Ce qu'elle fait : les règles actives du calque (lues par l'appelant : la base, ou la version) ; le nom de la notion du gabarit ;
+    /// `compile_template`.
+    pub(crate) fn check_template_rule(&self, active_rules: &[Rule], anchor_node_id: NodeId, spec: &RuleSpec) -> Result<(), TakalayaError> {
+        let text = spec.value.and_then(|value_node_id| self.name(value_node_id)).ok_or_else(|| SchemaError::BadTemplate {
+            anchor: anchor_node_id,
+            message: "la notion du gabarit n'a pas de nom".to_string(),
+        })?;
+        self.compile_template(anchor_node_id, text).map_err(|message| SchemaError::BadTemplate { anchor: anchor_node_id, message })?;
+        if let Some(other) = active_rules.iter().find(|rule| rule.spec.sort == RENDU && rule.spec.value != spec.value) {
+            return Err(SchemaError::TemplateTaken { calque: anchor_node_id, rule: other.id }.into());
+        }
+        Ok(())
     }
 
     /// add_rule — À quoi ça sert : la forme courte de `write_rule` : une sorte et une cible, sans borne.

@@ -19,6 +19,7 @@ pub mod ids;
 pub mod layer;
 pub mod memory;
 pub mod night;
+pub mod render;
 pub mod reserved;
 pub mod schema;
 pub mod symbols;
@@ -48,10 +49,10 @@ pub type LabelId = u32;
 
 pub const ALPHA: f64 = 0.75;
 
-/// Les 38 noms réservés (D84), dans l'ordre de leurs ids : le premier reçoit l'id 1, le dernier l'id 38. Chaque constante de
+/// Les 39 noms réservés (D84, D87), dans l'ordre de leurs ids : le premier reçoit l'id 1, le dernier l'id 39. Chaque constante de
 /// `reserved.rs` vaut la position de son nom ici (KIND = 1 ↔ "kind", DANS = 11 ↔ "dans", REGLE = 18 ↔ "règle", OFFICE_MESURE = 38 ↔
 /// "office:mesure"). Le vocabulaire d'un corpus (la prose, Python) n'est pas ici : ce sont des données de son schéma.
-pub const RESERVED: [&str; 38] = [
+pub const RESERVED: [&str; 39] = [
     // le squelette 1..=7
     "kind",
     "est",
@@ -96,6 +97,8 @@ pub const RESERVED: [&str; 38] = [
     "office:inférieur",
     "office:axe",
     "office:mesure",
+    // la sorte de règle `rendu` 39 (D87)
+    "rendu",
 ];
 
 // La struct `Takalaya { symbols, memory }`, l'enum `TakalayaError` (la fusion) et la
@@ -221,7 +224,7 @@ impl Takalaya {
             prose_cache: None,
             rule_cache: schema::RuleCache::default(),
         };
-        // les 38 réservés, ids 1..=38 dans l'ordre de RESERVED (pas notion_in : NOTION n'existe pas encore)
+        // les 39 réservés, ids 1..=39 dans l'ordre de RESERVED (pas notion_in : NOTION n'existe pas encore)
         for reserved_name in RESERVED {
             let node_id = takalaya.ids.next();
             takalaya.memory.touch(node_id);
@@ -230,7 +233,7 @@ impl Takalaya {
                 .bind(VOCABULARY, reserved_name, node_id)
                 .unwrap();
         }
-        // leurs natures, une fois les 38 créés : une arête exige que sa cible existe
+        // leurs natures, une fois les 39 créés : une arête exige que sa cible existe
         for node_id in 1..=RESERVED_COUNT {
             // `réservé` ne peut pas se déclarer lui-même : ce serait l'arête 3 → 3 (Reflexive)
             if node_id != RESERVE {

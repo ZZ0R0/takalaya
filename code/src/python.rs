@@ -997,6 +997,32 @@ impl PyTakalaya {
     fn render_source(&self, file_calque: u32, version: Option<u32>) -> PyResult<String> {
         Ok(self.0.render_source(file_calque, version)?)
     }
+    /// render_rules — Exemple (D89) : `m.render_rules(dates)` rend `dates.py` écrit par les seuls gabarits ; `m.render_rules(p, v)` rend
+    /// `strict: bool=False`. Ce qu'elle fait : la façade.
+    #[pyo3(signature = (node, version=None))]
+    fn render_rules(&self, node: u32, version: Option<u32>) -> PyResult<String> {
+        Ok(self.0.render_rules(node, version)?)
+    }
+    /// render_node — Exemple (D89) : `m.render_node(est_date, v)` rend la fonction telle que la version la voit. Ce qu'elle fait : la
+    /// façade.
+    #[pyo3(signature = (node, version=None))]
+    fn render_node(&self, node: u32, version: Option<u32>) -> PyResult<String> {
+        Ok(self.0.render_node(node, version)?)
+    }
+    /// version_create_calque — Exemple (D91) : `m.version_create_calque(v, dates, fonction, "g")`. Ce qu'elle fait : la façade.
+    fn version_create_calque(&mut self, version: u32, parent: u32, type_node: u32, name: &str) -> PyResult<u32> {
+        Ok(self.0.version_create_calque(version, parent, type_node, name)?)
+    }
+    /// version_occurrence_in — Exemple (D91) : `m.version_occurrence_in(v, est_date, nom, [(attr_nom, strict)])` : une occurrence neuve,
+    /// distincte de toute autre. Ce qu'elle fait : la façade.
+    fn version_occurrence_in(&mut self, version: u32, calque: u32, head: u32, parts: Vec<(u32, u32)>) -> PyResult<u32> {
+        Ok(self.0.version_occurrence_in(version, calque, head, &parts)?)
+    }
+    /// version_retire — Exemple (D91) : `m.version_retire(v, fait)` : le composé ne vaut plus dans la version. Ce qu'elle fait : la
+    /// façade.
+    fn version_retire(&mut self, version: u32, compound: u32) -> PyResult<()> {
+        Ok(self.0.version_retire(version, compound)?)
+    }
     /// subtree_weight — Ce qu'elle fait : la façade.
     fn subtree_weight(&self, calque: u32, source: u32, role: u32, target: u32) -> Option<u32> {
         self.0.subtree_weight(calque, source, role, target)
