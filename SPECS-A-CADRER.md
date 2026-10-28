@@ -2473,7 +2473,7 @@ recommandé (deux fois la mémoire après `load`, et 16 processus lisent chacun 
 Rust : un processus qui lit une base se lance lié à un nœud (`numactl --cpunodebind=N --membind=N`) ; pour une archive ouverte par
 plusieurs processus, les pages du fichier sont placées par le premier qui les lit. Une API de takalaya n'y ajouterait rien.
 
-# 16. Le chantier du code, monde B, suite (28 octobre 2026) — D106 à …
+# 16. Le chantier du code, monde B, suite (28 octobre 2026) — D106 à D108
 
 > Suite de la partie 14 (D87 à D91), côté Cortex `docs/PLAN-AGENT.md` §11.7 à §11.9 et le rapport
 > `Cortex/docs/rapports-agents/2026-10-28-chantier-code-monde-b-suite.md`. Le moteur reste sans aucun mot de Python.
@@ -2499,7 +2499,7 @@ ici », là où la règle en mettrait une).
 **Codé** : `render.rs` (`path` accepte le chemin vide ; `path_targets` rend le sujet). Test T11.34. Côté Cortex, les gabarits de
 `fonction` et `classe` de `schéma:python` s'en servent (`poc/code_python/schema.py`, `STYLES`).
 
-## D104 — Un nœud fait de blancs garde son texte ; un nœud écrit seul perd un seul saut de tête ; `version_set` est un compte exact `✅` · codé (28 octobre 2026)
+## D107 — Un nœud fait de blancs garde son texte ; un nœud écrit seul perd un seul saut de tête ; `version_set` est un compte exact `✅` · codé (28 octobre 2026)
 
 **Le défaut, sur un cas réel.** Cortex range les lignes vides d'un bloc en nœuds `ligne_vide{lignes: 2}` (Cortex PLAN-AGENT §11.7). Avec
 une étendue vide (le texte des sauts de ligne laissé entre les nœuds voisins), une ligne vide rangée ailleurs par une version laissait
@@ -2531,7 +2531,7 @@ le texte ne change pas.
 (`version_link`). Tests T11.34 (le saut de tête) et T11.35 ; T11.32 suit le gabarit de `fonction` de Cortex (`{?←}\N{;}` : une ligne
 vide seulement après un voisin). 175 tests, clippy 0 avec et sans `--features python`, Python 13/13.
 
-## D105 — Les noms d'une version : une variable neuve dénotée, un calque déplacé, la résolution à travers la version `✅` · codé (28 octobre 2026)
+## D108 — Les noms d'une version : une variable neuve dénotée, un calque déplacé, la résolution à travers la version `✅` · codé (28 octobre 2026)
 
 **Le défaut, sur deux cas réels.** (1) En monde B, le modèle écrit `total = 1` en tête de `f` dans une version : la `variable` `total`
 n'est dénotée nulle part (la portée n'est pas versionnée, D78 ; seuls les calques créés dans une version reçoivent leur nom à

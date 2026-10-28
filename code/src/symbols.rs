@@ -164,7 +164,7 @@ impl Symbols {
         Ok(label_id)
     }
 
-    /// undenote_scoped — À quoi ça sert (D105) : retirer un nom de la portée d'un calque (une fonction déplacée hors de sa classe, à
+    /// undenote_scoped — À quoi ça sert (D108) : retirer un nom de la portée d'un calque (une fonction déplacée hors de sa classe, à
     /// `fold_into`). Exemple : `undenote_scoped(0, "normaliser", classe, 7001)` : la classe ne connaît plus `normaliser` ; rend vrai si
     /// le nom désignait ce nœud. Ce qu'elle fait : si `scoped` lie (langue, étiquette, calque) à ce nœud : retiré de `scoped` et de
     /// `scoped_by_label` (`of_notion` garde l'étiquette : le nœud porte toujours ce nom ailleurs).

@@ -650,7 +650,7 @@ impl Out {
     }
 
     /// record — Ce qu'elle fait : note l'endroit d'un nœud écrit depuis `start`, ses blancs de tête exclus (une étendue commence au
-    /// premier caractère du nœud) — sauf pour un nœud fait de blancs (des lignes vides, D104) : son étendue est ce texte.
+    /// premier caractère du nœud) — sauf pour un nœud fait de blancs (des lignes vides, D107) : son étendue est ce texte.
     fn record(&mut self, node_id: NodeId, start: usize) {
         if !self.recording || self.prefix_only {
             return;
@@ -677,7 +677,7 @@ impl Out {
         if !self.recording {
             return;
         }
-        // un rendu fait de blancs (des lignes vides, D104) : le texte qui le précède les porte déjà (la suite du gabarit du parent) ;
+        // un rendu fait de blancs (des lignes vides, D107) : le texte qui le précède les porte déjà (la suite du gabarit du parent) ;
         // ses nœuds y prennent leur endroit
         let blank_tail = cut as usize == other.text.len() && !other.text.is_empty() && self.text.ends_with(&other.text);
         for (node_id, start, end) in other.records {
@@ -1331,7 +1331,7 @@ impl<'t> Renderer<'t> {
     }
 
     /// source_starts_blank — Ce qu'elle fait : vrai si le texte source du nœud commence par un blanc : un nœud fait de blancs (les lignes
-    /// vides d'un bloc, D104), dont le texte porte déjà ce que la règle mettrait devant lui.
+    /// vides d'un bloc, D107), dont le texte porte déjà ce que la règle mettrait devant lui.
     fn source_starts_blank(&self, node_id: NodeId) -> bool {
         self.span_in_file(self.base_key(node_id))
             .is_some_and(|(start, end)| end > start && self.source.as_bytes().get(start as usize).is_some_and(|byte| byte.is_ascii_whitespace()))
@@ -1655,7 +1655,7 @@ impl<'t> Renderer<'t> {
             };
             let source_from = previous_base.map(|index| base_children[index].3).unwrap_or(node_start);
             let source_to = anchor.map(|(base_index, _)| base_children[base_index].2).unwrap_or(node_end);
-            // une ancre faite de blancs (des lignes vides, D104) écrit elle-même ses blancs : la suite du gabarit ne les répète pas
+            // une ancre faite de blancs (des lignes vides, D107) écrit elle-même ses blancs : la suite du gabarit ne les répète pas
             let blank_anchor = anchor.map(|(base_index, _)| base_children[base_index].1).filter(|&node_id| self.source_starts_blank(node_id));
             let (base_region, version_region) = match blank_anchor {
                 Some(anchor_node_id) => {
@@ -1791,7 +1791,7 @@ impl<'t> Renderer<'t> {
 
     /// render_alone — À quoi ça sert : le texte d'un seul nœud (`render_rules`, `render_node`) ; UN saut de ligne de tête retiré : celui
     /// que la règle d'une instruction met devant elle (`\nreturn …`) — les lignes vides d'un nœud `ligne_vide` du début d'un fichier
-    /// restent (D104).
+    /// restent (D107).
     pub(crate) fn render_alone(&self, node_id: NodeId) -> Result<String, TakalayaError> {
         let mut out = Out::new(false);
         let ctx = if self.rules_only { Ctx::default() } else { self.context_of(node_id)? };

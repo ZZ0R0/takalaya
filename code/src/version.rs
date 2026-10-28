@@ -55,13 +55,13 @@ pub struct Version {
     /// du parent à `fold_into` (la portée n'est pas versionnée).
     frozen_calques: Vec<Vec<(NodeId, NodeId, String)>>,
     open_calques: Vec<(NodeId, NodeId, String)>,
-    /// D105 : les noms écrits ou retirés dans une portée par la version (une variable neuve, un calque déplacé), par calque gelé, puis
+    /// D108 : les noms écrits ou retirés dans une portée par la version (une variable neuve, un calque déplacé), par calque gelé, puis
     /// l'ouvert, dans l'ordre ; lus par `version_resolve_name`, écrits dans la portée à `fold_into`.
     frozen_names: Vec<Vec<NameChange>>,
     open_names: Vec<NameChange>,
 }
 
-/// Un nom écrit (`add`) ou retiré dans la portée d'un calque par une version (D105).
+/// Un nom écrit (`add`) ou retiré dans la portée d'un calque par une version (D108).
 #[derive(Clone, Debug)]
 struct NameChange {
     scope: NodeId,
@@ -184,7 +184,7 @@ impl Takalaya {
         }
         if as_set {
             delta_memory.set(source_node_id, family, role_node_id, target_node_id, count)?;
-            // un compte exact (D104) : l'ajout que l'ouvert portait déjà sur cette arête est ramené à 0 (`version_accumulate` puis
+            // un compte exact (D107) : l'ajout que l'ouvert portait déjà sur cette arête est ramené à 0 (`version_accumulate` puis
             // `version_set(…, 0)` dans la même étape : l'arête vaut 0, comme `version_put`)
             if version.open.adds.weight(source_node_id, family, role_node_id, target_node_id).is_some() {
                 version.open.adds.set(source_node_id, family, role_node_id, target_node_id, 0)?;
@@ -208,7 +208,7 @@ impl Takalaya {
     }
 
     /// version_set — À quoi ça sert : `replace` dans une version : un compte exact, qui masque tout ce qui est en dessous — et ce que
-    /// l'étape ouverte avait déjà ajouté sur cette arête (D104 : lier puis délier dans la même étape ne laisse rien).
+    /// l'étape ouverte avait déjà ajouté sur cette arête (D107 : lier puis délier dans la même étape ne laisse rien).
     /// Exemple : `version_set(v, guitare, ASSOC, luthier, 0)` : la version lit 0, même si un calque plus ancien ajoutait 2.
     /// Ce qu'elle fait : `version_check_value`, puis `version_link` dans la famille comptée, en remplacement.
     pub fn version_set(&mut self, version_id: VersionId, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId, count: Count) -> Result<(), TakalayaError> {
@@ -690,7 +690,7 @@ impl Takalaya {
             let lang = self.lang;
             self.symbols.denote_scoped(lang, &name, translate(parent_node_id), translate(calque_node_id))?;
         }
-        // D105 : les noms de la version dans la portée, dans l'ordre (retirer `f` de la classe, l'écrire dans le fichier)
+        // D108 : les noms de la version dans la portée, dans l'ordre (retirer `f` de la classe, l'écrire dans le fichier)
         for change in name_changes {
             let lang = self.lang;
             let (scope_node_id, node_id) = (translate(change.scope), translate(change.node));
@@ -843,13 +843,13 @@ impl Takalaya {
         Ok(calque_node_id)
     }
 
-    /// version_names — Ce qu'elle fait (D105) : les noms écrits ou retirés par la version, gelés puis ouvert, dans l'ordre.
+    /// version_names — Ce qu'elle fait (D108) : les noms écrits ou retirés par la version, gelés puis ouvert, dans l'ordre.
     fn version_names(&self, version_id: VersionId) -> Result<Vec<NameChange>, TakalayaError> {
         let version = self.version(version_id)?;
         Ok(version.frozen_names.iter().flatten().chain(version.open_names.iter()).cloned().collect())
     }
 
-    /// version_scope_lookup — Ce qu'elle fait (D105) : ce qu'un nom désigne dans la portée d'UN calque, vu par la version : le dernier
+    /// version_scope_lookup — Ce qu'elle fait (D108) : ce qu'un nom désigne dans la portée d'UN calque, vu par la version : le dernier
     /// changement de la version pour (calque, nom), sinon la portée de la base (moins les nœuds que la version y a retirés).
     fn version_scope_candidates(&self, names: &[NameChange], text: &str, calque_node_id: NodeId) -> Vec<NodeId> {
         let mut candidates = self
@@ -867,7 +867,7 @@ impl Takalaya {
         candidates
     }
 
-    /// version_resolve_name — À quoi ça sert (D105) : `resolve_name` à travers une version : les noms qu'elle a écrits (une variable
+    /// version_resolve_name — À quoi ça sert (D108) : `resolve_name` à travers une version : les noms qu'elle a écrits (une variable
     /// neuve `total` dans `est_date`) et retirés (une fonction déplacée hors de sa classe), les calques déplacés (leur `dans→`).
     /// Exemple : la version écrit `total = 0` dans `est_date` et dénote `total` ; `version_resolve_name(v, "total", est_date)` rend la
     /// variable neuve ; `resolve_name("total", est_date)` (la base) ne rend rien avant `fold_into`.
@@ -885,7 +885,7 @@ impl Takalaya {
         }
     }
 
-    /// version_denote_in_calque — À quoi ça sert (D105) : la portée d'un nom neuf écrit dans une version : la variable `total` créée
+    /// version_denote_in_calque — À quoi ça sert (D108) : la portée d'un nom neuf écrit dans une version : la variable `total` créée
     /// par `total = 0` dans `est_date` est dénotée `total` dans `est_date` — lue par `version_resolve_name`, écrite dans la portée à
     /// `fold_into`, oubliée par `rewind_version`.
     /// Refus : un calque qui n'en est pas un à travers la version (`NotACalque`), un nœud inexistant (`Memory(NENode)`), un nom vide,
@@ -908,7 +908,7 @@ impl Takalaya {
         Ok(())
     }
 
-    /// version_move_calque — À quoi ça sert (D105) : déplacer un calque dans une version : une méthode sortie de sa classe devient une
+    /// version_move_calque — À quoi ça sert (D108) : déplacer un calque dans une version : une méthode sortie de sa classe devient une
     /// fonction du fichier ; son `dans→` suit (la portée de ses noms aussi), et son nom passe de la portée de l'ancien parent à celle du
     /// neuf. Les liens de structure (le `corps#k` du nouveau parent) sont écrits à part, comme pour tout nœud.
     /// `new_name` : le nom dans le nouveau parent (rien : le nom du calque) — une compréhension `<genexpr>` déplacée dans une fonction
@@ -919,7 +919,7 @@ impl Takalaya {
     /// (`Schema(…)`), le nom déjà pris dans le nouveau parent par un autre nœud (`Symbol(ScopeTaken)`), un parent qui est le calque
     /// lui-même ou l'un de ses descendants (`Memory(Reflexive)`), hors de la version (`OutsideVersion`).
     /// Ce qu'elle fait : les vérifications sur le lecteur de la version ; `dans→ ancien` posé à 0 et `dans→ neuf` ajouté (famille
-    /// nature) ; le nom retiré de l'ancien parent et écrit dans le neuf (D105, `open_names`).
+    /// nature) ; le nom retiré de l'ancien parent et écrit dans le neuf (D108, `open_names`).
     pub fn version_move_calque(&mut self, version_id: VersionId, calque_node_id: NodeId, new_parent_node_id: NodeId, new_name: Option<&str>) -> Result<(), TakalayaError> {
         self.check_version_exists(version_id, &[calque_node_id, new_parent_node_id])?;
         let old_parent_node_id = {

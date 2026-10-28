@@ -356,11 +356,11 @@ fn t11_34_condition_on_the_neighbour_itself() {
     assert_eq!(rendre(&mut t, &[x, deux, f]), "x = 1\n\n\ndef f"); // les lignes vides sont celles du nœud
     assert_eq!(rendre(&mut t, &[x, c_note, f]), "x = 1\n# aide\ndef f"); // une note juste au-dessus : collée
     assert_eq!(rendre(&mut t, &[x, zero, f]), "x = 1\ndef f"); // « aucune ligne vide ici » : un nœud de zéro ligne
-    // D104 : un nœud écrit seul perd UN saut de ligne de tête (celui de sa première instruction), pas les lignes vides du début
+    // D107 : un nœud écrit seul perd UN saut de ligne de tête (celui de sa première instruction), pas les lignes vides du début
     assert_eq!(rendre(&mut t, &[deux, x]), "\n\nx = 1");
 }
 
-// ═══════════════════════════════ T11.35 — un nœud fait de blancs garde son texte (D104) ═══════════════════════════════
+// ═══════════════════════════════ T11.35 — un nœud fait de blancs garde son texte (D107) ═══════════════════════════════
 
 /// T11.35 — les lignes vides d'un bloc sont un nœud dont l'étendue est leur texte (`\n\n`) : une instruction neuve insérée après elles,
 /// le nœud déplacé ailleurs, puis consolidé : jamais de blancs doublés ni perdus ; après `fold_into`, son étendue est encore son texte.
@@ -408,7 +408,7 @@ fn t11_35_a_node_made_of_blanks_keeps_its_text() {
     assert_eq!(texte_neuf, "x = 1\nz = 3\n\n\ny = 2\n");
     let (_, debut, fin) = t.span(blancs).unwrap();
     assert_eq!(&texte_neuf[debut as usize..fin as usize], "\n\n"); // l'étendue est encore le texte des lignes vides
-    // lier puis délier dans la même étape d'une version : rien ne reste (`version_set` est un compte exact, D104)
+    // lier puis délier dans la même étape d'une version : rien ne reste (`version_set` est un compte exact, D107)
     let v = t.open_version(Some(file)).unwrap();
     let w = t.version_occurrence_in(v, file, instr, &[(texte, w_y)]).unwrap();
     t.version_accumulate(v, file, corps[3], w, 1).unwrap();
@@ -416,7 +416,7 @@ fn t11_35_a_node_made_of_blanks_keeps_its_text() {
     assert_eq!(t.render_source(file, Some(v)).unwrap(), texte_neuf);
 }
 
-// ═══════════════════════════════ T11.36 — les noms d'une version (D105) ═══════════════════════════════
+// ═══════════════════════════════ T11.36 — les noms d'une version (D108) ═══════════════════════════════
 
 /// T11.36 — une variable neuve dénotée dans une version se résout à travers elle (pas dans la base avant `fold_into`, puis dans la
 /// base) ; `rewind_version` l'oublie ; un calque déplacé (une méthode sortie de sa classe) a son `dans→` et son nom dans le nouveau
