@@ -319,3 +319,41 @@ fn t11_33_chained_versions_and_a_new_function() {
     t.drop_version(v2).unwrap();
     let _ = (r_nom, r_corps1);
 }
+
+// ═══════════════════════════════ T11.34 — la condition sur le voisin lui-même (D106) ═══════════════════════════════
+
+/// T11.34 — un terme sans chemin désigne le sujet lui-même : `{?←~vide}` lit le type du voisin précédent, `{?←!}` son absence. La
+/// ligne vide qu'une définition met devant elle n'est écrite que si elle a un voisin précédent qui n'est ni une ligne vide ni une note
+/// (le cas de `schéma:python` : les lignes vides et les commentaires sont des nœuds du bloc, Cortex PLAN-AGENT §11.7).
+#[test]
+fn t11_34_condition_on_the_neighbour_itself() {
+    let mut t = Takalaya::new("en", FAMILIES);
+    let s = Schema::new(&mut t, "schéma:bloc");
+    let (bloc, instr, def, vide, note) = (s.ty(&mut t, "bloc"), s.ty(&mut t, "instr"), s.ty(&mut t, "déf"), s.ty(&mut t, "vide"), s.ty(&mut t, "note"));
+    let (texte, lignes) = (s.role(&mut t, "attribut:texte"), s.role(&mut t, "attribut:lignes"));
+    s.role(&mut t, "élément");
+    template(&mut t, bloc, "{élément*}").unwrap();
+    template(&mut t, instr, "\\n{attribut:texte}").unwrap();
+    template(&mut t, def, "{?←~vide|←~note|←!}{:}\\N{;}\\ndef {attribut:texte}").unwrap();
+    template(&mut t, vide, "{attribut:lignes×\n}").unwrap();
+    template(&mut t, note, "\\n# {attribut:texte}").unwrap();
+    let c = t.create_calque(None, bloc, "b").unwrap();
+    let noeud = |t: &mut Takalaya, head: NodeId, role: NodeId, value: &str| {
+        let word = if role == lignes { t.number(value).unwrap() } else { t.intern(value).unwrap() };
+        t.compound_in(c, head, &[(role, word)], 1).unwrap().0
+    };
+    let x = noeud(&mut t, instr, texte, "x = 1");
+    let f = noeud(&mut t, def, texte, "f");
+    let (deux, zero) = (noeud(&mut t, vide, lignes, "2"), noeud(&mut t, vide, lignes, "0"));
+    let c_note = noeud(&mut t, note, texte, "aide");
+    let rendre = |t: &mut Takalaya, elements: &[NodeId]| {
+        let parts: Vec<(NodeId, NodeId)> = elements.iter().enumerate().map(|(k, &e)| (s.ranked(t, "élément", k as u32 + 1), e)).collect();
+        let b = t.compound_in(c, bloc, &parts, 1).unwrap().0;
+        t.render_rules(b, None).unwrap()
+    };
+    assert_eq!(rendre(&mut t, &[x, f]), "x = 1\n\ndef f"); // un voisin qui est une instruction : la ligne vide de la règle
+    assert_eq!(rendre(&mut t, &[f, x]), "def f\nx = 1"); // premier du bloc : pas de ligne vide
+    assert_eq!(rendre(&mut t, &[x, deux, f]), "x = 1\n\n\ndef f"); // les lignes vides sont celles du nœud
+    assert_eq!(rendre(&mut t, &[x, c_note, f]), "x = 1\n# aide\ndef f"); // une note juste au-dessus : collée
+    assert_eq!(rendre(&mut t, &[x, zero, f]), "x = 1\ndef f"); // « aucune ligne vide ici » : un nœud de zéro ligne
+}

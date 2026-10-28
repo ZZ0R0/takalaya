@@ -421,10 +421,11 @@ impl<'p> Parser<'p> {
         digits
     }
 
-    /// path — Ce qu'elle fait : un chemin de rôles d'une condition : `R`, `R.S`, `.` (l'élément), `R#.` (le même rang).
+    /// path — Ce qu'elle fait : un chemin de rôles d'une condition : `R`, `R.S`, `.` (l'élément), `R#.` (le même rang) ; vide (`←`,
+    /// `←~T`, `←!`) : le sujet lui-même — le nœud, ou son voisin dans la liste (D106).
     fn path(&self, text: &str) -> Result<Vec<RoleRef>, String> {
         if text.is_empty() {
-            return Err("condition sans rôle".to_string());
+            return Ok(Vec::new());
         }
         if text == "." {
             return Ok(vec![RoleRef::Current]);
@@ -1018,6 +1019,9 @@ impl<'t> Renderer<'t> {
             Sibling::Next => frame.ctx.next,
         };
         let Some(subject_node_id) = subject_node_id else { return Vec::new() };
+        if path.is_empty() {
+            return vec![subject_node_id]; // le sujet lui-même : `{?←~ligne_vide}` lit le type du voisin, `{?←!}` son absence (D106)
+        }
         let mut current: Vec<NodeId> = Vec::new();
         for (index, &role) in path.iter().enumerate() {
             let from_node_id = if index == 0 {

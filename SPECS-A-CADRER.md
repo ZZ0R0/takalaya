@@ -2472,3 +2472,29 @@ recommandé (deux fois la mémoire après `load`, et 16 processus lisent chacun 
 **NUMA** (le second audit §1.3 : une lecture distante coûte +27 à +34 % sur `load`, `links_typed`, `sources_all`). Rien à faire côté
 Rust : un processus qui lit une base se lance lié à un nœud (`numactl --cpunodebind=N --membind=N`) ; pour une archive ouverte par
 plusieurs processus, les pages du fichier sont placées par le premier qui les lit. Une API de takalaya n'y ajouterait rien.
+
+# 16. Le chantier du code, monde B, suite (28 octobre 2026) — D106 à …
+
+> Suite de la partie 14 (D87 à D91), côté Cortex `docs/PLAN-AGENT.md` §11.7 à §11.9 et le rapport
+> `Cortex/docs/rapports-agents/2026-10-28-chantier-code-monde-b-suite.md`. Le moteur reste sans aucun mot de Python.
+
+## D106 — Une condition de gabarit peut lire le voisin lui-même : `{?←~T}`, `{?←}`, `{?←!}` `✅` · codé (28 octobre 2026)
+
+**Le besoin, sur un cas réel.** Cortex range désormais les commentaires et les lignes vides comme des éléments du bloc (le corps d'une
+fonction contient `x = 1`, puis `commentaire « # fin »`, puis `ligne_vide{lignes: 2}`…). Une définition (`def g`) écrite par sa règle met
+une ligne vide devant elle (le style d'`ast.unparse`) — mais pas si l'élément qui la précède est déjà une `ligne_vide` (elle aurait
+deux fois ses lignes vides), ni si c'est un commentaire collé au-dessus d'elle (`# aide` / `def g`), ni si elle est le premier élément
+de son bloc (`class C:` / `def m`). Les conditions de D88 lisaient une partie du voisin (`←attribut:sorte≠étoile`), pas le voisin
+lui-même : impossible de demander « le voisin est-il une `ligne_vide` ? » ni « y a-t-il un voisin ? ».
+
+**La règle.** Dans un terme de condition, un chemin vide désigne le sujet lui-même : le nœud (`~T`), ou son voisin dans la liste où il
+est écrit (`←~T`, `→~T`). D'où : `{?←~ligne_vide}` (le voisin précédent est une ligne vide ; un sous-type compte, D81), `{?←}` (il y a
+un voisin précédent), `{?←!}` (il n'y en a pas). Rien d'autre ne change ; un gabarit qui ne s'en sert pas s'écrit comme avant.
+
+**Exemple** (T11.34, un schéma sans Python : `déf` = `{?←~vide|←~note|←!}{:}\N{;}\ndef {attribut:texte}`) : [`x = 1`, `def f`] →
+`x = 1` / ligne vide / `def f` ; [`def f`, `x = 1`] → pas de ligne vide ; [`x = 1`, `vide{lignes: 2}`, `def f`] → deux lignes vides
+(celles du nœud) ; [`x = 1`, `note « aide »`, `def f`] → collé ; [`x = 1`, `vide{lignes: 0}`, `def f`] → collé (« aucune ligne vide
+ici », là où la règle en mettrait une).
+
+**Codé** : `render.rs` (`path` accepte le chemin vide ; `path_targets` rend le sujet). Test T11.34. Côté Cortex, les gabarits de
+`fonction` et `classe` de `schéma:python` s'en servent (`poc/code_python/schema.py`, `STYLES`).
