@@ -368,7 +368,7 @@ impl<'a> Fold<'a> {
     /// clés : le même qu'avant D96.
     fn merge_with_base<V: Copy + Default>(
         &self,
-        base_range: Option<Box<dyn Iterator<Item = (&Key, &V)> + '_>>,
+        base_range: Option<crate::memory::adj::AdjIter<'_, V>>,
         layer_keys: Vec<Key>,
         base_count: impl Fn(&Key, &V) -> Count,
         fold: impl Fn(Key) -> Option<Count>,

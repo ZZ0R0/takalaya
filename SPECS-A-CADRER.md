@@ -2934,3 +2934,28 @@ autre nœud (`ScopeTaken`), hors de la version.
 **Exemple** (T11.60) : `f` renommée `g` : `version_resolve_name(v, "g", fichier)` rend `f` ; la base ne voit rien ; `h` ne peut pas prendre
 `g` ; après `fold_into`, `resolve_name("g", fichier)` et `name(f) = « g »`. **Codé** : `version.rs` (`version_rename_calque`,
 `NameChange.primary`, `version_name`, `fold_into`), `symbols.rs` (`make_primary`), pont Python.
+
+# 19. L'écriture (28 octobre 2026) — D124 à …
+
+Source : PLAN-REFLEXION §4 (le plan 1 ; priorité de l'utilisateur : l'écriture), le constat de la bascule V3
+(`../docs/rapports-agents/2026-10-28-plan1-bascule-v3.md` §5 : un événement ~6,5 µs par le pont, un lien ~1,2 µs ; lots de 2,4 événements
+et 4,2 liens). Le rapport complet : `../docs/rapports-agents/2026-10-28-plan1-takalaya-ecriture.md`.
+
+**La mesure.** Le flux réel : chaque appel de l'écrivain de Cortex à takalaya pendant l'ingestion de `2wiki-contextes` (les 512 parts
+canoniques), enregistré avec son résultat (4 136 058 appels : 1 597 687 `accumulate`, 522 152 `event`, 522 152 `add_provenance`,
+1 044 304 `allocated`, 319 254 `intern`, 54 957 `intern_in`, 37 720 `number` et `quantity`). Un banc Rust (sans Python) le rejoue sur
+`Takalaya` et vérifie chaque id rendu ; la base sauvée est identique octet pour octet (`cmp`) à celle que Cortex écrit par le pont.
+Avant / après en alternance, passage par passage, en temps processeur du fil (la machine est partagée : 80 fils occupés).
+
+## D124 — Une tranche se parcourt sans allocation : `AdjIter` `✅` · codé (28 octobre 2026)
+
+**Le défaut.** `Adj::slice`, `family`, `famrole_range` et `iter` rendaient un `Box<dyn Iterator>` : une allocation sur le tas à chaque
+lecture d'une tranche. Sur le flux réel, 11,1 millions d'allocations pour 4,1 millions d'appels ; plus de la moitié venaient de ces
+boîtes : `general_role` (lu pour chaque partie vérifiée par `check_values` et pour chaque `accumulate`) 25 %, `head` (chaque pas de la
+projection d'un composé, `is_compound`) 20 %, `parts` 5 %.
+
+**La règle.** Les quatre lectures rendent `AdjIter` : un itérateur du tableau trié (`Small`) ou une plage de l'arbre (`Large`), qui rend
+les mêmes paires (`&Key`, `&V`) dans le même ordre. Rien ne change pour les appelants (le type rendu est un itérateur, comme avant).
+
+**Mesuré** (rejeu du flux, 10 passages de chaque côté en alternance) : temps processeur minimum 3,31 → 3,16 s, médiane 3,74 → 3,66 s.
+Base identique (`cmp`).

@@ -87,6 +87,48 @@ impl<V> Default for Adj<V> {
     }
 }
 
+/// AdjIter — À quoi ça sert (D124) : le parcours d'une table, d'une famille ou d'une tranche (`iter`, `family`, `slice`,
+/// `famrole_range`), sans allocation. Avant D124, ces quatre lectures rendaient un `Box<dyn Iterator>` : une allocation sur le tas à
+/// chaque lecture de tranche — `head` (chaque projection d'un composé), `parts`, `general_role` (chaque valeur vérifiée par
+/// `check_values`, chaque `accumulate`) ; sur l'écriture de 2wiki-contextes, 6 des 11,1 millions d'allocations.
+/// Exemple : `for (key, edge) in out.slice(Key::famrole(0, KIND)) { … }` s'écrit comme avant ; le type rendu est `AdjIter`.
+/// Ce qu'elle fait : un itérateur du tableau trié (`Small`) ou une plage de l'arbre (`Large`), qui rend les mêmes paires
+/// (`&Key`, `&V`) dans le même ordre.
+pub enum AdjIter<'a, V> {
+    Small(std::slice::Iter<'a, (Key, V)>),
+    Large(std::collections::btree_map::Range<'a, Key, V>),
+}
+
+impl<'a, V> Iterator for AdjIter<'a, V> {
+    type Item = (&'a Key, &'a V);
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            AdjIter::Small(entries) => entries.next().map(|(entry_key, value)| (entry_key, value)),
+            AdjIter::Large(range) => range.next(),
+        }
+    }
+
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        match self {
+            AdjIter::Small(entries) => entries.size_hint(),
+            AdjIter::Large(range) => range.size_hint(),
+        }
+    }
+}
+
+impl<V> DoubleEndedIterator for AdjIter<'_, V> {
+    #[inline]
+    fn next_back(&mut self) -> Option<Self::Item> {
+        match self {
+            AdjIter::Small(entries) => entries.next_back().map(|(entry_key, value)| (entry_key, value)),
+            AdjIter::Large(range) => range.next_back(),
+        }
+    }
+}
+
 // `V: Copy` : une entrée se déplace dans le tableau ; `V: Default` : `entry` crée l'entrée absente à `V::default()`.
 impl<V: Copy + Default> Adj<V> {
     pub fn get(&self, key: Key) -> Option<&V> {
@@ -148,46 +190,46 @@ impl<V: Copy + Default> Adj<V> {
     /// famrole_range — À quoi ça sert (D96) : les arêtes dont la paire (famille, rôle) est entre deux bornes incluses, dans l'ordre de la
     /// table : une tranche (bornes égales), une famille, ou toute la table. Exemple : `famrole_range((0, 0), (255, u32::MAX))` rend tout.
     /// Ce qu'elle fait : dans un `Small`, deux `partition_point` ; dans un `Large`, `range` de l'arbre entre les deux clés extrêmes.
-    pub fn famrole_range(&self, low: (u8, NodeId), high: (u8, NodeId)) -> Box<dyn Iterator<Item = (&Key, &V)> + '_> {
+    pub fn famrole_range(&self, low: (u8, NodeId), high: (u8, NodeId)) -> AdjIter<'_, V> {
         match self {
             Adj::Small(entries) => {
                 let start = entries.partition_point(|(entry_key, _)| entry_key.family_role() < low);
                 let end = start + entries[start..].partition_point(|(entry_key, _)| entry_key.family_role() <= high);
-                Box::new(entries[start..end].iter().map(|(entry_key, value)| (entry_key, value)))
+                AdjIter::Small(entries[start..end].iter())
             }
-            Adj::Large(map) => Box::new(map.range(Key::new(low.0, low.1, 0)..=Key::new(high.0, high.1, NodeId::MAX))),
+            Adj::Large(map) => AdjIter::Large(map.range(Key::new(low.0, low.1, 0)..=Key::new(high.0, high.1, NodeId::MAX))),
         }
     }
 
     /// La tranche d'un (famille, rôle) : une plage contiguë du tableau trié.
-    pub fn slice(&self, famrole: (u8, NodeId)) -> Box<dyn Iterator<Item = (&Key, &V)> + '_> {
+    pub fn slice(&self, famrole: (u8, NodeId)) -> AdjIter<'_, V> {
         let (family, role) = famrole;
         match self {
             Adj::Small(entries) => {
                 let low = entries.partition_point(|(entry_key, _)| entry_key.family_role() < famrole);
-                let high = entries.partition_point(|(entry_key, _)| entry_key.family_role() <= famrole);
-                Box::new(entries[low..high].iter().map(|(entry_key, value)| (entry_key, value)))
+                let high = low + entries[low..].partition_point(|(entry_key, _)| entry_key.family_role() <= famrole);
+                AdjIter::Small(entries[low..high].iter())
             }
-            Adj::Large(map) => Box::new(map.range(Key::new(family, role, 0)..=Key::new(family, role, NodeId::MAX))),
+            Adj::Large(map) => AdjIter::Large(map.range(Key::new(family, role, 0)..=Key::new(family, role, NodeId::MAX))),
         }
     }
 
     /// La plage d'une famille entière : de (famille, rôle 0, cible 0) à (famille, rôle max, cible max).
-    pub fn family(&self, family: u8) -> Box<dyn Iterator<Item = (&Key, &V)> + '_> {
+    pub fn family(&self, family: u8) -> AdjIter<'_, V> {
         match self {
             Adj::Small(entries) => {
                 let low = entries.partition_point(|(entry_key, _)| entry_key.family < family);
-                let high = entries.partition_point(|(entry_key, _)| entry_key.family <= family);
-                Box::new(entries[low..high].iter().map(|(entry_key, value)| (entry_key, value)))
+                let high = low + entries[low..].partition_point(|(entry_key, _)| entry_key.family <= family);
+                AdjIter::Small(entries[low..high].iter())
             }
-            Adj::Large(map) => Box::new(map.range(Key::new(family, 0, 0)..=Key::new(family, NodeId::MAX, NodeId::MAX))),
+            Adj::Large(map) => AdjIter::Large(map.range(Key::new(family, 0, 0)..=Key::new(family, NodeId::MAX, NodeId::MAX))),
         }
     }
 
-    pub fn iter(&self) -> Box<dyn Iterator<Item = (&Key, &V)> + '_> {
+    pub fn iter(&self) -> AdjIter<'_, V> {
         match self {
-            Adj::Small(entries) => Box::new(entries.iter().map(|(entry_key, value)| (entry_key, value))),
-            Adj::Large(map) => Box::new(map.iter()),
+            Adj::Small(entries) => AdjIter::Small(entries.iter()),
+            Adj::Large(map) => AdjIter::Large(map.range(..)),
         }
     }
 

@@ -23,7 +23,7 @@ mod archived;
 #[cfg(test)]
 mod tests;
 
-pub use adj::{Adj, ArchivedAdj, Edge, Key, PROMOTE_AT};
+pub use adj::{Adj, AdjIter, ArchivedAdj, Edge, Key, PROMOTE_AT};
 pub use compound::Skeleton;
 pub use nodes::{ArchivedNode, ArchivedNodeStore, Node, NodeStore};
 
