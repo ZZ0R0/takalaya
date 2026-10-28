@@ -2550,7 +2550,8 @@ changent (`délier C corps#1`, `lier fichier corps#3`), pas son `dans→` : `cal
    Refus : la règle `contient` du parent, un parent qui est le calque ou l'un de ses descendants (`Reflexive`), un nom pris. À
    `fold_into`, l'arête `dans→ ancien` (à 0) est effacée : l'ancien parent ne liste plus le calque parmi ses membres.
 4. `version_resolve_name(v, nom, depuis)` : la recherche de portée de la base (`resolve_scoped`, avec ses règles `invisible_depuis` et
-   `puis`) sur le lecteur de la version, chaque portée lue avec les changements de noms de la version.
+   `puis`) sur le lecteur de la version, chaque portée lue avec les noms des calques créés dans la version (D91) puis ses changements de
+   noms.
 
 **Exemple** (T11.42) : la version dénote `total` dans `f` : `version_resolve_name(v, "total", f)` rend la variable, `resolve_name` non ;
 un second `total` dans `f` est refusé ; la méthode `normaliser` déplacée de `C` au fichier : `version_resolve_name(v, "normaliser", C)`

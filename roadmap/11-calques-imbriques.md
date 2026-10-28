@@ -642,6 +642,15 @@ déterministe. Les chiffres dans D86.
 modifié est réécrit au plus près (D89) ; `fold_into` donne une étendue à chaque nœud écrit (D90) ; une version crée des calques et des
 occurrences distinctes, et retire un composé (D91). Tests T11.30 à T11.33 (`tests/rendu.rs`), Python `test_rendu`.
 
+## Pas 14 — Les commentaires et les lignes vides, les noms d'une version (D106 à D108)
+
+> **Fait le 28 octobre 2026** (le chantier du code de Cortex, `Cortex/docs/PLAN-AGENT.md` §11.7 à §11.9).
+
+Cortex range les commentaires et les lignes vides comme nœuds des blocs. `src/render.rs` : une condition de gabarit lit le voisin
+lui-même (`{?←~T}`, `{?←}`, `{?←!}`, D106) ; un nœud fait de blancs garde son texte et son étendue (rendu, réécriture au plus près,
+`fold_into`), `render_alone` ne retire qu'un saut de tête (D107). `src/version.rs` : `version_set` est un compte exact (D107) ; les noms
+d'une version — `version_denote_in_calque`, `version_move_calque`, `version_resolve_name` (D108). Tests T11.40 à T11.42.
+
 ---
 
 ## Fin d'étape
@@ -660,6 +669,8 @@ occurrences distinctes, et retire un composé (D91). Tests T11.30 à T11.33 (`te
       en alternance avec le binaire d'avant le pas 9 dans D86 — le 28 octobre 2026 dans la nuit.
 - [x] Pas 13 (D87 à D91) : `cargo test` 170 verts, 11 ignorés ; clippy 0 avec et sans `--features python` ; `test_takalaya.py`
       11/11 ; `poc/tests -k code_python` 38 verts — le 28 octobre 2026.
+- [x] Pas 14 (D106 à D108) : `cargo test` 176 verts, 16 ignorés ; clippy 0 avec et sans `--features python` ; `test_takalaya.py`
+      13/13 ; T11.34 (`occurrence_in`) et T8.7 (le pli) en alternance avec `cb20779` dans le bruit (charge 40 à 47) — le 28 octobre 2026.
 - [x] D61 à D73 dans `SPECS-A-CADRER.md`, avec les mesures avant / après de D61 (trois binaires en alternance).
 - [ ] La bascule de Cortex (les `.rkyv` d'avant le pas 1 ne se relisent plus ; le module V3 n'est pas installé dans `Cortex/.venv`) :
       à faire au moment convenu avec l'utilisateur — un entraînement tournait sur les bases actuelles le 27 octobre au soir.
