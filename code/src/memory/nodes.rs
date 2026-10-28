@@ -1,14 +1,16 @@
 //! Un nœud = deux tables et sa marge ; la base est dense, un calque est creux (D52.1, D54, D57).
-use super::adj::{Adj, Edge};
+use super::adj::{Adj, Edge, Frozen};
 use crate::{Count, NodeId};
 use rkyv::{Archive, Deserialize, Serialize};
 use rustc_hash::FxHashMap;
 
 #[derive(Default, Archive, Serialize, Deserialize)]
 pub struct Node {
-    /// La table sortante : (clé, compte + PMI).
+    /// La table sortante : (clé, compte + PMI). Gelée à la sauvegarde (D92) : un tableau trié sur le disque.
+    #[rkyv(with = Frozen)]
     pub(crate) out: Adj<Edge>,
     /// La table entrante, le miroir : (clé, compte) — le PMI d'un miroir n'est lu par personne (D57).
+    #[rkyv(with = Frozen)]
     pub(crate) r#in: Adj<Count>,
     /// La marge : Σ des comptes sortants + entrants de la famille statistique (`families.stats` du `Layout`), entretenue par
     /// `link` / `set` quand c'est cette famille qu'on écrit (D53, D57). C'est le `m(x)` du PMI.

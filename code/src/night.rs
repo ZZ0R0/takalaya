@@ -55,7 +55,8 @@ pub fn resolve_alias(alias: &FxHashMap<NodeId, NodeId>, node_id: NodeId) -> Node
 /// pour chacun, sauf la source : son poids `w_cv` est, sur les comptes, le compte du miroir ; sur les PMI, il faut relire l'arête
 /// côté candidat (le PMI est dans la table sortante, pas dans le miroir) ; sauté s'il n'est pas positif ; le score du candidat gagne
 /// l'harmonique de `w_sv` et `w_cv`. À la fin, chaque score est divisé par `self_score` et plafonné à 1 ; la liste est triée par
-/// score décroissant puis par id.
+/// score décroissant puis par id. C'est la forme de référence : la nuit appelle `similarity_ranked` (D93), qui rend le même début de
+/// liste ; les tests comparent les deux.
 pub fn similarity(memory: &Memory, source_node_id: NodeId, use_pmi: bool) -> Vec<(NodeId, f32)> {
     let families = memory.layout().families;
     let Some(source_out) = memory.out(source_node_id) else {
@@ -102,12 +103,225 @@ pub fn similarity(memory: &Memory, source_node_id: NodeId, use_pmi: bool) -> Vec
     results
 }
 
+/// InboundWeights — À quoi ça sert (D93) : les poids des arêtes ENTRANTES de la famille comptée, à plat, calculés une fois par passe
+/// de la nuit au lieu d'une fois par paire (source, candidat). `similarity` lit, pour chaque arête `source → v` et chaque candidat `c`
+/// de la tranche entrante de `v`, le poids de l'arête `c → v` : sur les PMI, il est dans la table SORTANTE de `c` (le miroir ne porte
+/// que le compte), donc une recherche dans une autre table à chaque visite. Sur une base à moyeux, ces visites se comptent par
+/// milliards (la somme des carrés des degrés : 1,07 × 10¹⁰ sur la canonique de Cortex) ; ici chaque arête `c → v` est lue une fois.
+/// Exemple : `v` = `direct`, 44 883 agents : la tranche (agent) de `direct` devient 44 883 triplets (agent, candidat, poids) contigus.
+/// Ce qu'elle fait : pour chaque nœud `v`, dans l'ordre des ids, les entrées de sa table entrante dans la famille comptée, dans l'ordre
+/// de la table (rôle, puis candidat) : (rôle, candidat, poids), le poids étant celui que `similarity` calculerait (le PMI de `c → v`
+/// s'il est positif et qu'on travaille sur les PMI, sinon son compte ; sur les comptes, le compte du miroir) ; seules les entrées de
+/// poids positif sont gardées (`similarity` saute les autres). `starts[v]..starts[v + 1]` est la plage de `v`.
+pub struct InboundWeights {
+    starts: Vec<usize>,
+    entries: Vec<InboundEntry>,
+}
+
+/// Une entrée de `InboundWeights` : (rôle, candidat, poids).
+type InboundEntry = (NodeId, NodeId, f32);
+
+impl InboundWeights {
+    /// build — Ce qu'elle fait : la table à plat, construite par blocs de 4 096 nœuds en parallèle (`rayon`), puis mise bout à bout
+    /// dans l'ordre des blocs (le résultat ne dépend pas du nombre de fils).
+    pub fn build(memory: &Memory, use_pmi: bool) -> InboundWeights {
+        const BLOCK: usize = 4_096;
+        let stats_family = memory.layout().families.stats;
+        let size = memory.ids().into_iter().max().map_or(1, |largest| largest as usize + 1);
+        let weight_of = |edge: &Edge| -> f32 { if use_pmi && edge.pmi > 0.0 { edge.pmi } else { edge.count as f32 } };
+        let blocks: Vec<(Vec<usize>, Vec<InboundEntry>)> = (0..size.div_ceil(BLOCK))
+            .into_par_iter()
+            .map(|block| {
+                let mut lengths = Vec::with_capacity(BLOCK);
+                let mut entries = Vec::new();
+                for target_node_id in block * BLOCK..((block + 1) * BLOCK).min(size) {
+                    let before = entries.len();
+                    if let Some(target_in) = memory.r#in(target_node_id as NodeId) {
+                        for (key_cv, count_cv) in target_in.family(stats_family) {
+                            let weight = if use_pmi {
+                                memory
+                                    .out(key_cv.node)
+                                    .and_then(|candidate_out| candidate_out.get(Key::new(stats_family, key_cv.role, target_node_id as NodeId)))
+                                    .map(weight_of)
+                                    .unwrap_or(0.0)
+                            } else {
+                                *count_cv as f32
+                            };
+                            if weight > 0.0 {
+                                entries.push((key_cv.role, key_cv.node, weight));
+                            }
+                        }
+                    }
+                    lengths.push(entries.len() - before);
+                }
+                (lengths, entries)
+            })
+            .collect();
+        let total: usize = blocks.iter().map(|(_, entries)| entries.len()).sum();
+        let mut starts = Vec::with_capacity(size + 1);
+        let mut entries = Vec::with_capacity(total);
+        starts.push(0);
+        for (lengths, block_entries) in blocks {
+            for length in lengths {
+                starts.push(starts.last().unwrap() + length);
+            }
+            entries.extend(block_entries);
+        }
+        InboundWeights { starts, entries }
+    }
+
+    /// slice — Ce qu'elle fait : les (rôle, candidat, poids) de la tranche `role` du nœud `target`, par deux recherches binaires dans
+    /// la plage du nœud (triée par rôle) ; vide pour un nœud hors de la table.
+    fn slice(&self, target_node_id: NodeId, role_node_id: NodeId) -> &[InboundEntry] {
+        let index = target_node_id as usize;
+        if index + 1 >= self.starts.len() {
+            return &[];
+        }
+        let range = &self.entries[self.starts[index]..self.starts[index + 1]];
+        let low = range.partition_point(|entry| entry.0 < role_node_id);
+        let high = low + range[low..].partition_point(|entry| entry.0 <= role_node_id);
+        &range[low..high]
+    }
+
+    /// node_capacity — Ce qu'elle fait : le nombre de cases d'un tableau indexé par id qui couvre tous les nœuds de la table.
+    fn node_capacity(&self) -> usize {
+        self.starts.len().saturating_sub(1).max(1)
+    }
+}
+
+/// Ce que `similarity_ranked` garde de la liste (D93) : la nuit n'utilise jamais la liste entière.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Keep {
+    /// les candidats dont le score atteint le seuil (les alias : seul un score ≥ 0,9 compte, dans les deux sens)
+    AtLeast(f32),
+    /// les `k` premiers (les similaires : 50 par notion)
+    Top(usize),
+}
+
+/// SimilarityScratch — Ce qu'elle fait : les scores d'une notion, dans un tableau indexé par id (au lieu d'une table de hachage), et
+/// la liste des candidats touchés, remise à zéro après chaque notion. Un par fil de `rayon` (`with_scratch`).
+pub struct SimilarityScratch {
+    scores: Vec<f32>,
+    touched: Vec<NodeId>,
+    ranked: Vec<(NodeId, f32)>,
+}
+
+impl SimilarityScratch {
+    /// new — Ce qu'elle fait : un tableau de `capacity` scores à 0.
+    pub fn new(capacity: usize) -> SimilarityScratch {
+        SimilarityScratch { scores: vec![0.0; capacity], touched: Vec::new(), ranked: Vec::new() }
+    }
+}
+
+thread_local! {
+    /// Le tableau de scores de ce fil (D93) : alloué une fois par passe et par fil de `rayon`, pas une fois par tâche. Une tâche qui
+    /// allouerait son propre tableau (1,1 Mo pour 282 000 nœuds : glibc le prend par `mmap`) ferait ses défauts de page en même temps
+    /// que les 79 autres fils, et ces défauts se sérialisent sur le verrou de l'espace mémoire du processus : mesuré, 8,0 s au lieu de
+    /// 1,1 s pour les mêmes 1,08 × 10⁹ visites.
+    static SCRATCH: std::cell::RefCell<SimilarityScratch> = std::cell::RefCell::new(SimilarityScratch::new(0));
+}
+
+/// with_scratch — Ce qu'elle fait : prête à `run` le tableau de scores du fil courant, agrandi à `capacity` cases si besoin (toutes à
+/// 0 : `similarity_ranked` remet à 0 chaque case qu'il touche).
+fn with_scratch<T>(capacity: usize, run: impl FnOnce(&mut SimilarityScratch) -> T) -> T {
+    SCRATCH.with(|cell| {
+        let mut scratch = cell.borrow_mut();
+        if scratch.scores.len() < capacity {
+            scratch.scores.resize(capacity, 0.0);
+        }
+        run(&mut scratch)
+    })
+}
+
+/// release_scratch — Ce qu'elle fait : rend la mémoire des tableaux de scores de tous les fils de `rayon` (`broadcast`), à la fin
+/// d'une passe : sans elle, un processus Python qui a fait une nuit garderait 80 tableaux de la taille de la base.
+fn release_scratch() {
+    rayon::broadcast(|_| SCRATCH.with(|cell| *cell.borrow_mut() = SimilarityScratch::new(0)));
+}
+
+/// by_score_then_id — Ce qu'elle fait : l'ordre de `similarity` : score décroissant (`total_cmp`), puis id croissant. C'est un ordre
+/// total (deux candidats n'ont jamais le même id) : les `k` premiers sont uniques, quel que soit l'algorithme qui les choisit.
+fn by_score_then_id(left: &(NodeId, f32), right: &(NodeId, f32)) -> std::cmp::Ordering {
+    right.1.total_cmp(&left.1).then_with(|| left.0.cmp(&right.0))
+}
+
+/// similarity_ranked — À quoi ça sert (D93) : `similarity`, sans jamais construire la liste entière : seulement ce que la nuit garde.
+/// Exemple : `similarity_ranked(m, &weights, auto, true, &mut scratch, Keep::Top(50))` rend les 50 premiers de `similarity(m, auto,
+/// true)`, dans le même ordre, aux mêmes bits près ; `Keep::AtLeast(0.9)` rend les éléments de `similarity` dont le score atteint 0,9.
+/// Ce qu'elle fait : le calcul de `similarity`, dans le même ordre d'opérations (chaque score est la même somme flottante, dans le
+/// même ordre : les arêtes de la source, puis les candidats de la tranche par id croissant), mais le poids `w_cv` vient de
+/// `InboundWeights` et le score s'accumule dans le tableau de `scratch`. Puis : le score normalisé de chaque candidat touché (et sa case
+/// remise à 0) ; selon `keep`, le filtre au seuil, ou la sélection des `k` premiers (`select_nth_unstable_by`, l'ordre total
+/// `by_score_then_id`), dans le tampon `ranked` du fil (réutilisé : aucune grande allocation par notion) ; enfin le tri dans cet ordre,
+/// et la copie de ce qui est gardé.
+pub fn similarity_ranked(
+    memory: &Memory,
+    weights: &InboundWeights,
+    source_node_id: NodeId,
+    use_pmi: bool,
+    scratch: &mut SimilarityScratch,
+    keep: Keep,
+) -> Vec<(NodeId, f32)> {
+    let families = memory.layout().families;
+    let Some(source_out) = memory.out(source_node_id) else {
+        return Vec::new();
+    };
+    let weight_of = |edge: &Edge| -> f32 { if use_pmi && edge.pmi > 0.0 { edge.pmi } else { edge.count as f32 } };
+    let mut self_score = 0.0f32;
+    for (key_sv, edge_sv) in source_out.family(families.stats) {
+        let w_sv = weight_of(edge_sv);
+        if w_sv <= 0.0 {
+            continue;
+        }
+        self_score += w_sv / 2.0;
+        for &(_, candidate_node_id, w_cv) in weights.slice(key_sv.node, key_sv.role) {
+            if candidate_node_id == source_node_id {
+                continue;
+            }
+            let score = &mut scratch.scores[candidate_node_id as usize];
+            if *score == 0.0 {
+                scratch.touched.push(candidate_node_id);
+            }
+            *score += 1.0 / (1.0 / w_sv + 1.0 / w_cv);
+        }
+    }
+    let SimilarityScratch { scores, touched, ranked } = scratch;
+    ranked.clear();
+    let keep_all_scores = self_score > 0.0;
+    for candidate_node_id in touched.drain(..) {
+        let score = std::mem::take(&mut scores[candidate_node_id as usize]);
+        if !keep_all_scores {
+            continue;
+        }
+        let normalized = (score / self_score).min(1.0);
+        if let Keep::AtLeast(threshold) = keep
+            && normalized < threshold
+        {
+            continue;
+        }
+        ranked.push((candidate_node_id, normalized));
+    }
+    if let Keep::Top(count) = keep
+        && ranked.len() > count
+    {
+        if count == 0 {
+            return Vec::new();
+        }
+        ranked.select_nth_unstable_by(count - 1, by_score_then_id);
+        ranked.truncate(count);
+    }
+    ranked.sort_by(by_score_then_id);
+    ranked.to_vec()
+}
+
 /// alias — À quoi ça sert : décider quelles notions sont la même chose (deux étiquettes, une notion : `auto`/`voiture`, une faute
 /// de frappe) — sans les toucher encore : une table `b → a`.
 /// Exemple : `alias(&memory, 0.9, true, &allowed)` → `{voiture → auto}` (le plus petit id survit) ; deux notions à 3 voisins
 /// identiques → rien (la garde des 10).
 /// Ce qu'elle fait : une fonction locale `is_rich` dit si un nœud a au moins `ALIAS_MIN_PROFILE` arêtes de profil (la garde D49).
-/// Les candidats sont les notions (pas les composés) riches. Pour chacune, sa liste `similarity`, calculée en parallèle (`rayon`).
+/// Les candidats sont les notions (pas les composés) riches. Pour chacune, sa liste `similarity` réduite aux scores qui atteignent le
+/// seuil (`similarity_ranked`, `Keep::AtLeast`, D93 : un score sous le seuil ne décide jamais rien, ni à l'aller ni au retour), calculée
+/// en parallèle (`rayon`) sur les poids entrants à plat (`InboundWeights`).
 /// Puis, pour chaque candidat `survivor` et chaque `(other, score aller)` de sa liste : on saute si `other` a un id plus petit ou
 /// égal (chaque paire n'est regardée qu'une fois, dans le sens qui garde le plus petit id), si le score aller est sous le seuil, si
 /// `allowed(survivor, other)` est faux, ou si `other` n'est pas riche ; le score retour est celui de `survivor` dans la liste de
@@ -120,8 +334,15 @@ pub fn alias(memory: &Memory, threshold: f32, use_pmi: bool, allowed: &(dyn Fn(N
     };
     let notion_node_ids: Vec<NodeId> =
         memory.ids().into_iter().filter(|&node_id| !memory.is_compound(node_id) && is_rich(node_id)).collect();
-    let similar_by_node: FxHashMap<NodeId, Vec<(NodeId, f32)>> =
-        notion_node_ids.par_iter().map(|&node_id| (node_id, similarity(memory, node_id, use_pmi))).collect();
+    let weights = InboundWeights::build(memory, use_pmi);
+    let similar_by_node: FxHashMap<NodeId, Vec<(NodeId, f32)>> = notion_node_ids
+        .par_iter()
+        .map(|&node_id| {
+            let similar = with_scratch(weights.node_capacity(), |scratch| similarity_ranked(memory, &weights, node_id, use_pmi, scratch, Keep::AtLeast(threshold)));
+            (node_id, similar)
+        })
+        .collect();
+    release_scratch();
     let mut alias: FxHashMap<NodeId, NodeId> = FxHashMap::default();
     for &survivor_node_id in &notion_node_ids {
         for &(other_node_id, forward_score) in &similar_by_node[&survivor_node_id] {
@@ -240,16 +461,22 @@ pub fn merge_aliases(memory: &Memory, alias: &FxHashMap<NodeId, NodeId>) -> Resu
 /// similaires — À quoi ça sert : matérialiser `≈` : pour chaque notion, ses `top` plus proches écrits comme arêtes DÉRIVÉES dans un
 /// calque — `fill` (étape 5) les lit au lieu de recalculer `closests`.
 /// Exemple : chat ≈ renard avec un compte de 820, c'est-à-dire 0,82 fois 1000.
-/// Ce qu'elle fait : pour chaque notion (pas les composés), en parallèle, sa liste `similarity` coupée aux `top` premiers ; puis,
+/// Ce qu'elle fait : pour chaque notion (pas les composés), en parallèle, les `top` premiers de sa liste `similarity`
+/// (`similarity_ranked`, `Keep::Top`, D93 : la liste entière n'est jamais construite) ; puis,
 /// dans un calque neuf, pour chaque (similaire, score) : le compte est le score fois 1000, tronqué ; sauté s'il est nul ; les trois
 /// nœuds existants dans les `adds` ; `link` avec la famille `families.derived` et le rôle `≈`.
 pub fn similaires(memory: &Memory, top: usize, use_pmi: bool) -> Layer {
     let families = memory.layout().families;
     let notion_node_ids: Vec<NodeId> = memory.ids().into_iter().filter(|&node_id| !memory.is_compound(node_id)).collect();
+    let weights = InboundWeights::build(memory, use_pmi);
     let rows: Vec<(NodeId, Vec<(NodeId, f32)>)> = notion_node_ids
         .par_iter()
-        .map(|&source_node_id| (source_node_id, similarity(memory, source_node_id, use_pmi).into_iter().take(top).collect()))
+        .map(|&source_node_id| {
+            let similar = with_scratch(weights.node_capacity(), |scratch| similarity_ranked(memory, &weights, source_node_id, use_pmi, scratch, Keep::Top(top)));
+            (source_node_id, similar)
+        })
         .collect();
+    release_scratch();
     let mut layer = Layer::new(memory.layout());
     for (source_node_id, similar) in rows {
         for (similar_node_id, score) in similar {

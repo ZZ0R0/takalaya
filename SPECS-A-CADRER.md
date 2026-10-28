@@ -2251,3 +2251,60 @@ T11.20, T11.24 : les étendues de `fold_into` lues désormais dans les morceaux 
 seuls gabarits, **186 / 186 ont le même arbre `ast` que l'original** ; 127 / 186 ont le texte d'`ast.unparse` (littéraux de la
 source) caractère pour caractère, les 59 autres ne diffèrent que dans des f-strings (deux f-strings collées écrites en une, les
 expressions intérieures écrites par les règles) ; rendu des 186 fichiers : 0,63 s (1,8 µs par nœud).
+
+# 15. Le plan 1 d'optimisation (28 octobre 2026) — D92 à …
+
+Source : `../docs/PLAN-REFLEXION.md` §4 (le plan 1 : « diviser par deux le temps de run de takalaya et du modèle ») et l'audit
+`../docs/recherche/audit-optimisation.md`. Chaque décision est mesurée en alternance contre `aff246e` (le binaire d'avant, compilé dans un
+second arbre avec les mêmes tests) sur la **base à moyeux** de `code/tests/moyeux.rs` (MOY.1 à MOY.4, la marche à suivre et les chiffres :
+`roadmap/12-optimisation.md`). Le rapport complet : `../docs/rapports-agents/2026-10-28-plan1-optimisation-takalaya.md`.
+
+## D92 — Les tables sont gelées à la sauvegarde : sur le disque, une table est un tableau trié `✅` · codé (28 octobre 2026)
+
+**Le défaut.** En mémoire, une table de plus de 8 arêtes est un arbre B (`Adj::Large`). Archivé par rkyv 0.8, cet arbre ne sait pas lire une
+plage : une tranche d'une grande table se lisait dans l'archive en parcourant toute la table. La tranche `origine` de `direct` (1 arête
+rangée derrière 152 727) : 1,0 à 2,4 ms en archive, 0,14 à 0,43 µs sur la base chargée.
+
+**La règle.** Les champs `out` et `in` d'un nœud s'archivent par `#[rkyv(with = Frozen)]` (`memory/adj.rs`) : une table s'écrit toujours
+comme le tableau trié de ses entrées, `Small` ou `Large` en mémoire, par le même chemin (`ArchivedVec::serialize_from_iter`) ; elle se
+relit en `Small`. `ArchivedAdj<V>` est désormais `ArchivedVec<(ArchivedKey, V::Archived)>` ; `memory/archived.rs` lit une tranche par deux
+`partition_point`. Une grande table chargée reste un `Small` jusqu'à la première clé nouvelle, qui la repromeut en arbre B (`Adj::entry`).
+Les octets du fichier ne dépendent plus que du contenu des tables, pas de leur histoire (une table promue puis vidée était un arbre B).
+
+**Mesuré** (base à moyeux, 600 000 événements, alternance A B A B, charge 72 à 95) : la tranche `origine` en archive 1,0 à 2,4 ms → 0,11 à
+0,15 µs ; la tranche `agent` de `direct` (44 903) 0,81 à 2,0 ms → 0,043 à 0,062 ms ; fichier 239,1 → 204,9 Mo (−14 %) ; `load` 0,94 à
+2,1 s → 0,45 à 0,63 s ; mémoire après `load` +320 → +259 Mo. Empreinte des lectures MOY.4 (3 003 nœuds, base chargée et archive) égale
+avant et après ; MOY.2 : deux constructions et un rechargement resauvé donnent trois fichiers identiques.
+
+**Format.** Le format des tables change : un `.rkyv` V3 écrit avant D92 ne se relit plus (aucun n'est en service : la bascule de Cortex
+n'est pas faite).
+
+## D93 — La nuit ne garde que ce qu'elle écrit : les k meilleurs, les scores au seuil `✅` · codé (28 octobre 2026)
+
+**Le défaut.** `alias` gardait la liste entière des candidats de chaque notion riche ; `similaires` coupait la liste à 50 par
+`into_iter().take(50).collect()`, que Rust collecte SUR PLACE : chaque ligne gardait la capacité de la liste entière (jusqu'à 191 645
+candidats). Chaque visite (source, candidat) relisait le poids du candidat dans sa table sortante. Mesuré à 200 000 événements :
+`compute_aliases` pic 1,96 Go, `similaires` pic 7,4 Go ; à 600 000 événements, la nuit dépasse 36 Go (tuée par la garde).
+
+**La règle.** `night::InboundWeights` : les poids entrants de la famille comptée, à plat, calculés une fois par passe. `similarity_ranked`
+fait le calcul de `similarity` dans le même ordre d'opérations flottantes, accumule dans un tableau indexé par id (un par fil de `rayon`,
+rendu en fin de passe), et ne garde que `Keep::Top(k)` (sélection puis tri, l'ordre « score décroissant puis id » est total) ou
+`Keep::AtLeast(seuil)`. `alias` garde les scores ≥ seuil (un score sous le seuil ne décide rien, à l'aller comme au retour) ;
+`similaires` les 50 premiers. `similarity` reste, comme forme de référence. Ce que la nuit écrit ne change pas.
+
+**Le piège mesuré.** Un tableau de scores alloué par tâche `rayon` (1,1 Mo, donc `mmap`) fait ses défauts de page en même temps que les 79
+autres fils : 8,0 s pour 1,08 × 10⁹ visites, contre 0,46 s avec les tampons réutilisés par fil.
+
+**Mesuré** (200 000 événements, alternance) : `compute_aliases` 2,4 à 2,9 s → 0,29 s, pic 1,96 → 0,24 Go ; `similaires` 7,3 à 9,0 s →
+2,4 s, pic 7,4 → 0,56 Go ; `night()` 15,0 à 17,4 s → 7,9 s, pic 7,6 → 0,84 Go. À 600 000 : 44 s, pic 2,38 Go. T8.24 : `Top(k)` = les k
+premiers de `similarity` et `AtLeast(s)` = ses éléments ≥ s, au bit près, sur toutes les notions d'une base à moyeux, sur les PMI et les
+comptes ; `alias` = l'ancien calcul. MOY.3 : l'empreinte de toutes les arêtes et des motifs après la nuit est la même avant et après.
+
+## D94 — La nuit verse ses calques dérivés dans sa base, sans copie ; un calque vide n'est pas versé `✅` · codé (28 octobre 2026)
+
+**Le défaut.** `apply_layer` appelait `consolidate_into_base`, qui commence par `clone_all` (une copie de toute la base), trois fois par
+nuit, même pour un calque vide : 1,29 s et 0,99 s à 200 000 événements pour les calques des schémas et des exceptions, vides.
+
+**La règle.** `layer::consolidate_in_place(&mut base, calques)` : les trois étapes de la consolidation écrites dans la base ;
+`consolidate_into_base` = `clone_all` puis `consolidate_in_place` (`clone_all` est une copie fidèle : le contenu est le même). La nuit
+(`apply_layer`) consolide en place et saute un calque vide. **Mesuré** : la nuit à 200 000 événements, 12,3 → 7,9 s ; empreinte MOY.3 égale.

@@ -1,0 +1,45 @@
+# Étape 12 — Le plan 1 d'optimisation (28 octobre 2026)
+
+Source : `../../docs/PLAN-REFLEXION.md` §4 et l'audit `../../docs/recherche/audit-optimisation.md`. Les décisions : D92 et suivantes
+(`SPECS-A-CADRER.md` partie 15). Le rapport complet, avec toutes les mesures : `../../docs/rapports-agents/2026-10-28-plan1-optimisation-takalaya.md`.
+
+## La règle de mesure
+
+1. **Une base à moyeux**, pas les bases synthétiques uniformes des étapes 1 à 10 (20 liens par notion, aucun moyeu : elles ne voyaient
+   aucun des défauts de l'audit). `code/tests/moyeux.rs` la génère, déterministe, à la forme de la canonique de Cortex : un verbe
+   `direct` à 9 % des événements, un lieu `united states` à ~15 000 événements, un rôle rare `origine` (1 arête derrière 152 727 dans la
+   table entrante de `direct`), 20 jumeaux que la nuit doit trouver comme alias. `TAKALAYA_MOYEUX_EVENTS` (600 000 par défaut).
+2. **En alternance** : le binaire d'avant (le commit de départ, compilé dans un second arbre `git worktree add --detach … <commit>` avec
+   les MÊMES fichiers de test) et celui d'après, lancés A, B, A, B ; la charge (`uptime`) notée à chaque passage.
+3. **L'identité** : MOY.2 (deux constructions, un rechargement resauvé : trois fichiers identiques) ; MOY.4 (l'empreinte des lectures de
+   3 003 nœuds, égale entre la base chargée et l'archive, et entre avant et après) ; MOY.3 (l'empreinte de toutes les arêtes, comptes,
+   PMI et motifs après la nuit, égale entre avant et après).
+4. **La nuit sous garde de mémoire** : `systemd-run --user --scope -p MemoryMax=20G -p MemorySwapMax=0 <binaire> moyeux_nuit --ignored
+   --nocapture` (l'audit a vu 48 Go sur la canonique).
+5. **`TMPDIR` à soi** : T9.4 compare avec une référence écrite dans `$TMPDIR/takalaya_t9_04/` par le premier processus qui le lance ; deux
+   versions de takalaya testées sur la même machine s'y marchent dessus.
+
+```
+cargo test --release --test moyeux -- --ignored --nocapture --test-threads=1      # MOY.1, MOY.2, MOY.4 (+ MOY.3 si la mémoire le permet)
+```
+
+## Les pas
+
+- [x] **Pas 1 — les tests de performance sur une base à moyeux** (MOY.1 à MOY.4). Avant tout changement, ils montrent : tranche
+      `origine` 0,2 µs chargée contre 1,1 ms en archive ; la table entrante de `direct` 0,77 ms sur la base contre 61 ms à travers une
+      vue ; la nuit à 600 000 événements au-delà de 20 Go (puis de 36 Go).
+- [x] **Pas 2 — le gel des tables à la sauvegarde (D92)** : `#[rkyv(with = Frozen)]` sur `out` et `in`. Tranche `origine` en archive
+      1,0 à 2,4 ms → 0,11 à 0,15 µs ; fichier −14 % ; `load` ÷ 2 ; T1.21 relecture 0,50 → 0,21 s ; MOY.4 égal.
+- [x] **Pas 3 — la nuit aux k meilleurs (D93) et sans copie (D94)** : à 200 000 événements, `night()` 15,0 à 17,4 s → 7,9 s, pic 7,6 →
+      0,84 Go ; à 600 000, 44 s et 2,38 Go (avant : tuée) ; T8.19 2,1 à 2,6 → 1,4 à 1,5 s ; T8.24 et MOY.3 égaux.
+- [ ] Pas 4 — `closests(k)`, `sources_all(limite)`.
+- [ ] Pas 5 — le pli par fusion de tableaux triés.
+- [ ] Pas 6 — `[profile.release]`.
+- [ ] Pas 7 — `save` dans le fichier, `load` sans copie ; le GIL relâché ; `closests(k)` et les lectures par lots au pont.
+- [ ] Pas 8 — les autres trouvailles mesurées (`matching` sur un moyeu ; l'API d'écriture par lots ; `occurrence_in`).
+
+## Ce que ça change pour Cortex
+
+D92 change le format des tables : toute base V3 écrite avant est à refaire. La bascule V3 de Cortex (PLAN-REFLEXION §4.3) n'est pas faite :
+les bases à reconstruire sont celles de la bascule elle-même (`2wiki-contextes`, `2wiki-tout`) et les bases du code Python
+(`poc/data/code_python/v3/`, 4,8 s).

@@ -899,7 +899,18 @@ pub fn consolidate(layout: Layout, layers: &[Arc<Layer>]) -> Result<Layer, Memor
 ///      valeur.
 pub fn consolidate_into_base(base: &Memory, layers: &[Arc<Layer>]) -> Result<(Memory, FxHashMap<NodeId, NodeId>), MemoryError> {
     let mut merged_memory = base.clone_all();
-    let structure_family = base.layout().families.structure;
+    let alias = consolidate_in_place(&mut merged_memory, layers)?;
+    Ok((merged_memory, alias))
+}
+
+/// consolidate_in_place — À quoi ça sert (D94) : la même consolidation, versée DANS la base au lieu d'une copie : la nuit possède sa
+/// base (`&mut`), recopier les 910 955 nœuds de la canonique avant chaque calque dérivé ne sert à rien.
+/// Exemple : `consolidate_in_place(&mut base, &[similaires])` laisse `base` égale, arête pour arête, à la base que rendrait
+/// `consolidate_into_base(&base, &[similaires])` (`clone_all` est une copie fidèle : arêtes, marges, comptes, `z_alpha`, colonnes).
+/// Ce qu'elle fait : les trois étapes de `consolidate_into_base` (composés, remplacements, ajouts), écrites dans `base` ; rend la table
+/// des ids fusionnés. Une erreur laisse la base à moitié écrite : la nuit, seule appelante, la tient pour impossible (`expect`).
+pub fn consolidate_in_place(merged_memory: &mut Memory, layers: &[Arc<Layer>]) -> Result<FxHashMap<NodeId, NodeId>, MemoryError> {
+    let structure_family = merged_memory.layout().families.structure;
     let mut alias: FxHashMap<NodeId, NodeId> = FxHashMap::default();
     let translate = |alias: &FxHashMap<NodeId, NodeId>, node_id: NodeId| -> NodeId { *alias.get(&node_id).unwrap_or(&node_id) };
     for layer in layers {
@@ -962,7 +973,7 @@ pub fn consolidate_into_base(base: &Memory, layers: &[Arc<Layer>]) -> Result<(Me
             }
         }
     }
-    Ok((merged_memory, alias))
+    Ok(alias)
 }
 
 /// set_conflicts — À quoi ça sert : signaler les arêtes que deux contextes ont remplacées chacun de leur côté (D40.8 : le dernier

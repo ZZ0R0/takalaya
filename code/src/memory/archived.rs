@@ -50,61 +50,34 @@ fn archived_family_role(archived_key: &ArchivedKey) -> (u8, NodeId) {
 /// famrole_range — À quoi ça sert : la plage d'une table archivée dont la paire (famille, rôle) est entre deux bornes incluses : une
 /// tranche (famille, rôle) quand les bornes sont égales, une famille entière sinon (D61 : la paire, plus un `u32` empaqueté).
 /// Exemple : `famrole_range(table, (1, agent), (1, agent))` rend les cibles du rôle agent dans la famille 1.
-/// Ce qu'elle fait : dans un `Small`, deux `partition_point` sur le tableau trié, puis la plage ; dans un `Large`, le parcours trié
-/// de l'arbre, sauté jusqu'à la borne basse et arrêté après la borne haute (pas de recherche par plage dans un arbre archivé).
-fn famrole_range<'a, V>(adjacency: &'a ArchivedAdj<V>, low_famrole: (u8, NodeId), high_famrole: (u8, NodeId)) -> Box<dyn Iterator<Item = (Key, &'a V::Archived)> + 'a>
-where
-    V: Archive + 'a,
-{
-    match adjacency {
-        ArchivedAdj::Small(entries) => {
-            let low = entries.partition_point(|entry| archived_family_role(&entry.0) < low_famrole);
-            let high = entries.partition_point(|entry| archived_family_role(&entry.0) <= high_famrole);
-            Box::new(entries[low..high].iter().map(|entry| (native_key(&entry.0), &entry.1)))
-        }
-        ArchivedAdj::Large(map) => Box::new(
-            map.iter()
-                .map(|(archived_key, value)| (native_key(archived_key), value))
-                .skip_while(move |(key, _)| key.family_role() < low_famrole)
-                .take_while(move |(key, _)| key.family_role() <= high_famrole),
-        ),
-    }
+/// Ce qu'elle fait : deux `partition_point` sur le tableau trié (D92 : toute table archivée est un tableau trié, le gel à la
+/// sauvegarde), puis la plage, chaque clé reconvertie en natif. `A` est la valeur archivée (`ArchivedEdge` ou `u32_le`).
+fn famrole_range<A>(entries: &ArchivedEntries<A>, low_famrole: (u8, NodeId), high_famrole: (u8, NodeId)) -> impl Iterator<Item = (Key, &A)> + '_ {
+    let low = entries.partition_point(|entry| archived_family_role(&entry.0) < low_famrole);
+    let high = low + entries[low..].partition_point(|entry| archived_family_role(&entry.0) <= high_famrole);
+    entries[low..high].iter().map(|entry| (native_key(&entry.0), &entry.1))
 }
 
+/// Une table archivée vue par ses entrées : (clé archivée, valeur archivée), triées (D92). `ArchivedAdj<Edge>` et `ArchivedAdj<Count>`
+/// sont ce type pour `A = ArchivedEdge` et `A = u32_le` ; l'écrire par sa valeur archivée laisse le compilateur déduire `A`.
+type ArchivedEntries<A> = rkyv::vec::ArchivedVec<rkyv::tuple::ArchivedTuple2<ArchivedKey, A>>;
+
 /// slice_entries — Ce qu'elle fait : `famrole_range` avec les deux bornes égales : la tranche d'un (famille, rôle).
-fn slice_entries<'a, V>(adjacency: &'a ArchivedAdj<V>, famrole: (u8, NodeId)) -> Box<dyn Iterator<Item = (Key, &'a V::Archived)> + 'a>
-where
-    V: Archive + 'a,
-{
-    famrole_range(adjacency, famrole, famrole)
+fn slice_entries<A>(entries: &ArchivedEntries<A>, famrole: (u8, NodeId)) -> impl Iterator<Item = (Key, &A)> + '_ {
+    famrole_range(entries, famrole, famrole)
 }
 
 /// family_entries — Ce qu'elle fait : `famrole_range` sur toute une famille : de (famille, 0) à (famille, `u32::MAX`).
-fn family_entries<'a, V>(adjacency: &'a ArchivedAdj<V>, family: u8) -> Box<dyn Iterator<Item = (Key, &'a V::Archived)> + 'a>
-where
-    V: Archive + 'a,
-{
-    famrole_range(adjacency, (family, 0), (family, NodeId::MAX))
+fn family_entries<A>(entries: &ArchivedEntries<A>, family: u8) -> impl Iterator<Item = (Key, &A)> + '_ {
+    famrole_range(entries, (family, 0), (family, NodeId::MAX))
 }
 
 /// get — À quoi ça sert : une lecture ponctuelle : la valeur d'une clé dans une table archivée.
 /// Exemple : `get(table de guitare, Key::new(1, assoc, corde))` rend l'arête de compte 12 400.
-/// Ce qu'elle fait : dans un `Small`, une recherche binaire qui compare le triplet (famille, rôle, cible) de chaque entrée, reconverti
-/// en natif, à celui de la clé ; dans un `Large`, `get_key_value_with` avec la même comparaison (l'arbre archivé est trié dans l'ordre
-/// natif : une recherche binaire aussi).
-fn get<V>(adjacency: &ArchivedAdj<V>, key: Key) -> Option<&V::Archived>
-where
-    V: Archive,
-{
-    match adjacency {
-        ArchivedAdj::Small(entries) => entries
-            .binary_search_by(|entry| native_key(&entry.0).cmp(&key))
-            .ok()
-            .map(|index| &entries[index].1),
-        ArchivedAdj::Large(map) => map
-            .get_key_value_with(&key, |query, archived_key| query.cmp(&native_key(archived_key)))
-            .map(|(_, value)| value),
-    }
+/// Ce qu'elle fait : une recherche binaire qui compare le triplet (famille, rôle, cible) de chaque entrée, reconverti en natif, à
+/// celui de la clé.
+fn get<A>(entries: &ArchivedEntries<A>, key: Key) -> Option<&A> {
+    entries.binary_search_by(|entry| native_key(&entry.0).cmp(&key)).ok().map(|index| &entries[index].1)
 }
 
 impl ArchivedMemory {
@@ -189,7 +162,7 @@ impl ArchivedMemory {
     pub fn weight_all(&self, source_node_id: NodeId, family: u8, target_node_id: NodeId) -> Option<Count> {
         let mut sum: Count = 0;
         let mut found = false;
-        for (key, edge) in family_entries::<Edge>(self.node_out(source_node_id)?, family) {
+        for (key, edge) in family_entries(self.node_out(source_node_id)?, family) {
             if key.node == target_node_id {
                 sum += edge.count();
                 found = true;
@@ -202,7 +175,7 @@ impl ArchivedMemory {
     /// sortante, en (cible, compte), dans l'ordre des cibles (le tri par compte est à la façade).
     pub fn links(&self, source_node_id: NodeId, family: u8, role_node_id: NodeId) -> Vec<(NodeId, Count)> {
         match self.node_out(source_node_id) {
-            Some(adjacency) => slice_entries::<Edge>(adjacency, Key::famrole(family, role_node_id)).map(|(key, edge)| (key.node, edge.count())).collect(),
+            Some(adjacency) => slice_entries(adjacency, Key::famrole(family, role_node_id)).map(|(key, edge)| (key.node, edge.count())).collect(),
             None => Vec::new(),
         }
     }
@@ -214,7 +187,7 @@ impl ArchivedMemory {
             return Vec::new();
         };
         let mut sums: FxHashMap<NodeId, Count> = FxHashMap::default();
-        for (key, edge) in family_entries::<Edge>(adjacency, family) {
+        for (key, edge) in family_entries(adjacency, family) {
             *sums.entry(key.node).or_insert(0) += edge.count();
         }
         sums.into_iter().collect()
@@ -224,7 +197,7 @@ impl ArchivedMemory {
     /// famille de la table sortante en (rôle, cible, compte).
     pub fn links_typed(&self, source_node_id: NodeId, family: u8) -> Vec<(NodeId, NodeId, Count)> {
         match self.node_out(source_node_id) {
-            Some(adjacency) => family_entries::<Edge>(adjacency, family).map(|(key, edge)| (key.role(), key.node, edge.count())).collect(),
+            Some(adjacency) => family_entries(adjacency, family).map(|(key, edge)| (key.role(), key.node, edge.count())).collect(),
             None => Vec::new(),
         }
     }
@@ -235,7 +208,7 @@ impl ArchivedMemory {
     /// Ce qu'elle fait : toute la famille de la table sortante en (clé, compte, PMI).
     pub fn edges_with_pmi(&self, source_node_id: NodeId, family: u8) -> Vec<(Key, Count, PMI)> {
         match self.node_out(source_node_id) {
-            Some(adjacency) => family_entries::<Edge>(adjacency, family).map(|(key, edge)| (key, edge.count(), edge.pmi())).collect(),
+            Some(adjacency) => family_entries(adjacency, family).map(|(key, edge)| (key, edge.count(), edge.pmi())).collect(),
             None => Vec::new(),
         }
     }
@@ -244,7 +217,7 @@ impl ArchivedMemory {
     /// en ids de sources, dans l'ordre des ids.
     pub fn sources(&self, target_node_id: NodeId, family: u8, role_node_id: NodeId) -> Vec<NodeId> {
         match self.node_in(target_node_id) {
-            Some(adjacency) => slice_entries::<Count>(adjacency, Key::famrole(family, role_node_id)).map(|(key, _)| key.node).collect(),
+            Some(adjacency) => slice_entries(adjacency, Key::famrole(family, role_node_id)).map(|(key, _)| key.node).collect(),
             None => Vec::new(),
         }
     }
@@ -256,7 +229,7 @@ impl ArchivedMemory {
             return Vec::new();
         };
         let mut sums: FxHashMap<NodeId, Count> = FxHashMap::default();
-        for (key, count) in family_entries::<Count>(adjacency, family) {
+        for (key, count) in family_entries(adjacency, family) {
             *sums.entry(key.node).or_insert(0) += count.count();
         }
         sums.into_iter().collect()
@@ -264,7 +237,7 @@ impl ArchivedMemory {
 
     /// out_count — Ce qu'elle fait : la somme des comptes sortants d'une famille (ce par quoi `Diffuse` divise).
     pub fn out_count(&self, source_node_id: NodeId, family: u8) -> Count {
-        self.node_out(source_node_id).map(|adjacency| family_entries::<Edge>(adjacency, family).map(|(_, edge)| edge.count()).sum()).unwrap_or(0)
+        self.node_out(source_node_id).map(|adjacency| family_entries(adjacency, family).map(|(_, edge)| edge.count()).sum()).unwrap_or(0)
     }
 
     // ════ les composés (le miroir de `compound.rs`) ════
@@ -278,7 +251,7 @@ impl ArchivedMemory {
     /// head — Exemple : `head(61)` rend `Some(56)` ; `head(57)` rend rien. Ce qu'elle fait : la cible de la première arête de la tranche
     /// (structure, kind) de la table sortante.
     pub fn head(&self, compound_node_id: NodeId) -> Option<NodeId> {
-        slice_entries::<Edge>(self.node_out(compound_node_id)?, self.kind_famrole()).next().map(|(key, _)| key.node)
+        slice_entries(self.node_out(compound_node_id)?, self.kind_famrole()).next().map(|(key, _)| key.node)
     }
 
     /// is_compound — Ce qu'elle fait : `self.head(node_id).is_some()`.
@@ -289,7 +262,7 @@ impl ArchivedMemory {
     /// compound_count — Exemple : `compound_count(61)` rend `Some(2)` ; `compound_count(57)`, rien. Ce qu'elle fait : le compte de la
     /// première arête de la tranche (structure, kind).
     pub fn compound_count(&self, compound_node_id: NodeId) -> Option<Count> {
-        slice_entries::<Edge>(self.node_out(compound_node_id)?, self.kind_famrole()).next().map(|(_, edge)| edge.count())
+        slice_entries(self.node_out(compound_node_id)?, self.kind_famrole()).next().map(|(_, edge)| edge.count())
     }
 
     /// parts — Exemple : `parts(61)` rend `[(agent, army), (patient, dam)]`. Ce qu'elle fait : la famille des structures de la table
@@ -297,7 +270,7 @@ impl ArchivedMemory {
     pub fn parts(&self, compound_node_id: NodeId) -> Vec<(NodeId, NodeId)> {
         let layout = self.layout();
         match self.node_out(compound_node_id) {
-            Some(adjacency) => family_entries::<Edge>(adjacency, layout.families.structure)
+            Some(adjacency) => family_entries(adjacency, layout.families.structure)
                 .filter(|(key, _)| key.role() != layout.kind)
                 .map(|(key, _)| (key.role(), key.node))
                 .collect(),
@@ -307,7 +280,7 @@ impl ArchivedMemory {
 
     /// part — Exemple : `part(61, agent)` rend `Some(army)`. Ce qu'elle fait : la première arête de la tranche (structure, rôle).
     pub fn part(&self, compound_node_id: NodeId, role_node_id: NodeId) -> Option<NodeId> {
-        slice_entries::<Edge>(self.node_out(compound_node_id)?, Key::famrole(self.layout().families.structure, role_node_id)).next().map(|(key, _)| key.node)
+        slice_entries(self.node_out(compound_node_id)?, Key::famrole(self.layout().families.structure, role_node_id)).next().map(|(key, _)| key.node)
     }
 
     /// has_part — Ce qu'elle fait : `self.has(composé, structure, rôle, partie)`.
@@ -322,7 +295,7 @@ impl ArchivedMemory {
 
     /// skeleton_of — Ce qu'elle fait : les clés de la famille des structures de la table sortante, en `Skeleton` ; rien si aucune.
     pub fn skeleton_of(&self, compound_node_id: NodeId) -> Option<Skeleton> {
-        let keys: Vec<Key> = family_entries::<Edge>(self.node_out(compound_node_id)?, self.layout().families.structure).map(|(key, _)| key).collect();
+        let keys: Vec<Key> = family_entries(self.node_out(compound_node_id)?, self.layout().families.structure).map(|(key, _)| key).collect();
         if keys.is_empty() { None } else { Some(Skeleton(keys)) }
     }
 
@@ -350,7 +323,7 @@ impl ArchivedMemory {
         self.is_compound(compound_node_id)
             && self
                 .node_in(compound_node_id)
-                .map(|adjacency| family_entries::<Count>(adjacency, self.layout().families.structure).next().is_none())
+                .map(|adjacency| family_entries(adjacency, self.layout().families.structure).next().is_none())
                 .unwrap_or(true)
     }
 
@@ -360,7 +333,7 @@ impl ArchivedMemory {
             return None;
         }
         let container_node_ids: Vec<NodeId> =
-            family_entries::<Count>(self.node_in(compound_node_id)?, self.layout().families.structure).map(|(key, _)| key.node).collect();
+            family_entries(self.node_in(compound_node_id)?, self.layout().families.structure).map(|(key, _)| key.node).collect();
         if container_node_ids.is_empty() {
             return Some(0);
         }
@@ -409,13 +382,13 @@ impl ArchivedMemory {
         };
         let stats_family = self.layout().families.stats;
         let mut scores: FxHashMap<NodeId, f32> = FxHashMap::default();
-        for (outbound_key, outbound_edge) in family_entries::<Edge>(source_out, stats_family) {
+        for (outbound_key, outbound_edge) in family_entries(source_out, stats_family) {
             let outbound_count = outbound_edge.count();
             if outbound_count == 0 {
                 continue;
             }
             let Some(neighbour_in) = self.node_in(outbound_key.node) else { continue };
-            for (inbound_key, inbound_count) in slice_entries::<Count>(neighbour_in, outbound_key.family_role()) {
+            for (inbound_key, inbound_count) in slice_entries(neighbour_in, outbound_key.family_role()) {
                 let (candidate_node_id, inbound_count) = (inbound_key.node, inbound_count.count());
                 if candidate_node_id == source_node_id || inbound_count == 0 {
                     continue;

@@ -395,7 +395,8 @@ fn t1_18_perf_ingest_100k_notions() {
     let m = perf_base();
     let elapsed = t.elapsed();
     println!("T1.18 ingestion : {:?} pour {} notions / {} liens", elapsed, m.notion_count(), m.global_links_count());
-    assert_eq!(m.notion_count(), PERF_NOTIONS);
+    // + 1 : le rôle « assoc », une notion du vocabulaire depuis que le noyau réservé n'a plus que les noms du moteur (D84)
+    assert_eq!(m.notion_count(), PERF_NOTIONS + 1);
     assert!(m.global_links_count() >= PERF_NOTIONS * PERF_LINKS_PER_NOTION * 9 / 10);
     assert!(elapsed.as_secs() < 30, "trop lent : {elapsed:?}");
 }

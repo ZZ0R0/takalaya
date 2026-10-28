@@ -1,5 +1,10 @@
 use crate::{Count, NodeId, PMI};
-use rkyv::{Archive, Deserialize, Serialize};
+use rkyv::rancor::{Fallible, Source};
+use rkyv::ser::{Allocator, Writer};
+use rkyv::tuple::ArchivedTuple2;
+use rkyv::vec::{ArchivedVec, VecResolver};
+use rkyv::with::{ArchiveWith, DeserializeWith, SerializeWith};
+use rkyv::{Archive, Deserialize, Place, Serialize};
 use std::collections::BTreeMap;
 
 /// La clé d'une arête (D61, étape 11) : (famille, rôle, cible), trois champs. L'ordre des champs EST l'ordre de tri (`derive(Ord)`
@@ -70,7 +75,7 @@ pub const PROMOTE_AT: usize = 8;
 /// Une seule forme d'adjacence, deux dispositions : petit = tableau trié, grand = arbre ordonné.
 /// `V` est la valeur rangée sous la clé : `Edge` dans une table sortante (compte + PMI), `Count` dans une
 /// table entrante (le miroir : le compte seul — personne ne lit le PMI d'un miroir, D57).
-#[derive(Archive, Serialize, Deserialize)]
+/// Sur le disque (D92), une table est TOUJOURS un tableau trié (`ArchivedAdj`, le gel à la sauvegarde) : voir `Frozen`.
 pub enum Adj<V> {
     Small(Vec<(Key, V)>),
     Large(BTreeMap<Key, V>),
@@ -192,5 +197,54 @@ impl<V: Copy + Default> Adj<V> {
         if let Adj::Small(entries) = self {
             entries.shrink_to_fit();
         }
+    }
+}
+
+/// La forme archivée d'une table (D92) : un tableau trié de (clé, valeur), quelle que soit la disposition en mémoire. Une tranche s'y
+/// lit par deux recherches binaires (`partition_point`), comme dans un `Small` ; l'arbre B archivé de rkyv 0.8, qui ne sait pas lire une
+/// plage, n'est plus jamais écrit.
+pub type ArchivedAdj<V> = ArchivedVec<ArchivedTuple2<ArchivedKey, <V as Archive>::Archived>>;
+
+/// Frozen — À quoi ça sert (D92) : le gel des tables à la sauvegarde. Un champ `Adj<V>` marqué `#[rkyv(with = Frozen)]` s'écrit comme
+/// le tableau trié de ses entrées, qu'il soit `Small` ou `Large` en mémoire, et se relit en `Small`.
+/// Exemple : la table entrante de `direct` (151 528 arêtes, un arbre B en mémoire) est écrite comme 151 528 entrées contiguës ; dans
+/// l'archive, sa tranche `origine` (1 arête) se lit en 0,2 µs au lieu de 1,1 ms (le parcours de tout l'arbre). Chargée, elle est un
+/// `Small` de 151 528 entrées : la première clé NOUVELLE écrite la repromeut en `Large` (`Adj::entry`, la règle de `PROMOTE_AT`).
+/// Ce qu'elle fait : à l'écriture, les entrées dans l'ordre de la table (un arbre B itère trié, un `Small` l'est déjà), par le même
+/// chemin pour les deux dispositions : les octets du fichier ne dépendent que du contenu de la table, pas de son histoire ; à la
+/// relecture, le tableau devient un `Small`.
+pub struct Frozen;
+
+impl<V: Archive + Copy + Default> ArchiveWith<Adj<V>> for Frozen {
+    type Archived = ArchivedAdj<V>;
+    type Resolver = VecResolver;
+
+    fn resolve_with(field: &Adj<V>, resolver: VecResolver, out: Place<Self::Archived>) {
+        ArchivedVec::resolve_from_len(field.len(), resolver, out);
+    }
+}
+
+impl<V, S> SerializeWith<Adj<V>, S> for Frozen
+where
+    V: Serialize<S> + Copy + Default,
+    S: Fallible + Allocator + Writer + ?Sized,
+{
+    fn serialize_with(field: &Adj<V>, serializer: &mut S) -> Result<VecResolver, S::Error> {
+        match field {
+            Adj::Small(entries) => ArchivedVec::serialize_from_iter::<(Key, V), _, _>(entries.iter(), serializer),
+            Adj::Large(map) => ArchivedVec::serialize_from_iter::<(Key, V), _, _>(map.iter().map(|(key, value)| (*key, *value)), serializer),
+        }
+    }
+}
+
+impl<V, D> DeserializeWith<ArchivedAdj<V>, Adj<V>, D> for Frozen
+where
+    V: Archive + Copy + Default,
+    ArchivedAdj<V>: Deserialize<Vec<(Key, V)>, D>,
+    D: Fallible + ?Sized,
+    D::Error: Source,
+{
+    fn deserialize_with(field: &ArchivedAdj<V>, deserializer: &mut D) -> Result<Adj<V>, D::Error> {
+        Ok(Adj::Small(field.deserialize(deserializer)?))
     }
 }

@@ -1455,12 +1455,15 @@ impl Takalaya {
     /// apply_layer — À quoi ça sert : verser un calque dérivé dans la base — la nuit écrit des calques comme le jour, puis les
     /// consolide.
     /// Exemple : le calque des similaires (50 ≈ par notion) est versé : `derived(chat, SIMILAIRE)` lu sur la base les contient.
-    /// Ce qu'elle fait : `layer::consolidate_into_base(&self.memory, &[layer::freeze(layer)])`, puis remplace `self.memory` par la
-    /// base rendue (la table d'alias rendue est ignorée : un calque dérivé ne crée pas de composé en double).
+    /// Ce qu'elle fait (D94) : rien pour un calque vide ; sinon `layer::consolidate_in_place(&mut self.memory, &[layer::freeze(layer)])`,
+    /// le calque versé dans la base elle-même (le même contenu que `consolidate_into_base` dans une copie ; la table d'alias rendue est
+    /// ignorée : un calque dérivé ne crée pas de composé en double), puis les règles oubliées.
     fn apply_layer(&mut self, layer: layer::Layer) {
-        let (merged_memory, _) = layer::consolidate_into_base(&self.memory, &[layer::freeze(layer)])
+        if layer.is_empty() {
+            return; // D94 : un calque vide (une base sans schéma, sans exception) ne change rien ; le verser recopiait toute la base
+        }
+        layer::consolidate_in_place(&mut self.memory, &[layer::freeze(layer)])
             .expect("un calque dérivé se consolide toujours : ses nœuds existent");
-        self.memory = merged_memory;
         self.forget_rules();
     }
 

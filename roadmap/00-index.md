@@ -200,6 +200,9 @@ Les **noms** de l'API sont fixés (D20) parce que les tests les appellent. La
                                         pas 9 à 12 : la règle est un nœud, types et rôles sont des calques,
                                         l'héritage, les offices, 38 réservés, la prose en données (D79–D86) ✅
                                         (28 octobre 2026)
+   │
+ÉTAPE 12  le plan 1 d'optimisation      base à moyeux (MOY.1–MOY.4), gel des tables (D92), la nuit aux k
+          (12-optimisation.md)          meilleurs et sans copie (D93, D94), …                         🟡 (28 octobre 2026)
 ```
 
 Chaque étape ne dépend que de ce qui est au-dessus. **On ne passe à la suivante que

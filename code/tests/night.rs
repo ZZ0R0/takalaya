@@ -123,3 +123,56 @@ fn t8_19_perf_night() {
     println!("T8.19 nuit sur 100 000 événements : {:?} — {r:?}", tt.elapsed());
     assert!(tt.elapsed().as_secs() < 60);
 }
+
+/// T8.24 — D93 : la nuit ne construit plus la liste entière de `similarity`. Sur une base à moyeux (un verbe porte la moitié des
+/// événements, des notions à profil identique), pour chaque notion, sur les PMI ET sur les comptes : `similarity_ranked` en `Top(k)`
+/// rend exactement les `k` premiers de `similarity` (mêmes ids, mêmes bits), et en `AtLeast(s)` exactement ses éléments de score ≥ s ;
+/// `alias` et `similaires` rendent ce que rendrait l'ancien calcul (l'alias des jumeaux est trouvé).
+#[test]
+fn t8_24_ranked_similarity_equals_reference() {
+    let mut t = Takalaya::new("fr", FAMILIES);
+    let names: Vec<String> = (0..400).map(|i| format!("n{i}")).collect();
+    let verbs: Vec<String> = (0..40).map(|i| if i == 0 { "direct".to_string() } else { format!("v{i}") }).collect();
+    for i in 0..6_000usize {
+        let verb = if i % 2 == 0 { &verbs[0] } else { &verbs[1 + (i * 31 % 39)] };
+        let agent = &names[(i * i + 7 * i) % 400];
+        let patient = &names[(i * 13 + 5) % 400];
+        if agent != patient { t.event_s(verb, &[("agent", agent), ("patient", patient)]).unwrap(); }
+        let twin = |name: &str| if name == "n4" { "n4 bis".to_string() } else { name.to_string() };
+        if agent != patient && (agent == "n4" || patient == "n4") { t.event_s(verb, &[("agent", &twin(agent)), ("patient", &twin(patient))]).unwrap(); }
+    }
+    t.sleep();
+    let memory = t.memory();
+    for use_pmi in [true, false] {
+        let weights = night::InboundWeights::build(memory, use_pmi);
+        let mut scratch = night::SimilarityScratch::new(t.allocated() as usize + 1);
+        for node_id in memory.ids() {
+            let reference = night::similarity(memory, node_id, use_pmi);
+            for top in [0usize, 1, 5, 50, 100_000] {
+                let ranked = night::similarity_ranked(memory, &weights, node_id, use_pmi, &mut scratch, night::Keep::Top(top));
+                assert_eq!(ranked, reference.iter().copied().take(top).collect::<Vec<_>>(), "nœud {node_id}, top {top}, pmi {use_pmi}");
+            }
+            for threshold in [0.0f32, 0.5, 0.9] {
+                let ranked = night::similarity_ranked(memory, &weights, node_id, use_pmi, &mut scratch, night::Keep::AtLeast(threshold));
+                let expected: Vec<(u32, f32)> = reference.iter().copied().filter(|&(_, score)| score >= threshold).collect();
+                assert_eq!(ranked, expected, "nœud {node_id}, seuil {threshold}, pmi {use_pmi}");
+            }
+        }
+    }
+    // l'alias d'avant D93, recopié : les listes entières, le seuil appliqué en lisant
+    let is_rich = |node_id: u32| memory.out(node_id).map(|adjacency| adjacency.family(FAMILIES.stats).count() >= night::ALIAS_MIN_PROFILE).unwrap_or(false);
+    let notions: Vec<u32> = memory.ids().into_iter().filter(|&node_id| !memory.is_compound(node_id) && is_rich(node_id)).collect();
+    let lists: std::collections::HashMap<u32, Vec<(u32, f32)>> = notions.iter().map(|&node_id| (node_id, night::similarity(memory, node_id, true))).collect();
+    let mut expected: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
+    for &survivor in &notions {
+        for &(other, forward) in &lists[&survivor] {
+            if other <= survivor || forward < 0.9 || !is_rich(other) { continue; }
+            let backward = lists.get(&other).and_then(|list| list.iter().find(|(candidate, _)| *candidate == survivor)).map_or(0.0, |&(_, score)| score);
+            if backward >= 0.9 { expected.entry(other).or_insert(survivor); }
+        }
+    }
+    let aliases: std::collections::HashMap<u32, u32> = night::alias(memory, 0.9, true, &|_, _| true).into_iter().collect();
+    assert!(!expected.is_empty());
+    assert_eq!(aliases, expected);
+    assert!(aliases.contains_key(&t.id("n4 bis").unwrap()));
+}
