@@ -412,6 +412,11 @@ impl ArchivedView {
         compound_node_ids
     }
 
+    /// exits — Ce qu'elle fait (D116) : `exits_of` sur l'archive, avec `occurrences_all` (rien n'est chargé).
+    pub fn exits(&self, node_id: NodeId, limit: Option<usize>) -> crate::exits::Exits {
+        crate::exits::exits_of(self, node_id, self.occurrences_all(node_id), limit)
+    }
+
     /// find — Ce qu'elle fait : `self.memory().find(&Skeleton::canonical(&layout, tête, parties))`.
     pub fn find(&self, head_node_id: NodeId, parts: &[(NodeId, NodeId)]) -> Option<NodeId> {
         self.memory().find(&Skeleton::canonical(&self.layout(), head_node_id, parts))

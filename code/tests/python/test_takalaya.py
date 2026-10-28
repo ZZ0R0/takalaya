@@ -499,5 +499,34 @@ def test_reflexion():
     except tk.TakalayaError as e: assert "refusé" in str(e)
     m.import_schema(s, x)
     m.compound_in(fichier, resultat, [(verdict, m.intern("ok"))], 1)
+    m.drop_version(v)
+    # D112 : une version à ids propres ; la même écriture, jouée deux fois (la version jetée entre les deux), rend les mêmes ids ; le
+    # numéro d'une version jetée est redonné ; fold_into_ids renumérote dans la base
+    def jouer():
+        w = m.open_version(fichier, own_ids=True)
+        n = m.version_occurrence_in(w, fichier, etape, [(texte, m.intern("goûter"))])
+        m.version_set(w, fichier, deux, cuire, 0); m.version_accumulate(w, fichier, deux, n, 1); m.version_accumulate(w, fichier, trois, cuire, 1)
+        return w, n, m.render_source(fichier, w)
+    w, n, rendu = jouer(); m.drop_version(w)
+    assert (w, n, rendu) == jouer() and n >= 2**31 and m.version_has_own_ids(w)
+    fusions, table = m.fold_into_ids(w)
+    neuf = dict(table)[n]
+    assert fusions == 0 and neuf < 2**31 and m.source(fichier) == rendu == "- mélanger\n- goûter\n- cuire\n"
+    _, d, f = m.span(neuf); assert rendu.encode()[d:f].decode() == "- goûter"
+    # D116 : les sorties d'un nœud, en un appel (base, version, archive)
+    p = tk.Takalaya("fr", **FAMILIES)
+    agent, patient, assoc = p.role("agent"), p.role("patient"), p.role("assoc")
+    build, destroy, army, dam, cat, bridge = (p.intern(w) for w in ("build", "destroy", "army", "dam", "cat", "bridge"))
+    p.accumulate(army, assoc, dam, 2); p.accumulate(army, assoc, cat, 1)
+    for cible, fois in ((dam, 3), (bridge, 1)):
+        for _ in range(fois): p.event(build, [(agent, army), (patient, cible)])
+    p.event(destroy, [(patient, army)])
+    # les liens : `assoc`, et la projection des événements (D44 : army →agent→ build 4, army →patient→ destroy 1)
+    assert p.exits(army) == (sorted([(assoc, 2, 3), (agent, 1, 4), (patient, 1, 1)]), [(build, agent, patient, 2, 4)])
+    assert len(p.exits(army, limit=1)[1]) <= 1
+    w = p.open_version(None); p.version_accumulate(w, army, assoc, bridge, 5)
+    assert (assoc, 3, 8) in p.exits(army, w)[0] and (assoc, 2, 3) in p.exits(army)[0]
+    chemin = os.path.join(tempfile.gettempdir(), "takalaya_py_exits.rkyv"); p.drop_version(w); p.save(chemin)
+    assert tk.Archive.open(chemin).exits(army) == p.exits(army); os.remove(chemin)
 
 for t in (t10_01, t10_02, t10_03, t10_04_scope, t10_05_walk, t10_10, test_archive, test_calques, test_occurrences_et_portee, test_regles_recette, test_rendu, test_ecritures_par_lots, test_gil_relache, test_reflexion): t(); print(t.__name__, "ok")

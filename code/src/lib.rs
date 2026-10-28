@@ -33,6 +33,7 @@ pub mod reserved;
 pub mod schema;
 pub mod symbols;
 pub mod version;
+pub mod exits;
 pub mod walk;
 #[cfg(feature = "python")]
 pub mod python;
@@ -145,6 +146,11 @@ pub enum TakalayaError {
     // ── étape 11 : les versions, les étendues, le rendu (D69, D70) ──
     #[error("aucune version ouverte sous le numéro {0}")]
     NoVersion(u32),
+    // ── D112 : les ids propres d'une version ──
+    #[error("{0} versions à ids propres sont déjà ouvertes : en jeter une")]
+    NoIdSlot(u32),
+    #[error("la version {0} a épuisé ses ids propres")]
+    VersionIdsExhausted(u32),
     // ── D111 : revenir à une étape gardée ──
     #[error("la version {version} n'a que {steps} étapes gardées : pas d'étape {step}")]
     NoStep { version: u32, step: usize, steps: usize },
@@ -189,9 +195,6 @@ pub struct Takalaya {
     /// une base rechargée n'a aucune version ouverte).
     #[rkyv(with = rkyv::with::Skip)]
     versions: FxHashMap<version::VersionId, version::Version>,
-    /// Le prochain numéro de version.
-    #[rkyv(with = rkyv::with::Skip)]
-    next_version_id: version::VersionId,
     /// Les ids de la prose (D84), gardés par `prose()` : un cache, pas une donnée (non sauvé ; `prose_ids` les relit par leurs noms).
     #[rkyv(with = rkyv::with::Skip)]
     pub(crate) prose_cache: Option<schema::Prose>,
@@ -231,7 +234,6 @@ impl Takalaya {
             lang,
             alias: FxHashMap::default(),
             versions: FxHashMap::default(),
-            next_version_id: 0,
             prose_cache: None,
             rule_cache: schema::RuleCache::default(),
         };
@@ -1673,6 +1675,13 @@ impl Takalaya {
         compound_node_ids.sort_unstable();
         compound_node_ids.dedup();
         compound_node_ids
+    }
+
+    /// exits — À quoi ça sert (D116) : toutes les sorties d'un nœud en un appel (ses liens comptés par rôle, ses événements par (tête,
+    /// son rôle, le rôle d'une autre partie), avec leurs comptes) : ce que le pilote présente au réseau comme « ce qu'on peut suivre
+    /// d'ici ». Exemple : voir `exits::exits_of`. Ce qu'elle fait : `exits_of` sur la base, avec `occurrences_all`.
+    pub fn exits(&self, node_id: NodeId, limit: Option<usize>) -> exits::Exits {
+        exits::exits_of(&self.memory, node_id, self.occurrences_all(node_id), limit)
     }
 
     /// part — À quoi ça sert : la partie d'un composé à un rôle, pour Cortex (le répondeur lit « l'agent de ce composé »).

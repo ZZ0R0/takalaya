@@ -13,7 +13,7 @@
 //! texte de son remplaçant ; tout le reste garde ses octets. `fold_into` réécrit le texte et décale les étendues.
 use crate::calque::{is_calque, is_in_subtree, resolve_scoped, with_ranks, Lookup, Scoped};
 use crate::render::Renderer;
-use crate::layer::{consolidate_into_base, freeze, stack_compound, Fold, Layer, Read};
+use crate::layer::{consolidate_in_place_with, freeze, stack_compound, Fold, Layer, Read};
 use crate::memory::{MemoryError, Skeleton};
 use crate::reserved::{CALQUE, DANS, EST, KIND, OCTET, REGLE, TYPE};
 use crate::schema::{check_closed_value, check_compound_rules, check_contains_rule, check_link_rules, is_rule, read_rule, uncached, RuleSpec};
@@ -21,8 +21,36 @@ use crate::{Count, NodeId, Takalaya, TakalayaError};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::sync::Arc;
 
-/// Le numéro d'une version ouverte dans une façade : rendu par `open_version`, passé à toutes les fonctions `version_*`.
+/// Le numéro d'une version ouverte dans une façade : rendu par `open_version`, passé à toutes les fonctions `version_*`. D112 : le plus
+/// petit numéro libre (le numéro d'une version jetée est redonné).
 pub type VersionId = u32;
+
+/// D112 : le premier id de l'espace des versions à ids propres (2³¹) ; la base numérote en dessous.
+pub const VERSION_IDS_BASE: NodeId = 1 << 31;
+/// D112 : le nombre d'ids d'une version à ids propres (2²⁴ = 16 777 216 nœuds).
+pub const VERSION_IDS_WIDTH: NodeId = 1 << 24;
+/// D112 : le nombre de versions à ids propres ouvertes à la fois (127 places de 2²⁴ ids sous 2³²).
+pub const VERSION_ID_SLOTS: u32 = 127;
+
+/// is_version_local — À quoi ça sert (D112) : « cet id est-il celui d'un nœud né dans une version à ids propres ? ».
+/// Exemple : `is_version_local(2_147_483_650)` vrai ; `is_version_local(501)` faux. Ce qu'elle fait : l'id est au moins 2³¹.
+pub fn is_version_local(node_id: NodeId) -> bool {
+    node_id >= VERSION_IDS_BASE
+}
+
+/// Les ids propres d'une version (D112) : sa place, son compteur, la fin de sa plage.
+struct OwnIds {
+    slot: u32,
+    space: crate::ids::IdSpace,
+    end: NodeId,
+}
+
+impl OwnIds {
+    /// check_room — Ce qu'elle fait : `VersionIdsExhausted` si la plage est pleine (avant toute écriture qui prend un id).
+    fn check_room(&self, version_id: VersionId) -> Result<(), TakalayaError> {
+        if self.space.allocated() < self.end { Ok(()) } else { Err(TakalayaError::VersionIdsExhausted(version_id)) }
+    }
+}
 
 /// Une version (D69) : une pile de calques de deltas, posée sur un calque. Chaque calque de la pile garde ses remplacements (ancien
 /// nœud → nouveau nœud, pour le rendu) : `rewind_version` jette l'ouvert ET ses remplacements.
@@ -59,6 +87,8 @@ pub struct Version {
     /// l'ouvert, dans l'ordre ; lus par `version_resolve_name`, écrits dans la portée à `fold_into`.
     frozen_names: Vec<Vec<NameChange>>,
     open_names: Vec<NameChange>,
+    /// D112 : les ids propres de la version (rien : ses nœuds prennent les ids de la base, comme avant).
+    own_ids: Option<OwnIds>,
 }
 
 /// Un nom écrit (`add`) ou retiré dans la portée d'un calque par une version (D108).
@@ -85,16 +115,37 @@ impl Takalaya {
     /// open_version — À quoi ça sert : ouvrir une version posée sur un calque (ou sur toute la base) : « fais accepter `d:1899` à
     /// `est_date` » ouvre une version sur `dates.py` ; « Actually she was called Paule » écrit dans une version posée sur le calque de
     /// la conversation.
-    /// Exemple : `open_version(Some(dates))` rend 0, puis `open_version(None)` rend 1. Refus : un calque qui n'en est pas un
-    /// (`NotACalque`), un nœud inexistant (`Memory(NENode)`).
-    /// Ce qu'elle fait : `check_calque` si un calque est donné ; une `Version` vide (un ouvert de la disposition de la base) rangée
-    /// sous le prochain numéro ; rend ce numéro.
+    /// Exemple : `open_version(Some(dates))` rend 0, puis `open_version(None)` rend 1 ; après `drop_version(0)`, l'ouverture suivante
+    /// rend 0 (D112). Refus : un calque qui n'en est pas un (`NotACalque`), un nœud inexistant (`Memory(NENode)`).
+    /// Ce qu'elle fait : `open_version_with(calque, false)` : les nœuds de la version prennent les ids de la base (ils les gardent après
+    /// `fold_into`).
     pub fn open_version(&mut self, calque_node_id: Option<NodeId>) -> Result<VersionId, TakalayaError> {
+        self.open_version_with(calque_node_id, false)
+    }
+
+    /// open_version_with — À quoi ça sert (D112) : ouvrir une version dont les nœuds neufs ont des ids PROPRES, qui ne dépendent que de
+    /// ce que la version écrit : la même tâche de réflexion jouée seule ou après cent autres dans le même processus crée les mêmes ids
+    /// (#2147483650, #2147483651…), sans recharger la base (0,6 s par tâche pour `poc/`). La base ne prête rien à la version : ni ids ni
+    /// compteur ; une version jetée rend sa place. `fold_into` les renumérote dans la base (`fold_into_ids` rend la table).
+    /// Exemple : `open_version_with(Some(projet), true)` rend 1 (la version de la tâche a pris 0) ; son premier nœud neuf est
+    /// 2³¹ + 1·2²⁴ ; `drop_version(1)` puis la même ouverture : le même numéro, les mêmes ids. Refus : ceux d'`open_version`, et plus de
+    /// 127 versions à ids propres ouvertes (`NoIdSlot`).
+    /// Ce qu'elle fait : `check_calque` si un calque est donné ; le plus petit numéro de version libre ; avec `own_ids`, la plus petite
+    /// place libre `k` (parmi 127) et un compteur qui part de 2³¹ + k·2²⁴ ; une `Version` vide (un ouvert de la disposition de la base)
+    /// rangée sous ce numéro ; rend ce numéro.
+    pub fn open_version_with(&mut self, calque_node_id: Option<NodeId>, own_ids: bool) -> Result<VersionId, TakalayaError> {
         if let Some(calque_node_id) = calque_node_id {
             self.check_calque(calque_node_id)?;
         }
-        let version_id = self.next_version_id;
-        self.next_version_id += 1;
+        let version_id = (0..).find(|candidate| !self.versions.contains_key(candidate)).expect("un numéro libre");
+        let own_ids = if own_ids {
+            let taken: FxHashSet<u32> = self.versions.values().filter_map(|version| version.own_ids.as_ref().map(|own| own.slot)).collect();
+            let slot = (0..VERSION_ID_SLOTS).find(|slot| !taken.contains(slot)).ok_or(TakalayaError::NoIdSlot(VERSION_ID_SLOTS))?;
+            let start = VERSION_IDS_BASE + slot * VERSION_IDS_WIDTH;
+            Some(OwnIds { slot, space: crate::ids::IdSpace::starting_at(start), end: start + VERSION_IDS_WIDTH })
+        } else {
+            None
+        };
         let open = Layer::new(self.memory.layout());
         self.versions.insert(
             version_id,
@@ -114,9 +165,27 @@ impl Takalaya {
                 open_calques: Vec::new(),
                 frozen_names: Vec::new(),
                 open_names: Vec::new(),
+                own_ids,
             },
         );
         Ok(version_id)
+    }
+
+    /// version_has_own_ids — Ce qu'elle fait (D112) : vrai si la version a été ouverte avec des ids propres.
+    pub fn version_has_own_ids(&self, version_id: VersionId) -> Result<bool, TakalayaError> {
+        Ok(self.version(version_id)?.own_ids.is_some())
+    }
+
+    /// version_next_id — Ce qu'elle fait (D112) : l'id d'un nœud créé dans la version (un calque, l'octet de naissance d'une
+    /// occurrence) : de son compteur propre, ou de la base ; `VersionIdsExhausted` si sa plage est pleine.
+    fn version_next_id(&self, version_id: VersionId) -> Result<NodeId, TakalayaError> {
+        match &self.version(version_id)?.own_ids {
+            Some(own) => {
+                own.check_room(version_id)?;
+                Ok(own.space.next())
+            }
+            None => Ok(self.ids.next()),
+        }
     }
 
     /// version_check_value — Ce qu'elle fait (D82) : les valeurs fermées (`parmi`) lues à travers la version : une règle `parmi` écrite
@@ -289,7 +358,14 @@ impl Takalaya {
         }
         let Takalaya { memory, versions, ids, .. } = self;
         let version = versions.get_mut(&version_id).ok_or(TakalayaError::NoVersion(version_id))?;
-        Ok(stack_compound(memory, &version.frozen, &mut version.open, ids, skeleton, count)?)
+        let id_space = match &version.own_ids {
+            Some(own) => {
+                own.check_room(version_id)?;
+                &own.space
+            }
+            None => &*ids,
+        };
+        Ok(stack_compound(memory, &version.frozen, &mut version.open, id_space, skeleton, count)?)
     }
 
     // ════ les règles dans une version (D85) ════
@@ -524,7 +600,14 @@ impl Takalaya {
                 };
                 let Takalaya { memory, versions, ids, .. } = self;
                 let version = versions.get_mut(&version_id).ok_or(TakalayaError::NoVersion(version_id))?;
-                let (rebuilt_node_id, _) = stack_compound(memory, &version.frozen, &mut version.open, ids, skeleton, count)?;
+                let id_space = match &version.own_ids {
+                    Some(own) => {
+                        own.check_room(version_id)?;
+                        &own.space
+                    }
+                    None => &*ids,
+                };
+                let (rebuilt_node_id, _) = stack_compound(memory, &version.frozen, &mut version.open, id_space, skeleton, count)?;
                 version.open_rebuilt.push((parent_node_id, rebuilt_node_id));
                 replaced_pairs.push((parent_node_id, rebuilt_node_id, false));
                 to_climb.push((parent_node_id, rebuilt_node_id));
@@ -700,6 +783,16 @@ impl Takalaya {
     /// 7. (D78) les arêtes à 0 d'un composé retiré (hors structure et nature) sont effacées, avec leur miroir :
     /// `sources_in_family(symbole, référence)` ne rend plus l'occurrence remplacée.
     pub fn fold_into(&mut self, version_id: VersionId) -> Result<usize, TakalayaError> {
+        Ok(self.fold_into_ids(version_id)?.0)
+    }
+
+    /// fold_into_ids — À quoi ça sert (D112) : `fold_into`, et la table des ids d'une version à ids propres : chaque nœud né dans la
+    /// version reçoit un id de la base, et l'appelant qui garde un id de la version (le paramètre neuf, pour lire son étendue) le traduit.
+    /// Exemple : une version à ids propres a créé le paramètre 2³¹+2 et l'appel 2³¹+5 ; `fold_into_ids(v)` rend `(0, [(2³¹+2, 501),
+    /// (2³¹+5, 503)])` ; `span(501)` est l'étendue du paramètre écrit. Pour une version ordinaire, la table est vide (ses nœuds ont déjà des
+    /// ids de la base). Ce qu'elle fait : `fold_into` (voir ci-dessus), qui garde la table de la consolidation ; rend (réunions, les paires
+    /// (id de la version, id de la base) triées).
+    pub fn fold_into_ids(&mut self, version_id: VersionId) -> Result<(usize, Vec<(NodeId, NodeId)>), TakalayaError> {
         let mut rendered: Vec<(NodeId, crate::render::Out)> = Vec::new();
         for file_node_id in self.version_files(version_id)? {
             let renderer = Renderer::new(self, Some(file_node_id), Some(version_id), false)?;
@@ -716,7 +809,12 @@ impl Takalaya {
             layers.push(freeze(version.open));
         }
         replaced_maps.push(version.open_replaced);
-        let (mut merged_memory, alias) = consolidate_into_base(&self.memory, &layers)?;
+        // D112 : les ids propres de la version renumérotés dans la base, pendant la consolidation
+        let seed = if version.own_ids.is_some() { self.renumbering_seed(&layers)? } else { FxHashMap::default() };
+        let mut merged_memory = self.memory.clone_all();
+        let ids = &self.ids;
+        let fresh = |node_id: NodeId| is_version_local(node_id).then(|| ids.next());
+        let (alias, merged_count) = consolidate_in_place_with(&mut merged_memory, &layers, seed, &fresh)?;
         let translate = |node_id: NodeId| -> NodeId { *alias.get(&node_id).unwrap_or(&node_id) };
         for layer in &layers {
             merged_memory.absorb_columns(&layer.adds, &translate);
@@ -769,7 +867,50 @@ impl Takalaya {
                 self.memory.erase_zero_edges(retired_node_id, &[self.families().structure, self.families().nature]);
             }
         }
-        Ok(alias.len())
+        let mut renumbered: Vec<(NodeId, NodeId)> =
+            alias.iter().filter(|&(&local_node_id, _)| is_version_local(local_node_id)).map(|(&local_node_id, &node_id)| (local_node_id, node_id)).collect();
+        renumbered.sort_unstable();
+        Ok((merged_count, renumbered))
+    }
+
+    /// renumbering_seed — Ce qu'elle fait (D112) : avant la consolidation d'une version à ids propres, les traductions qui ne passent pas
+    /// par un composé : (1) chaque nœud de la version qui n'est pas un composé (un calque créé, `version_create_calque`) reçoit un id de
+    /// la base, par id de version croissant ; (2) le nombre de l'octet de naissance d'une occurrence neuve (`-2147483651`, D91) est
+    /// remplacé par le nombre d'un id neuf de la base (`-504`) : une occurrence versée reste distincte pour toujours de celles d'une autre
+    /// version à ids propres qui aurait eu la même place.
+    fn renumbering_seed(&mut self, layers: &[Arc<Layer>]) -> Result<FxHashMap<NodeId, NodeId>, TakalayaError> {
+        let is_compound_somewhere = |node_id: NodeId| layers.iter().any(|layer| layer.adds.is_compound(node_id));
+        let mut plain_node_ids: std::collections::BTreeSet<NodeId> = std::collections::BTreeSet::new();
+        let mut births: std::collections::BTreeMap<u64, NodeId> = std::collections::BTreeMap::new();
+        for layer in layers {
+            for node_id in layer.adds.ids().into_iter().chain(layer.sets.ids()) {
+                if !is_version_local(node_id) {
+                    continue;
+                }
+                if !is_compound_somewhere(node_id) {
+                    plain_node_ids.insert(node_id);
+                    continue;
+                }
+                let Some(skeleton) = layer.adds.skeleton_of(node_id) else { continue };
+                for key in skeleton.0.iter().filter(|key| key.role() == OCTET) {
+                    if let Some(value) = self.memory.numeric(key.node)
+                        && value < 0.0
+                        && -value >= f64::from(VERSION_IDS_BASE)
+                    {
+                        births.insert((-value) as u64, key.node);
+                    }
+                }
+            }
+        }
+        let mut seed: FxHashMap<NodeId, NodeId> = FxHashMap::default();
+        for node_id in plain_node_ids {
+            seed.insert(node_id, self.ids.next());
+        }
+        for (_, octet_node_id) in births {
+            let birth = self.ids.next();
+            seed.insert(octet_node_id, self.number(&format!("-{birth}"))?);
+        }
+        Ok(seed)
     }
 
     /// version_files — Ce qu'elle fait (D90) : les fichiers (calques à texte source) qu'une version réécrit : celui de chaque nœud
@@ -878,7 +1019,7 @@ impl Takalaya {
             check_contains_rule(&reader, &uncached(&reader), parent_node_id, type_node_id, None)?;
         }
         self.check_version_node(version_id, parent_node_id)?;
-        let calque_node_id = self.ids.next();
+        let calque_node_id = self.version_next_id(version_id)?;
         let nature_family = self.families().nature;
         let version = self.versions.get_mut(&version_id).ok_or(TakalayaError::NoVersion(version_id))?;
         // les trois faits écrits ensemble dans l'ouvert : le calque n'est dans le sous-arbre qu'une fois son `dans→` posé
@@ -1030,11 +1171,11 @@ impl Takalaya {
     /// lectures neuves de `x` dans `f(x, x)` sont deux nœuds (D74), chacun avec sa future étendue.
     /// Exemple : `version_occurrence_in(v, est_date, nom, &[(attribut:nom, «strict»), (attribut:contexte, «lecture»)])` rend
     /// `nom{…, octet: −501234}`. Refus : ceux de `version_compound_in`.
-    /// Ce qu'elle fait : un id neuf de l'`IdSpace` (unique pour toujours : l'`IdSpace` est sauvé) ; le nombre négatif −id (`number`,
-    /// D45 : jamais l'octet d'un texte, qui est positif) ; la partie `(octet, nombre)` ajoutée ; `version_compound_in`.
+    /// Ce qu'elle fait : un id neuf (`version_next_id` : de l'`IdSpace` de la base, unique pour toujours, l'`IdSpace` est sauvé ; ou du
+    /// compteur propre de la version, D112, renuméroté à `fold_into`) ; le nombre négatif −id (`number`, D45 : jamais l'octet d'un texte,
+    /// qui est positif) ; la partie `(octet, nombre)` ajoutée ; `version_compound_in`.
     pub fn version_occurrence_in(&mut self, version_id: VersionId, calque_node_id: NodeId, head_node_id: NodeId, parts: &[(NodeId, NodeId)]) -> Result<NodeId, TakalayaError> {
-        self.version(version_id)?;
-        let birth = self.ids.next();
+        let birth = self.version_next_id(version_id)?;
         let octet_node_id = self.number(&format!("-{birth}"))?;
         let mut occurrence_parts = parts.to_vec();
         occurrence_parts.push((OCTET, octet_node_id));
@@ -1194,6 +1335,21 @@ impl Takalaya {
             .find(|(calque_node_id, _, _)| *calque_node_id == node_id)
             .map(|(_, _, name)| name.clone());
         Ok(created.or_else(|| self.name(node_id).map(str::to_string)))
+    }
+
+    /// version_exits — À quoi ça sert (D116) : `exits` à travers une version (les liens et les faits qu'elle a écrits, ceux qu'elle a
+    /// retirés en moins). Ce qu'elle fait : `exits_of` sur le pli, les composés lus dans sa table entrante (famille des structures, tout
+    /// rôle sauf la tête).
+    pub fn version_exits(&self, version_id: VersionId, node_id: NodeId, limit: Option<usize>) -> Result<crate::exits::Exits, TakalayaError> {
+        let reader = self.version_reader(version_id)?;
+        let layout = self.memory.layout();
+        let containing: Vec<NodeId> = reader
+            .merged_in(node_id)
+            .into_iter()
+            .filter(|(key, _)| key.family() == layout.families.structure && key.role() != layout.kind)
+            .map(|(key, _)| key.node)
+            .collect();
+        Ok(crate::exits::exits_of(&reader, node_id, containing, limit))
     }
 
     // ════ D110 : le parent de structure ════

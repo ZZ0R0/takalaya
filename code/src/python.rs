@@ -114,6 +114,18 @@ type BatchEvent = (u32, Vec<(u32, u32)>, Option<u32>);
 /// Ce que `event_batch` rend pour un événement : (l'id ou rien, vrai si le composé est neuf, le message d'un refus).
 type BatchEventResult = (Option<u32>, bool, Option<String>);
 
+/// Les sorties d'un nœud (D116) en Python : `(liens, événements)`, `liens = [(rôle, cibles, compte)]`, `événements = [(tête, rôle,
+/// autre_rôle, composés, compte)]`.
+type PyExits = (Vec<(u32, u32, u32)>, Vec<(u32, u32, u32, u32, u32)>);
+
+/// py_exits — Ce qu'elle fait : la traduction de `Exits` en tuples.
+fn py_exits(exits: crate::exits::Exits) -> PyExits {
+    (
+        exits.links.into_iter().map(|link| (link.role, link.targets, link.count)).collect(),
+        exits.events.into_iter().map(|event| (event.head, event.role, event.other_role, event.compounds, event.count)).collect(),
+    )
+}
+
 #[pyclass(name = "Takalaya")]
 pub struct PyTakalaya(Takalaya);
 
@@ -500,6 +512,16 @@ impl PyTakalaya {
     /// occurrences_all — Exemple : `m.occurrences_all(cat)` rend `[e]`. Ce qu'elle fait : `self.0.occurrences_all(node)`. À quoi ça sert : la façade.
     fn occurrences_all(&self, node: u32) -> Vec<u32> {
         self.0.occurrences_all(node)
+    }
+    /// exits — Exemple (D116) : `liens, evenements = m.exits(xawery)` ; `(director, patient, agent, 3, 3)` dans `evenements` : xawery est
+    /// le patient de trois `director{agent: …}` ; `m.exits(n, v)` : à travers la version `v` ; `limit` : au plus ce nombre de composés.
+    /// Ce qu'elle fait : la façade.
+    #[pyo3(signature = (node, version=None, limit=None))]
+    fn exits(&self, node: u32, version: Option<u32>, limit: Option<usize>) -> PyResult<PyExits> {
+        Ok(py_exits(match version {
+            Some(version) => self.0.version_exits(version, node, limit)?,
+            None => self.0.exits(node, limit),
+        }))
     }
     /// closests — Exemple : `m.closests(math)[0]` vaut `(physique, 4/3 + 0.75)` ; `m.closests(math, 5)` rend les 5 premiers.
     /// Ce qu'elle fait : `self.0.closests(source)`, ou `self.0.closests_top(source, k)` avec `k` (D95 : les mêmes premiers, sans
@@ -961,10 +983,21 @@ impl PyTakalaya {
     fn calque_schema(&self, calque: u32) -> Option<u32> {
         self.0.calque_schema(calque)
     }
-    /// open_version — Exemple : `v = m.open_version(dates)` ; `m.open_version(None)` : toute la base. Ce qu'elle fait : la façade.
-    #[pyo3(signature = (calque=None))]
-    fn open_version(&mut self, calque: Option<u32>) -> PyResult<u32> {
-        Ok(self.0.open_version(calque)?)
+    /// open_version — Exemple : `v = m.open_version(dates)` ; `m.open_version(None)` : toute la base ; `m.open_version(projet,
+    /// own_ids=True)` (D112) : les nœuds neufs ont des ids propres à la version (2³¹ et au-delà), les mêmes d'une tâche à l'autre sans
+    /// recharger la base ; `fold_into_ids` les renumérote. Ce qu'elle fait : `open_version_with`.
+    #[pyo3(signature = (calque=None, own_ids=false))]
+    fn open_version(&mut self, calque: Option<u32>, own_ids: bool) -> PyResult<u32> {
+        Ok(self.0.open_version_with(calque, own_ids)?)
+    }
+    /// version_has_own_ids — Ce qu'elle fait (D112) : la façade.
+    fn version_has_own_ids(&self, version: u32) -> PyResult<bool> {
+        Ok(self.0.version_has_own_ids(version)?)
+    }
+    /// fold_into_ids — Exemple (D112) : `fusions, table = m.fold_into_ids(v)` ; `dict(table)[paramètre_neuf]` est son id dans la base.
+    /// Ce qu'elle fait : la façade.
+    fn fold_into_ids(&mut self, version: u32) -> PyResult<(usize, Vec<(u32, u32)>)> {
+        Ok(self.0.fold_into_ids(version)?)
     }
     /// version_accumulate — Ce qu'elle fait : la façade ; hors du sous-arbre, lève `TakalayaError`.
     fn version_accumulate(&mut self, version: u32, source: u32, role: u32, target: u32, count: u32) -> PyResult<()> {
@@ -1332,6 +1365,11 @@ impl PyArchive {
     }
     fn occurrences_all(&self, node: u32) -> Vec<u32> {
         self.0.occurrences_all(node)
+    }
+    /// exits — Ce qu'elle fait (D116) : les sorties d'un nœud lues dans l'archive, sans la charger.
+    #[pyo3(signature = (node, limit=None))]
+    fn exits(&self, node: u32, limit: Option<usize>) -> PyExits {
+        py_exits(self.0.exits(node, limit))
     }
     fn find(&self, head: u32, parts: Vec<(u32, u32)>) -> Option<u32> {
         self.0.find(head, &parts)

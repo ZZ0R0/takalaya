@@ -2631,6 +2631,73 @@ son échec.
 écriture ouverte. `rewind_to(v, 1)` : `render_source` rend `return double(double(y))`, `version_resolve_name(v, "triple", b.py)` rend
 rien ; `rewind_to(v, 2)` ensuite : `NoStep { step: 2, steps: 1 }`. La version versée ensuite (`fold_into`) ne nomme pas `triple`.
 
+## D112 — Une version à ids propres : `open_version_with(calque, true)` ; le numéro d'une version jetée est redonné `✅` · codé (28 octobre 2026)
+
+**Le défaut, sur le cas.** L'environnement joue 1 461 tâches à la suite dans un processus ; chacune ouvre deux versions et les jette.
+Les nœuds neufs d'une version prenaient leurs ids au compteur de la base : la tâche jouée seule crée `$1 = #490159`, jouée après une
+autre `$1 = #490406` ; la fenêtre du pilote, qui montre ces ids, change. L'environnement rechargeait donc la base avant chaque tâche
+(0,3 à 0,6 s, pour 0,2 s de tâche).
+
+**Pourquoi « rendre les ids d'une version jetée » casse un invariant.** Pendant la tâche, la base reçoit aussi des ids : chaque mot
+nouveau que l'environnement interne pour un fait (« lire #97413 → ok »), chaque nombre de l'octet de naissance d'une occurrence neuve
+(D91). Ces nœuds de la base restent après la version ; remettre le compteur à sa valeur d'avant la tâche donnerait leurs ids à d'autres
+nœuds (deux nœuds, un id). Et l'occurrence neuve doit rester distincte « pour toujours » (D91) : son octet est −(un id jamais redonné).
+
+**La règle.**
+1. `open_version_with(calque, own_ids)` : avec `own_ids`, la version a une PLACE (la plus petite libre parmi 127) et son propre compteur,
+   qui part de 2³¹ + place·2²⁴ ; ses nœuds neufs (composés, parents reconstruits D78, calques créés, octets de naissance) prennent leurs ids
+   là ; la base n'en prête aucun. La base numérote sous 2³¹ (`is_version_local`). Plus de 2²⁴ nœuds dans une version : `VersionIdsExhausted` ;
+   une 128ᵉ version à ids propres : `NoIdSlot`. `open_version(calque)` reste une version ordinaire (ses nœuds ont des ids de la base et les
+   gardent après `fold_into`) : Cortex relit après `fold_into` des nœuds nés dans une version (`rendu_regles.py`, `vers_v3.py`, T11.32,
+   T11.33) ; rien ne change pour eux.
+2. Le numéro d'une version est le plus petit libre : `drop_version(1)` puis une ouverture rend 1. Un numéro et les ids d'une version
+   jetée sont redonnés à la suivante : les garder après `drop_version` n'a pas de sens. Dans une version, les ids ne sont jamais redonnés
+   (`rewind_version`, `rewind_to`) : un id d'une étape jetée ne désigne plus rien (`version_exists` faux), jamais un autre nœud.
+3. `fold_into` d'une version à ids propres les renumérote (`renumbering_seed`, `consolidate_in_place_with`) : chaque calque créé reçoit
+   un id de la base (par id de version croissant) ; chaque nombre d'octet de naissance `−2147483651` est remplacé par `−Y`, Y un id neuf
+   de la base (une occurrence versée reste distincte de celle d'une autre version qui a eu la même place) ; chaque composé neuf reçoit un
+   id de la base à son insertion (ou celui du composé existant qu'il rejoint) ; toutes les arêtes, les colonnes (étendues, nombres), les
+   noms et les textes passent par la même table. `fold_into_ids(v)` rend (réunions, [(id de version, id de la base)]) ; `fold_into` rend
+   les réunions comme avant.
+4. Ce qui fait le déterminisme : les ids d'une version à ids propres ne dépendent que de ce qu'elle écrit. Les mots que Cortex interne
+   dans la base pendant la tâche y restent (leurs ids dépendent de l'histoire du processus, mais aucun n'est montré : un fait se lit par
+   son gabarit), et sont retrouvés au rejeu (`allocated` ne bouge plus).
+
+**Exemple** (T11.53). La tâche « l'appel intérieur devient `double(y)`, une fonction neuve `triple` », jouée dans une façade neuve, puis
+dans une autre façade après une tâche différente : mêmes ids (2³¹ + …), même numéro de version, même texte ; rejouée encore, `allocated`
+ne bouge pas. Avec une version ordinaire, les ids diffèrent. Deux versions ouvertes ensemble : places 0 et 1, aucun nœud commun.
+`fold_into_ids` : l'appel neuf a l'étendue « double(d) », `resolve_name("triple", b.py)` rend l'id traduit, l'octet de naissance de la
+lecture neuve est un nombre négatif au-dessus de −2³¹ ; deux versions successives de même place, même occurrence neuve : deux nœuds.
+
+**Mesuré sur l'environnement réel** (Cortex `poc/` au commit HEAD, instantané `ae2d2a56aee0`, 490 042 ids ; tâches sans pytest) : voir le
+rapport `../docs/rapports-agents/2026-10-28-takalaya-apis-reflexion.md` §2.4 — ids propres sans rechargement : trajectoires identiques
+(action, retour, fenêtre, éléments) à celles des tâches jouées seules ; ids de la base sans rechargement : 1 sur 6 seulement.
+
+## D113 — Pas de version posée sur une version : une seule version du code, et `rewind_to` `✅` (décidé, 28 octobre 2026)
+
+**Le besoin réel.** La racine d'une tâche et ses sous-tâches modifient le même code, l'une après l'autre : la sous-tâche du 3ᵉ appelant
+doit voir le paramètre ajouté par la racine et les appels modifiés par les deux premières ; une sous-tâche qui échoue doit défaire tout ce
+qu'elle a écrit, et seulement cela.
+
+**Les deux mondes.** (a) Une version posée sur une version : la sous-tâche ouvre une version fille, qui lit la pile de la mère ; `rendre`
+verse la fille dans la mère (ses calques poussés sur la pile de la mère), l'échec la jette. (b) Une seule version, un repère :
+`k = version_step_count(v)` à l'ouverture de la sous-tâche, `rewind_to(v, k)` à son échec (D111), rien à faire à `rendre`. Verser une fille
+dans sa mère, c'est exactement « garder les étapes au-dessus de `k` » : (a) et (b) donnent la même pile, étape pour étape, tant que la
+mère n'écrit pas pendant que la fille est ouverte — et dans la réflexion, la tâche parente attend la sous-tâche (la récursion est une
+pile). (a) demanderait un pli à deux étages de piles, la vérification « hors du sous-arbre » à travers deux points d'attache, et un
+versement qui recopie remplacements, textes, parents reconstruits, noms ; (b) est déjà là.
+
+**Posée sur deux calques** (le code et la tâche) : non plus. La version de la tâche n'est jamais rembobinée (le fait « le contrôle a
+échoué sur #446043 » doit survivre au retour arrière de l'essai fautif) ; une version unique posée sur toute la base perdrait ces faits à
+chaque `rewind`. Deux versions restent la bonne forme.
+
+**Ce que ça retire à l'environnement** : la discipline « essai vide pour ouvrir ou rendre une sous-tâche » (PLAN-REFLEXION §10.2) n'est
+plus nécessaire : à l'ouverture, `commit_version` puis le repère.
+
+**Exemple** (T11.56). La racine remplace l'appel intérieur (étape 1) ; la sous-tâche 1 le remplace encore (étape 2) ; la sous-tâche 2
+garde deux essais (étapes 3 et 4) puis échoue : `rewind_to(v, 2)` rend le texte d'après la sous-tâche 1 ; `rewind_to(v, 1)` celui de la
+racine.
+
 ## D114 — Les règles du schéma vérifiées sur un lien écrit dans une version `✅` · codé (28 octobre 2026)
 
 **Le défaut, sur le cas.** `lier #appel corps#1 #return` et `lier #appel mot_clé#1 #fichier` rendaient `ok` dans la version du code :
@@ -2689,3 +2756,31 @@ elle seule (`version_fact(v, S, IMPORTE, S')`).
 ok » par le gabarit d'exécution ; dans une version posée sur `réflexion:tâches`, de même ; un calque de type `journal` (exécution) refuse
 le rôle `but` (réflexion) ; exécution importe `schéma:autre` : la tâche refuse toujours le rôle `lointain` d'autre ;
 `resolve_name_as("vocabulaire", "verdict", réflexion, ROLE)` rend le rôle d'exécution.
+
+## D116 — Les sorties d'un nœud en un appel : `exits(n)` `✅` · codé (28 octobre 2026)
+
+**Le besoin** (Cortex `docs/rapports-agents/2026-10-28-plan4-prototype-pilote.md`, découverte 1 ; `poc/pilote/etat.py`,
+`Disponibles.calculer`). À chaque pas, le pilote du plan 4 présente au réseau les relations qu'un nœud peut vraiment suivre : « Xawery
+Żuławski » a un `father`, une `occupation`, pas d'`award received`. Calculé en Python avec les lectures une par une (`links` par rôle,
+`occurrences_all`, puis `head`, `parts`, `compound_count` de chaque événement), c'est ~4 ms par nœud sur `2wiki-tout`.
+
+**La règle.** `exits(n, limit)` (la base), `version_exits(v, n, limit)` (à travers une version), `ArchivedView::exits(n, limit)`
+(l'archive, sans charger) rendent :
+1. `links` : pour chaque rôle de lien compté de `n`, le nombre de cibles vivantes (compte > 0) et la somme des comptes ;
+2. `events` : pour chaque (tête, rôle de `n`, rôle d'une autre partie), le nombre de composés vivants où `n` tient ce rôle et une autre
+   partie ce rôle-là, et la somme de leurs comptes ; l'ancrage `dans` et l'`octet` ne sont pas des rôles de sortie ; un composé où `n`
+   n'a pas d'autre partie (`destroy{patient: n}` seul) n'en donne aucune ;
+3. `limit` : au plus les `limit` premiers composés (par id), la borne du pilote (`OCCURRENCES_MAX`).
+
+takalaya ne rend que la matière : quelle sortie est quelle relation (`(direct, agent, patient)` = `director` vu depuis le film) reste la
+table de Cortex (D56). Le code est un seul (`exits::exits_of`, générique sur `Read`) ; chaque lecteur lui donne la liste des composés
+qui contiennent `n` (`occurrences_all`, ou la table entrante du pli).
+
+**Exemple.** `army →assoc→ dam 2`, `army →assoc→ cat 1`, `build{agent: army, patient: dam}` (compte 3), `build{agent: army, patient:
+bridge}` (1), `destroy{patient: army}` (1) : `links = [(agent, 1, 4), (patient, 1, 1), (assoc, 2, 3)]` (les deux premiers : la projection
+des événements, D44, des liens comptés comme les autres), `events = [(build, agent, patient, 2, 4)]`.
+
+**Vérifié** (T11.57) : sur une base de 600 composés tirés au hasard (un composé à compte 0, un lien remis à 0), `exits` égale, pour
+chacun des 60 nœuds, le calcul naïf qui lit chaque composé de la base un par un (sans le miroir) ; dans une version qui ajoute 40 faits,
+en retire un, ajoute un lien et en retire un, `version_exits` égale le même calcul lu à travers la version ; l'archive rend les mêmes
+sorties que la base. Le coût : rapport de l'agent, §2.8.

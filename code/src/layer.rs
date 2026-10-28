@@ -962,38 +962,67 @@ pub fn consolidate_into_base(base: &Memory, layers: &[Arc<Layer>]) -> Result<(Me
 /// Ce qu'elle fait : les trois étapes de `consolidate_into_base` (composés, remplacements, ajouts), écrites dans `base` ; rend la table
 /// des ids fusionnés. Une erreur laisse la base à moitié écrite : la nuit, seule appelante, la tient pour impossible (`expect`).
 pub fn consolidate_in_place(merged_memory: &mut Memory, layers: &[Arc<Layer>]) -> Result<FxHashMap<NodeId, NodeId>, MemoryError> {
+    Ok(consolidate_in_place_with(merged_memory, layers, FxHashMap::default(), &|_| None)?.0)
+}
+
+/// consolidate_in_place_with — À quoi ça sert (D112) : la consolidation, quand les calques portent des ids qui ne sont pas ceux de la
+/// base : une version à ids propres numérote ses nœuds à partir de 2³¹ ; la base est un tableau dense, ces ids n'y entrent pas. Ils
+/// sont renumérotés pendant la consolidation : `seed` traduit d'avance les nœuds qui ne sont pas des composés (un calque créé dans la
+/// version, le nombre de l'octet d'une occurrence neuve) ; `fresh` donne un id de la base à un composé neuf qui en a besoin (rien : il
+/// garde le sien, le cas de la nuit et d'une version ordinaire).
+/// Exemple : `seed = {2³¹+3 → 501}`, `fresh(2³¹+7) = Some(502)` : le calque créé dans la version devient 501, l'occurrence neuve 502 ; la
+/// table rendue contient ces deux traductions ; le nombre rendu à côté ne compte que les composés réunis à un composé existant.
+/// Ce qu'elle fait : les trois étapes de `consolidate_into_base`, chaque nœud, rôle compris, passé par la table ; un composé déjà
+/// dans la base est cherché par son id TRADUIT (un composé né et réuni dans un calque plus ancien n'est pas recréé par un calque plus
+/// récent qui ne porte que son compte) ; un composé neuf reçoit `fresh(id)` s'il en rend un. Rend (la table, le nombre de réunions).
+pub fn consolidate_in_place_with(
+    merged_memory: &mut Memory,
+    layers: &[Arc<Layer>],
+    seed: FxHashMap<NodeId, NodeId>,
+    fresh: &dyn Fn(NodeId) -> Option<NodeId>,
+) -> Result<(FxHashMap<NodeId, NodeId>, usize), MemoryError> {
     let structure_family = merged_memory.layout().families.structure;
-    let mut alias: FxHashMap<NodeId, NodeId> = FxHashMap::default();
+    let mut alias: FxHashMap<NodeId, NodeId> = seed;
+    let mut merged_count = 0;
     let translate = |alias: &FxHashMap<NodeId, NodeId>, node_id: NodeId| -> NodeId { *alias.get(&node_id).unwrap_or(&node_id) };
+    let translate_key = |alias: &FxHashMap<NodeId, NodeId>, key: &Key| -> Key { Key::new(key.family(), translate(alias, key.role()), translate(alias, key.node)) };
     for layer in layers {
         // 1. les composés du calque, par id croissant (les parties avant les contenants)
         let mut compound_node_ids: Vec<NodeId> = layer.adds.ids().into_iter().filter(|&node_id| layer.adds.is_compound(node_id)).collect();
         compound_node_ids.sort_unstable();
         for compound_node_id in compound_node_ids {
             let count = layer.adds.compound_count(compound_node_id).unwrap_or(0);
-            if merged_memory.is_compound(compound_node_id) {
+            let known_node_id = translate(&alias, compound_node_id);
+            if merged_memory.is_compound(known_node_id) {
                 // un rappel : le calque ne porte qu'un delta sur `kind`
-                merged_memory.bump_raw(compound_node_id, count)?;
+                merged_memory.bump_raw(known_node_id, count)?;
                 continue;
             }
             let skeleton = layer.adds.skeleton_of(compound_node_id).expect("un composé du calque a son squelette");
-            let mut translated_skeleton =
-                Skeleton(skeleton.0.iter().map(|key| key.with_node(translate(&alias, key.node))).collect());
+            let mut translated_skeleton = Skeleton(skeleton.0.iter().map(|key| translate_key(&alias, key)).collect());
             translated_skeleton.0.sort_unstable();
             match merged_memory.find(&translated_skeleton) {
                 Some(existing_node_id) => {
                     if existing_node_id != compound_node_id {
                         alias.insert(compound_node_id, existing_node_id);
+                        merged_count += 1;
                     }
                     merged_memory.bump_raw(existing_node_id, count)?;
                 }
                 None => {
-                    merged_memory.touch(compound_node_id);
+                    let target_node_id = match fresh(compound_node_id) {
+                        Some(new_node_id) => {
+                            alias.insert(compound_node_id, new_node_id);
+                            new_node_id
+                        }
+                        None => compound_node_id,
+                    };
+                    merged_memory.touch(target_node_id);
                     for key in &translated_skeleton.0 {
                         merged_memory.touch(key.node);
                         merged_memory.touch(key.role());
                     }
-                    merged_memory.insert_compound_raw(compound_node_id, &translated_skeleton, count)?;
+                    merged_memory.insert_compound_raw(target_node_id, &translated_skeleton, count)?;
                 }
             }
         }
@@ -1001,11 +1030,11 @@ pub fn consolidate_in_place(merged_memory: &mut Memory, layers: &[Arc<Layer>]) -
         //    consolidation doit rendre la même valeur (D78 : une version qui retire puis rajoute sur une même arête)
         for node_id in layer.sets.ids() {
             for (key, edge) in layer.sets.out(node_id).unwrap().iter() {
-                let (source_node_id, target_node_id) = (translate(&alias, node_id), translate(&alias, key.node));
+                let (source_node_id, translated_key) = (translate(&alias, node_id), translate_key(&alias, key));
                 merged_memory.touch(source_node_id);
-                merged_memory.touch(target_node_id);
-                merged_memory.touch(key.role());
-                merged_memory.set_raw(source_node_id, key.with_node(target_node_id), edge.count)?;
+                merged_memory.touch(translated_key.node);
+                merged_memory.touch(translated_key.role());
+                merged_memory.set_raw(source_node_id, translated_key, edge.count)?;
             }
         }
         // 3. les autres arêtes d'ajout (comptées, natures, dérivées, libres), ids traduits
@@ -1014,18 +1043,18 @@ pub fn consolidate_in_place(merged_memory: &mut Memory, layers: &[Arc<Layer>]) -
                 if key.family() == structure_family {
                     continue;
                 }
-                let (source_node_id, target_node_id) = (translate(&alias, node_id), translate(&alias, key.node));
-                if source_node_id == target_node_id {
+                let (source_node_id, translated_key) = (translate(&alias, node_id), translate_key(&alias, key));
+                if source_node_id == translated_key.node {
                     continue;
                 }
                 merged_memory.touch(source_node_id);
-                merged_memory.touch(target_node_id);
-                merged_memory.touch(key.role());
-                merged_memory.link_raw(source_node_id, key.with_node(target_node_id), edge.count)?;
+                merged_memory.touch(translated_key.node);
+                merged_memory.touch(translated_key.role());
+                merged_memory.link_raw(source_node_id, translated_key, edge.count)?;
             }
         }
     }
-    Ok(alias)
+    Ok((alias, merged_count))
 }
 
 /// set_conflicts — À quoi ça sert : signaler les arêtes que deux contextes ont remplacées chacun de leur côté (D40.8 : le dernier

@@ -321,6 +321,123 @@ fn t11_52_rewind_to_a_kept_step() {
     let _ = p.python;
 }
 
+// ═══════════════════════════════ T11.53 — les ids propres d'une version (D112) ═══════════════════════════════
+
+/// Ce qu'une « tâche » laisse voir : le numéro de sa version, les ids qu'elle a créés, le texte rendu.
+#[derive(Debug, PartialEq)]
+struct Trace {
+    version: u32,
+    ids: Vec<NodeId>,
+    text: String,
+}
+
+/// Une tâche jouée dans une version (à ids propres ou non) sur `b.py`, puis jetée : l'appel intérieur remplacé par `double(<mot>)`, une
+/// fonction neuve `triple` liée en `corps#3`, une étape gardée chaque fois.
+fn task(p: &mut Projet, own_ids: bool, word: &str) -> Trace {
+    let (file, inner, fonction, r_corps3) = (p.file, p.inner, p.ty("fonction"), p.role("corps#3"));
+    let v = p.t.open_version_with(Some(file), own_ids).unwrap();
+    let (read, call) = new_inner_call(p, v, word);
+    p.t.version_replace(v, inner, call).unwrap();
+    p.t.commit_version(v).unwrap();
+    let triple = p.t.version_create_calque(v, file, fonction, "triple").unwrap();
+    p.t.version_accumulate(v, file, r_corps3, triple, 1).unwrap();
+    p.t.commit_version(v).unwrap();
+    let (outer, _) = p.t.version_structure_parent(v, call).unwrap().unwrap();
+    let text = p.t.render_source(file, Some(v)).unwrap();
+    p.t.drop_version(v).unwrap();
+    Trace { version: v, ids: vec![read, call, outer, triple], text }
+}
+
+/// T11.53 — une version à ids propres : la même tâche rend les mêmes ids et le même numéro de version, jouée seule ou après d'autres dans
+/// la même façade, sans recharger la base ; une version ordinaire non. Deux versions ouvertes ensemble ont deux plages ; un nœud d'une
+/// étape jetée n'existe plus ; `fold_into_ids` renumérote dans la base (le texte, les étendues, le nom d'un calque créé, l'octet de
+/// naissance d'une occurrence) ; deux versions versées l'une après l'autre gardent leurs occurrences distinctes ; 127 places.
+#[test]
+fn t11_53_own_ids_of_a_version() {
+    use takalaya::version::{is_version_local, VERSION_IDS_BASE, VERSION_IDS_WIDTH, VERSION_ID_SLOTS};
+    // 1. la même tâche, seule (une façade neuve) et après une autre
+    let mut alone = projet();
+    let first = task(&mut alone, true, "y");
+    assert!(first.ids.iter().all(|&id| is_version_local(id) && id < VERSION_IDS_BASE + VERSION_IDS_WIDTH));
+    assert!(first.text.contains("return double(double(y))\n\ndef ():")); // `triple` sans lien `nom` : son nom s'écrit vide (T11.33)
+    let mut busy = projet();
+    let _other = task(&mut busy, true, "mot_neuf_de_b");
+    assert_eq!(task(&mut busy, true, "y"), first);
+    let allocated = busy.t.allocated();
+    assert_eq!(task(&mut busy, true, "y"), first);
+    assert_eq!(busy.t.allocated(), allocated, "la tâche rejouée n'a rien pris à la base (ses mots y sont déjà)");
+    // une version ordinaire prend les ids de la base : rejouée, d'autres ids
+    let mut ordinary = projet();
+    let one = task(&mut ordinary, false, "y");
+    let two = task(&mut ordinary, false, "y");
+    assert_ne!(one.ids, two.ids);
+    assert_eq!((one.version, two.version), (0, 0)); // D112 : le numéro d'une version jetée est redonné
+    // 2. deux versions ouvertes ensemble : deux plages ; un nœud de l'une n'existe pas dans l'autre
+    let mut p = projet();
+    let (file, inner) = (p.file, p.inner);
+    let tasks_version = p.t.open_version_with(None, true).unwrap();
+    let code_version = p.t.open_version_with(Some(file), true).unwrap();
+    assert_eq!((tasks_version, code_version), (0, 1));
+    let (read_a, _) = new_inner_call(&mut p, tasks_version, "a");
+    let (read_b, call_b) = new_inner_call(&mut p, code_version, "b");
+    assert_eq!(read_a / VERSION_IDS_WIDTH, VERSION_IDS_BASE / VERSION_IDS_WIDTH);
+    assert_eq!(read_b / VERSION_IDS_WIDTH, VERSION_IDS_BASE / VERSION_IDS_WIDTH + 1);
+    assert!(!p.t.version_exists(code_version, read_a).unwrap() && !p.t.is_compound(read_b));
+    // 3. une étape jetée : ses nœuds n'existent plus ; les ids ne sont pas redonnés dans la version
+    p.t.version_replace(code_version, inner, call_b).unwrap();
+    p.t.commit_version(code_version).unwrap();
+    let (read_c, call_c) = new_inner_call(&mut p, code_version, "c");
+    p.t.rewind_to(code_version, 1).unwrap();
+    assert!(!p.t.version_exists(code_version, read_c).unwrap() && !p.t.version_exists(code_version, call_c).unwrap());
+    let (read_d, call_d) = new_inner_call(&mut p, code_version, "d");
+    assert!(read_d > call_c);
+    // 4. fold_into_ids : `double(double(d))`, une fonction neuve ; tout est renuméroté dans la base
+    p.t.version_replace(code_version, call_b, call_d).unwrap();
+    let (fonction, r_corps3) = (p.ty("fonction"), p.role("corps#3"));
+    let triple = p.t.version_create_calque(code_version, file, fonction, "triple").unwrap();
+    p.t.version_accumulate(code_version, file, r_corps3, triple, 1).unwrap();
+    let expected = p.t.render_source(file, Some(code_version)).unwrap();
+    let before = p.t.allocated();
+    let (merged, table) = p.t.fold_into_ids(code_version).unwrap();
+    assert_eq!(merged, 0);
+    let base_id = |local: NodeId| table.iter().find(|&&(from, _)| from == local).map(|&(_, to)| to).unwrap();
+    assert!(table.iter().all(|&(from, to)| is_version_local(from) && !is_version_local(to) && to >= before));
+    assert_eq!(p.t.source(file).unwrap(), expected);
+    let text_of = |t: &Takalaya, node: NodeId| {
+        let (_, start, end) = t.span(node).unwrap();
+        t.source(file).unwrap()[start as usize..end as usize].to_string()
+    };
+    assert_eq!(text_of(&p.t, base_id(call_d)), "double(d)");
+    assert_eq!(text_of(&p.t, base_id(read_d)), "d");
+    assert_eq!(p.t.resolve_name("triple", file), Some(base_id(triple)));
+    assert_eq!(p.t.calque_parent(base_id(triple)), Some(file));
+    assert_eq!(p.t.structure_parent(base_id(read_d)), Some((base_id(call_d), p.role("argument#1"))));
+    let octet = p.t.part(base_id(read_d), OCTET).unwrap();
+    let birth = p.t.numeric(octet).unwrap();
+    assert!(birth < 0.0 && -birth < f64::from(VERSION_IDS_BASE)); // l'octet de naissance renuméroté : un id de la base
+    assert!(!p.t.is_compound(call_d)); // l'id de la version ne vaut rien dans la base
+    // 5. deux versions versées l'une après l'autre, même place, même occurrence neuve : deux nœuds
+    p.t.drop_version(tasks_version).unwrap();
+    let quadruple = p.quadruple;
+    let (nom, r_attr_nom, r_contexte) = (p.ty("nom"), p.role("attribut:nom"), p.role("attribut:contexte"));
+    let (word, lecture) = (p.word("e"), p.word("lecture"));
+    let mut folded = Vec::new();
+    for _ in 0..2 {
+        let v = p.t.open_version_with(Some(file), true).unwrap();
+        let e = p.t.version_occurrence_in(v, quadruple, nom, &[(r_attr_nom, word), (r_contexte, lecture)]).unwrap();
+        let (_, table) = p.t.fold_into_ids(v).unwrap();
+        folded.push((e, table.iter().find(|&&(from, _)| from == e).unwrap().1));
+    }
+    assert_eq!(folded[0].0, folded[1].0); // la même place, le même id de version
+    assert_ne!(folded[0].1, folded[1].1); // deux nœuds dans la base
+    // 6. 127 places
+    let open: Vec<u32> = (0..VERSION_ID_SLOTS).map(|_| p.t.open_version_with(None, true).unwrap()).collect();
+    assert!(matches!(p.t.open_version_with(None, true), Err(TakalayaError::NoIdSlot(127))));
+    p.t.open_version(None).unwrap(); // une version ordinaire s'ouvre encore
+    p.t.drop_version(open[40]).unwrap();
+    assert_eq!(p.t.open_version_with(None, true).unwrap(), open[40]);
+}
+
 // ═══════════════════════════════ T11.54 — les règles du schéma sur un lien (D114) ═══════════════════════════════
 
 /// T11.54 — un lien écrit dans une version est vérifié par les règles du schéma, comme une partie d'un composé neuf : rang exigé,
@@ -433,4 +550,176 @@ fn t11_55_a_fact_of_another_schema() {
     assert_eq!(t.compound_in(tache_1, resultat, &[(lointain, nom)], 1).map(|_| ()), refused(tache_1, lointain));
     // la portée suit l'import (D65) : depuis réflexion, le nom `verdict` désigne le rôle d'exécution
     assert_eq!(t.resolve_name_as("vocabulaire", "verdict", reflexion.id, ROLE), Some(verdict));
+}
+
+// ═══════════════════════════════ T11.56 — les sous-tâches dans une seule version (D113) ═══════════════════════════════
+
+/// T11.56 — le besoin d'une version posée sur une version, joué avec une seule version et `rewind_to` : la racine garde son essai
+/// (l'appel intérieur remplacé) ; la sous-tâche 1 garde le sien (l'appel extérieur) ; la sous-tâche 2 garde deux essais puis échoue :
+/// `rewind_to` au repère pris à son ouverture rend exactement l'état d'après la sous-tâche 1 ; ce que la sous-tâche 2 voyait (le travail
+/// de la racine et de la sous-tâche 1) est celui de la version, sans versement.
+#[test]
+fn t11_56_sub_tasks_in_one_version() {
+    let mut p = projet();
+    let (file, inner, outer) = (p.file, p.inner, p.outer);
+    let v = p.t.open_version_with(Some(file), true).unwrap();
+    // la racine
+    let (_, call_y) = new_inner_call(&mut p, v, "y");
+    p.t.version_replace(v, inner, call_y).unwrap();
+    p.t.commit_version(v).unwrap();
+    // la sous-tâche 1 : l'appel extérieur (reconstruit par la racine, D78) devient `double(double(y))` lu par un autre nom
+    let rebuilt_outer = p.t.version_structure_parent(v, call_y).unwrap().unwrap().0;
+    assert_ne!(rebuilt_outer, outer);
+    let mark_1 = p.t.version_step_count(v).unwrap();
+    let (_, call_z) = new_inner_call(&mut p, v, "z");
+    p.t.version_replace(v, call_y, call_z).unwrap();
+    p.t.commit_version(v).unwrap();
+    let after_1 = p.t.render_source(file, Some(v)).unwrap();
+    assert_eq!(after_1, SOURCE.replace("double(double(x))", "double(double(z))"));
+    // la sous-tâche 2 : deux essais gardés, puis l'échec
+    let mark_2 = p.t.version_step_count(v).unwrap();
+    assert_eq!((mark_1, mark_2), (1, 2));
+    let mut current = call_z;
+    for word in ["u", "w"] {
+        let (_, call) = new_inner_call(&mut p, v, word);
+        p.t.version_replace(v, current, call).unwrap();
+        p.t.commit_version(v).unwrap();
+        current = call;
+    }
+    assert_eq!(p.t.render_source(file, Some(v)).unwrap(), SOURCE.replace("double(double(x))", "double(double(w))"));
+    p.t.rewind_to(v, mark_2).unwrap();
+    assert_eq!(p.t.render_source(file, Some(v)).unwrap(), after_1);
+    // l'échec de la sous-tâche 1 aurait ramené à l'essai de la racine
+    p.t.rewind_to(v, mark_1).unwrap();
+    assert_eq!(p.t.render_source(file, Some(v)).unwrap(), SOURCE.replace("double(double(x))", "double(double(y))"));
+}
+
+// ═══════════════════════════════ T11.57 — les sorties d'un nœud en un appel (D116) ═══════════════════════════════
+
+/// Le calcul naïf des sorties : la définition, sans le miroir — chaque composé de la liste `all` lu un par un.
+fn naive_exits(
+    node: NodeId,
+    links: Vec<(NodeId, NodeId, u32)>,
+    all: &[NodeId],
+    head: &dyn Fn(NodeId) -> Option<NodeId>,
+    parts: &dyn Fn(NodeId) -> Vec<(NodeId, NodeId)>,
+    count: &dyn Fn(NodeId) -> u32,
+) -> takalaya::exits::Exits {
+    use std::collections::BTreeMap;
+    let mut by_role: BTreeMap<NodeId, (u32, u32)> = BTreeMap::new();
+    for (role, _, n) in links.into_iter().filter(|&(_, _, n)| n > 0) {
+        let e = by_role.entry(role).or_default();
+        e.0 += 1;
+        e.1 += n;
+    }
+    let mut events: BTreeMap<(NodeId, NodeId, NodeId), (u32, u32)> = BTreeMap::new();
+    for &c in all {
+        let (Some(h), n) = (head(c), count(c)) else { continue };
+        if n == 0 {
+            continue;
+        }
+        let ps = parts(c);
+        let mut pairs = std::collections::BTreeSet::new();
+        for &(r, p) in &ps {
+            for &(o, q) in &ps {
+                if p == node && q != node && ![DANS, OCTET].contains(&r) && ![DANS, OCTET].contains(&o) {
+                    pairs.insert((r, o));
+                }
+            }
+        }
+        for (r, o) in pairs {
+            let e = events.entry((h, r, o)).or_default();
+            e.0 += 1;
+            e.1 += n;
+        }
+    }
+    takalaya::exits::Exits {
+        links: by_role.into_iter().map(|(role, (targets, count))| takalaya::exits::LinkExit { role, targets, count }).collect(),
+        events: events
+            .into_iter()
+            .map(|((head, role, other_role), (compounds, count))| takalaya::exits::EventExit { head, role, other_role, compounds, count })
+            .collect(),
+    }
+}
+
+/// T11.57 — `exits` (la base), `version_exits` (une version qui ajoute des faits et des liens, en retire), l'archive : égales, nœud
+/// par nœud, au calcul naïf qui lit chaque composé un par un ; un composé à compte 0 et un lien à 0 ne sont pas des sorties ; `limit`.
+#[test]
+fn t11_57_exits_of_a_node() {
+    let mut t = Takalaya::new("fr", FAMILIES);
+    let notions: Vec<NodeId> = (0..60).map(|i| t.intern(&format!("n{i}")).unwrap()).collect();
+    let roles: Vec<NodeId> = ["agent", "patient", "lieu", "date", "assoc", "father"].iter().map(|r| t.role(r).unwrap()).collect();
+    let heads: Vec<NodeId> = ["born", "direct", "marry", "win"].iter().map(|h| t.intern(h).unwrap()).collect();
+    let mut seed: u64 = 7;
+    let mut next = |m: usize| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        ((seed >> 33) as usize) % m
+    };
+    let mut compounds = Vec::new();
+    for _ in 0..600 {
+        let (a, b, c) = (next(60), next(60), next(60));
+        let mut parts = vec![(roles[next(4)], notions[a]), (roles[next(4)], notions[b])];
+        if next(3) == 0 {
+            parts.push((roles[next(4)], notions[c]));
+        }
+        parts.sort_unstable();
+        parts.dedup_by_key(|p| p.0);
+        if let Ok((id, _)) = t.compound(heads[next(4)], &parts, 1 + next(3) as u32) {
+            compounds.push(id);
+        }
+        let (s, d) = (next(60), next(60));
+        if s != d {
+            t.accumulate(notions[s], roles[4 + next(2)], notions[d], 1 + next(4) as u32).unwrap();
+        }
+    }
+    t.set_compound_count(compounds[3], 0).unwrap();
+    let (s0, d0) = (notions[1], notions[2]);
+    t.accumulate(s0, roles[5], d0, 2).unwrap();
+    t.replace(s0, roles[5], d0, 0).unwrap();
+    compounds.sort_unstable();
+    compounds.dedup();
+    let base_compounds: Vec<NodeId> = (1..t.allocated()).filter(|&n| t.is_compound(n)).collect();
+    for &n in &notions {
+        let naive = naive_exits(n, t.links_typed(n), &base_compounds, &|c| t.head(c), &|c| t.parts(c), &|c| t.compound_count(c).unwrap_or(0));
+        assert_eq!(t.exits(n, None), naive, "base, n{n}");
+    }
+    let (events, links): (usize, usize) = notions.iter().map(|&n| t.exits(n, None)).fold((0, 0), |(e, l), x| (e + x.events.len(), l + x.links.len()));
+    assert!(events > 300 && links > 100, "{events} sorties par événement, {links} par lien");
+    let busy = *notions.iter().max_by_key(|&&n| t.occurrences_all(n).len()).unwrap();
+    let limited = t.exits(busy, Some(3));
+    assert!(limited.events.iter().map(|e| e.compounds).sum::<u32>() <= 3 * 4);
+    // une version : des faits ajoutés, un retiré, un lien ajouté, un retiré
+    let journal_type = t.intern("journal").unwrap();
+    let journal = t.create_calque(None, journal_type, "faits").unwrap();
+    let v = t.open_version(None).unwrap();
+    let mut created = Vec::new();
+    for k in 0..40 {
+        let parts = [(roles[0], notions[k % 60]), (roles[1], notions[(k * 7 + 3) % 60])];
+        let (id, _) = t.version_compound_in(v, journal, heads[k % 4], &parts, 1).unwrap_or((0, false));
+        if id != 0 {
+            created.push(id);
+        }
+    }
+    t.version_retire(v, compounds[10]).unwrap();
+    t.version_accumulate(v, notions[4], roles[4], notions[9], 5).unwrap();
+    let (r, target, _) = t.links_typed(notions[5]).into_iter().find(|&(_, _, n)| n > 0).unwrap();
+    t.version_set(v, notions[5], r, target, 0).unwrap();
+    let mut all: Vec<NodeId> = base_compounds.iter().copied().chain(created.iter().copied()).collect();
+    all.sort_unstable();
+    all.dedup();
+    for &n in &notions {
+        let links = t.version_links_typed(v, n).unwrap();
+        let naive = naive_exits(n, links, &all, &|c| t.version_head(v, c).unwrap(), &|c| t.version_parts(v, c).unwrap(), &|c| t.version_compound_count(v, c).unwrap().unwrap_or(0));
+        assert_eq!(t.version_exits(v, n, None).unwrap(), naive, "version, n{n}");
+    }
+    assert_ne!(t.version_exits(v, notions[4], None).unwrap(), t.exits(notions[4], None));
+    // l'archive : les mêmes sorties que la base, sans charger
+    t.drop_version(v).unwrap();
+    let path = std::env::temp_dir().join("takalaya_t11_57.rkyv");
+    t.save(&path).unwrap();
+    let archive = takalaya::archive::ArchivedView::open(&path).unwrap();
+    for &n in &notions {
+        assert_eq!(archive.exits(n, None), t.exits(n, None), "archive, n{n}");
+    }
+    std::fs::remove_file(&path).unwrap();
 }
