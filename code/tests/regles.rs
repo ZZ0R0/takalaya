@@ -410,6 +410,46 @@ fn t11_27b_rules_changed_in_a_version() {
     assert_eq!(t.rule(au_plus_deux).unwrap().spec.at_most, Some(2));
 }
 
+/// T11.43 — le résolveur d'une version (D117) : tant que la version n'a écrit ni règle ni fait de nature depuis un nœud de la base, ses
+/// vérifications lisent le cache des règles de la base ; dès qu'elle en écrit, elles relisent à travers elle — dans la même version,
+/// au milieu de ses écritures. Une base modifiée pendant que la version est ouverte : la version suit.
+#[test]
+fn t11_43_the_resolver_of_a_version() {
+    let mut r = recette_schema(Takalaya::new("fr", FAMILIES));
+    let t = &mut r.t;
+    let crepes = t.create_calque(None, r.recette, "crêpes").unwrap();
+    let minutes: Vec<NodeId> = ["5", "10", "15", "20"].iter().map(|m| t.number(m).unwrap()).collect();
+    let four_times: Vec<(NodeId, NodeId)> = minutes.iter().map(|&m| (r.temps_de_cuisson, m)).collect();
+    let too_many = |at_most| schema_error(SchemaError::TooMany { head_type: r.recette, role: r.temps_de_cuisson, at_most, found: 4 });
+    // 1. une version sans règle : le cache de la base (rempli par la base) sert ; 3 temps passent, 4 non
+    t.compound_in(crepes, r.recette, &four_times[..3], 1).unwrap();
+    let v = t.open_version(None).unwrap();
+    t.version_occurrence_in(v, crepes, r.recette, &four_times[..3]).unwrap();
+    let calque_neuf = t.version_create_calque(v, crepes, r.etape, "étape neuve").unwrap();    // un calque neuf ne lève rien
+    t.version_accumulate(v, calque_neuf, r.statut, r.annulee, 1).unwrap();                    // un lien compté non plus
+    assert_eq!(t.version_compound_in(v, crepes, r.recette, &four_times, 1), too_many(3));
+    // 2. la même version modifie la règle : la vérification suivante lit la règle de la version
+    t.version_modify_rule(v, r.au_plus_trois, None, Some(4)).unwrap();
+    t.version_compound_in(v, crepes, r.recette, &four_times, 1).unwrap();
+    assert_eq!(t.compound_in(crepes, r.recette, &four_times, 1), too_many(3));               // la base : toujours 3
+    // 3. un héritage écrit dans une version (un fait de nature depuis un nœud de la base) : `menu →est→ recette`, vu par la version
+    let menu = t.declare_type(r.schema, "menu").unwrap();
+    let midi = t.create_calque(None, menu, "midi").unwrap();
+    let w = t.open_version(None).unwrap();
+    t.version_compound_in(w, midi, menu, &four_times, 1).unwrap();                             // menu n'a pas de borne
+    t.version_fact(w, menu, EST, r.recette).unwrap();
+    assert_eq!(t.version_compound_in(w, midi, menu, &four_times, 1),
+        schema_error(SchemaError::TooMany { head_type: menu, role: r.temps_de_cuisson, at_most: 3, found: 4 }));
+    t.compound_in(midi, menu, &four_times, 1).unwrap();                                        // la base : menu n'hérite de rien
+    // 4. la base change pendant qu'une version sans règle est ouverte : la version suit (le cache de la base est vidé)
+    let x = t.open_version(None).unwrap();
+    t.version_compound_in(x, crepes, r.recette, &four_times[..3], 1).unwrap();
+    let au_plus_deux = t.modify_rule(r.au_plus_trois, None, Some(2)).unwrap();
+    assert_eq!(t.version_compound_in(x, crepes, r.recette, &four_times[..3], 1),
+        schema_error(SchemaError::TooMany { head_type: r.recette, role: r.temps_de_cuisson, at_most: 2, found: 3 }));
+    assert_eq!(t.rule(au_plus_deux).unwrap().spec.at_most, Some(2));
+}
+
 /// T11.27c — deux schémas dans une même base (le code, la recette, la prose) : chacun ses noms, ses règles, ses offices ; un rôle de
 /// l'un refusé dans un calque de l'autre ; les deux négations coexistent. Un calque qui change de type change de schéma.
 #[test]

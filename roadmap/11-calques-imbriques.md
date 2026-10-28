@@ -651,6 +651,15 @@ lui-même (`{?←~T}`, `{?←}`, `{?←!}`, D106) ; un nœud fait de blancs gard
 `fold_into`), `render_alone` ne retire qu'un saut de tête (D107). `src/version.rs` : `version_set` est un compte exact (D107) ; les noms
 d'une version — `version_denote_in_calque`, `version_move_calque`, `version_resolve_name` (D108). Tests T11.40 à T11.42.
 
+
+## Pas 16 — La vitesse des versions et du schéma (D117 à D119)
+
+> **Fait le 28 octobre 2026** (le chantier du code de Cortex : rendu et vitesse).
+
+`src/version.rs` : le résolveur d'une version servi par le cache de la base tant qu'elle n'a écrit aucune règle (D117) ; `src/memory` :
+le cache de lecture ne tombe que pour une règle `office` ou `parmi` (D118) ; `src/python.rs` : `add_rules` (D119). Tests T11.43 et
+T11.44 (perf) ; le jeu de modifications de Cortex identique octet pour octet.
+
 ---
 
 ## Fin d'étape

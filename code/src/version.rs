@@ -16,7 +16,7 @@ use crate::render::Renderer;
 use crate::layer::{consolidate_in_place_with, freeze, stack_compound, Fold, Layer, Read};
 use crate::memory::{MemoryError, Skeleton};
 use crate::reserved::{CALQUE, DANS, EST, KIND, OCTET, REGLE, TYPE};
-use crate::schema::{check_closed_value, check_compound_rules, check_contains_rule, check_link_rules, is_rule, read_rule, uncached, RuleSpec};
+use crate::schema::{check_closed_value, check_compound_rules, check_contains_rule, check_link_rules, is_rule, read_rule, resolve, RuleSpec, Resolved};
 use crate::{Count, NodeId, Takalaya, TakalayaError};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::sync::Arc;
@@ -89,6 +89,10 @@ pub struct Version {
     open_names: Vec<NameChange>,
     /// D112 : les ids propres de la version (rien : ses nœuds prennent les ids de la base, comme avant).
     own_ids: Option<OwnIds>,
+    /// D117 : vrai dès que la version a écrit quelque chose qui peut changer une résolution de règles (une règle écrite, réactivée ou
+    /// retirée, un fait de la famille nature depuis un nœud de la base : un héritage, un calque rangé ailleurs). Tant qu'il est faux,
+    /// les règles d'un nœud de la base lues à travers la version sont celles de la base : le cache de la façade les sert.
+    rules_written: bool,
 }
 
 /// Un nom écrit (`add`) ou retiré dans la portée d'un calque par une version (D108).
@@ -166,6 +170,7 @@ impl Takalaya {
                 frozen_names: Vec::new(),
                 open_names: Vec::new(),
                 own_ids,
+                rules_written: false,
             },
         );
         Ok(version_id)
@@ -191,8 +196,11 @@ impl Takalaya {
     /// version_check_value — Ce qu'elle fait (D82) : les valeurs fermées (`parmi`) lues à travers la version : une règle `parmi` écrite
     /// dans la version ne vaut que pour elle.
     fn version_check_value(&self, version_id: VersionId, role_node_id: NodeId, value_node_id: NodeId) -> Result<(), TakalayaError> {
+        if !self.version(version_id)?.rules_written && !self.memory.office_table().has_closed_values() {
+            return Ok(()); // D117 : aucune règle `parmi` dans la base, aucune règle écrite dans la version (la table de la base, en cache)
+        }
         let reader = self.version_reader(version_id)?;
-        check_closed_value(&reader, &uncached(&reader), role_node_id, value_node_id)?;
+        check_closed_value(&reader, &self.version_resolver(version_id, &reader)?, role_node_id, value_node_id)?;
         Ok(())
     }
 
@@ -201,12 +209,51 @@ impl Takalaya {
     fn version_check_link(&self, version_id: VersionId, edge: (NodeId, NodeId, NodeId)) -> Result<(), TakalayaError> {
         let (source_node_id, role_node_id, target_node_id) = edge;
         let reader = self.version_reader(version_id)?;
-        let resolver = uncached(&reader);
-        check_closed_value(&reader, &resolver, role_node_id, target_node_id)?;
+        let resolver = self.version_resolver(version_id, &reader)?;
+        if self.version(version_id)?.rules_written || self.memory.office_table().has_closed_values() {
+            check_closed_value(&reader, &resolver, role_node_id, target_node_id)?; // D117 : sans règle `parmi` nulle part, rien à lire
+        }
         if reader.exists(source_node_id) && reader.exists(target_node_id) {
             check_link_rules(&reader, &resolver, source_node_id, role_node_id, target_node_id)?;
         }
         Ok(())
+    }
+
+    /// version_resolver — À quoi ça sert (D117) : le résolveur des règles à travers une version, servi par le cache de la façade quand
+    /// la version n'a rien écrit qui change une résolution : les 74 822 `version_occurrence_in` du jeu de modifications git relisaient
+    /// chacune les règles de sa tête et de chaque rôle à travers le pli (62 µs par appel, contre 4,3 µs pour `occurrence_in` sur la base).
+    /// Exemple : une version qui ajoute `strict` à `est_date` (des occurrences, des liens comptés, un calque neuf) : `resolver(appel)` est
+    /// lu dans le cache de la base ; après `version_write_rule`, il est recalculé à travers la version, à chaque appel.
+    /// Ce qu'elle fait : si `rules_written` est faux et que le nœud existe dans la base, `rule_cache.get` ; sinon `resolve` sur le pli
+    /// (un nœud né dans la version — un calque neuf — n'a pas de règles dans la base : son chemin passe par la version).
+    pub(crate) fn version_resolver<'r>(&'r self, version_id: VersionId, reader: &'r Fold<'r>) -> Result<impl Fn(NodeId) -> Arc<Resolved> + 'r, TakalayaError> {
+        let rules_written = self.version(version_id)?.rules_written;
+        Ok(move |node_id: NodeId| {
+            if !rules_written && self.memory.exists(node_id) {
+                self.rule_cache.get(&self.memory, node_id)
+            } else {
+                Arc::new(resolve(reader, node_id))
+            }
+        })
+    }
+
+    /// note_rule_write — Ce qu'elle fait (D117) : lève `rules_written` si une arête écrite dans la version peut changer une résolution :
+    /// la tête `règle` d'un composé (une règle écrite, réactivée, retirée), ou un fait de la famille nature depuis un nœud de la base
+    /// (`est→` d'une entrée, `dans→` d'un calque déplacé, `type→`). Une occurrence, un lien compté, un calque neuf ne la lèvent pas.
+    fn note_rule_write(&mut self, version_id: VersionId, family: u8, edge: (NodeId, NodeId, NodeId)) {
+        let (source_node_id, role_node_id, target_node_id) = edge;
+        let touches = (role_node_id == KIND && target_node_id == REGLE) || (family == self.families().nature && self.memory.exists(source_node_id));
+        if touches && let Some(version) = self.versions.get_mut(&version_id) {
+            version.rules_written = true;
+        }
+    }
+
+    /// note_compound_write — Ce qu'elle fait (D117) : lève `rules_written` pour un composé de tête `règle` écrit ou recompté dans la
+    /// version.
+    fn note_compound_write(&mut self, version_id: VersionId, head_node_id: NodeId) {
+        if head_node_id == REGLE && let Some(version) = self.versions.get_mut(&version_id) {
+            version.rules_written = true;
+        }
     }
 
     /// version — Ce qu'elle fait : la version de ce numéro, ou `NoVersion(numéro)`.
@@ -258,6 +305,7 @@ impl Takalaya {
         let (source_node_id, role_node_id, target_node_id) = edge;
         self.check_version_exists(version_id, &[source_node_id, role_node_id, target_node_id])?;
         self.check_version_node(version_id, source_node_id)?;
+        self.note_rule_write(version_id, family, edge);
         let version = self.versions.get_mut(&version_id).ok_or(TakalayaError::NoVersion(version_id))?;
         version.open_touched.insert(source_node_id);
         let delta_memory = if as_set { &mut version.open.sets } else { &mut version.open.adds };
@@ -348,7 +396,7 @@ impl Takalaya {
             {
                 return Err(TakalayaError::OutsideVersion { calque: version_calque_node_id, node: calque_node_id });
             }
-            check_compound_rules(&reader, &uncached(&reader), calque_node_id, head_node_id, parts)?;
+            check_compound_rules(&reader, &self.version_resolver(version_id, &reader)?, calque_node_id, head_node_id, parts)?;
             if skeleton.0.iter().any(|key| !reader.exists(key.node) || !reader.exists(key.role())) {
                 return Err(MemoryError::NENode.into());
             }
@@ -356,6 +404,7 @@ impl Takalaya {
         for &(role_node_id, part_node_id) in parts {
             self.version_check_value(version_id, role_node_id, part_node_id)?;
         }
+        self.note_compound_write(version_id, head_node_id);
         let Takalaya { memory, versions, ids, .. } = self;
         let version = versions.get_mut(&version_id).ok_or(TakalayaError::NoVersion(version_id))?;
         let id_space = match &version.own_ids {
@@ -530,7 +579,7 @@ impl Takalaya {
                 .filter(|&(role_node_id, _)| role_node_id != DANS)
                 .map(|(role_node_id, part_node_id)| (role_node_id, if part_node_id == old_node_id { new_node_id } else { part_node_id }))
                 .collect();
-            check_compound_rules(&reader, &uncached(&reader), calque_node_id, head_node_id, &parts)?;
+            check_compound_rules(&reader, &self.version_resolver(version_id, &reader)?, calque_node_id, head_node_id, &parts)?;
         }
         Ok(())
     }
@@ -539,6 +588,7 @@ impl Takalaya {
     /// ramené à 0, un remplacement à `value` dans l'ouvert (le pli lit « remplacement + ajouts du même calque », la consolidation aussi).
     fn version_put(&mut self, version_id: VersionId, family: u8, edge: (NodeId, NodeId, NodeId), value: Count) -> Result<(), TakalayaError> {
         let (source_node_id, role_node_id, target_node_id) = edge;
+        self.note_rule_write(version_id, family, edge);
         let version = self.versions.get_mut(&version_id).ok_or(TakalayaError::NoVersion(version_id))?;
         version.open_touched.insert(source_node_id);
         if version.open.adds.weight(source_node_id, family, role_node_id, target_node_id).is_some() {
@@ -554,6 +604,7 @@ impl Takalaya {
     /// version_add — Ce qu'elle fait (D78) : `+count` sur une arête, dans l'ajout de l'ouvert (les trois nœuds y existent).
     fn version_add(&mut self, version_id: VersionId, family: u8, edge: (NodeId, NodeId, NodeId), count: Count) -> Result<(), TakalayaError> {
         let (source_node_id, role_node_id, target_node_id) = edge;
+        self.note_rule_write(version_id, family, edge);
         let version = self.versions.get_mut(&version_id).ok_or(TakalayaError::NoVersion(version_id))?;
         version.open_touched.insert(source_node_id);
         for node_id in [source_node_id, role_node_id, target_node_id] {
@@ -598,6 +649,9 @@ impl Takalaya {
                         .collect();
                     (Skeleton::canonical(&layout, head_node_id, &parts), reader.compound_count(parent_node_id).unwrap_or(1).max(1))
                 };
+                if let Some(head_node_id) = skeleton.head(&layout) {
+                    self.note_compound_write(version_id, head_node_id);
+                }
                 let Takalaya { memory, versions, ids, .. } = self;
                 let version = versions.get_mut(&version_id).ok_or(TakalayaError::NoVersion(version_id))?;
                 let id_space = match &version.own_ids {
@@ -1016,7 +1070,7 @@ impl Takalaya {
             if !is_calque(&reader, parent_node_id) {
                 return Err(TakalayaError::NotACalque(parent_node_id));
             }
-            check_contains_rule(&reader, &uncached(&reader), parent_node_id, type_node_id, None)?;
+            check_contains_rule(&reader, &self.version_resolver(version_id, &reader)?, parent_node_id, type_node_id, None)?;
         }
         self.check_version_node(version_id, parent_node_id)?;
         let calque_node_id = self.version_next_id(version_id)?;
@@ -1077,7 +1131,7 @@ impl Takalaya {
         let reader = self.version_reader(version_id)?;
         let names = self.version_names(version_id)?;
         let lookup = |calque_node_id: NodeId| Lookup::from_candidates(self.version_scope_candidates(&names, text, calque_node_id));
-        match resolve_scoped(&reader, &uncached(&reader), from_node_id, &lookup) {
+        match resolve_scoped(&reader, &self.version_resolver(version_id, &reader)?, from_node_id, &lookup) {
             Scoped::Found(node_id) => Ok(Some(node_id)),
             Scoped::Closed => Ok(None),
             Scoped::Open => Ok(self.symbols.id_in(self.lang, text)),
@@ -1134,7 +1188,7 @@ impl Takalaya {
                 return Err(MemoryError::Reflexive.into());
             }
             if let Some(type_node_id) = crate::calque::type_of(&reader, calque_node_id) {
-                check_contains_rule(&reader, &uncached(&reader), new_parent_node_id, type_node_id, None)?;
+                check_contains_rule(&reader, &self.version_resolver(version_id, &reader)?, new_parent_node_id, type_node_id, None)?;
             }
             crate::calque::parent(&reader, calque_node_id)
         };
@@ -1249,9 +1303,9 @@ impl Takalaya {
         Ok(reader.links_of_family(node_id, nature_family, EST).iter().any(|&(target_node_id, _)| target_node_id == nature_node_id))
     }
 
-    // ════ D109 : lire un nœud à travers une version comme sur la base ════
+    // ════ D116 : lire un nœud à travers une version comme sur la base ════
 
-    /// version_links_typed — À quoi ça sert (D109) : `links_typed` à travers une version : le `paramètre#2` neuf de `double` que la
+    /// version_links_typed — À quoi ça sert (D116) : `links_typed` à travers une version : le `paramètre#2` neuf de `double` que la
     /// version a lié, et plus le `corps#1` qu'elle a délié. Sans cette lecture, l'environnement de réflexion gardait lui-même ce que la
     /// version ajoutait ou retirait.
     /// Exemple : après `version_accumulate(v, f, paramètre#2, p, 1)`, `version_links_typed(v, f)` contient `(paramètre#2, p, 1)` ;
@@ -1264,37 +1318,37 @@ impl Takalaya {
         Ok(edges)
     }
 
-    /// version_links_in_family — À quoi ça sert (D109) : `links_in_family` à travers une version (le `référence` d'une occurrence neuve).
+    /// version_links_in_family — À quoi ça sert (D116) : `links_in_family` à travers une version (le `référence` d'une occurrence neuve).
     /// Exemple : `version_links_in_family(v, lecture, stats, référence)` rend `[(symbole, 1)]`. Ce qu'elle fait : la tranche lue par le pli.
     pub fn version_links_in_family(&self, version_id: VersionId, source_node_id: NodeId, family: u8, role_node_id: NodeId) -> Result<Vec<(NodeId, Count)>, TakalayaError> {
         Ok(self.version_reader(version_id)?.links_of_family(source_node_id, family, role_node_id))
     }
 
-    /// version_sources_in_family — À quoi ça sert (D109) : `sources_in_family` à travers une version : les lecteurs d'un symbole, y
+    /// version_sources_in_family — À quoi ça sert (D116) : `sources_in_family` à travers une version : les lecteurs d'un symbole, y
     /// compris les occurrences neuves de la version. Exemple : `version_sources_in_family(v, symbole, stats, référence)`.
     /// Ce qu'elle fait : le miroir de la tranche, lu par le pli (calculé côté source).
     pub fn version_sources_in_family(&self, version_id: VersionId, target_node_id: NodeId, family: u8, role_node_id: NodeId) -> Result<Vec<NodeId>, TakalayaError> {
         Ok(self.version_reader(version_id)?.sources_of_family(target_node_id, family, role_node_id))
     }
 
-    /// version_head — À quoi ça sert (D109) : la tête d'un composé écrit dans la version (le type d'un argument neuf). Exemple :
+    /// version_head — À quoi ça sert (D116) : la tête d'un composé écrit dans la version (le type d'un argument neuf). Exemple :
     /// `version_head(v, argument_neuf)` rend `Some(argument_nommé)` ; `head(argument_neuf)` (la base) rend rien.
     /// Ce qu'elle fait : la tête lue par le pli.
     pub fn version_head(&self, version_id: VersionId, compound_node_id: NodeId) -> Result<Option<NodeId>, TakalayaError> {
         Ok(self.version_reader(version_id)?.head(compound_node_id))
     }
 
-    /// version_is_compound — Ce qu'elle fait (D109) : vrai si le pli lui voit une tête.
+    /// version_is_compound — Ce qu'elle fait (D116) : vrai si le pli lui voit une tête.
     pub fn version_is_compound(&self, version_id: VersionId, node_id: NodeId) -> Result<bool, TakalayaError> {
         Ok(self.version_reader(version_id)?.is_compound(node_id))
     }
 
-    /// version_exists — Ce qu'elle fait (D109) : vrai si le nœud existe dans la base ou dans un calque de la pile de la version.
+    /// version_exists — Ce qu'elle fait (D116) : vrai si le nœud existe dans la base ou dans un calque de la pile de la version.
     pub fn version_exists(&self, version_id: VersionId, node_id: NodeId) -> Result<bool, TakalayaError> {
         Ok(self.version_reader(version_id)?.exists(node_id))
     }
 
-    /// version_calque_parent — À quoi ça sert (D109) : le calque où un nœud est rangé, à travers la version : celui d'un nœud neuf (sa
+    /// version_calque_parent — À quoi ça sert (D116) : le calque où un nœud est rangé, à travers la version : celui d'un nœud neuf (sa
     /// partie `dans`, ou le `dans→` d'un calque créé dans la version), le nouveau parent d'un calque déplacé (D108).
     /// Exemple : `version_calque_parent(v, g)` rend `Some(m.py)` pour la fonction `g` créée dans la version ; `calque_parent(g)` rien.
     /// Ce qu'elle fait : `calque::parent` sur le pli.
@@ -1302,26 +1356,26 @@ impl Takalaya {
         Ok(crate::calque::parent(&self.version_reader(version_id)?, node_id))
     }
 
-    /// version_calque_path — À quoi ça sert (D109) : le chemin d'un nœud jusqu'à la racine, à travers la version : `[argument_neuf, f,
+    /// version_calque_path — À quoi ça sert (D116) : le chemin d'un nœud jusqu'à la racine, à travers la version : `[argument_neuf, f,
     /// m.py, projet]` ; sur la base, `calque_path(argument_neuf)` rend `[argument_neuf]`.
     /// Ce qu'elle fait : `calque::path` sur le pli.
     pub fn version_calque_path(&self, version_id: VersionId, node_id: NodeId) -> Result<Vec<NodeId>, TakalayaError> {
         Ok(crate::calque::path(&self.version_reader(version_id)?, node_id))
     }
 
-    /// version_calque_type — À quoi ça sert (D109) : le type d'un nœud à travers la version : le `type→` d'un calque créé dans la
+    /// version_calque_type — À quoi ça sert (D116) : le type d'un nœud à travers la version : le `type→` d'un calque créé dans la
     /// version, la tête (type d'un schéma) d'un composé neuf. Exemple : `version_calque_type(v, g)` rend `Some(fonction)`.
     /// Ce qu'elle fait : `calque::type_of` sur le pli.
     pub fn version_calque_type(&self, version_id: VersionId, node_id: NodeId) -> Result<Option<NodeId>, TakalayaError> {
         Ok(crate::calque::type_of(&self.version_reader(version_id)?, node_id))
     }
 
-    /// version_is_calque — Ce qu'elle fait (D109) : l'arête `est→ calque` lue par le pli (un calque créé dans la version en est un).
+    /// version_is_calque — Ce qu'elle fait (D116) : l'arête `est→ calque` lue par le pli (un calque créé dans la version en est un).
     pub fn version_is_calque(&self, version_id: VersionId, node_id: NodeId) -> Result<bool, TakalayaError> {
         Ok(is_calque(&self.version_reader(version_id)?, node_id))
     }
 
-    /// version_name — À quoi ça sert (D109) : le nom d'un nœud vu par la version : un calque créé dans la version porte le nom donné à
+    /// version_name — À quoi ça sert (D116) : le nom d'un nœud vu par la version : un calque créé dans la version porte le nom donné à
     /// `version_create_calque` (la base ne le connaît qu'après `fold_into`) ; tout autre nœud, son nom dans la base.
     /// Exemple : `version_name(v, g)` rend `Some("g")` ; `name(g)` rend rien avant `fold_into`.
     /// Ce qu'elle fait : les calques créés dans l'ouvert, puis dans les gelés du plus récent au plus ancien ; sinon `name`.

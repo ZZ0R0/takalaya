@@ -2784,3 +2784,56 @@ des événements, D44, des liens comptés comme les autres), `events = [(build, 
 chacun des 60 nœuds, le calcul naïf qui lit chaque composé de la base un par un (sans le miroir) ; dans une version qui ajoute 40 faits,
 en retire un, ajoute un lien et en retire un, `version_exits` égale le même calcul lu à travers la version ; l'archive rend les mêmes
 sorties que la base. Le coût : rapport de l'agent, §2.8.
+# 18. Le chantier du code : la vitesse et les liens de structure (28 octobre 2026) — D117 à D120
+
+> Côté Cortex : `Cortex/docs/rapports-agents/2026-10-28-chantier-code-rendu-et-vitesse.md`. D117 à D119 ne changent pas ce qu'une
+> lecture ou une écriture rend : le jeu de modifications de Cortex (331 fichiers git, 38 148 de CommitPackFT) est rejoué octet pour octet
+> à l'identique avant et après.
+
+## D117 — Le résolveur d'une version est servi par le cache de la base tant qu'elle n'a écrit aucune règle `✅` · codé (28 octobre 2026)
+
+**Le défaut, mesuré.** Chaque écriture dans une version (`version_occurrence_in`, `version_compound_in`, la reconstruction D78,
+`version_create_calque`, `version_move_calque`, `version_resolve_name`, un lien vérifié par D114) lisait les règles résolues (D81) de la tête
+et de chaque rôle à travers le pli, sans cache (`uncached`) : sur 60 fichiers du jeu de modifications git de Cortex, 74 822
+`version_occurrence_in` à 62 µs l'appel (4,3 µs pour `occurrence_in` sur la base), 30 % du temps du jeu ; `resolve` → `rules_in` →
+`merged_out_range` du pli.
+
+**La règle.** Une version porte `rules_written`, levé dès qu'elle écrit ce qui peut changer une résolution : l'arête de tête d'une règle
+(`kind → règle` : une règle écrite, réactivée, retirée ; un composé de tête `règle` écrit ou reconstruit), ou un fait de la famille
+nature depuis un nœud de la base (`est→`, `dans→` d'un calque déplacé, `type→`). Tant qu'il est baissé, les règles d'un nœud de la base
+lues à travers la version sont celles de la base : le cache de la façade (D86) les sert ; un nœud né dans la version (un calque neuf) est
+résolu à travers le pli. Levé, tout est résolu à travers le pli, comme avant. Il ne redescend pas (`rewind_version` compris : prudent).
+Une base modifiée pendant que la version est ouverte vide son cache comme avant (D86) : la version suit. Les valeurs fermées (`parmi`)
+ne sont pas lues du tout quand ni la base ni la version n'en ont.
+
+**Pourquoi c'est exact.** `resolve` lit les règles rangées dans les ancêtres d'une entrée (`dans→`, tête `règle`, compte), son héritage
+(`est→`), son chemin et son parent (`dans→`), ses natures : tout cela ne change que par les écritures qui lèvent le drapeau. Une occurrence,
+un lien compté, un texte, un calque neuf (ses faits partent d'un nœud qui n'est pas dans la base) n'y touchent pas.
+
+**Exemple** (T11.43, `schéma:recette`) : une version écrit trois temps de cuisson, un calque neuf, un lien compté (le cache de la base
+sert ; quatre temps sont refusés, `au_plus: 3`) ; elle modifie la règle à 4 : la vérification suivante lit la règle de la version (quatre
+passent ; la base refuse toujours) ; une autre version écrit `menu →est→ recette` : `menu` hérite de la borne, dans cette version
+seulement ; la base passe la règle à 2 pendant qu'une troisième version est ouverte : la version refuse trois temps.
+**Mesures** : `version_occurrence_in` sur le jeu git de Cortex 62 → 9,3 µs ; T11.44 (20 000 occurrences dans un calque à schéma) 20 µs
+avec le cache, 25 µs règle écrite dans la version. **Codé** : `version.rs` (`rules_written`, `version_resolver`, `note_rule_write`,
+`note_compound_write`, `version_check_value`, `version_check_link`).
+
+## D118 — Le cache de lecture ne tombe que pour une règle `office` ou `parmi` `✅` · codé (28 octobre 2026)
+
+**Le défaut, mesuré.** Le cache de lecture de la base (D86 : la table des offices et des rôles fermés, `offices_of`) était vidé à chaque
+écriture de l'arête de tête d'une règle, quelle que soit sa sorte ; l'écriture suivante d'une règle relisait la table (`check_values`) :
+déclarer `schéma:python` (3 238 règles, dans chaque base du jeu de modifications de Cortex) relisait la table 3 238 fois, 30 % du temps
+d'`add_rule`.
+
+**La règle.** Le cache ne garde que ce qui se lit dans les règles de sorte `office` et `parmi` ; l'arête de tête d'une règle ne le vide
+que si sa sorte est l'une des deux, ou inconnue. La sorte : celle du squelette quand la règle est créée (`insert_compound` écrit la tête
+avant les parties), sinon la partie `sorte` du composé (une règle retirée ou réactivée).
+**Exemple** : `add_rule(appel, accepte, fonction)` ne vide plus la table ; `add_rule(statut, parmi, annulée)` la vide.
+**Mesures** : déclarer `schéma:python` dans une base neuve 5,3–5,8 → 4,3–4,4 ms. **Codé** : `memory/mod.rs` (`link_with`,
+`forget_reads_if_rule`), `memory/compound.rs` (`insert_compound`).
+
+## D119 — Les règles d'un schéma par lots au pont Python : `add_rules` `✅` · codé (28 octobre 2026)
+
+`add_rules([(ancre, sorte, cible, au_moins, au_plus, pour), …])` rend les ids, comme autant d'`add_rule` dans l'ordre ; au premier
+refus, l'erreur (les règles d'avant sont écrites). Cortex (`vers_v3.py`, `declarer`) écrit ainsi les règles de `contient`, `partie`,
+`invisible_depuis` et `puis`, le lot vidé avant chaque rôle neuf (l'ordre des ids ne change pas). Mesure : `declarer` 4,1–4,6 → 4,0 ms.

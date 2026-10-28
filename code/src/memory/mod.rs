@@ -528,8 +528,14 @@ impl Memory {
     /// est la famille statistique déclarée (`layout.families.stats`, D57) : la marge des deux nœuds et le z_alpha.
     /// Le rôle est un nœud : il doit exister.
     pub fn link(&mut self, source_node_id: NodeId, family: u8, role_node_id: NodeId, target_node_id: NodeId, delta: Count) -> Result<(), MemoryError> {
+        self.link_with(source_node_id, family, role_node_id, target_node_id, delta, None)
+    }
+
+    /// link_with — Ce qu'elle fait : `link`, la sorte de la règle donnée par l'appelant quand il écrit l'arête de tête d'une règle dont
+    /// les parties ne sont pas encore écrites (`insert_compound` : la tête d'abord) — de quoi savoir si le cache de lecture tient (D118).
+    pub(crate) fn link_with(&mut self, source_node_id: NodeId, family: u8, role_node_id: NodeId, target_node_id: NodeId, delta: Count, rule_sort: Option<NodeId>) -> Result<(), MemoryError> {
         self.validate_source_target(source_node_id, role_node_id, target_node_id)?;
-        self.forget_reads_if_rule(family, role_node_id, target_node_id);
+        self.forget_reads_if_rule(source_node_id, family, role_node_id, target_node_id, rule_sort);
         self.nodes.get_mut(source_node_id).unwrap().out.entry(Key::new(family, role_node_id, target_node_id)).count += delta;
         *self.nodes.get_mut(target_node_id).unwrap().r#in.entry(Key::new(family, role_node_id, source_node_id)) += delta; // un Count, pas un Edge
         self.total_count += delta;
@@ -546,7 +552,7 @@ impl Memory {
     /// différence (elle peut BAISSER).
     pub fn set(&mut self, source_node_id: NodeId, family: u8, role_node_id: NodeId, target_node_id: NodeId, count: Count) -> Result<(), MemoryError> {
         self.validate_source_target(source_node_id, role_node_id, target_node_id)?;
-        self.forget_reads_if_rule(family, role_node_id, target_node_id);
+        self.forget_reads_if_rule(source_node_id, family, role_node_id, target_node_id, None);
         let previous_count = self.weight(source_node_id, family, role_node_id, target_node_id).unwrap_or(0);
         self.nodes.get_mut(source_node_id).unwrap().out.entry(Key::new(family, role_node_id, target_node_id)).count = count;
         *self.nodes.get_mut(target_node_id).unwrap().r#in.entry(Key::new(family, role_node_id, source_node_id)) = count;
@@ -561,11 +567,21 @@ impl Memory {
         }
         Ok(())
     }
-    /// forget_reads_if_rule — Ce qu'elle fait (D86) : vide le cache de lecture si l'arête écrite est l'arête de tête d'une règle
-    /// (famille structure, rôle `kind`, cible `layout.rule`) : une règle créée, retirée ou réactivée. Trois comparaisons d'entiers par
-    /// écriture.
-    fn forget_reads_if_rule(&mut self, family: u8, role_node_id: NodeId, target_node_id: NodeId) {
+    /// forget_reads_if_rule — Ce qu'elle fait (D86, D118) : vide le cache de lecture si l'arête écrite est l'arête de tête d'une règle
+    /// (famille structure, rôle `kind`, cible `layout.rule`) : une règle créée, retirée ou réactivée — sauf si sa sorte n'est ni `office`
+    /// ni `parmi` : le cache ne garde que ce qui se lit dans ces deux sortes (la table des offices, les rôles fermés, `offices_of`). La
+    /// sorte : celle que l'appelant donne (une règle en cours d'écriture), sinon la partie `sorte` du composé ; inconnue, le cache est vidé.
+    /// Exemple : les 3 238 règles de `schéma:python` (contient, accepte, vers, rendu…) ne vident plus la table des offices, relue
+    /// auparavant à chaque écriture d'une règle (`check_values`) : 30 % du temps de `add_rule`.
+    fn forget_reads_if_rule(&mut self, source_node_id: NodeId, family: u8, role_node_id: NodeId, target_node_id: NodeId, rule_sort: Option<NodeId>) {
         if target_node_id == self.layout.rule && role_node_id == self.layout.kind && family == self.layout.families.structure {
+            let sort = rule_sort.or_else(|| {
+                self.out(source_node_id)
+                    .and_then(|adj| adj.slice(Key::famrole(family, crate::reserved::SORTE)).next().map(|(key, _)| key.node))
+            });
+            if sort.is_some_and(|sort_node_id| sort_node_id != crate::reserved::OFFICE && sort_node_id != crate::reserved::PARMI) {
+                return;
+            }
             self.read_cache.clear();
         }
     }

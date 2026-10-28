@@ -200,6 +200,9 @@ impl PyFrontier {
     }
 }
 
+/// Une règle passée à `add_rules` (D119) : (ancre, sorte, cible, au_moins, au_plus, pour).
+type PyRuleArgs = (u32, u32, Option<u32>, Option<u32>, Option<u32>, Option<u32>);
+
 #[pymethods]
 impl PyTakalaya {
     /// new — À quoi ça sert : créer une base depuis Python, avec sa langue et ses familles, nommées (D55, D58).
@@ -908,6 +911,18 @@ impl PyTakalaya {
     #[pyo3(signature = (anchor, sort, target=None, au_moins=None, au_plus=None, pour=None))]
     fn add_rule(&mut self, anchor: u32, sort: u32, target: Option<u32>, au_moins: Option<u32>, au_plus: Option<u32>, pour: Option<u32>) -> PyResult<u32> {
         Ok(self.0.write_rule(anchor, &spec_of(sort, target, au_moins, au_plus, pour))?)
+    }
+    /// add_rules — À quoi ça sert (D119) : les règles d'un schéma en un appel (`add_rule` une à une : un appel au pont par règle, 3 238
+    /// pour `schéma:python`, déclaré dans chaque base du jeu de modifications de Cortex).
+    /// Exemple : `m.add_rules([(appel, accepte, fonction, None, 1, None), (paramètre, ordonné, défaut, None, None, None)])` rend les deux
+    /// ids, comme deux `add_rule`. Ce qu'elle fait : `write_rule` pour chaque règle (ancre, sorte, cible, au_moins, au_plus, pour), dans
+    /// l'ordre ; au premier refus, l'erreur (les règles d'avant sont écrites, comme par des appels un à un).
+    fn add_rules(&mut self, rules: Vec<PyRuleArgs>) -> PyResult<Vec<u32>> {
+        let mut ids = Vec::with_capacity(rules.len());
+        for (anchor, sort, target, au_moins, au_plus, pour) in rules {
+            ids.push(self.0.write_rule(anchor, &spec_of(sort, target, au_moins, au_plus, pour))?);
+        }
+        Ok(ids)
     }
     /// rules_of — Ce qu'elle fait : la façade (les règles actives rangées dans le calque, par id).
     fn rules_of(&self, anchor: u32) -> Vec<u32> {

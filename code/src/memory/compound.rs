@@ -302,13 +302,11 @@ impl Memory {
             return Err(MemoryError::AlreadyCompound);
         }
         let head_node_id = skeleton.head(&self.layout).ok_or(MemoryError::NENode)?;
-        self.link(
-            compound_node_id,
-            self.layout.families.structure,
-            self.layout.kind,
-            head_node_id,
-            count,
-        )?;
+        // D118 : la sorte d'une règle, lue dans le squelette (ses parties ne sont pas encore écrites quand la tête l'est)
+        let rule_sort = (head_node_id == self.layout.rule)
+            .then(|| skeleton.0.iter().find(|key| key.role() == crate::reserved::SORTE).map(|key| key.node))
+            .flatten();
+        self.link_with(compound_node_id, self.layout.families.structure, self.layout.kind, head_node_id, count, rule_sort)?;
         for key in skeleton.0.iter() {
             if key.role() != self.layout.kind {
                 self.link(

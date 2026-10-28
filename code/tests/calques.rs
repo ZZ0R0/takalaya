@@ -1500,3 +1500,31 @@ fn t11_34_perf_occurrence_in() {
     }
     println!("T11.34 empreinte {digest:016x}");
 }
+
+/// T11.44 — perf (D117) : `version_occurrence_in` dans une version (dans un calque à schéma), 20 000 occurrences : le temps par
+/// appel, avec le cache des règles de la base (la version n'a écrit aucune règle) et sans (la même suite après une règle écrite dans la
+/// version). Avant D117, chaque appel relisait les règles à travers le pli : 62 µs par appel sur le jeu de modifications git de Cortex.
+/// Lancer : `cargo test --release --test calques t11_44 -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn t11_44_perf_version_occurrence_in() {
+    use takalaya::reserved::ACCEPTE;
+    use takalaya::schema::RuleSpec;
+    let mut s = schemas();
+    let fonction_type = s.t.declare_type(s.python, "fonction_def").unwrap();
+    let count = 20_000u32;
+    let mut per_call = Vec::new();
+    for write_a_rule in [false, true] {
+        let v = s.t.open_version(None).unwrap();                                       // toute la base : la règle est dans le schéma
+        if write_a_rule {
+            s.t.version_write_rule(v, fonction_type, &RuleSpec::new(ACCEPTE).target(s.parametre)).unwrap();
+        }
+        let started = std::time::Instant::now();
+        for _ in 0..count {
+            s.t.version_occurrence_in(v, s.est_date, fonction_type, &[(s.parametre, s.x)]).unwrap();
+        }
+        per_call.push(started.elapsed() / count);
+        s.t.drop_version(v).unwrap();
+    }
+    println!("T11.44 version_occurrence_in : {:?} par appel (cache de la base), {:?} (règle écrite dans la version)", per_call[0], per_call[1]);
+}
