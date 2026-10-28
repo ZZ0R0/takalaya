@@ -2259,6 +2259,7 @@ texte source sous un parent écrit par sa règle recevait son texte sans le saut
 (2) un nœud neuf dont le texte donné (`version_set_text`) n'a pas de blancs de tête recevait aussi ceux de la règle : `prefix_of` ne prend
 les blancs du texte donné que s'il en a. Sur les 100 commits de Cortex, 331 / 331 fichiers modifiés et, sur CommitPackFT Python (licences
 permissives), 34 731 / 35 094 fichiers analysables se rejouent octet pour octet (Cortex `poc/code_python/jeu_operations.py`).
+
 # 15. Le plan 1 d'optimisation (28 octobre 2026) — D92 à …
 
 Source : `../docs/PLAN-REFLEXION.md` §4 (le plan 1 : « diviser par deux le temps de run de takalaya et du modèle ») et l'audit
