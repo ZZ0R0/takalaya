@@ -1103,6 +1103,70 @@ impl PyTakalaya {
     fn version_retire(&mut self, version: u32, compound: u32) -> PyResult<()> {
         Ok(self.0.version_retire(version, compound)?)
     }
+    /// version_links_typed — Exemple (D109) : `m.version_links_typed(v, double)` contient `(paramètre#2, p, 1)` après le lien neuf.
+    /// Ce qu'elle fait : la façade.
+    fn version_links_typed(&self, version: u32, source: u32) -> PyResult<Vec<(u32, u32, u32)>> {
+        Ok(self.0.version_links_typed(version, source)?)
+    }
+    /// version_links_in_family — Ce qu'elle fait (D109) : la façade.
+    fn version_links_in_family(&self, version: u32, source: u32, family: u8, role: u32) -> PyResult<Vec<(u32, u32)>> {
+        Ok(self.0.version_links_in_family(version, source, family, role)?)
+    }
+    /// version_sources_in_family — Ce qu'elle fait (D109) : la façade.
+    fn version_sources_in_family(&self, version: u32, target: u32, family: u8, role: u32) -> PyResult<Vec<u32>> {
+        Ok(self.0.version_sources_in_family(version, target, family, role)?)
+    }
+    /// version_head — Exemple (D109) : `m.version_head(v, argument_neuf)` rend `argument_nommé`. Ce qu'elle fait : la façade.
+    fn version_head(&self, version: u32, compound: u32) -> PyResult<Option<u32>> {
+        Ok(self.0.version_head(version, compound)?)
+    }
+    /// version_is_compound — Ce qu'elle fait (D109) : la façade.
+    fn version_is_compound(&self, version: u32, node: u32) -> PyResult<bool> {
+        Ok(self.0.version_is_compound(version, node)?)
+    }
+    /// version_exists — Ce qu'elle fait (D109) : la façade.
+    fn version_exists(&self, version: u32, node: u32) -> PyResult<bool> {
+        Ok(self.0.version_exists(version, node)?)
+    }
+    /// version_calque_parent — Ce qu'elle fait (D109) : la façade.
+    fn version_calque_parent(&self, version: u32, node: u32) -> PyResult<Option<u32>> {
+        Ok(self.0.version_calque_parent(version, node)?)
+    }
+    /// version_calque_path — Exemple (D109) : `m.version_calque_path(v, argument_neuf)` rend `[argument_neuf, f, m.py, projet]`. Ce
+    /// qu'elle fait : la façade.
+    fn version_calque_path(&self, version: u32, node: u32) -> PyResult<Vec<u32>> {
+        Ok(self.0.version_calque_path(version, node)?)
+    }
+    /// version_calque_type — Ce qu'elle fait (D109) : la façade.
+    fn version_calque_type(&self, version: u32, node: u32) -> PyResult<Option<u32>> {
+        Ok(self.0.version_calque_type(version, node)?)
+    }
+    /// version_is_calque — Ce qu'elle fait (D109) : la façade.
+    fn version_is_calque(&self, version: u32, node: u32) -> PyResult<bool> {
+        Ok(self.0.version_is_calque(version, node)?)
+    }
+    /// version_name — Exemple (D109) : `m.version_name(v, g)` rend « g » pour un calque créé dans la version. Ce qu'elle fait : la façade.
+    fn version_name(&self, version: u32, node: u32) -> PyResult<Option<String>> {
+        Ok(self.0.version_name(version, node)?)
+    }
+    /// structure_parent — Exemple (D110) : `m.structure_parent(appel_intérieur)` rend `(appel_extérieur, argument#1)` ;
+    /// `m.structure_parent(n, v)` : à travers la version `v`. Ce qu'elle fait : la façade.
+    #[pyo3(signature = (node, version=None))]
+    fn structure_parent(&self, node: u32, version: Option<u32>) -> PyResult<Option<(u32, u32)>> {
+        match version {
+            Some(version) => Ok(self.0.version_structure_parent(version, node)?),
+            None => Ok(self.0.structure_parent(node)),
+        }
+    }
+    /// version_step_count — Ce qu'elle fait (D111) : la façade.
+    fn version_step_count(&self, version: u32) -> PyResult<usize> {
+        Ok(self.0.version_step_count(version)?)
+    }
+    /// rewind_to — Exemple (D111) : `k = m.version_step_count(v)` à l'ouverture d'une sous-tâche, `m.rewind_to(v, k)` à son échec. Ce
+    /// qu'elle fait : la façade.
+    fn rewind_to(&mut self, version: u32, step: usize) -> PyResult<()> {
+        Ok(self.0.rewind_to(version, step)?)
+    }
     /// subtree_weight — Ce qu'elle fait : la façade.
     fn subtree_weight(&self, calque: u32, source: u32, role: u32, target: u32) -> Option<u32> {
         self.0.subtree_weight(calque, source, role, target)

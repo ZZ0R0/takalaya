@@ -439,4 +439,52 @@ def test_gil_relache():
     arret.set(); fil.join(); os.remove(p)
     assert all(part > 0.35 for part in parts), parts
 
-for t in (t10_01, t10_02, t10_03, t10_04_scope, t10_05_walk, t10_10, test_archive, test_calques, test_occurrences_et_portee, test_regles_recette, test_rendu, test_ecritures_par_lots, test_gil_relache): t(); print(t.__name__, "ok")
+def test_reflexion():
+    """D109 à D115 à travers le pont (les noms qu'emploie l'environnement de réflexion de Cortex) : une recette modifiée dans une
+    version ; ce que la version a écrit se lit comme la base (liens, tête, type, chemin, nom), le parent de structure, le retour à une
+    étape gardée."""
+    m = tk.Takalaya("fr", **FAMILIES)
+    RENDU = m.vocabulary_id("rendu")
+    s = m.declare_schema("schéma:recette")
+    recette, section, etape = m.declare_type(s, "recette"), m.declare_type(s, "section"), m.declare_type(s, "étape")
+    texte, contenu = m.declare_role(s, "attribut:texte"), m.declare_role(s, "étape")
+    m.add_rule(recette, RENDU, pour=m.intern("{étape/}"))
+    m.add_rule(etape, RENDU, pour=m.intern("\\n- {attribut:texte}"))
+    source = "- mélanger\n- cuire\n"
+    fichier = m.create_calque(None, recette, "crepes.md")
+    m.set_source(fichier, source); m.set_span(fichier, fichier, 0, len(source.encode()))
+    def ligne(mot):
+        debut = source.encode().index(mot.encode()) - 2
+        return m.occurrence_in(fichier, etape, [(texte, m.intern(mot))], fichier, debut, debut + 2 + len(mot.encode()))
+    melanger, cuire = ligne("mélanger"), ligne("cuire")
+    un, deux, trois = (m.ranked_role(contenu, k) for k in (1, 2, 3))
+    m.accumulate(fichier, un, melanger, 1); m.accumulate(fichier, deux, cuire, 1)
+    # D110 : le parent de structure (un lien compté du calque où l'étape est rangée) ; un mot n'en a pas
+    assert m.structure_parent(cuire) == (fichier, deux) and m.structure_parent(m.intern("cuire")) is None
+    v = m.open_version(fichier)
+    assert m.version_step_count(v) == 0
+    reposer = m.version_occurrence_in(v, fichier, etape, [(texte, m.intern("laisser reposer"))])
+    m.version_set(v, fichier, deux, cuire, 0); m.version_accumulate(v, fichier, deux, reposer, 1); m.version_accumulate(v, fichier, trois, cuire, 1)
+    m.commit_version(v)
+    # D109 : les lectures à travers la version
+    assert (deux, reposer, 1) in m.version_links_typed(v, fichier) and (deux, cuire, 1) not in m.version_links_typed(v, fichier)
+    assert (deux, cuire, 1) in m.links_typed(fichier)
+    assert m.version_head(v, reposer) == etape and m.head(reposer) is None and m.version_is_compound(v, reposer)
+    assert m.version_calque_type(v, reposer) == etape and m.version_calque_path(v, reposer) == [reposer, fichier]
+    assert m.version_calque_parent(v, reposer) == fichier and m.version_exists(v, reposer)
+    assert m.structure_parent(reposer, v) == (fichier, deux) and m.structure_parent(cuire, v) == (fichier, trois)
+    assert m.version_links_in_family(v, fichier, FAMILIES["stats"], deux) == [(reposer, 1)]
+    assert m.version_sources_in_family(v, reposer, FAMILIES["stats"], deux) == [fichier]
+    servir = m.version_create_calque(v, fichier, section, "servir")
+    assert m.version_name(v, servir) == "servir" and m.name(servir) is None and m.version_is_calque(v, servir)
+    m.commit_version(v)
+    # D111 : revenir à l'étape 1
+    assert m.version_step_count(v) == 2
+    m.rewind_to(v, 1)
+    assert m.version_step_count(v) == 1 and m.version_name(v, servir) is None
+    assert m.render_source(fichier, v) == "- mélanger\n- laisser reposer\n- cuire\n"
+    try: m.rewind_to(v, 2); raise AssertionError("aucune exception")
+    except tk.TakalayaError as e: assert "étape" in str(e)
+    m.rewind_to(v, 0); assert m.render_source(fichier, v) == source
+
+for t in (t10_01, t10_02, t10_03, t10_04_scope, t10_05_walk, t10_10, test_archive, test_calques, test_occurrences_et_portee, test_regles_recette, test_rendu, test_ecritures_par_lots, test_gil_relache, test_reflexion): t(); print(t.__name__, "ok")

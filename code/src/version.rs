@@ -631,6 +631,36 @@ impl Takalaya {
         Ok(())
     }
 
+    /// version_step_count — À quoi ça sert (D111) : le nombre d'étapes gardées d'une version (ses calques gelés) : le repère où
+    /// `rewind_to` revient. L'environnement de réflexion le lit à l'ouverture d'une sous-tâche.
+    /// Exemple : une version neuve rend 0 ; après une écriture et `commit_version`, 1 ; un `commit_version` d'un ouvert vide ne compte
+    /// pas. Ce qu'elle fait : la longueur de la liste des gelés.
+    pub fn version_step_count(&self, version_id: VersionId) -> Result<usize, TakalayaError> {
+        Ok(self.version(version_id)?.frozen.len())
+    }
+
+    /// rewind_to — À quoi ça sert (D111) : revenir à une étape déjà gardée : la sous-tâche du 3ᵉ appelant échoue après deux essais
+    /// gardés ; tout ce qu'elle a écrit depuis son ouverture est jeté, la racine garde ce qu'elle avait fait avant.
+    /// Exemple : étapes 1 (le paramètre ajouté), 2 et 3 (deux appels modifiés) gardées, une écriture ouverte : `rewind_to(v, 1)` ;
+    /// `version_step_count(v)` rend 1, `render_source` rend le texte de l'étape 1 ; `rewind_to(v, 3)` ensuite rend `NoStep`.
+    /// `rewind_to(v, version_step_count(v))` est `rewind_version(v)`. Refus : une étape au-delà des étapes gardées (`NoStep`).
+    /// Ce qu'elle fait : chaque liste des gelés (calques, remplacements, textes, parents reconstruits, nœuds touchés, calques créés,
+    /// noms) tronquée à `step` ; puis `rewind_version` (l'ouvert jeté). Les ids des étapes jetées ne sont pas redonnés (D112).
+    pub fn rewind_to(&mut self, version_id: VersionId, step: usize) -> Result<(), TakalayaError> {
+        let version = self.versions.get_mut(&version_id).ok_or(TakalayaError::NoVersion(version_id))?;
+        if step > version.frozen.len() {
+            return Err(TakalayaError::NoStep { version: version_id, step, steps: version.frozen.len() });
+        }
+        version.frozen.truncate(step);
+        version.frozen_replaced.truncate(step);
+        version.frozen_texts.truncate(step);
+        version.frozen_rebuilt.truncate(step);
+        version.frozen_touched.truncate(step);
+        version.frozen_calques.truncate(step);
+        version.frozen_names.truncate(step);
+        self.rewind_version(version_id)
+    }
+
     /// drop_version — À quoi ça sert : jeter une version entière (les tests ont échoué). Exemple : `drop_version(v)` ; ensuite
     /// `version_reader(v)` rend `NoVersion(v)`. Ce qu'elle fait : retire la version de la table.
     pub fn drop_version(&mut self, version_id: VersionId) -> Result<(), TakalayaError> {
@@ -1056,6 +1086,167 @@ impl Takalaya {
         let reader = self.version_reader(version_id)?;
         let nature_family = self.families().nature;
         Ok(reader.links_of_family(node_id, nature_family, EST).iter().any(|&(target_node_id, _)| target_node_id == nature_node_id))
+    }
+
+    // ════ D109 : lire un nœud à travers une version comme sur la base ════
+
+    /// version_links_typed — À quoi ça sert (D109) : `links_typed` à travers une version : le `paramètre#2` neuf de `double` que la
+    /// version a lié, et plus le `corps#1` qu'elle a délié. Sans cette lecture, l'environnement de réflexion gardait lui-même ce que la
+    /// version ajoutait ou retirait.
+    /// Exemple : après `version_accumulate(v, f, paramètre#2, p, 1)`, `version_links_typed(v, f)` contient `(paramètre#2, p, 1)` ;
+    /// `links_typed(f)` (la base) non ; après `version_set(v, f, corps#1, r, 0)`, le lien n'y est plus.
+    /// Ce qu'elle fait : les liens de la famille comptée lus par le pli (un lien à 0 n'est pas rendu), triés comme `links_typed` :
+    /// compte décroissant, puis (rôle, cible) croissants.
+    pub fn version_links_typed(&self, version_id: VersionId, source_node_id: NodeId) -> Result<Vec<(NodeId, NodeId, Count)>, TakalayaError> {
+        let mut edges = self.version_reader(version_id)?.links_typed(source_node_id);
+        edges.sort_by(|left, right| right.2.cmp(&left.2).then(left.0.cmp(&right.0)).then(left.1.cmp(&right.1)));
+        Ok(edges)
+    }
+
+    /// version_links_in_family — À quoi ça sert (D109) : `links_in_family` à travers une version (le `référence` d'une occurrence neuve).
+    /// Exemple : `version_links_in_family(v, lecture, stats, référence)` rend `[(symbole, 1)]`. Ce qu'elle fait : la tranche lue par le pli.
+    pub fn version_links_in_family(&self, version_id: VersionId, source_node_id: NodeId, family: u8, role_node_id: NodeId) -> Result<Vec<(NodeId, Count)>, TakalayaError> {
+        Ok(self.version_reader(version_id)?.links_of_family(source_node_id, family, role_node_id))
+    }
+
+    /// version_sources_in_family — À quoi ça sert (D109) : `sources_in_family` à travers une version : les lecteurs d'un symbole, y
+    /// compris les occurrences neuves de la version. Exemple : `version_sources_in_family(v, symbole, stats, référence)`.
+    /// Ce qu'elle fait : le miroir de la tranche, lu par le pli (calculé côté source).
+    pub fn version_sources_in_family(&self, version_id: VersionId, target_node_id: NodeId, family: u8, role_node_id: NodeId) -> Result<Vec<NodeId>, TakalayaError> {
+        Ok(self.version_reader(version_id)?.sources_of_family(target_node_id, family, role_node_id))
+    }
+
+    /// version_head — À quoi ça sert (D109) : la tête d'un composé écrit dans la version (le type d'un argument neuf). Exemple :
+    /// `version_head(v, argument_neuf)` rend `Some(argument_nommé)` ; `head(argument_neuf)` (la base) rend rien.
+    /// Ce qu'elle fait : la tête lue par le pli.
+    pub fn version_head(&self, version_id: VersionId, compound_node_id: NodeId) -> Result<Option<NodeId>, TakalayaError> {
+        Ok(self.version_reader(version_id)?.head(compound_node_id))
+    }
+
+    /// version_is_compound — Ce qu'elle fait (D109) : vrai si le pli lui voit une tête.
+    pub fn version_is_compound(&self, version_id: VersionId, node_id: NodeId) -> Result<bool, TakalayaError> {
+        Ok(self.version_reader(version_id)?.is_compound(node_id))
+    }
+
+    /// version_exists — Ce qu'elle fait (D109) : vrai si le nœud existe dans la base ou dans un calque de la pile de la version.
+    pub fn version_exists(&self, version_id: VersionId, node_id: NodeId) -> Result<bool, TakalayaError> {
+        Ok(self.version_reader(version_id)?.exists(node_id))
+    }
+
+    /// version_calque_parent — À quoi ça sert (D109) : le calque où un nœud est rangé, à travers la version : celui d'un nœud neuf (sa
+    /// partie `dans`, ou le `dans→` d'un calque créé dans la version), le nouveau parent d'un calque déplacé (D108).
+    /// Exemple : `version_calque_parent(v, g)` rend `Some(m.py)` pour la fonction `g` créée dans la version ; `calque_parent(g)` rien.
+    /// Ce qu'elle fait : `calque::parent` sur le pli.
+    pub fn version_calque_parent(&self, version_id: VersionId, node_id: NodeId) -> Result<Option<NodeId>, TakalayaError> {
+        Ok(crate::calque::parent(&self.version_reader(version_id)?, node_id))
+    }
+
+    /// version_calque_path — À quoi ça sert (D109) : le chemin d'un nœud jusqu'à la racine, à travers la version : `[argument_neuf, f,
+    /// m.py, projet]` ; sur la base, `calque_path(argument_neuf)` rend `[argument_neuf]`.
+    /// Ce qu'elle fait : `calque::path` sur le pli.
+    pub fn version_calque_path(&self, version_id: VersionId, node_id: NodeId) -> Result<Vec<NodeId>, TakalayaError> {
+        Ok(crate::calque::path(&self.version_reader(version_id)?, node_id))
+    }
+
+    /// version_calque_type — À quoi ça sert (D109) : le type d'un nœud à travers la version : le `type→` d'un calque créé dans la
+    /// version, la tête (type d'un schéma) d'un composé neuf. Exemple : `version_calque_type(v, g)` rend `Some(fonction)`.
+    /// Ce qu'elle fait : `calque::type_of` sur le pli.
+    pub fn version_calque_type(&self, version_id: VersionId, node_id: NodeId) -> Result<Option<NodeId>, TakalayaError> {
+        Ok(crate::calque::type_of(&self.version_reader(version_id)?, node_id))
+    }
+
+    /// version_is_calque — Ce qu'elle fait (D109) : l'arête `est→ calque` lue par le pli (un calque créé dans la version en est un).
+    pub fn version_is_calque(&self, version_id: VersionId, node_id: NodeId) -> Result<bool, TakalayaError> {
+        Ok(is_calque(&self.version_reader(version_id)?, node_id))
+    }
+
+    /// version_name — À quoi ça sert (D109) : le nom d'un nœud vu par la version : un calque créé dans la version porte le nom donné à
+    /// `version_create_calque` (la base ne le connaît qu'après `fold_into`) ; tout autre nœud, son nom dans la base.
+    /// Exemple : `version_name(v, g)` rend `Some("g")` ; `name(g)` rend rien avant `fold_into`.
+    /// Ce qu'elle fait : les calques créés dans l'ouvert, puis dans les gelés du plus récent au plus ancien ; sinon `name`.
+    pub fn version_name(&self, version_id: VersionId, node_id: NodeId) -> Result<Option<String>, TakalayaError> {
+        let version = self.version(version_id)?;
+        let created = version
+            .open_calques
+            .iter()
+            .rev()
+            .chain(version.frozen_calques.iter().rev().flat_map(|calques| calques.iter().rev()))
+            .find(|(calque_node_id, _, _)| *calque_node_id == node_id)
+            .map(|(_, _, name)| name.clone());
+        Ok(created.or_else(|| self.name(node_id).map(str::to_string)))
+    }
+
+    // ════ D110 : le parent de structure ════
+
+    /// structure_parent — À quoi ça sert (D110) : le nœud qui contient celui-ci dans l'arbre du texte, et le rôle par lequel il le
+    /// contient : depuis un argument, l'appel (`argument#2`) ; depuis l'appel, l'expression qui le porte ; depuis une instruction, la
+    /// fonction (`corps#3`). L'environnement de réflexion remonte ainsi d'un nœud profond à un nœud visible ; il construisait l'index
+    /// lui-même, fichier par fichier (≈ 20 s pour `poc/`).
+    /// Exemple : dans `return double(double(x))`, l'appel intérieur rend `(appel extérieur, argument#1)` ; l'appel extérieur, `(return,
+    /// valeur)` ; le `return`, `(quadruple, corps#1)` ; la fonction `quadruple`, `(b.py, corps#1)` ; le fichier, rien ; la notion `«x»`
+    /// (une valeur, partie de toutes les occurrences de `x`), rien.
+    /// Ce qu'elle fait : `structure_parent_with` sur la base (un pli sans calque).
+    pub fn structure_parent(&self, node_id: NodeId) -> Option<(NodeId, NodeId)> {
+        self.structure_parent_with(&Fold::new(&self.memory, &[], None), node_id, |node_id| self.memory.span(node_id))
+    }
+
+    /// version_structure_parent — À quoi ça sert (D110) : `structure_parent` à travers une version : le parent d'un nœud neuf (un
+    /// argument nommé ajouté à un appel neuf), le parent reconstruit (D78) d'un nœud dont un frère a été remplacé.
+    /// Exemple : l'appel `f(x)` remplacé par l'appel neuf `f(x, strict=False)` : `version_structure_parent(v, mot_clé_neuf)` rend
+    /// `(appel neuf, mot_clé#1)` ; l'ancien appel, retiré, n'est le parent de rien. Ce qu'elle fait : `structure_parent_with` sur le pli
+    /// de la version, les étendues lues par `version_span`.
+    pub fn version_structure_parent(&self, version_id: VersionId, node_id: NodeId) -> Result<Option<(NodeId, NodeId)>, TakalayaError> {
+        let reader = self.version_reader(version_id)?;
+        Ok(self.structure_parent_with(&reader, node_id, |node_id| self.version_span(version_id, node_id).ok().flatten()))
+    }
+
+    /// structure_parent_with — Ce qu'elle fait (D110) :
+    ///   0. une notion nue (ni composé ni calque : un mot, un nombre) est une valeur, pas un nœud de l'arbre : rien ;
+    ///   1. les candidats, lus dans la table entrante du nœud (le pli) : (a) chaque composé vivant (compte > 0) qui l'a en partie, par
+    ///      un rôle qui n'est ni la tête, ni l'ancrage `dans`, ni l'`octet` ; (b) chaque calque qui le vise par un lien compté vivant
+    ///      (compte positif) ET qui est le calque où il est rangé (`calque::parent`) — un `corps#k`, un `paramètre#k` ; un renvoi (`référence`,
+    ///      `appelle`) part d'une occurrence, pas du calque de sa cible, et n'est pas retenu ;
+    ///   2. un seul candidat : il est le parent ;
+    ///   3. plusieurs : si le nœud a une étendue, ceux dont l'étendue (même fichier) l'englobe, le plus intérieur (début le plus grand,
+    ///      puis fin la plus petite, puis id le plus petit) ; sans étendue, ou si aucun ne l'englobe, rien : une notion partagée (le mot
+    ///      `«x»`, la partie de toutes les occurrences de `x`) n'a pas de parent unique.
+    fn structure_parent_with(&self, reader: &Fold<'_>, node_id: NodeId, span_of: impl Fn(NodeId) -> Option<(NodeId, u32, u32)>) -> Option<(NodeId, NodeId)> {
+        if !reader.is_compound(node_id) && !is_calque(reader, node_id) {
+            return None;
+        }
+        let layout = self.memory.layout();
+        let (structure_family, stats_family) = (layout.families.structure, layout.families.stats);
+        let mut calque_of_node: Option<Option<NodeId>> = None;
+        let mut candidates: Vec<(NodeId, NodeId)> = Vec::new();
+        for (key, count) in reader.merged_in(node_id) {
+            let (source_node_id, role_node_id) = (key.node, key.role());
+            if key.family() == structure_family {
+                if [layout.kind, DANS, OCTET].contains(&role_node_id) || reader.compound_count(source_node_id).unwrap_or(0) == 0 {
+                    continue;
+                }
+                candidates.push((source_node_id, role_node_id));
+            } else if key.family() == stats_family && count > 0 {
+                let calque_node_id = *calque_of_node.get_or_insert_with(|| crate::calque::parent(reader, node_id));
+                if calque_node_id == Some(source_node_id) && is_calque(reader, source_node_id) {
+                    candidates.push((source_node_id, role_node_id));
+                }
+            }
+        }
+        candidates.sort_unstable();
+        candidates.dedup();
+        if candidates.len() <= 1 {
+            return candidates.first().copied();
+        }
+        let (file_node_id, start, end) = span_of(node_id)?;
+        candidates
+            .into_iter()
+            .filter_map(|(parent_node_id, role_node_id)| {
+                let (parent_file_node_id, parent_start, parent_end) = span_of(parent_node_id)?;
+                (parent_file_node_id == file_node_id && parent_start <= start && parent_end >= end)
+                    .then_some(((std::cmp::Reverse(parent_start), parent_end, parent_node_id), role_node_id))
+            })
+            .min()
+            .map(|((_, _, parent_node_id), role_node_id)| (parent_node_id, role_node_id))
     }
 
     /// version_replacements — Ce qu'elle fait : les remplacements que la version voit : ceux de l'ouvert, puis ceux des gelés du plus

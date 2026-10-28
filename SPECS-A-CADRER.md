@@ -2561,3 +2561,72 @@ la trouve dans le fichier ; `rewind_version` oublie le déplacement, pas la vari
 **Codé** : `version.rs` (`NameChange`, `version_names`, `version_scope_candidates`, `version_resolve_name`, `version_denote_in_calque`,
 `version_move_calque`, `fold_into`), `symbols.rs` (`undenote_scoped`), pont Python. Côté Cortex : `poc/code_python/portee_neuve.py` (les
 liaisons et les renvois des nœuds neufs), l'opération `déplacer` du jeu (`differences.py`).
+
+# 17. Les APIs de l'environnement de réflexion récursive (28 octobre 2026) — D109 à …
+
+Source : `../docs/PLAN-REFLEXION.md` §10.10 (les APIs que l'environnement du plan 3 contournait : `poc/reflexion/`) et le rapport
+`../docs/rapports-agents/2026-10-28-takalaya-apis-reflexion.md`. Le cas qui sert d'exemple partout : la tâche « ajouter à `double` un
+paramètre `strict` et passer `strict=False` à chacun de ses appelants » ; `quadruple` contient `return double(double(x))` ; chaque appel
+est une sous-tâche. Deux versions par tâche : la version du code (posée sur le projet, reçoit les opérations, un essai = son étape
+ouverte) et la version de la tâche (posée sur `réflexion:tâches`, reçoit les faits : but, retours, résultats). Tests : T11.50 et suivants
+(`tests/reflexion.rs`), Python `test_reflexion`.
+
+## D109 — Un nœud se lit à travers une version comme sur la base `✅` · codé (28 octobre 2026)
+
+**Le défaut, sur le cas.** La racine lie `double →paramètre#2→ p` dans la version du code. `links_typed(double)` (la base) ne montre pas
+ce lien, et aucune lecture de version ne rendait les liens comptés d'un nœud : l'environnement gardait lui-même, étape par étape, chaque
+lien qu'il avait ajouté ou retiré, pour que la vue de `double` montre `paramètre#2`. De même, `calque_type(p)` rendait rien et
+`calque_path(p)` rendait `[p]` : l'environnement gardait le type et le calque de chaque nœud neuf.
+
+**La règle.** Chaque lecture de la base dont l'environnement a besoin a sa jumelle `version_*`, qui lit le pli de la version (`Fold`,
+D69) : `version_links_typed` (trié comme `links_typed` : compte décroissant, puis rôle et cible ; un lien à 0 n'est pas rendu),
+`version_links_in_family`, `version_sources_in_family`, `version_head`, `version_is_compound`, `version_exists`, `version_calque_parent`,
+`version_calque_path`, `version_calque_type`, `version_is_calque`, et `version_name` (le nom donné à `version_create_calque` : la base ne
+le connaît qu'après `fold_into`, D91). Elles s'ajoutent à celles qui existaient (`version_parts`, `version_compound_count`,
+`version_matching`, `version_calque_members`, `version_weight`, `version_span`).
+
+**Exemple** (T11.50). La version crée la fonction `triple` dans `b.py`, la lie en `corps#3`, délie `double` de `corps#1` :
+`version_links_typed(v, b.py)` contient `(corps#3, triple, 1)` et plus `(corps#1, double, 1)` ; `version_calque_type(v, triple) =
+fonction`, `version_calque_path(v, triple) = [triple, b.py]`, `version_name(v, triple) = « triple »` ; la base : `calque_type(triple)` rien,
+`calque_path(triple) = [triple]`, `name(triple)` rien.
+
+## D110 — Le parent de structure : `structure_parent(n)` → (parent, rôle) `✅` · codé (28 octobre 2026)
+
+**Le défaut.** Une opération de commit vise une partie profonde (une partie de la 30ᵉ instruction d'une fonction) ; le pilote y descend
+depuis un nœud visible, et le solveur y remonte d'abord. takalaya ne disait pas « le nœud qui contient celui-ci » : l'environnement
+construisait un index fichier par fichier (≈ 20 s pour `poc/`), faux pour un nœud neuf.
+
+**La règle.** `structure_parent(n)` (la base) et `version_structure_parent(v, n)` (le pli de la version, les étendues lues par
+`version_span`) rendent le parent de `n` dans l'arbre du texte et le rôle par lequel il le contient, ou rien :
+1. une notion nue (ni composé ni calque : un mot, un nombre) est une valeur, pas un nœud de l'arbre : rien ;
+2. les candidats sont lus dans la table entrante de `n` : (a) chaque composé vivant (compte > 0) qui a `n` en partie par un rôle autre que
+   la tête, l'ancrage `dans` et l'`octet` ; (b) chaque calque qui vise `n` par un lien compté (compte > 0) ET qui est le calque où `n` est
+   rangé (`calque_parent`) : un `corps#k`, un `paramètre#k`. Un renvoi (`référence`, `appelle`) part d'une occurrence, pas du calque de sa
+   cible : il n'est pas retenu, sans que takalaya connaisse ces noms (D56) ;
+3. un seul candidat : c'est le parent ; plusieurs : ceux dont l'étendue (même fichier) englobe celle de `n`, le plus intérieur (début le
+   plus grand, puis fin la plus petite, puis id) ; sans étendue ou sans candidat qui l'englobe : rien (un composé partagé n'a pas de parent
+   unique).
+
+Dans une version, un composé retiré (compte 0 : l'ancien appel remplacé, D78) n'est le parent de rien ; le parent reconstruit l'est.
+
+**Exemple** (T11.51), `return double(double(x))` : l'appel intérieur → (appel extérieur, `argument#1`) ; le nom `double` de l'appel
+intérieur → (appel intérieur, `fonction`) ; l'appel extérieur → (`return`, `valeur`) ; le `return` → (`quadruple`, `corps#1`) ; le
+paramètre `x`, que la lecture de `x` vise par `référence` → (`quadruple`, `paramètre#1`) ; `quadruple` → (`b.py`, `corps#2`) ; `b.py` et
+le mot `x` → rien. L'appel intérieur remplacé dans la version par `double(y)` : l'appel neuf → (appel extérieur reconstruit,
+`argument#1`) ; la lecture neuve `y` → (appel neuf, `argument#1`) ; l'ancien appel → rien.
+
+## D111 — Revenir à une étape gardée : `rewind_to(v, étape)` `✅` · codé (28 octobre 2026)
+
+**Le défaut.** `rewind_version` ne jette que l'étape ouverte. Une sous-tâche qui garde deux essais puis échoue ne pouvait pas défaire
+ce qu'elle avait gardé : l'environnement imposait une discipline (`ouvrir_sous_tâche` et `rendre` exigent un essai vide) et ne
+rembobinait que l'essai en cours.
+
+**La règle.** `version_step_count(v)` rend le nombre d'étapes gardées (les calques gelés ; un `commit_version` d'un ouvert vide n'en
+ajoute pas). `rewind_to(v, k)` tronque chaque liste des gelés à `k` (calques, remplacements, textes, parents reconstruits, nœuds touchés,
+calques créés, noms) et jette l'ouvert ; `rewind_to(v, version_step_count(v))` est `rewind_version(v)`. Refus : `k` au-delà des étapes
+gardées (`NoStep { version, step, steps }`). L'usage : `k = version_step_count(v)` à l'ouverture d'une sous-tâche, `rewind_to(v, k)` à
+son échec.
+
+**Exemple** (T11.52). Étape 1 : l'appel intérieur devient `double(y)` ; étape 2 : `double(z)` ; étape 3 : la fonction `triple` ; une
+écriture ouverte. `rewind_to(v, 1)` : `render_source` rend `return double(double(y))`, `version_resolve_name(v, "triple", b.py)` rend
+rien ; `rewind_to(v, 2)` ensuite : `NoStep { step: 2, steps: 1 }`. La version versée ensuite (`fold_into`) ne nomme pas `triple`.

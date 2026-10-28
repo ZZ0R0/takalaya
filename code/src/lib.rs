@@ -145,6 +145,9 @@ pub enum TakalayaError {
     // ── étape 11 : les versions, les étendues, le rendu (D69, D70) ──
     #[error("aucune version ouverte sous le numéro {0}")]
     NoVersion(u32),
+    // ── D111 : revenir à une étape gardée ──
+    #[error("la version {version} n'a que {steps} étapes gardées : pas d'étape {step}")]
+    NoStep { version: u32, step: usize, steps: usize },
     #[error("#{node} est hors du sous-arbre du calque #{calque}, où la version est posée")]
     OutsideVersion { calque: NodeId, node: NodeId },
     #[error("le calque #{0} n'a pas de texte source")]
