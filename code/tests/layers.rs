@@ -6,7 +6,7 @@ use profile::{Profil, FAMILIES};
 mod compound;
 use compound::Composes;
 use std::sync::Arc;
-use takalaya::layer::{consolidate, consolidate_into_base, set_conflicts, freeze, Layer, Read, View};
+use takalaya::layer::{consolidate, consolidate_into_base, set_conflicts, freeze, Fold, Layer, Read, View};
 use takalaya::memory::{Layout, Skeleton};
 use takalaya::reserved::{DANS, KIND, OCTET, REGLE};
 
@@ -214,4 +214,87 @@ fn t8_14_hash_consing_at_consolidation() {
     assert!(nb.occurrences(mouse, patient) == vec![ia]);
     assert_eq!(nb.weight(cat, FAMILIES.stats, agent, eat), Some(2));                         // la projection des deux
     let _ = KIND;
+}
+
+/// T8.26 — D96 : le pli par fusion de tableaux triés rend, pour chaque nœud, exactement l'ancien pli (l'union de toutes les clés de la
+/// pile, triée, chaque clé pliée par `fold_out`, gardée si son compte est positif ou si elle est une structure), sortant et entrant ; et
+/// les lectures du trait `Read` à travers la vue (`head`, `parts`, `occurrences`, `links_typed`, `closests`, `sources_of_family`,
+/// `matching`) égalent celles de la base consolidée. La pile : trois calques (ajouts, un masque à 0, un remplacement, un composé né dans
+/// un calque, une arête dérivée) sur une base à moyeu.
+#[test]
+fn t8_26_sorted_merge_fold_equals_reference() {
+    use takalaya::memory::Key;
+    let mut t = Takalaya::new("fr", FAMILIES);
+    let names: Vec<String> = (0..200).map(|i| format!("n{i}")).collect();
+    for i in 0..3_000usize {
+        let verb = if i % 2 == 0 { "direct".to_string() } else { format!("v{}", i % 17) };
+        let (agent, patient) = (&names[(i * i) % 200], &names[(i * 7 + 1) % 200]);
+        if agent != patient { t.event_s(&verb, &[("agent", agent), ("patient", patient)]).unwrap(); }
+        if i % 3 == 0 { t.assoc_s(agent, patient, 1 + (i % 5) as u32).ok(); }
+    }
+    let (assoc, agent, direct) = (t.vocabulary_id("assoc").unwrap(), t.vocabulary_id("agent").unwrap(), t.id("direct").unwrap());
+    let ids: Vec<u32> = names.iter().map(|name| t.id(name).unwrap()).collect();
+    let ids_space = t.ids_clone();
+    let base = Arc::new(t.into_memory());
+    let mut v = View::new(base.clone());
+    for i in 0..60 { v.accumulate(ids[i], assoc, ids[(i * 3 + 1) % 200], 2).unwrap(); }
+    v.accumulate(ids[3], agent, direct, 5).unwrap();
+    v.commit();
+    for i in 0..40 { v.replace(ids[i * 2], assoc, ids[(i * 5 + 3) % 200], 0).unwrap(); }
+    v.replace(ids[4], agent, direct, 0).unwrap();
+    let mut skeleton = Skeleton(vec![Key::new(FAMILIES.structure, KIND, direct), Key::new(FAMILIES.structure, agent, ids[9])]);
+    skeleton.0.sort_unstable();
+    let (born, _) = v.compound(&ids_space, skeleton, 1).unwrap();
+    v.commit();
+    for i in 0..30 { v.replace(ids[i], assoc, ids[(i * 3 + 1) % 200], 7).unwrap(); }
+    v.link_derived(ids[1], assoc, ids[2], 900).unwrap();
+    v.commit();
+    let consolidated = consolidate_into_base(&base, &v.frozen).unwrap().0;
+    let fold = Fold::new(&base, &v.frozen, None);
+    let structure = FAMILIES.structure;
+    let (stats, derived) = (FAMILIES.stats, FAMILIES.derived);
+    for node_id in 1..=born {
+        let out_ref = reference_with(&fold, node_id, true, structure);
+        let in_ref = reference_with(&fold, node_id, false, structure);
+        assert_eq!(fold.merged_out(node_id), out_ref, "sortant {node_id}");
+        assert_eq!(fold.merged_in(node_id), in_ref, "entrant {node_id}");
+        // les lectures du trait, calculées comme avant D96 : la table entière pliée, puis filtrée
+        assert_eq!(fold.head(node_id), out_ref.iter().find(|(k, _)| k.family_role() == (structure, KIND)).map(|(k, _)| k.node), "head {node_id}");
+        assert_eq!(fold.parts(node_id), out_ref.iter().filter(|(k, _)| k.family() == structure && k.role() != KIND).map(|(k, _)| (k.role(), k.node)).collect::<Vec<_>>());
+        assert_eq!(fold.occurrences(node_id, agent), in_ref.iter().filter(|(k, _)| k.family_role() == (structure, agent)).map(|(k, _)| k.node).collect::<Vec<_>>());
+        assert_eq!(fold.links_typed(node_id), out_ref.iter().filter(|(k, _)| k.family() == stats).map(|(k, c)| (k.role(), k.node, *c)).collect::<Vec<_>>());
+        assert_eq!(fold.derived(node_id, assoc), out_ref.iter().filter(|(k, _)| k.family_role() == (derived, assoc)).map(|(k, c)| (k.node, *c)).collect::<Vec<_>>());
+        assert_eq!(fold.sources_of_family(node_id, stats, assoc), in_ref.iter().filter(|(k, _)| k.family_role() == (stats, assoc)).map(|(k, _)| k.node).collect::<Vec<_>>());
+        let mut scores: std::collections::HashMap<u32, f32> = std::collections::HashMap::new();
+        for (key_sv, w_sv) in out_ref.iter().filter(|(k, w)| k.family() == stats && *w > 0) {
+            for (key_cv, w_cv) in reference_with(&fold, key_sv.node, false, structure) {
+                if key_cv.family_role() != key_sv.family_role() || key_cv.node == node_id || w_cv == 0 { continue; }
+                *scores.entry(key_cv.node).or_insert(0.0) += 1.0 / (1.0 / *w_sv as f32 + 1.0 / w_cv as f32);
+            }
+        }
+        let mut expected: Vec<(u32, f32)> = scores.into_iter().collect();
+        expected.sort_by(takalaya::memory::by_score_then_id);
+        assert_eq!(fold.closests(node_id), expected, "closests {node_id}");
+    }
+    let constraints = [(structure, KIND, direct), (structure, agent, ids[9])];
+    assert_eq!(fold.matching(&constraints, &[]), Read::matching(&consolidated, &constraints, &[]));
+    assert!(fold.matching(&constraints, &[]).contains(&born));
+}
+
+/// reference_with — l'ancien pli (avant D96) d'un nœud : l'union de toutes les clés de la pile, triée, pliée clé par clé.
+fn reference_with(fold: &Fold, node_id: u32, outgoing: bool, structure: u8) -> Vec<(takalaya::memory::Key, u32)> {
+    let mut keys: Vec<takalaya::memory::Key> = Vec::new();
+    let tables: Vec<&takalaya::memory::Memory> = fold.layers.iter().flat_map(|layer| [&layer.adds, &layer.sets]).chain(std::iter::once(fold.base)).collect();
+    for memory in tables {
+        if outgoing { if let Some(a) = memory.out(node_id) { keys.extend(a.iter().map(|(k, _)| *k)); } }
+        else if let Some(a) = memory.r#in(node_id) { keys.extend(a.iter().map(|(k, _)| *k)); }
+    }
+    keys.sort();
+    keys.dedup();
+    keys.into_iter()
+        .filter_map(|key| {
+            let count = if outgoing { fold.fold_out(node_id, key)? } else { fold.fold_out(key.node, key.with_node(node_id))? };
+            (count > 0 || key.family() == structure).then_some((key, count))
+        })
+        .collect()
 }

@@ -2327,3 +2327,29 @@ sortie : un appelant de `walk.rs` (`fill`) trie par score seul, un tri stable do
 **Mesuré** (base à moyeux, 600 000 événements, charge 13) : `closests` d'une notion riche, triée, 22 ms → `closests_top(…, 5)` 7,0 à
 8,4 ms (base et archive) ; `sources_all(direct)` 4,7 ms → `sources_all_top(direct, 200)` 0,85 à 0,91 ms. T8.25 : pour chaque nœud d'une
 base à moyeu, k = 0, 1, 5, 200, 100 000, base, archive et vue : égalité avec le début de la liste entière ; test Python de même.
+
+## D96 — Le pli lit une plage, par fusion de deux suites triées `✅` · codé (28 octobre 2026)
+
+**Le défaut.** `Fold::merged_out` et `merged_in` réunissaient TOUTES les clés de la table du nœud (base et calques) dans une table de
+hachage, les triaient, puis pliaient chaque clé par `fold_out` (une recherche dans chaque calque et dans la base) ; `head`, `parts`,
+`occurrences`, `links_typed`, `matching`, `sources_of_family` à travers une vue (une version de la V3 aussi : elle lit par `Fold`)
+matérialisaient toute la table pour en filtrer une tranche. Mesuré (base à moyeux, un calque d'une seule arête ailleurs) : la tranche
+`origine` de `direct` (1 arête) à travers la vue 41 à 43 ms ; `occurrences(direct, kind)` 43 ms ; la table entrante de `direct` 41 à 45 ms
+contre 0,7 ms sur la base.
+
+**La règle.** `merged_out_range(nœud, bas, haut)` et `merged_in_range` lisent une plage (famille, rôle) : la plage de la table de la base,
+déjà triée, fusionnée avec les clés que les calques ont dans cette plage (triées, sans doublon, en général une poignée). Une clé qu'un
+calque touche est pliée par `fold_out` ; une autre prend la valeur de la base — c'est son pli exact, aucun calque ne l'ayant. Côté entrant,
+cette valeur est le compte du miroir de la base : un calque écrit toujours ses deux côtés (`link`, `set`), donc une clé absente des tables
+entrantes des calques est absente de leurs tables sortantes, et la base garde ses deux côtés égaux ; vérifié en debug sur chaque clé
+(`debug_assert_eq!` contre `fold_out` : toute la suite de tests passe dessus). `merged_out` / `merged_in` = la plage entière ; chaque lecture
+du trait `Read` sur `Fold` ne lit que sa tranche ou sa famille (`head` : la tranche `kind` seule). L'ordre rendu est celui des clés, comme
+avant ; la règle de conservation (compte positif, ou famille des structures) aussi.
+
+**Mesuré** (base à moyeux, 600 000 événements, alternance A B A B, charge 8 à 12) : à travers la vue, tranche `origine` 41 à 43 ms → 0,15 µs ;
+`occurrences(direct, kind)` 43 à 44 ms → 0,30 à 0,32 ms ; table entrante de `direct` 44 ms → 0,87 à 0,93 ms ; `merged_out` d'une notion
+riche 108 à 113 µs → 5,3 à 5,8 µs ; `head` d'un événement 250 → 100 à 109 ns ; `links_typed(united states)` 150 à 155 µs → 8,7 à 9,5 µs.
+T8.7 inchangé (2,1 ms, pli à 3 étages 4,2 ms). T8.26 : pour chaque nœud d'une pile de trois calques (ajouts, masques à 0, remplacements,
+composé né dans un calque, arête dérivée) sur une base à moyeu, `merged_out` et `merged_in` égalent l'ancien pli recopié dans le test, et
+`head`, `parts`, `occurrences`, `links_typed`, `derived`, `sources_of_family`, `closests` égalent l'ancien calcul (la table entière pliée,
+puis filtrée).

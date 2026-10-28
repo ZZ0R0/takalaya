@@ -8,8 +8,21 @@
 use crate::ids::IdSpace;
 use crate::memory::{Adj, Families, Key, Layout, Memory, MemoryError, Skeleton};
 use crate::{Count, NodeId};
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 use std::sync::Arc;
+
+/// Les bornes d'une plage qui couvre toute une table (D96) : de (famille 0, rôle 0) à (famille 255, rôle maximal).
+const ALL_FAMROLES: ((u8, NodeId), (u8, NodeId)) = ((0, 0), (u8::MAX, NodeId::MAX));
+
+/// slice_bounds — Ce qu'elle fait : les bornes de la plage d'une seule tranche (famille, rôle).
+fn slice_bounds(family: u8, role_node_id: NodeId) -> ((u8, NodeId), (u8, NodeId)) {
+    ((family, role_node_id), (family, role_node_id))
+}
+
+/// family_bounds — Ce qu'elle fait : les bornes de la plage d'une famille entière.
+fn family_bounds(family: u8) -> ((u8, NodeId), (u8, NodeId)) {
+    ((family, 0), (family, NodeId::MAX))
+}
 
 /// Ce que le raisonneur lit — `Memory` et `View` l'implémentent ; `walk.rs` accepte les deux. Toutes les lectures portent sur la
 /// famille comptée de la base lue, que `layout()` désigne (D58). Quatre méthodes ont un corps par défaut : `View` n'a pas à les écrire.
@@ -324,75 +337,117 @@ impl<'a> Fold<'a> {
         }
     }
 
-    /// keys_of — À quoi ça sert : « quelles arêtes existent pour ce nœud, quelque part dans la pile ? » : l'union des clés, avant
-    /// de les plier une à une.
-    /// Exemple : pour guitare, côté sortant : corde, luthier, micro (trié).
-    /// Ce qu'elle fait : un ensemble de clés, rempli avec la table (sortante ou entrante, selon la fonction `table` passée) du nœud
-    /// dans `adds` et `sets` de chaque calque, puis dans la base ; rendu trié. `keys_out` appelle `keys_of` avec la table sortante
-    /// (`V` = `Edge`) ; `keys_in` avec l'entrante (`V` = `Count`) : la fonction est générique sur la valeur, elle ne lit que les
-    /// clés (D57).
-    fn keys_of<V: Copy + Default>(&self, node_id: NodeId, table: &dyn Fn(&Memory, NodeId) -> Option<&Adj<V>>) -> Vec<Key> {
-        let mut keys: FxHashSet<Key> = FxHashSet::default();
+    /// layer_keys — À quoi ça sert (D96) : les clés d'une plage que les CALQUES (pas la base) ont pour ce nœud : les seules dont la valeur
+    /// pliée peut différer de celle de la base. Exemple : une vue dont l'unique calque ajoute `guitare →assoc→ micro` : pour guitare,
+    /// `[(1, assoc, micro)]` ; pour `direct`, rien.
+    /// Ce qu'elle fait : les clés de la plage dans la table (sortante ou entrante, selon `table`) du nœud, dans `adds` et `sets` de chaque
+    /// calque ; triées, sans doublon.
+    fn layer_keys<V: Copy + Default>(&self, node_id: NodeId, low: (u8, NodeId), high: (u8, NodeId), table: fn(&Memory, NodeId) -> Option<&Adj<V>>) -> Vec<Key> {
+        let mut keys: Vec<Key> = Vec::new();
         for layer in self.layers.iter() {
             for delta_memory in [&layer.adds, &layer.sets] {
                 if let Some(adjacency) = table(delta_memory, node_id) {
-                    keys.extend(adjacency.iter().map(|(key, _)| *key));
+                    keys.extend(adjacency.famrole_range(low, high).map(|(key, _)| *key));
                 }
             }
         }
-        if let Some(adjacency) = table(self.base, node_id) {
-            keys.extend(adjacency.iter().map(|(key, _)| *key));
+        keys.sort_unstable();
+        keys.dedup();
+        keys
+    }
+
+    /// merge_with_base — À quoi ça sert (D96) : la table vue par le contexte sur une plage, par la FUSION de deux suites triées : la plage
+    /// de la table de la base, et les clés que les calques y touchent. Avant D96 : l'union de toutes les clés dans une table de hachage,
+    /// triée, puis un pli par clé — 61 ms pour les 152 728 arêtes entrantes de `direct` sous un calque d'une arête, contre 0,8 ms sur la base.
+    /// Exemple : guitare, base (corde 12 400, luthier 2), calques (luthier à 0, micro +1) : corde vient de la base (12 400), luthier et micro
+    /// du pli (0 : écarté, sauf en famille des structures ; 1).
+    /// Ce qu'elle fait : parcourt la plage de la base dans l'ordre ; avant chaque clé de la base, les clés des calques plus petites (leur
+    /// valeur par `fold`) ; une clé de la base que les calques touchent aussi prend la valeur de `fold` ; une autre, la valeur de la base
+    /// (`base_count`) : le pli d'une clé qu'aucun calque n'a est la valeur de la base. Puis les clés des calques restantes. Une paire est
+    /// gardée si son compte est positif ou si sa famille est celle des structures (la règle de `merged_out`). L'ordre rendu est celui des
+    /// clés : le même qu'avant D96.
+    fn merge_with_base<V: Copy + Default>(
+        &self,
+        base_range: Option<Box<dyn Iterator<Item = (&Key, &V)> + '_>>,
+        layer_keys: Vec<Key>,
+        base_count: impl Fn(&Key, &V) -> Count,
+        fold: impl Fn(Key) -> Option<Count>,
+    ) -> Vec<(Key, Count)> {
+        let structure_family = self.families().structure;
+        let mut merged: Vec<(Key, Count)> = Vec::new();
+        let mut keep = |key: Key, count: Option<Count>| {
+            if let Some(count) = count
+                && (count > 0 || key.family() == structure_family)
+            {
+                merged.push((key, count));
+            }
+        };
+        let mut layer_index = 0;
+        if let Some(base_range) = base_range {
+            for (base_key, base_value) in base_range {
+                while layer_index < layer_keys.len() && layer_keys[layer_index] < *base_key {
+                    keep(layer_keys[layer_index], fold(layer_keys[layer_index]));
+                    layer_index += 1;
+                }
+                if layer_index < layer_keys.len() && layer_keys[layer_index] == *base_key {
+                    keep(*base_key, fold(*base_key));
+                    layer_index += 1;
+                } else {
+                    keep(*base_key, Some(base_count(base_key, base_value)));
+                }
+            }
         }
-        let mut sorted_keys: Vec<Key> = keys.into_iter().collect();
-        sorted_keys.sort();
-        sorted_keys
+        for &key in &layer_keys[layer_index..] {
+            keep(key, fold(key));
+        }
+        merged
     }
 
-    /// keys_out — À quoi ça sert : les clés sortantes d'un nœud, dans toute la pile.
-    /// Exemple : `keys_out(guitare)` rend les clés vers corde, luthier et micro.
-    /// Ce qu'elle fait : rend `self.keys_of(node_id, &|memory, node_id| memory.out(node_id))`.
-    fn keys_out(&self, node_id: NodeId) -> Vec<Key> {
-        self.keys_of(node_id, &|memory, node_id| memory.out(node_id))
+    /// merged_out_range — À quoi ça sert (D96) : la table sortante vue par le contexte, sur une plage (famille, rôle) : une tranche, une
+    /// famille, ou tout (`merged_out`). Exemple : `merged_out_range(e, (0, kind), (0, kind))` rend la tête de `e`, sans lire ses parties.
+    /// Ce qu'elle fait : `merge_with_base` sur la plage de la table sortante de la base et les clés des calques ; le pli d'une clé
+    /// touchée par `fold_out`.
+    pub fn merged_out_range(&self, source_node_id: NodeId, low: (u8, NodeId), high: (u8, NodeId)) -> Vec<(Key, Count)> {
+        let layer_keys = self.layer_keys(source_node_id, low, high, |memory, node_id| memory.out(node_id));
+        let base_range = self.base.out(source_node_id).map(|adjacency| adjacency.famrole_range(low, high));
+        self.merge_with_base(base_range, layer_keys, |_, edge| edge.count, |key| self.fold_out(source_node_id, key))
     }
 
-    /// keys_in — À quoi ça sert : les clés entrantes d'un nœud, dans toute la pile.
-    /// Exemple : `keys_in(corde)` rend la clé (1, assoc, guitare).
-    /// Ce qu'elle fait : rend `self.keys_of(node_id, &|memory, node_id| memory.r#in(node_id))`.
-    fn keys_in(&self, node_id: NodeId) -> Vec<Key> {
-        self.keys_of(node_id, &|memory, node_id| memory.r#in(node_id))
+    /// merged_in_range — À quoi ça sert (D96) : la table entrante vue par le contexte, sur une plage, calculée côté source : le pli de
+    /// l'arête inverse (`fold_out` sur la source). Exemple : `merged_in_range(direct, (0, kind), (0, kind))` rend les événements de
+    /// `direct`, sans lire ses 94 000 autres arêtes.
+    /// Ce qu'elle fait : `merge_with_base` sur la plage de la table entrante de la base et les clés des tables entrantes des calques. Une
+    /// clé qu'aucun calque n'a prend le compte du miroir de la base : un calque écrit toujours ses deux côtés (`link`, `set`), donc si
+    /// aucune table entrante d'un calque n'a la clé, aucune table sortante de calque n'a l'arête inverse, et la base garde ses deux côtés
+    /// égaux — vérifié en debug, sur chaque clé, contre `fold_out`. Une clé touchée par un calque passe par `fold_out`.
+    pub fn merged_in_range(&self, target_node_id: NodeId, low: (u8, NodeId), high: (u8, NodeId)) -> Vec<(Key, Count)> {
+        let layer_keys = self.layer_keys(target_node_id, low, high, |memory, node_id| memory.r#in(node_id));
+        let base_range = self.base.r#in(target_node_id).map(|adjacency| adjacency.famrole_range(low, high));
+        self.merge_with_base(
+            base_range,
+            layer_keys,
+            |key, &mirror_count| {
+                debug_assert_eq!(Some(mirror_count), self.fold_out(key.node, key.with_node(target_node_id)), "miroir de la base ≠ pli, {key:?}");
+                mirror_count
+            },
+            |key| self.fold_out(key.node, key.with_node(target_node_id)),
+        )
     }
 
     /// merged_out — À quoi ça sert : la table sortante telle que ce contexte la voit.
     /// Exemple : guitare donne (corde, 12 403) et (micro, 1) ; luthier, à 0, est écarté.
-    /// Ce qu'elle fait : pour chaque clé de `keys_out`, le pli par `fold_out` ; garde la paire (clé, compte) si le compte est
-    /// positif, ou si la famille est celle des structures de la base (`self.families().structure`, lue une fois avant la boucle) :
-    /// une structure à 0 reste une structure ; un profil à 0 disparaît.
+    /// Ce qu'elle fait : `merged_out_range` sur toute la table : chaque clé de la pile, pliée ; gardée si son compte est positif, ou si sa
+    /// famille est celle des structures : une structure à 0 reste une structure ; un profil à 0 disparaît.
     pub fn merged_out(&self, source_node_id: NodeId) -> Vec<(Key, Count)> {
-        let structure_family = self.families().structure;
-        self.keys_out(source_node_id)
-            .into_iter()
-            .filter_map(|key| {
-                let count = self.fold_out(source_node_id, key)?;
-                (count > 0 || key.family() == structure_family).then_some((key, count))
-            })
-            .collect()
+        self.merged_out_range(source_node_id, ALL_FAMROLES.0, ALL_FAMROLES.1)
     }
 
     /// merged_in — À quoi ça sert : la table entrante vue par le contexte, mais calculée côté source : le miroir `in` d'un calque
-    /// n'est jamais lu, la table sortante est la seule vérité.
+    /// n'est jamais lu pour un compte, la table sortante est la seule vérité.
     /// Exemple : `merged_in(corde)` rend ((1, assoc, guitare), 12 403) : le compte vient du pli de l'arête guitare →assoc→ corde.
-    /// Ce qu'elle fait : pour chaque clé de `keys_in` (dont le nœud est une source), le pli de l'arête inverse : `fold_out` sur
-    /// cette source, avec la même famille et le même rôle, et le nœud demandé comme cible ; même règle de conservation que
-    /// `merged_out`.
+    /// Ce qu'elle fait : `merged_in_range` sur toute la table ; même règle de conservation que `merged_out`.
     pub fn merged_in(&self, target_node_id: NodeId) -> Vec<(Key, Count)> {
-        let structure_family = self.families().structure;
-        self.keys_in(target_node_id)
-            .into_iter()
-            .filter_map(|key| {
-                let count = self.fold_out(key.node, key.with_node(target_node_id))?;
-                (count > 0 || key.family() == structure_family).then_some((key, count))
-            })
-            .collect()
+        self.merged_in_range(target_node_id, ALL_FAMROLES.0, ALL_FAMROLES.1)
     }
 
     /// weight — À quoi ça sert : le compte d'un lien, tel que ce contexte le voit (T8.1).
@@ -409,8 +464,9 @@ impl<'a> Fold<'a> {
     /// somme des comptes.
     pub fn weight_all(&self, source_node_id: NodeId, target_node_id: NodeId) -> Option<Count> {
         let stats_family = self.families().stats;
+        let (low, high) = family_bounds(stats_family);
         let counts: Vec<Count> = self
-            .merged_out(source_node_id)
+            .merged_out_range(source_node_id, low, high)
             .into_iter()
             .filter(|(key, _)| key.family() == stats_family && key.node == target_node_id)
             .map(|(_, count)| count)
@@ -462,15 +518,11 @@ impl Read for Fold<'_> {
     fn layout(&self) -> Layout {
         self.base.layout()
     }
-    /// links_typed — Ce qu'elle fait : `merged_out(source)` filtré sur la famille comptée, rendu en (rôle, cible, compte).
+    /// links_typed — Ce qu'elle fait : `merged_out_range(source)` sur la famille comptée (D96), rendu en (rôle, cible, compte).
     /// Exemple : sur l'exemple, `(assoc, corde, 12 403)` et `(assoc, micro, 1)`.
     fn links_typed(&self, source_node_id: NodeId) -> Vec<(NodeId, NodeId, Count)> {
-        let stats_family = self.families().stats;
-        self.merged_out(source_node_id)
-            .into_iter()
-            .filter(|(key, _)| key.family() == stats_family)
-            .map(|(key, count)| (key.role(), key.node, count))
-            .collect()
+        let (low, high) = family_bounds(self.families().stats);
+        self.merged_out_range(source_node_id, low, high).into_iter().map(|(key, count)| (key.role(), key.node, count)).collect()
     }
     /// closests — Ce qu'elle fait : le même algorithme que `Memory::closests` (roadmap 02 §3.3), avec `merged_out` pour les arêtes
     /// de la source et `merged_in` pour les candidats qui pointent vers la même cible avec le même rôle.
@@ -478,13 +530,15 @@ impl Read for Fold<'_> {
     fn closests(&self, source_node_id: NodeId) -> Vec<(NodeId, f32)> {
         let stats_family = self.families().stats;
         let mut scores: FxHashMap<NodeId, f32> = FxHashMap::default();
-        for (key_sv, w_sv) in self.merged_out(source_node_id) {
-            if key_sv.family() != stats_family || w_sv == 0 {
+        let (low, high) = family_bounds(stats_family);
+        for (key_sv, w_sv) in self.merged_out_range(source_node_id, low, high) {
+            if w_sv == 0 {
                 continue;
             }
-            for (key_cv, w_cv) in self.merged_in(key_sv.node) {
+            let (slice_low, slice_high) = slice_bounds(key_sv.family(), key_sv.role());
+            for (key_cv, w_cv) in self.merged_in_range(key_sv.node, slice_low, slice_high) {
                 let candidate_node_id = key_cv.node;
-                if key_cv.family_role() != key_sv.family_role() || candidate_node_id == source_node_id || w_cv == 0 {
+                if candidate_node_id == source_node_id || w_cv == 0 {
                     continue;
                 }
                 *scores.entry(candidate_node_id).or_insert(0.0) += 1.0 / (1.0 / w_sv as f32 + 1.0 / w_cv as f32);
@@ -498,19 +552,21 @@ impl Read for Fold<'_> {
     fn motif_confidence(&self, role_node_ids: &[NodeId], head_node_id: Option<NodeId>) -> f32 {
         self.base.motif_confidence(role_node_ids, head_node_id)
     }
-    /// head — Ce qu'elle fait : la cible de la clé (`families.structure`, kind) dans `merged_out`. Exemple : `head(90)` rend eat.
+    /// head — Ce qu'elle fait : la cible de la première clé de la tranche (`families.structure`, kind) vue par le contexte (D96 : la
+    /// tranche seule, plus toute la table). Exemple : `head(90)` rend eat.
     fn head(&self, compound_node_id: NodeId) -> Option<NodeId> {
         let layout = self.base.layout();
-        let kind_famrole = Key::famrole(layout.families.structure, layout.kind);
-        self.merged_out(compound_node_id).into_iter().find(|(key, _)| key.family_role() == kind_famrole).map(|(key, _)| key.node)
+        let (low, high) = slice_bounds(layout.families.structure, layout.kind);
+        self.merged_out_range(compound_node_id, low, high).first().map(|(key, _)| key.node)
     }
-    /// parts — Ce qu'elle fait : les clés de `merged_out` dans `families.structure`, sauf `kind`, en (rôle, partie).
+    /// parts — Ce qu'elle fait : les clés de `merged_out_range` dans `families.structure`, sauf `kind`, en (rôle, partie).
     /// Exemple : `parts(90)` rend `[(agent, cat), (patient, mouse)]`.
     fn parts(&self, compound_node_id: NodeId) -> Vec<(NodeId, NodeId)> {
         let layout = self.base.layout();
-        self.merged_out(compound_node_id)
+        let (low, high) = family_bounds(layout.families.structure);
+        self.merged_out_range(compound_node_id, low, high)
             .into_iter()
-            .filter(|(key, _)| key.family() == layout.families.structure && key.role() != layout.kind)
+            .filter(|(key, _)| key.role() != layout.kind)
             .map(|(key, _)| (key.role(), key.node))
             .collect()
     }
@@ -523,24 +579,16 @@ impl Read for Fold<'_> {
     fn numeric(&self, node_id: NodeId) -> Option<f64> {
         self.base.numeric(node_id).or_else(|| self.layers.iter().find_map(|layer| layer.adds.numeric(node_id)))
     }
-    /// derived — Ce qu'elle fait : `merged_out` sur la tranche (`families.derived`, rôle), en (cible, compte).
+    /// derived — Ce qu'elle fait : `merged_out_range` sur la tranche (`families.derived`, rôle), en (cible, compte).
     fn derived(&self, source_node_id: NodeId, role_node_id: NodeId) -> Vec<(NodeId, Count)> {
-        let derived_famrole = Key::famrole(self.families().derived, role_node_id);
-        self.merged_out(source_node_id)
-            .into_iter()
-            .filter(|(key, _)| key.family_role() == derived_famrole)
-            .map(|(key, count)| (key.node, count))
-            .collect()
+        let (low, high) = slice_bounds(self.families().derived, role_node_id);
+        self.merged_out_range(source_node_id, low, high).into_iter().map(|(key, count)| (key.node, count)).collect()
     }
-    /// occurrences — Ce qu'elle fait : `merged_in` de la partie, sur la tranche (`families.structure`, rôle), en ids.
+    /// occurrences — Ce qu'elle fait : `merged_in_range` de la partie, sur la tranche (`families.structure`, rôle), en ids.
     /// Exemple : `occurrences(cat, agent)` rend `[90]`.
     fn occurrences(&self, part_node_id: NodeId, role_node_id: NodeId) -> Vec<NodeId> {
-        let part_famrole = Key::famrole(self.families().structure, role_node_id);
-        self.merged_in(part_node_id)
-            .into_iter()
-            .filter(|(key, _)| key.family_role() == part_famrole)
-            .map(|(key, _)| key.node)
-            .collect()
+        let (low, high) = slice_bounds(self.families().structure, role_node_id);
+        self.merged_in_range(part_node_id, low, high).into_iter().map(|(key, _)| key.node).collect()
     }
     /// matching — Ce qu'elle fait : l'algorithme de l'étape 2 (roadmap 02 §8.2) réécrit sur `merged_in` ; les interdits par
     /// `parts`. Exemple : `matching(&[(0, kind, eat)], &[])` rend `[90]`.
@@ -552,9 +600,9 @@ impl Read for Fold<'_> {
         let mut candidate_sets: Vec<Vec<NodeId>> = constraints
             .iter()
             .map(|&(family, role_node_id, part_node_id)| {
-                let famrole = Key::famrole(family, role_node_id);
+                let (low, high) = slice_bounds(family, role_node_id);
                 let sources_of = |node_id: NodeId| -> Vec<NodeId> {
-                    self.merged_in(node_id).into_iter().filter(|(key, _)| key.family_role() == famrole).map(|(key, _)| key.node).collect()
+                    self.merged_in_range(node_id, low, high).into_iter().map(|(key, _)| key.node).collect()
                 };
                 let mut candidates = sources_of(part_node_id);
                 if family == layout.families.structure {
@@ -579,21 +627,15 @@ impl Read for Fold<'_> {
             })
             .collect()
     }
-    /// links_of_family — Ce qu'elle fait : `merged_out(source)` filtré sur la paire (famille, rôle), en (cible, compte).
+    /// links_of_family — Ce qu'elle fait : `merged_out_range(source)` sur la tranche (famille, rôle), en (cible, compte).
     fn links_of_family(&self, source_node_id: NodeId, family: u8, role_node_id: NodeId) -> Vec<(NodeId, Count)> {
-        self.merged_out(source_node_id)
-            .into_iter()
-            .filter(|(key, _)| key.family_role() == (family, role_node_id))
-            .map(|(key, count)| (key.node, count))
-            .collect()
+        let (low, high) = slice_bounds(family, role_node_id);
+        self.merged_out_range(source_node_id, low, high).into_iter().map(|(key, count)| (key.node, count)).collect()
     }
-    /// sources_of_family — Ce qu'elle fait : `merged_in(cible)` filtré sur la paire (famille, rôle), en ids de sources.
+    /// sources_of_family — Ce qu'elle fait : `merged_in_range(cible)` sur la tranche (famille, rôle), en ids de sources.
     fn sources_of_family(&self, target_node_id: NodeId, family: u8, role_node_id: NodeId) -> Vec<NodeId> {
-        self.merged_in(target_node_id)
-            .into_iter()
-            .filter(|(key, _)| key.family_role() == (family, role_node_id))
-            .map(|(key, _)| key.node)
-            .collect()
+        let (low, high) = slice_bounds(family, role_node_id);
+        self.merged_in_range(target_node_id, low, high).into_iter().map(|(key, _)| key.node).collect()
     }
 }
 

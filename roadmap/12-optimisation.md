@@ -34,7 +34,8 @@ cargo test --release --test moyeux -- --ignored --nocapture --test-threads=1    
       0,84 Go ; à 600 000, 44 s et 2,38 Go (avant : tuée) ; T8.19 2,1 à 2,6 → 1,4 à 1,5 s ; T8.24 et MOY.3 égaux.
 - [x] **Pas 4 — `closests_top(k)`, `sources_all_top(limite)` (D95)** : `closests` d'une notion riche 22 ms → 7 à 8 ms pour 5 ;
       `sources_all(direct)` 4,7 ms → 0,9 ms pour 200 ; T8.25 et le test Python : le début exact des listes entières.
-- [ ] Pas 5 — le pli par fusion de tableaux triés.
+- [x] **Pas 5 — le pli par plage et fusion de deux suites triées (D96)** : à travers une vue, tranche `origine` 41 ms → 0,15 µs ;
+      `occurrences(direct, kind)` 43 ms → 0,3 ms ; table entrante de `direct` 44 ms → 0,9 ms ; T8.26 : égal à l'ancien pli.
 - [ ] Pas 6 — `[profile.release]`.
 - [ ] Pas 7 — `save` dans le fichier, `load` sans copie ; le GIL relâché ; `closests(k)` et les lectures par lots au pont.
 - [ ] Pas 8 — les autres trouvailles mesurées (`matching` sur un moyeu ; l'API d'écriture par lots ; `occurrence_in`).

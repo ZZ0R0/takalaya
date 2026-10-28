@@ -250,6 +250,12 @@ fn moyeux_lectures() {
         takalaya::layer::Read::head(&fold, some_event)
     });
     assert_eq!(head_found, Some(hubs.direct));
+    let (occ_view, occ_view_rows) = timed(11, || takalaya::layer::Read::occurrences(&view.fold(), hubs.direct, kind).len());
+    assert_eq!(occ_view_rows, base.occurrences(hubs.direct, kind).len());
+    let (rare_view, rare_view_rows) = timed(101, || takalaya::layer::Read::sources_of_family(&view.fold(), hubs.direct, stats, hubs.origine).len());
+    assert_eq!(rare_view_rows, 1);
+    let (links_view, _) = timed(101, || takalaya::layer::Read::links_typed(&view.fold(), hubs.united_states).len());
+    println!("MOY.1 pli : occurrences(direct, kind) vue {occ_view:?} ; tranche origine de direct vue {rare_view:?} ; links_typed(united states) vue {links_view:?}");
     println!("MOY.1 pli : table entrante de direct ({merged_view_rows} arêtes) base {merged_base:?} ; vue {merged_view:?} ; merged_out(entité riche) vue {out_view:?} ; head(événement) vue {head_view:?}");
     let _ = freeze;
     drop(archive);

@@ -145,6 +145,20 @@ impl<V: Copy + Default> Adj<V> {
         }
     }
 
+    /// famrole_range — À quoi ça sert (D96) : les arêtes dont la paire (famille, rôle) est entre deux bornes incluses, dans l'ordre de la
+    /// table : une tranche (bornes égales), une famille, ou toute la table. Exemple : `famrole_range((0, 0), (255, u32::MAX))` rend tout.
+    /// Ce qu'elle fait : dans un `Small`, deux `partition_point` ; dans un `Large`, `range` de l'arbre entre les deux clés extrêmes.
+    pub fn famrole_range(&self, low: (u8, NodeId), high: (u8, NodeId)) -> Box<dyn Iterator<Item = (&Key, &V)> + '_> {
+        match self {
+            Adj::Small(entries) => {
+                let start = entries.partition_point(|(entry_key, _)| entry_key.family_role() < low);
+                let end = start + entries[start..].partition_point(|(entry_key, _)| entry_key.family_role() <= high);
+                Box::new(entries[start..end].iter().map(|(entry_key, value)| (entry_key, value)))
+            }
+            Adj::Large(map) => Box::new(map.range(Key::new(low.0, low.1, 0)..=Key::new(high.0, high.1, NodeId::MAX))),
+        }
+    }
+
     /// La tranche d'un (famille, rôle) : une plage contiguë du tableau trié.
     pub fn slice(&self, famrole: (u8, NodeId)) -> Box<dyn Iterator<Item = (&Key, &V)> + '_> {
         let (family, role) = famrole;
