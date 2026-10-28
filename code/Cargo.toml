@@ -26,3 +26,13 @@ crate-type = ["cdylib", "rlib"]   # cdylib pour Python, rlib pour les tests Rust
 
 # Reviendront plus tard, chacun à son étape (roadmap/00-index.md) :
 #   bytemuck → étape 8  (lecture zéro-copie des tableaux plats)
+
+# D97 (étape 12) : le profil du module INSTALLÉ avant une longue course (Wikipédia, une nuit) : `cargo build --profile dist --features
+# python` (sortie : target/dist/libtakalaya.so). Il hérite de `release` et ajoute l'optimisation à l'édition des liens. `release` reste
+# rapide à recompiler (le second audit : la LTO fait passer la recompilation du module de 14,3 à 45 s, pour 3 à 8 % mesurés par le
+# premier audit, dans le bruit sur la machine partagée le 28 octobre). Pas de `panic = "abort"` : une panique Rust tuerait le processus
+# Python au lieu de lever une exception. Pas de `target-cpu=native` : aucun gain mesurable, et un binaire lié à ce processeur.
+[profile.dist]
+inherits = "release"
+lto = "fat"
+codegen-units = 1

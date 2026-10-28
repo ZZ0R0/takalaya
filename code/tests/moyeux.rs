@@ -175,12 +175,20 @@ fn moyeux_lectures() {
     let direct_in = t.memory().r#in(hubs.direct).map(|adjacency| adjacency.len()).unwrap_or(0);
     println!("MOY.1 construction : {built:?} pour {events} événements ; {} nœuds ; table entrante de direct : {direct_in} arêtes", t.allocated());
     let path = std::env::temp_dir().join("takalaya_moyeux.rkyv");
+    let before_save = resident_bytes();
+    reset_peak();
     let (saved, ()) = timed(1, || t.save(&path).unwrap());
+    let save_peak = peak_resident_bytes().saturating_sub(before_save);
     let file_len = std::fs::metadata(&path).unwrap().len();
     let before_load = resident_bytes();
+    reset_peak();
     let (loaded_in, loaded) = timed(1, || Takalaya::load(&path).unwrap());
+    let load_peak = peak_resident_bytes().saturating_sub(before_load);
     let loaded_rss = resident_bytes().saturating_sub(before_load);
-    println!("MOY.1 save : {saved:?} ; fichier {:.1} Mo ; load : {loaded_in:?}, RSS +{:.1} Mo", file_len as f64 / 1e6, loaded_rss as f64 / 1e6);
+    println!(
+        "MOY.1 save : {saved:?}, pic +{:.1} Mo ; fichier {:.1} Mo ; load : {loaded_in:?}, pic +{:.1} Mo, RSS +{:.1} Mo",
+        save_peak as f64 / 1e6, file_len as f64 / 1e6, load_peak as f64 / 1e6, loaded_rss as f64 / 1e6
+    );
     let (opened_in, archive) = timed(1, || ArchivedView::open(&path).unwrap());
     println!("MOY.1 ouverture en archive : {opened_in:?}");
 

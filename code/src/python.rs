@@ -320,9 +320,10 @@ impl PyTakalaya {
     fn quantity(&mut self, unit: u32, number: u32, cmp: Option<u32>) -> PyResult<u32> {
         Ok(self.0.quantity(unit, number, cmp)?)
     }
-    /// sleep — Exemple : `m.sleep()` recalcule les PMI. Ce qu'elle fait : `self.0.sleep()`. À quoi ça sert : la façade.
-    fn sleep(&mut self) {
-        self.0.sleep()
+    /// sleep — Exemple : `m.sleep()` recalcule les PMI. Ce qu'elle fait : `self.0.sleep()`, le GIL relâché (D99 : les autres fils
+    /// Python tournent pendant le calcul). À quoi ça sert : la façade.
+    fn sleep(&mut self, py: Python<'_>) {
+        py.detach(|| self.0.sleep())
     }
     /// add_trait — Exemple : `m.add_trait(e, m.lang("fr"), 0, 1)`. Ce qu'elle fait : `self.0.add_trait(…)`. À quoi ça sert : la façade (étape 4).
     fn add_trait(&mut self, node: u32, lang: u16, trait_id: u8, category: u8) {
@@ -368,15 +369,16 @@ impl PyTakalaya {
     fn enable_live_pmi(&mut self) {
         self.0.enable_live_pmi()
     }
-    /// night — Exemple : `m.night()` rend « NightReport { aliases: 0, … } ». Ce qu'elle fait : `format!("{:?}", self.0.night())`.
+    /// night — Exemple : `m.night()` rend « NightReport { aliases: 0, … } ». Ce qu'elle fait : `format!("{:?}", self.0.night())`, le GIL
+    /// relâché pendant la nuit (D99).
     /// À quoi ça sert : la façade (étape 8).
-    fn night(&mut self) -> String {
-        format!("{:?}", self.0.night())
+    fn night(&mut self, py: Python<'_>) -> String {
+        format!("{:?}", py.detach(|| self.0.night()))
     }
     /// compute_aliases — Exemple : `m.compute_aliases(0.9)` rend le nombre d'alias trouvés. Ce qu'elle fait : `self.0.compute_aliases(threshold)`.
     /// À quoi ça sert : la façade (étape 8).
-    fn compute_aliases(&mut self, threshold: f32) -> usize {
-        self.0.compute_aliases(threshold)
+    fn compute_aliases(&mut self, py: Python<'_>, threshold: f32) -> usize {
+        py.detach(|| self.0.compute_aliases(threshold))
     }
 
     // ── 3. lire, par ids ──
@@ -611,9 +613,10 @@ impl PyTakalaya {
     fn to_text(&self) -> String {
         self.0.to_text()
     }
-    /// save — Exemple : `m.save("/tmp/base.rkyv")`. Ce qu'elle fait : `Ok(self.0.save(Path::new(path))?)`. À quoi ça sert : la façade.
-    fn save(&self, path: &str) -> PyResult<()> {
-        Ok(self.0.save(Path::new(path))?)
+    /// save — Exemple : `m.save("/tmp/base.rkyv")`. Ce qu'elle fait : `Ok(self.0.save(Path::new(path))?)`, le GIL relâché (D99).
+    /// À quoi ça sert : la façade.
+    fn save(&self, py: Python<'_>, path: &str) -> PyResult<()> {
+        Ok(py.detach(|| self.0.save(Path::new(path)))?)
     }
     /// neighborhood_json — Exemple : `m.neighborhood_json(n42, 2, 500)` rend `{"nodes":[…],"edges":[…]}`. Ce qu'elle fait :
     /// `self.0.to_json(&self.0.neighborhood(start, hops, max_nodes))`. À quoi ça sert : la façade (étape 9).
@@ -627,20 +630,21 @@ impl PyTakalaya {
     }
     /// export_snapshot — Exemple : `m.export_snapshot("/tmp/snap.rkyv")`. Ce qu'elle fait : `Ok(self.0.export_snapshot(Path::new(path))?)`.
     /// À quoi ça sert : la façade (étape 9).
-    fn export_snapshot(&self, path: &str) -> PyResult<()> {
-        Ok(self.0.export_snapshot(Path::new(path))?)
+    fn export_snapshot(&self, py: Python<'_>, path: &str) -> PyResult<()> {
+        Ok(py.detach(|| self.0.export_snapshot(Path::new(path)))?)
     }
     /// import_snapshot — Exemple : `Takalaya.import_snapshot("/tmp/snap.rkyv")` : une méthode de la classe. Ce qu'elle fait :
     /// `Ok(PyTakalaya(Takalaya::import_snapshot(Path::new(path))?))`. À quoi ça sert : la façade (étape 9).
     #[staticmethod]
-    fn import_snapshot(path: &str) -> PyResult<Self> {
-        Ok(PyTakalaya(Takalaya::import_snapshot(Path::new(path))?))
+    fn import_snapshot(py: Python<'_>, path: &str) -> PyResult<Self> {
+        Ok(PyTakalaya(py.detach(|| Takalaya::import_snapshot(Path::new(path)))?))
     }
     /// load — Exemple : `Takalaya.load("/tmp/base.rkyv")` : une méthode de la classe, pas d'un objet (`#[staticmethod]`). Ce qu'elle
-    /// fait : `Ok(PyTakalaya(Takalaya::load(Path::new(path))?))`. À quoi ça sert : la façade.
+    /// fait : `Ok(PyTakalaya(Takalaya::load(Path::new(path))?))`, le GIL relâché pendant la lecture et la désérialisation (D99).
+    /// À quoi ça sert : la façade.
     #[staticmethod]
-    fn load(path: &str) -> PyResult<Self> {
-        Ok(PyTakalaya(Takalaya::load(Path::new(path))?))
+    fn load(py: Python<'_>, path: &str) -> PyResult<Self> {
+        Ok(PyTakalaya(py.detach(|| Takalaya::load(Path::new(path)))?))
     }
 
     // ── 4. le parcours (étape 5) : les primitives de walk.rs, lues sur la base ; la politique reste en Python ──

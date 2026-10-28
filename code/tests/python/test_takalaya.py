@@ -381,4 +381,29 @@ def test_rendu():
     _, d, f = m.span(reposer)
     assert m.source(fichier) == attendu and attendu.encode()[d:f].decode() == "- laisser reposer"
 
-for t in (t10_01, t10_02, t10_03, t10_04_scope, t10_05_walk, t10_10, test_archive, test_calques, test_occurrences_et_portee, test_regles_recette, test_rendu): t(); print(t.__name__, "ok")
+def test_gil_relache():
+    # D99 : pendant save et load, le GIL est relâché : un autre fil Python avance d'au moins 35 % de ce qu'il ferait libre.
+    # Mesuré le 28 octobre : avant D99, 4 à 19 % (il ne tourne que dans les tranches de 5 ms autour de l'appel) ; après, 72 à 104 %.
+    import threading, time
+    m = tk.Takalaya("fr", **FAMILIES)
+    assoc = m.role("assoc")
+    ids = [m.intern(f"n{i}") for i in range(20_000)]
+    for i in range(20_000):
+        for j in (1, 7, 31, 101, 977, 4001, 9973, 15013):
+            m.accumulate(ids[i], assoc, ids[(i + j) % 20_000], 1)
+    p = os.path.join(tempfile.gettempdir(), "takalaya_py_gil.rkyv")
+    compteur, arret = [0], threading.Event()
+    def compter():
+        while not arret.is_set(): compteur[0] += 1
+    fil = threading.Thread(target=compter); fil.start()
+    time.sleep(0.05)
+    debut, avant = time.perf_counter(), compteur[0]; time.sleep(0.1)
+    rythme = (compteur[0] - avant) / (time.perf_counter() - debut)
+    parts = []
+    for appel in (lambda: m.save(p), lambda: tk.Takalaya.load(p)):
+        avant, debut = compteur[0], time.perf_counter(); appel()
+        parts.append((compteur[0] - avant) / (rythme * (time.perf_counter() - debut)))
+    arret.set(); fil.join(); os.remove(p)
+    assert all(part > 0.35 for part in parts), parts
+
+for t in (t10_01, t10_02, t10_03, t10_04_scope, t10_05_walk, t10_10, test_archive, test_calques, test_occurrences_et_portee, test_regles_recette, test_rendu, test_gil_relache): t(); print(t.__name__, "ok")

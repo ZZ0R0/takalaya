@@ -2361,3 +2361,42 @@ T8.7 inchangé (2,1 ms, pli à 3 étages 4,2 ms). T8.26 : pour chaque nœud d'un
 composé né dans un calque, arête dérivée) sur une base à moyeu, `merged_out` et `merged_in` égalent l'ancien pli recopié dans le test, et
 `head`, `parts`, `occurrences`, `links_typed`, `derived`, `sources_of_family`, `closests` égalent l'ancien calcul (la table entière pliée,
 puis filtrée).
+
+## D97 — Les profils de compilation : `release` rapide, `dist` pour le module installé `✅` · codé (28 octobre 2026)
+
+**Mesuré** (deux passages en alternance de trois configurations, tous les tests de performance et MOY.1, charge 9 à 15) : `release` par
+défaut, `lto = "fat"` + `codegen-units = 1`, et les mêmes + `-C target-cpu=native`. Les écarts entre configurations sont du même ordre que
+les écarts entre deux passages d'une même configuration (exemple : T1.18 2,08 puis 1,52 s par défaut ; 3,22 puis 1,76 s en LTO ; 2,47 puis
+1,79 s en natif ; MOY.1 `load` 0,55 / 0,51 s, 0,50 / 0,52 s, 0,45 / 0,52 s) : le gain de 3 à 8 % du premier audit n'est pas visible sur la
+machine partagée. Le second audit (`../docs/rapports-agents/2026-10-28-plan1-audit-optimisation-2.md` §1.9) mesure le coût : la LTO fait
+passer la recompilation du module de 14,3 à 45 s.
+
+**La règle.** `[profile.release]` inchangé (rapide à recompiler). `[profile.dist]` : hérite de `release`, `lto = "fat"`,
+`codegen-units = 1` — le module installé avant une longue course : `cargo build --profile dist --features python` (sortie
+`target/dist/libtakalaya.so`, 1 min 01 s ici). Pas de `panic = "abort"` (une panique Rust tuerait le processus Python au lieu de lever
+une exception). Pas de `target-cpu=native` (aucun gain mesurable ; un binaire lié à ce processeur).
+
+## D98 — `save` écrit dans le fichier ; `load` lit sans copie `✅` · codé (28 octobre 2026)
+
+**Le défaut.** `save` construisait tout le fichier en mémoire (`to_bytes`, un tampon qui grandit par doublement) avant de l'écrire ; `load`
+lisait le fichier dans un `Vec`, puis le recopiait dans un tampon aligné.
+
+**La règle.** `save` : `rkyv::api::high::to_bytes_in` dans un `IoWriter` sur un `BufWriter` de 1 Mio : rkyv écrit chaque objet avant ceux
+qui le désignent, le flux se fait d'un passage, avec les mêmes positions depuis 0 — donc les mêmes octets. `load` : le fichier lu
+directement dans un `AlignedVec` de sa taille (`extend_from_reader`), puis `from_bytes` (la validation est gardée).
+
+**Mesuré** (base à moyeux, 600 000 événements, fichier 204,9 Mo, alternance A B A B, charge 22 à 28) : pic de mémoire de `save` +231 à
++232 Mo → +24 à +25 Mo ; `save` 0,52 à 0,57 s → 0,54 à 0,55 s ; pic de `load` +665 à +666 Mo → +462 à +463 Mo ; `load` 0,49 s → 0,42 s.
+**Octets identiques** : la base à moyeux de 100 000 événements après la nuit, sauvée par l'ancien et par le nouveau `save` : `cmp` égal
+(103 789 152 octets). `export_snapshot` (la copie déterministe, étape 9) passe encore par `to_bytes` : à faire de même si une copie de
+Wikipédia est un jour demandée.
+
+## D99 — Le pont Python relâche le GIL pendant les appels longs `✅` · codé (28 octobre 2026)
+
+**La règle.** `load`, `save`, `night`, `sleep`, `compute_aliases`, `export_snapshot`, `import_snapshot` s'exécutent sous `py.detach` (le
+nom de `allow_threads` dans PyO3 0.29) : les autres fils Python tournent pendant le calcul. Le prêt de l'objet Python reste tenu pendant
+l'appel : un autre fil qui voudrait écrire dans la même base reçoit l'erreur d'emprunt de PyO3, pas une course.
+
+**Mesuré.** Un fil Python qui compte pendant `save` puis `load` d'une base de 160 000 liens avance, rapporté à ce qu'il ferait libre :
+avant D99, 4 à 19 % (il ne tourne que dans les tranches de 5 ms autour de l'appel) ; après, 72 à 104 %. `test_gil_relache` (Python)
+exige plus de 35 % ; il échoue avec le module d'avant (6,7 % et 3,9 %).

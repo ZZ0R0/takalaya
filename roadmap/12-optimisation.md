@@ -36,8 +36,11 @@ cargo test --release --test moyeux -- --ignored --nocapture --test-threads=1    
       `sources_all(direct)` 4,7 ms → 0,9 ms pour 200 ; T8.25 et le test Python : le début exact des listes entières.
 - [x] **Pas 5 — le pli par plage et fusion de deux suites triées (D96)** : à travers une vue, tranche `origine` 41 ms → 0,15 µs ;
       `occurrences(direct, kind)` 43 ms → 0,3 ms ; table entrante de `direct` 44 ms → 0,9 ms ; T8.26 : égal à l'ancien pli.
-- [ ] Pas 6 — `[profile.release]`.
-- [ ] Pas 7 — `save` dans le fichier, `load` sans copie ; le GIL relâché ; `closests(k)` et les lectures par lots au pont.
+- [x] **Pas 6 — les profils (D97)** : la LTO et `target-cpu=native` dans le bruit de la machine partagée ; `release` laissé rapide,
+      `[profile.dist]` (LTO, une unité de code) pour le module installé : `cargo build --profile dist --features python`.
+- [x] **Pas 7 — `save` dans le fichier, `load` sans copie (D98) ; le GIL relâché (D99)** : pic de `save` +232 → +25 Mo, octets
+      identiques (`cmp`) ; pic de `load` +666 → +462 Mo ; un fil Python avance pendant `save` / `load` (4–19 % → 72–104 %).
+      `closests(k)` au pont : D95. Les lectures par lots : voir le pas 8.
 - [ ] Pas 8 — les autres trouvailles mesurées (`matching` sur un moyeu ; l'API d'écriture par lots ; `occurrence_in`).
 
 ## Ce que ça change pour Cortex

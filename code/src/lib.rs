@@ -28,9 +28,8 @@ pub mod walk;
 #[cfg(feature = "python")]
 pub mod python;
 
-use rkyv::{Archive, Deserialize, Serialize, from_bytes, to_bytes};
+use rkyv::{Archive, Deserialize, Serialize, from_bytes};
 use rustc_hash::FxHashMap;
-use std::fs::{read, write};
 use std::path::Path;
 use thiserror::Error;
 
@@ -647,19 +646,33 @@ impl Takalaya {
         text
     }
 
+    /// save — À quoi ça sert : écrire la base dans un fichier (le format rkyv que `load` et `ArchivedView::open` relisent).
+    /// Exemple : `t.save(Path::new("/tmp/base.rkyv"))` ; un dossier inexistant rend `Err(Io(…))`.
+    /// Ce qu'elle fait (D98) : sérialise DIRECTEMENT dans le fichier, par un tampon d'écriture de 1 Mio (`IoWriter` sur un `BufWriter`) :
+    /// rkyv écrit chaque objet avant ceux qui le désignent, le flux se fait d'un seul passage, et les octets sont ceux de `to_bytes` (les
+    /// mêmes positions depuis 0, donc le même remplissage). Avant D98, tout le fichier était construit en mémoire (un tampon qui grandit
+    /// par doublement : jusqu'à 2 fois le fichier, 9,3 Go sur une part de Wikipédia) avant d'être écrit.
     pub fn save(&self, path: &Path) -> Result<(), TakalayaError> {
-        let octets = to_bytes::<rkyv::rancor::Error>(self)
+        let io_error = |error: std::io::Error| TakalayaError::Io(error.to_string());
+        let file = std::fs::File::create(path).map_err(io_error)?;
+        let writer = rkyv::ser::writer::IoWriter::new(std::io::BufWriter::with_capacity(1 << 20, file));
+        let writer = rkyv::api::high::to_bytes_in::<_, rkyv::rancor::Error>(self, writer)
             .map_err(|e| TakalayaError::Corrupt(e.to_string()))?;
-        write(path, &octets).map_err(|e| TakalayaError::Io(e.to_string()))?;
+        writer.into_inner().into_inner().map_err(|error| io_error(error.into_error()))?;
         Ok(())
     }
 
+    /// load — À quoi ça sert : relire une base sauvée, entière, en mémoire (pour écrire ; pour lire seulement, `ArchivedView::open`).
+    /// Exemple : `Takalaya::load(Path::new("/tmp/base.rkyv"))` ; un fichier tronqué rend `Err(Corrupt(…))`.
+    /// Ce qu'elle fait (D98) : lit le fichier directement dans un tampon aligné de sa taille (`AlignedVec::extend_from_reader`), le
+    /// valide et le désérialise (`from_bytes`). Avant D98, le fichier était lu dans un `Vec`, puis recopié dans le tampon aligné : deux
+    /// fois sa taille en mémoire, et une copie.
     pub fn load(path: &Path) -> Result<Takalaya, TakalayaError> {
-        let raw = read(path).map_err(|e| TakalayaError::Io(e.to_string()))?;
-
-        let mut aligned = rkyv::util::AlignedVec::<16>::new();
-        aligned.extend_from_slice(&raw);
-
+        let io_error = |error: std::io::Error| TakalayaError::Io(error.to_string());
+        let mut file = std::fs::File::open(path).map_err(io_error)?;
+        let length = file.metadata().map_err(io_error)?.len() as usize;
+        let mut aligned = rkyv::util::AlignedVec::<16>::with_capacity(length);
+        aligned.extend_from_reader(&mut file).map_err(io_error)?;
         let snap = from_bytes::<Takalaya, rkyv::rancor::Error>(&aligned)
             .map_err(|e| TakalayaError::Corrupt(e.to_string()))?;
         Ok(snap)
