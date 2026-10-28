@@ -215,6 +215,15 @@ fn moyeux_lectures() {
     let (closest_archived, closest_archive) = timed(5, || archive.closests(hubs.rich_entity));
     assert_eq!(closest_live, closest_archive);
     println!("MOY.1 closests(entité riche) ({} candidats) : chargée {closest_loaded:?} ; archive {closest_archived:?}", closest_live.len());
+    // D95 : les 5 premiers seulement, et les 200 premières sources (ce que Cortex garde)
+    let (top_loaded, top_live) = timed(5, || loaded.closests_top(hubs.rich_entity, 5));
+    let (top_archived, top_archive) = timed(5, || archive.closests_top(hubs.rich_entity, 5));
+    assert_eq!(top_live, closest_live[..5]);
+    assert_eq!(top_archive, closest_live[..5]);
+    let (sources_top_loaded, sources_top) = timed(11, || loaded.sources_all_top(hubs.direct, 200));
+    let (sources_top_archived, _) = timed(11, || archive.sources_all_top(hubs.direct, 200));
+    assert_eq!(sources_top, all_live[..200]);
+    println!("MOY.1 closests_top(entité riche, 5) : chargée {top_loaded:?} ; archive {top_archived:?} ; sources_all_top(direct, 200) : chargée {sources_top_loaded:?} ; archive {sources_top_archived:?}");
 
     // les lectures ponctuelles d'un moyeu : la tête et les parties d'un événement de direct, les liens du lieu-moyeu
     let some_event = occ_live[occ_live.len() / 2];

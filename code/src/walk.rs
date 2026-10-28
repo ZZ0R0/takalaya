@@ -177,9 +177,8 @@ pub fn step<R: Read + ?Sized>(memory: &R, frontier: &Frontier, operation: &Opera
                 }
             }
             Operation::Closest(keep) => {
-                let mut candidates = memory.closests(partial.node);
-                candidates.sort_by(|left, right| right.1.total_cmp(&left.1).then(left.0.cmp(&right.0)));
-                for (candidate_node_id, similarity) in candidates.into_iter().take(*keep) {
+                // D95 : les `keep` premiers seulement, dans l'ordre (score décroissant, puis id) qui était trié ici
+                for (candidate_node_id, similarity) in memory.closests_top(partial.node, *keep) {
                     // c'est ICI qu'on tronque (D20)
                     let mut motif = partial.motif.clone();
                     motif.push(SIMILAIRE);

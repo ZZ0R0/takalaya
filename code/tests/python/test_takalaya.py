@@ -173,6 +173,12 @@ def test_archive():
     assert both.links(g(paris), g(pays)) == [(g(france), 7)] and both.links(army, g(pays)) == [] and both.weight(g(cat), agent, g(eat)) == 1
     assert both.render(g(e_n)) == "eat{agent: cat}" and both.name(g(paris)) == "paris" and both.is_compound(g(e_n))
     assert sorted(both.name(r) for r in both.roles()).count("agent") == 1 and both.notion_count() == m.notion_count() + n.notion_count()
+    # D95 : les k premiers et la limite rendent le début des listes entières, sur la base, l'archive et les archives réunies
+    for node in (army, build, dam, agent):
+        for k in (0, 1, 3, 100):
+            assert m.closests(node, k) == m.closests(node)[:k] and a.closests(node, k) == a.closests(node)[:k]
+            assert m.sources_all(node, k) == m.sources_all(node)[:k] and a.sources_all(node, limit=k) == a.sources_all(node)[:k]
+            assert both.closests(node, k) == both.closests(node)[:k] and both.sources_all(node, k) == both.sources_all(node)[:k]
     os.remove(p); os.remove(q)
 
 def test_calques():

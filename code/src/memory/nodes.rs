@@ -66,6 +66,14 @@ impl NodeStore {
             }
         }
     }
+    /// dense_len — Ce qu'elle fait : la longueur du tableau d'un magasin dense (le plus grand id + 1), rien pour un magasin creux : la
+    /// taille d'un tableau indexé par id qui couvre tous les nœuds (`closests_top`).
+    pub fn dense_len(&self) -> Option<usize> {
+        match self {
+            NodeStore::Dense(nodes) => Some(nodes.len()),
+            NodeStore::Sparse(_) => None,
+        }
+    }
     /// Les ids existants (Dense : 1..len ; l'id 0 n'existe jamais).
     pub fn ids(&self) -> Box<dyn Iterator<Item = NodeId> + '_> {
         match self {

@@ -74,4 +74,34 @@ impl Memory {
         }
         scores.into_iter().collect()
     }
+
+    /// closests_top — À quoi ça sert (D95) : les `k` premiers voisins de `closests`, sans construire ni trier la liste entière (les
+    /// appelants de Cortex en gardent 5 sur 14 555 en moyenne).
+    /// Exemple : `closests_top(lynx, 2)` rend `[(cat, 3.42), (wolf, 3.14)]`, le début de `closests(lynx)` trié par score décroissant
+    /// puis id.
+    /// Ce qu'elle fait : le calcul de `closests`, dans le même ordre (les mêmes sommes flottantes), cumulé dans le tableau du fil
+    /// (`accumulate_scores`) pour une base dense ; puis `top_ranked` avec l'ordre `by_score_then_id`. Une base creuse (un calque) passe
+    /// par `closests`.
+    pub fn closests_top(&self, source_node_id: NodeId, k: usize) -> Vec<(NodeId, f32)> {
+        let Some(capacity) = self.nodes.dense_len() else {
+            return top_ranked(self.closests(source_node_id), k, by_score_then_id);
+        };
+        let Some(source_node) = self.nodes.get(source_node_id) else { return Vec::new() };
+        let scores = accumulate_scores(capacity, |add| {
+            for (outbound_key, outbound_edge) in source_node.out.family(self.layout.families.stats) {
+                if outbound_edge.count == 0 {
+                    continue;
+                }
+                let Some(neighbour_node) = self.nodes.get(outbound_key.node) else { continue };
+                for (inbound_key, &inbound_count) in neighbour_node.r#in.slice(outbound_key.family_role()) {
+                    let candidate = inbound_key.node;
+                    if candidate == source_node_id || inbound_count == 0 {
+                        continue;
+                    }
+                    add(candidate, 1.0 / (1.0 / outbound_edge.count as f32 + 1.0 / inbound_count as f32));
+                }
+            }
+        });
+        top_ranked(scores, k, by_score_then_id)
+    }
 }

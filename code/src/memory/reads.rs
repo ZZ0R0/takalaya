@@ -67,6 +67,22 @@ impl Memory {
         }
         sums.into_iter().collect()
     }
+    /// sources_all_top — À quoi ça sert (D95) : les `limit` premières sources de `sources_all`, dans l'ordre de présentation (compte
+    /// décroissant, puis id) : `compose.py` et `couverture.py` lisent `sources_all(n)[:200]` sur des moyeux de 81 876 sources.
+    /// Exemple : `sources_all_top(eat, 1, stats)` rend `[(cat, 6)]`. Ce qu'elle fait : les mêmes sommes que `sources_all`, cumulées dans
+    /// le tableau du fil (`accumulate_counts`) pour une base dense, puis `top_ranked(…, limit, by_count_then_id)`.
+    pub fn sources_all_top(&self, target_node_id: NodeId, family: u8, limit: usize) -> Vec<(NodeId, Count)> {
+        let Some(capacity) = self.nodes.dense_len() else {
+            return top_ranked(self.sources_all(target_node_id, family), limit, by_count_then_id);
+        };
+        let Some(adjacency) = self.r#in(target_node_id) else { return Vec::new() };
+        let sums = accumulate_counts(capacity, |add| {
+            for (key, count) in adjacency.family(family) {
+                add(key.node, *count);
+            }
+        });
+        top_ranked(sums, limit, by_count_then_id)
+    }
     /// La tranche ENTRANTE (famille, rôle) : qui pointe vers ce nœud avec ce rôle.
     pub fn sources(&self, target_node_id: NodeId, family: u8, role_node_id: NodeId) -> Vec<NodeId> {
         match self.r#in(target_node_id) {

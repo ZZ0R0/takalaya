@@ -164,6 +164,98 @@ impl ReadCache {
     }
 }
 
+/// by_score_then_id — À quoi ça sert (D95) : l'ordre de présentation des listes à score (`closests`, les similaires) : score décroissant
+/// (`total_cmp`), puis id croissant. C'est un ordre total sur une liste où chaque id paraît une fois : ses `k` premiers sont uniques.
+/// Exemple : `[(7, 0.5), (3, 0.9), (2, 0.5)]` se range `[(3, 0.9), (2, 0.5), (7, 0.5)]`.
+pub fn by_score_then_id(left: &(NodeId, f32), right: &(NodeId, f32)) -> std::cmp::Ordering {
+    right.1.total_cmp(&left.1).then_with(|| left.0.cmp(&right.0))
+}
+
+/// by_count_then_id — À quoi ça sert (D95) : l'ordre de présentation des listes à compte (D19) : compte décroissant, puis id croissant.
+/// Exemple : `[(7, 2), (3, 9), (2, 2)]` se range `[(3, 9), (2, 2), (7, 2)]`.
+pub fn by_count_then_id(left: &(NodeId, Count), right: &(NodeId, Count)) -> std::cmp::Ordering {
+    right.1.cmp(&left.1).then_with(|| left.0.cmp(&right.0))
+}
+
+/// top_ranked — À quoi ça sert (D95) : les `limit` premiers d'une liste dans un ordre total, sans trier le reste : ce que rendent
+/// `closests_top` et `sources_all_top`, qui donnent exactement le début de `closests` et de `sources_all` triés.
+/// Exemple : `top_ranked(vec![(7, 2), (3, 9), (2, 2)], 2, by_count_then_id)` rend `[(3, 9), (2, 2)]`.
+/// Ce qu'elle fait : si la liste est plus longue que `limit`, `select_nth_unstable_by` place les `limit` premiers devant (l'ordre est
+/// total : ce sont toujours les mêmes), la coupe ; puis le tri de ce qui reste.
+pub fn top_ranked<T>(mut results: Vec<(NodeId, T)>, limit: usize, order: fn(&(NodeId, T), &(NodeId, T)) -> std::cmp::Ordering) -> Vec<(NodeId, T)> {
+    if results.len() > limit {
+        if limit == 0 {
+            return Vec::new();
+        }
+        results.select_nth_unstable_by(limit - 1, order);
+        results.truncate(limit);
+    }
+    results.sort_by(order);
+    results
+}
+
+thread_local! {
+    /// Le tableau de scores de `closests_top` (D95), un par fil, réutilisé d'un appel à l'autre (toutes ses cases à 0 entre deux
+    /// appels) : 4 octets par nœud de la plus grande base lue par ce fil (3,6 Mo pour la canonique de Cortex).
+    static CLOSEST_SCORES: std::cell::RefCell<(Vec<f32>, Vec<NodeId>)> = const { std::cell::RefCell::new((Vec::new(), Vec::new())) };
+}
+
+/// accumulate_scores — À quoi ça sert (D95) : le cumul des scores de `closests`, dans un tableau indexé par id au lieu d'une table de
+/// hachage, pour `closests_top` sur la base et sur l'archive.
+/// Exemple : `accumulate_scores(820_637, |add| { add(5, 0.5); add(9, 1.0); add(5, 0.25) })` rend `[(5, 0.75), (9, 1.0)]` (l'ordre
+/// des premières visites).
+/// Ce qu'elle fait : prête le tableau du fil (agrandi à `capacity`) à `visit`, qui appelle `add(candidat, part)` dans l'ordre où
+/// `closests` additionne (le même ordre : la même somme flottante) ; chaque case touchée est rendue avec son score, puis remise à 0.
+/// Une part est toujours positive (un harmonique de deux comptes positifs) : une case à 0 n'a jamais été touchée.
+pub fn accumulate_scores(capacity: usize, visit: impl FnOnce(&mut dyn FnMut(NodeId, f32))) -> Vec<(NodeId, f32)> {
+    CLOSEST_SCORES.with(|cell| {
+        let mut borrowed = cell.borrow_mut();
+        let (scores, touched) = &mut *borrowed;
+        if scores.len() < capacity {
+            scores.resize(capacity, 0.0);
+        }
+        visit(&mut |candidate_node_id: NodeId, part: f32| {
+            let score = &mut scores[candidate_node_id as usize];
+            if *score == 0.0 {
+                touched.push(candidate_node_id);
+            }
+            *score += part;
+        });
+        touched.drain(..).map(|candidate_node_id| (candidate_node_id, std::mem::take(&mut scores[candidate_node_id as usize]))).collect()
+    })
+}
+
+thread_local! {
+    /// Le tableau de comptes de `sources_all_top` (D95), un par fil, comme `CLOSEST_SCORES`.
+    static SOURCE_COUNTS: std::cell::RefCell<(Vec<Count>, Vec<NodeId>)> = const { std::cell::RefCell::new((Vec::new(), Vec::new())) };
+}
+
+/// accumulate_counts — À quoi ça sert (D95) : le cumul de `sources_all` (la somme, tous rôles, des comptes de chaque source) dans un
+/// tableau indexé par id, pour `sources_all_top`. Exemple : `accumulate_counts(9, |add| { add(5, 2); add(3, 1); add(5, 4) })` rend
+/// `[(5, 6), (3, 1)]`. Ce qu'elle fait : comme `accumulate_scores`, sur des entiers ; une source de compte 0 est rendue aussi
+/// (`sources_all` la rend), d'où le drapeau « touchée » tenu par la liste et non par la valeur.
+pub fn accumulate_counts(capacity: usize, visit: impl FnOnce(&mut dyn FnMut(NodeId, Count))) -> Vec<(NodeId, Count)> {
+    SOURCE_COUNTS.with(|cell| {
+        let mut borrowed = cell.borrow_mut();
+        let (counts, touched) = &mut *borrowed;
+        if counts.len() < capacity {
+            counts.resize(capacity, Count::MAX);
+        }
+        visit(&mut |source_node_id: NodeId, count: Count| {
+            let slot = &mut counts[source_node_id as usize];
+            if *slot == Count::MAX {
+                touched.push(source_node_id);
+                *slot = 0;
+            }
+            *slot += count;
+        });
+        touched
+            .drain(..)
+            .map(|source_node_id| (source_node_id, std::mem::replace(&mut counts[source_node_id as usize], Count::MAX)))
+            .collect()
+    })
+}
+
 #[derive(Archive, Serialize, Deserialize)]
 pub struct Memory {
     pub(crate) nodes: NodeStore,

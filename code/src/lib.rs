@@ -525,6 +525,13 @@ impl Takalaya {
         results
     }
 
+    /// closests_top — À quoi ça sert (D95) : les `k` plus proches, sans construire ni trier toute la liste de `closests`.
+    /// Exemple : `closests_top(lynx, 1)` rend `[(cat, 3.42)]`, le premier de `closests(lynx)`.
+    /// Ce qu'elle fait : `self.memory.closests_top(source_node_id, k)` : exactement les `k` premiers de `closests` (ordre total).
+    pub fn closests_top(&self, source_node_id: NodeId, k: usize) -> Vec<(NodeId, f32)> {
+        self.memory.closests_top(source_node_id, k)
+    }
+
     /// notion_count — À quoi ça sert : le nombre de nœuds nommés. Un rôle créé au run (« agent ») compte ; les 55 réservés,
     /// à partir du pas 4, ne comptent pas.
     /// Exemple : une base neuve rend 0 ; après l'exemple, 5 (army, build, dam, agent, patient).
@@ -1618,6 +1625,13 @@ impl Takalaya {
     /// Ce qu'elle fait : rend `sorted_by_count(self.memory.sources_all(target_node_id, self.families().stats))`.
     pub fn sources_all(&self, target_node_id: NodeId) -> Vec<(NodeId, Count)> {
         sorted_by_count(self.memory.sources_all(target_node_id, self.families().stats))
+    }
+
+    /// sources_all_top — À quoi ça sert (D95) : les `limit` premières de `sources_all`, sans trier le reste (`sources_all(n)[:200]` de
+    /// Cortex sur un moyeu de 81 876 sources).
+    /// Exemple : `sources_all_top(eat, 1)` rend `[(cat, 6)]`. Ce qu'elle fait : `self.memory.sources_all_top(cible, families.stats, limit)`.
+    pub fn sources_all_top(&self, target_node_id: NodeId, limit: usize) -> Vec<(NodeId, Count)> {
+        self.memory.sources_all_top(target_node_id, self.families().stats, limit)
     }
 
     /// occurrences_all — À quoi ça sert : les composés où cette notion est une partie, quel que soit le rôle (et ceux dont elle

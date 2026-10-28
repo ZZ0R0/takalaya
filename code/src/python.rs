@@ -446,18 +446,29 @@ impl PyTakalaya {
     fn links_lmi(&self, source: u32) -> Vec<(u32, f32)> {
         self.0.links_lmi(source)
     }
-    /// sources_all — Exemple : `m.sources_all(eat)` rend `[(cat, 6), (mouse, 6)]`. Ce qu'elle fait : `self.0.sources_all(target)`. À quoi ça sert : la façade.
-    fn sources_all(&self, target: u32) -> Vec<(u32, u32)> {
-        self.0.sources_all(target)
+    /// sources_all — Exemple : `m.sources_all(eat)` rend `[(cat, 6), (mouse, 6)]` ; `m.sources_all(eat, 1)` rend `[(cat, 6)]`.
+    /// Ce qu'elle fait : `self.0.sources_all(target)`, ou `self.0.sources_all_top(target, limit)` avec une limite (D95 : le début de la
+    /// même liste, sans trier ni convertir le reste). À quoi ça sert : la façade.
+    #[pyo3(signature = (target, limit=None))]
+    fn sources_all(&self, target: u32, limit: Option<usize>) -> Vec<(u32, u32)> {
+        match limit {
+            Some(limit) => self.0.sources_all_top(target, limit),
+            None => self.0.sources_all(target),
+        }
     }
     /// occurrences_all — Exemple : `m.occurrences_all(cat)` rend `[e]`. Ce qu'elle fait : `self.0.occurrences_all(node)`. À quoi ça sert : la façade.
     fn occurrences_all(&self, node: u32) -> Vec<u32> {
         self.0.occurrences_all(node)
     }
-    /// closests — Exemple : `m.closests(math)[0]` vaut `(physique, 4/3 + 0.75)`. Ce qu'elle fait : `self.0.closests(source)`.
-    /// À quoi ça sert : la façade.
-    fn closests(&self, source: u32) -> Vec<(u32, f32)> {
-        self.0.closests(source)
+    /// closests — Exemple : `m.closests(math)[0]` vaut `(physique, 4/3 + 0.75)` ; `m.closests(math, 5)` rend les 5 premiers.
+    /// Ce qu'elle fait : `self.0.closests(source)`, ou `self.0.closests_top(source, k)` avec `k` (D95 : les mêmes premiers, sans
+    /// construire la liste entière). À quoi ça sert : la façade.
+    #[pyo3(signature = (source, k=None))]
+    fn closests(&self, source: u32, k: Option<usize>) -> Vec<(u32, f32)> {
+        match k {
+            Some(k) => self.0.closests_top(source, k),
+            None => self.0.closests(source),
+        }
     }
     /// matching — Exemple : `m.matching(build, [(patient, dam)], [], [])` rend `[e]`. Ce qu'elle fait :
     /// `self.0.matching(head, &parts, &forbidden, &natures)`. À quoi ça sert : la façade.
@@ -1130,14 +1141,22 @@ impl PyArchive {
     fn links_lmi(&self, source: u32) -> Vec<(u32, f32)> {
         self.0.links_lmi(source)
     }
-    fn sources_all(&self, target: u32) -> Vec<(u32, u32)> {
-        self.0.sources_all(target)
+    #[pyo3(signature = (target, limit=None))]
+    fn sources_all(&self, target: u32, limit: Option<usize>) -> Vec<(u32, u32)> {
+        match limit {
+            Some(limit) => self.0.sources_all_top(target, limit),
+            None => self.0.sources_all(target),
+        }
     }
     fn sources_in_family(&self, target: u32, family: u8, role: u32) -> Vec<u32> {
         self.0.sources_in_family(target, family, role)
     }
-    fn closests(&self, source: u32) -> Vec<(u32, f32)> {
-        self.0.closests(source)
+    #[pyo3(signature = (source, k=None))]
+    fn closests(&self, source: u32, k: Option<usize>) -> Vec<(u32, f32)> {
+        match k {
+            Some(k) => self.0.closests_top(source, k),
+            None => self.0.closests(source),
+        }
     }
     fn derived(&self, source: u32, role: u32) -> Vec<(u32, f32)> {
         self.0.derived(source, role)
@@ -1424,8 +1443,12 @@ impl PyArchives {
     fn links_all(&self, source: u64) -> Vec<(u64, u32)> {
         self.0.links_all(source)
     }
-    fn sources_all(&self, target: u64) -> Vec<(u64, u32)> {
-        self.0.sources_all(target)
+    #[pyo3(signature = (target, limit=None))]
+    fn sources_all(&self, target: u64, limit: Option<usize>) -> Vec<(u64, u32)> {
+        match limit {
+            Some(limit) => self.0.sources_all_top(target, limit),
+            None => self.0.sources_all(target),
+        }
     }
     fn links_pmi(&self, source: u64) -> Vec<(u64, f32)> {
         self.0.links_pmi(source)
@@ -1433,8 +1456,12 @@ impl PyArchives {
     fn links_lmi(&self, source: u64) -> Vec<(u64, f32)> {
         self.0.links_lmi(source)
     }
-    fn closests(&self, source: u64) -> Vec<(u64, f32)> {
-        self.0.closests(source)
+    #[pyo3(signature = (source, k=None))]
+    fn closests(&self, source: u64, k: Option<usize>) -> Vec<(u64, f32)> {
+        match k {
+            Some(k) => self.0.closests_top(source, k),
+            None => self.0.closests(source),
+        }
     }
     fn weight(&self, source: u64, role: u64, target: u64) -> Option<u32> {
         self.0.weight(source, role, target)

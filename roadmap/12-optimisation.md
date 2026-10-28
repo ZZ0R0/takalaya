@@ -32,7 +32,8 @@ cargo test --release --test moyeux -- --ignored --nocapture --test-threads=1    
       1,0 à 2,4 ms → 0,11 à 0,15 µs ; fichier −14 % ; `load` ÷ 2 ; T1.21 relecture 0,50 → 0,21 s ; MOY.4 égal.
 - [x] **Pas 3 — la nuit aux k meilleurs (D93) et sans copie (D94)** : à 200 000 événements, `night()` 15,0 à 17,4 s → 7,9 s, pic 7,6 →
       0,84 Go ; à 600 000, 44 s et 2,38 Go (avant : tuée) ; T8.19 2,1 à 2,6 → 1,4 à 1,5 s ; T8.24 et MOY.3 égaux.
-- [ ] Pas 4 — `closests(k)`, `sources_all(limite)`.
+- [x] **Pas 4 — `closests_top(k)`, `sources_all_top(limite)` (D95)** : `closests` d'une notion riche 22 ms → 7 à 8 ms pour 5 ;
+      `sources_all(direct)` 4,7 ms → 0,9 ms pour 200 ; T8.25 et le test Python : le début exact des listes entières.
 - [ ] Pas 5 — le pli par fusion de tableaux triés.
 - [ ] Pas 6 — `[profile.release]`.
 - [ ] Pas 7 — `save` dans le fichier, `load` sans copie ; le GIL relâché ; `closests(k)` et les lectures par lots au pont.

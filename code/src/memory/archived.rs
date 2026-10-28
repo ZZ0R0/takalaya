@@ -235,6 +235,22 @@ impl ArchivedMemory {
         sums.into_iter().collect()
     }
 
+    /// sources_all_top — Ce qu'elle fait (D95) : les sommes de `sources_all`, cumulées dans le tableau du fil (`accumulate_counts`)
+    /// pour une archive dense, puis `top_ranked(…, limit, by_count_then_id)`.
+    pub fn sources_all_top(&self, target_node_id: NodeId, family: u8, limit: usize) -> Vec<(NodeId, Count)> {
+        let capacity = match &self.nodes {
+            ArchivedNodeStore::Dense(nodes) => nodes.len(),
+            ArchivedNodeStore::Sparse(_) => return top_ranked(self.sources_all(target_node_id, family), limit, by_count_then_id),
+        };
+        let Some(adjacency) = self.node_in(target_node_id) else { return Vec::new() };
+        let sums = accumulate_counts(capacity, |add| {
+            for (key, count) in family_entries(adjacency, family) {
+                add(key.node, count.count());
+            }
+        });
+        top_ranked(sums, limit, by_count_then_id)
+    }
+
     /// out_count — Ce qu'elle fait : la somme des comptes sortants d'une famille (ce par quoi `Diffuse` divise).
     pub fn out_count(&self, source_node_id: NodeId, family: u8) -> Count {
         self.node_out(source_node_id).map(|adjacency| family_entries(adjacency, family).map(|(_, edge)| edge.count()).sum()).unwrap_or(0)
@@ -397,6 +413,36 @@ impl ArchivedMemory {
             }
         }
         scores.into_iter().collect()
+    }
+
+    /// closests_top — Ce qu'elle fait (D95) : `Memory::closests_top` sur la forme archivée : le même calcul que `closests`, cumulé dans
+    /// le tableau du fil, puis les `k` premiers dans l'ordre `by_score_then_id`. Une archive creuse passe par `closests`.
+    pub fn closests_top(&self, source_node_id: NodeId, k: usize) -> Vec<(NodeId, f32)> {
+        let capacity = match &self.nodes {
+            ArchivedNodeStore::Dense(nodes) => nodes.len(),
+            ArchivedNodeStore::Sparse(_) => return top_ranked(self.closests(source_node_id), k, by_score_then_id),
+        };
+        let Some(source_out) = self.node_out(source_node_id) else {
+            return Vec::new();
+        };
+        let stats_family = self.layout().families.stats;
+        let scores = accumulate_scores(capacity, |add| {
+            for (outbound_key, outbound_edge) in family_entries(source_out, stats_family) {
+                let outbound_count = outbound_edge.count();
+                if outbound_count == 0 {
+                    continue;
+                }
+                let Some(neighbour_in) = self.node_in(outbound_key.node) else { continue };
+                for (inbound_key, inbound_count) in slice_entries(neighbour_in, outbound_key.family_role()) {
+                    let (candidate_node_id, inbound_count) = (inbound_key.node, inbound_count.count());
+                    if candidate_node_id == source_node_id || inbound_count == 0 {
+                        continue;
+                    }
+                    add(candidate_node_id, 1.0 / (1.0 / outbound_count as f32 + 1.0 / inbound_count as f32));
+                }
+            }
+        });
+        top_ranked(scores, k, by_score_then_id)
     }
 
     // ════ les colonnes (le miroir de `columns.rs`) ════

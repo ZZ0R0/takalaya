@@ -351,3 +351,42 @@ fn t8_23_perf_archive_open_and_resident_memory() {
     println!("T8.23 la même base par `load` : {:?}, RSS +{:.1} Mo ({} notions)", tt.elapsed(), (resident_bytes().saturating_sub(before_load)) as f64 / 1e6, loaded.notion_count());
     std::fs::remove_file(&p).ok();
 }
+
+/// T8.25 — D95 : `closests_top(n, k)` rend exactement les `k` premiers de `closests(n)` (score décroissant, puis id), et
+/// `sources_all_top(n, l)` les `l` premiers de `sources_all(n)`, sur la base, sur l'archive et (pour `closests_top`, par le trait
+/// `Read`) à travers une vue ; pour chaque nœud d'une base à moyeu (un verbe porte la moitié des événements).
+#[test]
+fn t8_25_top_reads_are_the_head_of_full_reads() {
+    use takalaya::layer::{Read, View};
+    let mut m = Takalaya::new("fr", FAMILIES);
+    let names: Vec<String> = (0..300).map(|i| format!("n{i}")).collect();
+    for i in 0..4_000usize {
+        let verb = if i % 2 == 0 { "direct".to_string() } else { format!("v{}", i * 7 % 23) };
+        let (agent, patient) = (&names[(i * i) % 300], &names[(i * 11 + 3) % 300]);
+        if agent != patient { m.event_s(&verb, &[("agent", agent), ("patient", patient)]).unwrap(); }
+        m.assoc_s(agent, &names[(i * 5) % 300], 1 + (i % 4) as u32).ok();
+    }
+    let path = std::env::temp_dir().join(format!("takalaya_t8_25_{}.rkyv", std::process::id()));
+    m.save(&path).unwrap();
+    let archive = takalaya::archive::ArchivedView::open(&path).unwrap();
+    let base = std::sync::Arc::new(Takalaya::load(&path).unwrap().into_memory());
+    let mut view = View::new(base.clone());
+    view.accumulate(m.id("n1").unwrap(), m.vocabulary_id("assoc").unwrap(), m.id("n2").unwrap(), 3).unwrap();
+    for node_id in 1..m.allocated() {
+        let closest = m.closests(node_id);
+        let sources = m.sources_all(node_id);
+        for k in [0usize, 1, 5, 200, 100_000] {
+            let head: Vec<(u32, f32)> = closest.iter().copied().take(k).collect();
+            assert_eq!(m.closests_top(node_id, k), head, "nœud {node_id}, k {k}");
+            assert_eq!(archive.closests_top(node_id, k), head, "archive, nœud {node_id}, k {k}");
+            assert_eq!(m.sources_all_top(node_id, k), sources.iter().copied().take(k).collect::<Vec<_>>(), "nœud {node_id}, limite {k}");
+            assert_eq!(archive.sources_all_top(node_id, k), sources.iter().copied().take(k).collect::<Vec<_>>());
+            let mut through_view = view.fold().closests(node_id);
+            through_view.sort_by(takalaya::memory::by_score_then_id);
+            through_view.truncate(k);
+            assert_eq!(view.fold().closests_top(node_id, k), through_view, "vue, nœud {node_id}, k {k}");
+        }
+    }
+    drop(archive);
+    std::fs::remove_file(&path).ok();
+}

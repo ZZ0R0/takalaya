@@ -6,7 +6,7 @@
 //! `layout.rule`, D79) n'est ni une tête de schéma ni un composé testé.
 use crate::ids::IdSpace;
 use crate::layer::Layer;
-use crate::memory::{Edge, Key, Memory, MemoryError, Skeleton};
+use crate::memory::{by_score_then_id, Edge, Key, Memory, MemoryError, Skeleton};
 use crate::reserved::{EXCEPTION, INSTANCE, OFFICE_HYPERONYME, SIMILAIRE};
 use crate::schema::{is_negated_in, negation_pairs, office_roles};
 use crate::{Count, NodeId};
@@ -239,11 +239,6 @@ fn release_scratch() {
     rayon::broadcast(|_| SCRATCH.with(|cell| *cell.borrow_mut() = SimilarityScratch::new(0)));
 }
 
-/// by_score_then_id — Ce qu'elle fait : l'ordre de `similarity` : score décroissant (`total_cmp`), puis id croissant. C'est un ordre
-/// total (deux candidats n'ont jamais le même id) : les `k` premiers sont uniques, quel que soit l'algorithme qui les choisit.
-fn by_score_then_id(left: &(NodeId, f32), right: &(NodeId, f32)) -> std::cmp::Ordering {
-    right.1.total_cmp(&left.1).then_with(|| left.0.cmp(&right.0))
-}
 
 /// similarity_ranked — À quoi ça sert (D93) : `similarity`, sans jamais construire la liste entière : seulement ce que la nuit garde.
 /// Exemple : `similarity_ranked(m, &weights, auto, true, &mut scratch, Keep::Top(50))` rend les 50 premiers de `similarity(m, auto,
@@ -252,7 +247,7 @@ fn by_score_then_id(left: &(NodeId, f32), right: &(NodeId, f32)) -> std::cmp::Or
 /// même ordre : les arêtes de la source, puis les candidats de la tranche par id croissant), mais le poids `w_cv` vient de
 /// `InboundWeights` et le score s'accumule dans le tableau de `scratch`. Puis : le score normalisé de chaque candidat touché (et sa case
 /// remise à 0) ; selon `keep`, le filtre au seuil, ou la sélection des `k` premiers (`select_nth_unstable_by`, l'ordre total
-/// `by_score_then_id`), dans le tampon `ranked` du fil (réutilisé : aucune grande allocation par notion) ; enfin le tri dans cet ordre,
+/// `memory::by_score_then_id`), dans le tampon `ranked` du fil (réutilisé : aucune grande allocation par notion) ; enfin le tri dans cet ordre,
 /// et la copie de ce qui est gardé.
 pub fn similarity_ranked(
     memory: &Memory,

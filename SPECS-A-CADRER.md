@@ -2308,3 +2308,22 @@ nuit, même pour un calque vide : 1,29 s et 0,99 s à 200 000 événements pour 
 **La règle.** `layer::consolidate_in_place(&mut base, calques)` : les trois étapes de la consolidation écrites dans la base ;
 `consolidate_into_base` = `clone_all` puis `consolidate_in_place` (`clone_all` est une copie fidèle : le contenu est le même). La nuit
 (`apply_layer`) consolide en place et saute un calque vide. **Mesuré** : la nuit à 200 000 événements, 12,3 → 7,9 s ; empreinte MOY.3 égale.
+
+## D95 — Les lectures limitées : `closests_top(k)`, `sources_all_top(limite)` `✅` · codé (28 octobre 2026)
+
+**Le défaut.** `closests` rend tous ses candidats (191 645 pour une notion riche de la base à moyeux ; 14 555 en moyenne sur la canonique),
+que la façade trie, alors que les appelants de Cortex en gardent 5 (`traces.py`, `sans_modele.py`, `plongements.py`) et que `Closest(k)`
+de `walk.rs` en garde `k`. `sources_all(n)[:200]` (`compose.py`, `couverture.py`) trie 81 876 sources pour en garder 200.
+
+**La règle.** `Memory::closests_top(n, k)`, `Memory::sources_all_top(n, famille, limite)` et leurs miroirs archivés : le même calcul
+(les mêmes sommes, dans le même ordre), cumulé dans un tableau indexé par id réutilisé par fil (`memory::accumulate_scores`,
+`accumulate_counts` : 4 octets par nœud de la plus grande base lue par ce fil), puis `memory::top_ranked` : les premiers selon l'ordre de
+présentation, qui est total (`by_score_then_id`, `by_count_then_id`) — donc exactement le début de la liste entière triée. Façades :
+`Takalaya::closests_top`, `sources_all_top`, `ArchivedView` et `Archives` de même ; `Read::closests_top` (par défaut : `closests` trié,
+coupé ; la base et l'archive ont la leur), employé par `Closest(k)`. Pont Python : `closests(source, k=None)`, `sources_all(cible,
+limit=None)` sur `Takalaya`, `Archive` et `Archives` (sans argument, la liste entière, comme avant). `Memory::closests` garde son ordre de
+sortie : un appelant de `walk.rs` (`fill`) trie par score seul, un tri stable dont le départage dépend de l'ordre d'entrée.
+
+**Mesuré** (base à moyeux, 600 000 événements, charge 13) : `closests` d'une notion riche, triée, 22 ms → `closests_top(…, 5)` 7,0 à
+8,4 ms (base et archive) ; `sources_all(direct)` 4,7 ms → `sources_all_top(direct, 200)` 0,85 à 0,91 ms. T8.25 : pour chaque nœud d'une
+base à moyeu, k = 0, 1, 5, 200, 100 000, base, archive et vue : égalité avec le début de la liste entière ; test Python de même.

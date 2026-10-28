@@ -309,6 +309,11 @@ impl ArchivedView {
         sorted_by_count(self.memory().sources_all(target_node_id, self.families().stats))
     }
 
+    /// sources_all_top — Ce qu'elle fait (D95) : `self.memory().sources_all_top(cible, families.stats, limit)`.
+    pub fn sources_all_top(&self, target_node_id: NodeId, limit: usize) -> Vec<(NodeId, Count)> {
+        self.memory().sources_all_top(target_node_id, self.families().stats, limit)
+    }
+
     /// sources_in_family — Ce qu'elle fait : `self.memory().sources(cible, famille, rôle)`, triées par id.
     pub fn sources_in_family(&self, target_node_id: NodeId, family: u8, role_node_id: NodeId) -> Vec<NodeId> {
         let mut source_node_ids = self.memory().sources(target_node_id, family, role_node_id);
@@ -345,6 +350,11 @@ impl ArchivedView {
         let mut results = self.memory().closests(source_node_id);
         results.sort_by(|left, right| right.1.total_cmp(&left.1).then_with(|| left.0.cmp(&right.0)));
         results
+    }
+
+    /// closests_top — Ce qu'elle fait (D95) : `self.memory().closests_top(source, k)`, les `k` premiers de `closests`.
+    pub fn closests_top(&self, source_node_id: NodeId, k: usize) -> Vec<(NodeId, f32)> {
+        self.memory().closests_top(source_node_id, k)
     }
 
     /// derived — Exemple : `derived(renard, SIMILAIRE)` rend `[(chat, 0.82)]`. Ce qu'elle fait : la tranche (derived, rôle), chaque compte
@@ -765,6 +775,9 @@ impl Read for ArchivedView {
     fn closests(&self, source_node_id: NodeId) -> Vec<(NodeId, f32)> {
         ArchivedView::closests(self, source_node_id)
     }
+    fn closests_top(&self, source_node_id: NodeId, k: usize) -> Vec<(NodeId, f32)> {
+        ArchivedView::closests_top(self, source_node_id, k)
+    }
     fn motif_confidence(&self, role_node_ids: &[NodeId], head_node_id: Option<NodeId>) -> f32 {
         self.memory().motif_confidence(role_node_ids, head_node_id)
     }
@@ -1141,6 +1154,12 @@ impl Archives {
         self.pairs(base_index, view.sources_all(local_id))
     }
 
+    /// sources_all_top — Ce qu'elle fait (D95) : `sources_all_top` dans la base de l'id, globalisé.
+    pub fn sources_all_top(&self, global_id: GlobalId, limit: usize) -> Vec<(GlobalId, Count)> {
+        let Some((base_index, view, local_id)) = self.home(global_id) else { return Vec::new() };
+        self.pairs(base_index, view.sources_all_top(local_id, limit))
+    }
+
     /// links_pmi — Ce qu'elle fait : `links_pmi` dans la base de l'id, globalisé.
     pub fn links_pmi(&self, global_id: GlobalId) -> Vec<(GlobalId, f32)> {
         let Some((base_index, view, local_id)) = self.home(global_id) else { return Vec::new() };
@@ -1157,6 +1176,12 @@ impl Archives {
     pub fn closests(&self, global_id: GlobalId) -> Vec<(GlobalId, f32)> {
         let Some((base_index, view, local_id)) = self.home(global_id) else { return Vec::new() };
         self.scored(base_index, view.closests(local_id))
+    }
+
+    /// closests_top — Ce qu'elle fait (D95) : `closests_top` dans la base de l'id, globalisé.
+    pub fn closests_top(&self, global_id: GlobalId, k: usize) -> Vec<(GlobalId, f32)> {
+        let Some((base_index, view, local_id)) = self.home(global_id) else { return Vec::new() };
+        self.scored(base_index, view.closests_top(local_id, k))
     }
 
     /// weight — Ce qu'elle fait : dans la base de la source, le rôle et la cible traduits (rien si l'un des deux n'y existe pas), `weight`.

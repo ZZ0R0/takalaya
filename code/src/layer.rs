@@ -42,6 +42,13 @@ pub trait Read {
     /// lit. Exemple : `closests(lynx)` contient `(cat, 3.42)` et `(wolf, 3.14)`. Ce qu'elle fait : à fournir.
     fn closests(&self, source_node_id: NodeId) -> Vec<(NodeId, f32)>;
 
+    /// closests_top — À quoi ça sert (D95) : les `k` premiers de `closests` dans l'ordre de présentation (score décroissant, puis id) :
+    /// ce que `Closest(k)` garde. Exemple : `closests_top(lynx, 1)` rend `[(cat, 3.42)]`.
+    /// Ce qu'elle fait, par défaut : `top_ranked(closests(…), k, by_score_then_id)` ; la base et l'archive ne construisent pas la liste.
+    fn closests_top(&self, source_node_id: NodeId, k: usize) -> Vec<(NodeId, f32)> {
+        crate::memory::top_ranked(self.closests(source_node_id), k, crate::memory::by_score_then_id)
+    }
+
     /// motif_confidence — À quoi ça sert : la confiance d'une suite de rôles, appliquée à chaque pas (D24). Exemple : 1,0 pour un
     /// motif inconnu ; 0,8 après `set_motif(&[≈, agent], None, 0.8)`. Ce qu'elle fait : à fournir.
     fn motif_confidence(&self, role_node_ids: &[NodeId], head_node_id: Option<NodeId>) -> f32;
@@ -149,6 +156,9 @@ impl Read for Memory {
     }
     fn closests(&self, source_node_id: NodeId) -> Vec<(NodeId, f32)> {
         Memory::closests(self, source_node_id)
+    }
+    fn closests_top(&self, source_node_id: NodeId, k: usize) -> Vec<(NodeId, f32)> {
+        Memory::closests_top(self, source_node_id, k)
     }
     fn motif_confidence(&self, role_node_ids: &[NodeId], head_node_id: Option<NodeId>) -> f32 {
         Memory::motif_confidence(self, role_node_ids, head_node_id)
