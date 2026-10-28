@@ -466,7 +466,8 @@ fn t11_42_the_names_of_a_version() {
 
 /// T11.59 — une fonction dont les paramètres sont écrits un par ligne reçoit un paramètre de plus dans une version : le séparateur écrit
 /// est celui de la source (`,\n    `, avec la virgule finale gardée), pas celui du gabarit (`, `) ; une instruction rangée dans une
-/// fonction neuve prend l'indentation de son nouveau bloc, pas celle de son ancienne place.
+/// fonction neuve prend l'indentation de son nouveau bloc, pas celle de son ancienne place ; une fonction sur plusieurs lignes rangée
+/// dans une fonction neuve est réindentée ligne à ligne (D122).
 #[test]
 fn t11_59_the_near_rewrite_keeps_the_source_form() {
     const MULTI: &str = "def f(\n    a,\n    b,\n):\n    return a\n";
@@ -525,4 +526,15 @@ fn t11_59_the_near_rewrite_keeps_the_source_form() {
     t.version_accumulate(w, function, r_corps1, g, 1).unwrap();
     t.version_accumulate(w, g, r_corps1, returned, 1).unwrap();
     assert_eq!(t.render_source(file, Some(w)).unwrap(), "def f(\n    a,\n    b,\n):\n    def g():\n        return a\n");
+    t.drop_version(w).unwrap();
+    // D122 : `f` entière (sur plusieurs lignes) rangée dans une fonction neuve `h` du fichier : chacune de ses lignes suit
+    let x = t.open_version(Some(file)).unwrap();
+    let h = t.version_create_calque(x, file, fonction, "h").unwrap();
+    let word_h = t.intern("h").unwrap();
+    let name_h = t.version_occurrence_in(x, h, nom, &[(r_attr_nom, word_h), (r_contexte, word_def)]).unwrap();
+    t.version_accumulate(x, h, r_nom, name_h, 1).unwrap();
+    t.version_set(x, file, r_corps1, function, 0).unwrap();
+    t.version_accumulate(x, file, r_corps1, h, 1).unwrap();
+    t.version_accumulate(x, h, r_corps1, function, 1).unwrap();
+    assert_eq!(t.render_source(file, Some(x)).unwrap(), "def h():\n    def f(\n        a,\n        b,\n    ):\n        return a\n");
 }

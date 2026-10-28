@@ -604,6 +604,18 @@ pub(crate) struct Out {
     /// Le mode « préfixe » : on n'écrit que les blancs du début, et on s'arrête au premier caractère qui n'en est pas un.
     prefix_only: bool,
     stopped: bool,
+    /// D122 : un nœud existant recopié à une autre indentation que la sienne (un bloc rangé sous un `si` neuf) : chaque ligne recopiée qui
+    /// commence par l'ancienne indentation reçoit la nouvelle, sauf dans les étendues protégées (un texte sur plusieurs lignes d'une feuille :
+    /// une chaîne entre triples guillemets garde sa valeur).
+    reindent: Option<Reindent>,
+}
+
+/// D122 : (ancienne indentation, nouvelle, étendues protégées dans le texte source).
+#[derive(Clone)]
+struct Reindent {
+    old: String,
+    new: String,
+    protected: Vec<(u32, u32)>,
 }
 
 impl Out {
@@ -640,6 +652,32 @@ impl Out {
 
     /// copy — Ce qu'elle fait : recopie `source[start..end]`, et note le morceau.
     fn copy(&mut self, source: &str, start: u32, end: u32) {
+        if end <= start || self.stopped {
+            return;
+        }
+        if !self.prefix_only
+            && let Some(reindent) = self.reindent.clone()
+            && source[start as usize..end as usize].contains('\n')
+        {
+            // D122 : ligne par ligne ; après un saut de ligne hors des étendues protégées, l'ancienne indentation devient la nouvelle
+            let mut cursor = start;
+            while cursor < end {
+                let line_end = source[cursor as usize..end as usize].find('\n').map(|at| cursor + at as u32 + 1).unwrap_or(end);
+                self.copy_plain(source, cursor, line_end);
+                cursor = line_end;
+                let protected = reindent.protected.iter().any(|&(from, to)| from < cursor && cursor < to);
+                if cursor < end && !protected && source[cursor as usize..end as usize].starts_with(&reindent.old) {
+                    self.push(&reindent.new);
+                    cursor += reindent.old.len() as u32;
+                }
+            }
+            return;
+        }
+        self.copy_plain(source, start, end);
+    }
+
+    /// copy_plain — Ce qu'elle fait : recopie `source[start..end]` tel quel, et note le morceau.
+    fn copy_plain(&mut self, source: &str, start: u32, end: u32) {
         if end <= start || self.stopped {
             return;
         }
@@ -1307,11 +1345,25 @@ impl<'t> Renderer<'t> {
             Sink::Render(out) => {
                 // une partie existante écrite par son texte source sous un parent écrit par sa règle : son texte ne porte pas les blancs
                 // que la règle met devant (le saut de ligne et l'indentation d'une instruction) ; on les écrit
-                if !self.rules_only && self.written_from_source(node_id) && !self.source_starts_blank(node_id) {
-                    let prefix = self.prefix_of(node_id, side, ctx)?;
-                    out.push(&prefix);
+                if self.rules_only || !self.written_from_source(node_id) || self.source_starts_blank(node_id) {
+                    return self.render_node(node_id, ctx, out);
                 }
-                self.render_node(node_id, ctx, out)
+                let prefix = self.prefix_of(node_id, side, ctx)?;
+                out.push(&prefix);
+                // D122 : la priorité que le parent écrit par sa règle lui donne (`(c == t) & r` : la comparaison existante, recopiée, entre
+                // parenthèses) ; et un nœud sur plusieurs lignes écrit à une autre indentation que la sienne : ses lignes suivent
+                let wrap = self.needs_parens(node_id, ctx)?;
+                let reindent = self.reindent_of(node_id, &prefix);
+                let previous = if reindent.is_some() { std::mem::replace(&mut out.reindent, reindent) } else { out.reindent.clone() };
+                if wrap {
+                    out.push("(");
+                }
+                let result = self.render_node(node_id, ctx, out);
+                if wrap {
+                    out.push(")");
+                }
+                out.reindent = previous;
+                result
             }
             Sink::Trace(tokens) => {
                 if self.is_leaf(node_id, side)? {
@@ -1324,6 +1376,52 @@ impl<'t> Renderer<'t> {
                 Ok(())
             }
         }
+    }
+
+    /// needs_parens — Ce qu'elle fait (D122) : vrai si un nœud existant, recopié sous un parent écrit par sa règle, doit être entouré de
+    /// parenthèses : sa priorité (son gabarit, lu sur la base) est sous celle que le parent lui donne, et son texte source n'est pas déjà
+    /// entre parenthèses (`(a, b)` d'un n-uplet).
+    fn needs_parens(&self, node_id: NodeId, ctx: &Ctx) -> Result<bool, TakalayaError> {
+        let Some(template) = self.template_of(node_id, Side::Base)? else { return Ok(false) };
+        let frame = Frame { node: node_id, side: Side::Base, ctx, default_prec: 0, own_prec: None, element: None };
+        let Some(own_prec) = self.own_precedence(&template.pieces, &frame) else { return Ok(false) };
+        if ctx.prec <= own_prec {
+            return Ok(false);
+        }
+        let Some((start, end)) = self.span_in_file(self.base_key(node_id)) else { return Ok(false) };
+        Ok(!wrapped_in_parens(&self.source[start as usize..end as usize]))
+    }
+
+    /// reindent_of — Ce qu'elle fait (D122) : l'indentation d'un nœud existant sur plusieurs lignes que le parent écrit ailleurs (le
+    /// dernier morceau de blancs de `prefix`, après son saut de ligne) que là où il était (l'indentation de sa ligne dans la source), avec
+    /// les étendues protégées : les feuilles sur plusieurs lignes qu'il contient (un littéral entre triples guillemets).
+    fn reindent_of(&self, node_id: NodeId, prefix: &str) -> Option<Reindent> {
+        let new = prefix.rsplit_once('\n')?.1.to_string();
+        let (start, end) = self.span_in_file(self.base_key(node_id))?;
+        let old = self.line_indent(start);
+        if old == new || !self.source[start as usize..end as usize].contains('\n') {
+            return None;
+        }
+        let mut protected = Vec::new();
+        let mut stack = vec![self.base_key(node_id)];
+        let mut seen = FxHashSet::default();
+        while let Some(current_node_id) = stack.pop() {
+            if !seen.insert(current_node_id) || seen.len() > GUARD * 16 {
+                continue;
+            }
+            let targets = self.targets_of(current_node_id, Side::Base);
+            let children: Vec<NodeId> = targets.values().flatten().map(|&(_, child_node_id)| child_node_id).filter(|&child_node_id| {
+                self.span_in_file(child_node_id).is_some_and(|(child_start, child_end)| start <= child_start && child_end <= end)
+            }).collect();
+            if children.is_empty() && current_node_id != self.base_key(node_id)
+                && let Some((leaf_start, leaf_end)) = self.span_in_file(current_node_id)
+                && self.source[leaf_start as usize..leaf_end as usize].contains('\n')
+            {
+                protected.push((leaf_start, leaf_end));
+            }
+            stack.extend(children);
+        }
+        Some(Reindent { old, new, protected })
     }
 
     /// written_from_source — Ce qu'elle fait : vrai si `render_node` écrira ce nœud par son texte source tel quel (un nœud existant, ou
@@ -1662,7 +1760,12 @@ impl<'t> Renderer<'t> {
                 && !self.source_starts_blank(node_a)
                 && !self.source_starts_blank(node_b)
             {
-                separators.push((end_a, text.clone(), self.source[end_a as usize..start_b as usize].to_string()));
+                // seulement une forme du même texte (les mêmes caractères, aux blancs près) : entre `self` et `*args`, la source dit
+                // `, *` (l'étoile est dans la règle du paramètre, hors de son étendue) — ce n'est pas la forme de `, `
+                let form = &self.source[end_a as usize..start_b as usize];
+                if same_but_blanks(form, text) {
+                    separators.push((end_a, text.clone(), form.to_string()));
+                }
             }
         }
         let anchors = longest_common(&base_children.iter().map(|&(_, node_id, _, _)| node_id).collect::<Vec<_>>(), &version_children.iter().map(|&(_, node_id)| node_id).collect::<Vec<_>>());
@@ -1781,31 +1884,82 @@ impl<'t> Renderer<'t> {
         // le morceau réécrit : un texte du gabarit égal à celui de la base au même bord garde le texte source de ce bord (la parenthèse
         // d'un n-uplet, que le gabarit ne trace pas : `[(r(c), n) for …]` dont la première partie change) ; un texte du milieu égal à un
         // texte de la base garde le sien ; sinon la forme des séparateurs (D121)
+        // une partie retirée écrite entre parenthèses dans la source (`(c == t).sum`), parenthèses que le gabarit n'écrit pas : elles sont
+        // les siennes, pas celles du nœud ; le morceau ne les garde pas (la partie neuve écrit les siennes, D122)
+        let bytes = self.source.as_bytes();
+        let wrapped = |index: usize| -> bool {
+            self.span_in_file(removed[index].0).is_some_and(|(start, end)| {
+                start > source_from && (end as usize) < bytes.len() && end < source_to
+                    && bytes[start as usize - 1] == b'(' && bytes[end as usize] == b')'
+                    && !base_texts[index].ends_with('(') && !base_texts[index + 1].starts_with(')')
+            })
+        };
         let slot = |index: usize| -> (u32, u32) {
-            let from = if index == 0 { source_from } else { self.span_in_file(removed[index - 1].0).map(|(_, end)| end).unwrap_or(source_from) };
-            let to = if index == removed_count { source_to } else { self.span_in_file(removed[index].0).map(|(start, _)| start).unwrap_or(source_to) };
+            let mut from = if index == 0 { source_from } else { self.span_in_file(removed[index - 1].0).map(|(_, end)| end).unwrap_or(source_from) };
+            let mut to = if index == removed_count { source_to } else { self.span_in_file(removed[index].0).map(|(start, _)| start).unwrap_or(source_to) };
+            if index > 0 && wrapped(index - 1) {
+                from += 1;
+            }
+            if index < removed_count && wrapped(index) {
+                to -= 1;
+            }
             (from, to.max(from))
         };
-        let forms: Vec<Written> = version_texts
-            .iter()
-            .enumerate()
-            .map(|(index, text)| {
-                let same_slot = if index == 0 {
-                    Some(0)
-                } else if index == inserted_count {
-                    Some(removed_count)
-                } else {
-                    (1..removed_count).find(|&base_index| base_texts[base_index] == *text)
-                };
-                match same_slot {
-                    Some(base_index) if base_texts[base_index] == *text => {
-                        let (from, to) = slot(base_index);
-                        Written::Source(from, to)
-                    }
-                    _ => separator_form(text),
+        // quand rien n'est retiré, le morceau n'a qu'un texte source (le premier bord est aussi le dernier) : il n'est recopié qu'une fois
+        let mut source_used = vec![false; removed_count + 1];
+        // un bord touché par une partie retirée faite de blancs (des lignes vides, D107) : son texte source est vide, les blancs sont dans
+        // la partie ; le texte du gabarit y reste
+        for (index, used) in source_used.iter_mut().enumerate() {
+            let blank_before = index > 0 && self.source_starts_blank(removed[index - 1].0);
+            let blank_after = index < removed_count && self.source_starts_blank(removed[index].0);
+            *used = blank_before || blank_after;
+        }
+        let mut forms: Vec<Written> = Vec::with_capacity(version_texts.len());
+        for (index, text) in version_texts.iter().enumerate() {
+            let same_slot = if index == 0 {
+                Some(0)
+            } else if index == inserted_count {
+                Some(removed_count)
+            } else {
+                (1..removed_count).find(|&base_index| base_texts[base_index] == *text)
+            };
+            if let Some(base_index) = same_slot
+                && base_texts[base_index] == *text
+                && !source_used[base_index]
+            {
+                source_used[base_index] = true;
+                let (from, to) = slot(base_index);
+                forms.push(Written::Source(from, to));
+                continue;
+            }
+            // un bord dont la source porte plus que le gabarit (la parenthèse fermante d'un n-uplet `(a,)` qui reçoit `b`) : ce surplus
+            // reste, autour du texte écrit
+            let mut form = match separator_form(text) {
+                Written::Text(form) => form,
+                Written::Source(..) => text.clone(),
+            };
+            if index == 0 && !source_used[0] {
+                let (from, to) = slot(0);
+                if let Some(extra) = self.source[from as usize..to as usize].strip_suffix(base_texts[0].as_str())
+                    && !extra.is_empty()
+                    && only_brackets_or_blanks(extra)
+                {
+                    source_used[0] = true;
+                    form.insert_str(0, extra);
                 }
-            })
-            .collect();
+            }
+            if index == inserted_count && !source_used[removed_count] {
+                let (from, to) = slot(removed_count);
+                if let Some(extra) = self.source[from as usize..to as usize].strip_prefix(base_texts[removed_count].as_str())
+                    && !extra.is_empty()
+                    && only_brackets_or_blanks(extra)
+                {
+                    source_used[removed_count] = true;
+                    form.push_str(extra);
+                }
+            }
+            forms.push(Written::Text(form));
+        }
         self.synthesize(&forms, &inserted, false, out)
     }
 
@@ -1872,6 +2026,38 @@ impl<'t> Renderer<'t> {
         self.render_node(node_id, &ctx, &mut out)?;
         Ok(out.text.strip_prefix('\n').unwrap_or(&out.text).to_string())
     }
+}
+
+/// same_but_blanks — Ce qu'elle fait (D121) : vrai si les deux textes ont les mêmes caractères hors blancs, dans le même ordre (`,\n    `
+/// est une forme de `, ` ; `, *` n'en est pas une).
+fn same_but_blanks(left: &str, right: &str) -> bool {
+    left.chars().filter(|character| !character.is_whitespace()).eq(right.chars().filter(|character| !character.is_whitespace()))
+}
+
+/// only_brackets_or_blanks — Ce qu'elle fait (D122) : vrai si le texte n'est fait que de blancs, de parenthèses, crochets, accolades.
+fn only_brackets_or_blanks(text: &str) -> bool {
+    text.chars().all(|character| character.is_whitespace() || "()[]{}".contains(character))
+}
+
+/// wrapped_in_parens — Ce qu'elle fait (D122) : vrai si le texte commence par `(` et que cette parenthèse se ferme au dernier caractère.
+fn wrapped_in_parens(text: &str) -> bool {
+    if !text.starts_with('(') || !text.ends_with(')') {
+        return false;
+    }
+    let mut depth = 0usize;
+    for (at, character) in text.char_indices() {
+        match character {
+            '(' => depth += 1,
+            ')' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return at == text.len() - 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 /// without_trailing — Ce qu'elle fait : la suite de morceaux sans `suffix` à la fin de son dernier texte (s'il y est).

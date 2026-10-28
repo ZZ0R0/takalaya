@@ -2892,3 +2892,32 @@ par ligne (`f(\n    a,\n    b\n)`, un dictionnaire, des paramètres) qui reçoit
 source gardée) ; le `return a` de `f` rangé dans une fonction neuve `g` de `f` : `    def g():\n        return a`. **Mesures** (Cortex) :
 CommitPackFT, fichiers rejoués par les seules opérations 22 987 → 25 424 sur 35 094 ; git 77 → 91 sur 331. **Codé** : `render.rs`
 (`block_indent`, `hybrid` : `separators`, `emit_region`, `Written`, `write_form`).
+
+## D122 — Un nœud existant écrit sous un parent neuf : sa priorité, son indentation ; un bord réécrit garde ce que la source y ajoute `✅` · codé (28 octobre 2026)
+
+**Les défauts, mesurés** (le rendu par les seules opérations du jeu de modifications de Cortex, comparé à l'arbre `ast` du texte
+d'après) : avant D121–D122, **2 122 fichiers de CommitPackFT sur 35 094 et 72 sur 331 de git ne se relisaient pas** (une erreur de
+syntaxe), 208 et 7 avaient un autre sens. Les classes :
+1. **la priorité d'une partie existante** : `int(((c == t) & r).sum())` — le `&` neuf est écrit par sa règle, la comparaison existante
+   recopiée sans ses parenthèses (son étendue ne les contient pas) : `c == t & r`, un autre programme ;
+2. **un bloc déplacé** : un `for` existant rangé sous un `si` neuf garde l'indentation de ses lignes intérieures (`for k in m:` à 8
+   espaces, `p(k)` toujours à 8) : 1 514 « bloc indenté attendu » sur CommitPackFT ;
+3. **un bord réécrit** : `(a,)` + `b` perdait la parenthèse fermante (`(a, b`), `(g,)` dans un appel aussi ; les parenthèses d'une partie
+   retirée (`(c == t).sum` → `((c == t) & r).sum`) étaient gardées en plus de celles de la partie neuve.
+
+**La règle.**
+1. Un nœud existant recopié sous un parent écrit par sa règle est entouré de parenthèses si sa priorité (son gabarit, lu sur la base) est
+   sous celle que le parent lui donne et que son texte n'est pas déjà entre parenthèses.
+2. Un nœud existant sur plusieurs lignes écrit à une autre indentation que celle de sa ligne dans la source : chaque ligne recopiée qui
+   commence par l'ancienne indentation reçoit la nouvelle, sauf à l'intérieur d'une feuille sur plusieurs lignes (une chaîne entre triples
+   guillemets garde sa valeur).
+3. Dans un morceau réécrit : au bord, ce que la source porte en plus du gabarit, s'il n'est fait que de blancs et de parenthèses, crochets,
+   accolades, reste autour du texte écrit (une fois) ; les parenthèses qui entourent exactement une partie retirée (et que le gabarit
+   n'écrit pas) ne sont pas gardées ; un bord touché par une partie retirée faite de blancs (D107) garde le texte du gabarit.
+4. (D121, précisé) une forme source n'est prise pour un séparateur que si elle a les mêmes caractères hors blancs (`, *` entre `self` et
+   `*args` n'est pas une forme de `, ` : l'étoile est dans la règle du paramètre, hors de son étendue).
+
+**Exemple** (T11.59) : `f` (paramètres sur trois lignes) rangée dans une fonction neuve `h` → `def h():\n    def f(\n        a,\n
+b,\n    ):\n        return a`. **Mesures** (Cortex, rendu par les seules opérations) : CommitPackFT identiques au texte d'après
+22 987 → 25 839, erreurs de syntaxe 2 122 → 384, autre sens 208 → 125 ; git identiques 77 → 92, erreurs 72 → 3, autre sens 7 → 9.
+**Codé** : `render.rs` (`emit`, `needs_parens`, `reindent_of`, `Out::copy`, `emit_region`).
