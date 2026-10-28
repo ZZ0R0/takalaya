@@ -718,6 +718,9 @@ racines), T11.66 (ignoré : les deux sur la base à deux calques de Cortex). Pon
 - [x] Pas 15 (D109 à D116) : `cargo test` 184 verts, 16 ignorés ; clippy 0 avec et sans `--features python` ; `test_takalaya.py`
       14/14 ; Cortex `poc/tests -k "code_python or reflexion or pilote"` (au commit HEAD, `.so` de la branche) : mêmes résultats qu'avec le
       `.so` installé — le 28 octobre 2026.
+- [x] Pas 19 (D133, D134) : `cargo test` 197 verts, 19 ignorés ; clippy 0 avec et sans `--features python` ; `test_takalaya.py`
+      16/16 ; T11.34, T11.44, T2.19, T8.7, T5.7 en alternance avec `8792818`, trois passes : dans le bruit ; T11.66 sur la base à deux
+      calques de Cortex : 491 043 ids rendus identiques par l'archive et la base chargée — le 28 octobre 2026.
 - [x] D61 à D73 dans `SPECS-A-CADRER.md`, avec les mesures avant / après de D61 (trois binaires en alternance).
 - [ ] La bascule de Cortex (les `.rkyv` d'avant le pas 1 ne se relisent plus ; le module V3 n'est pas installé dans `Cortex/.venv`) :
       à faire au moment convenu avec l'utilisateur — un entraînement tournait sur les bases actuelles le 27 octobre au soir.

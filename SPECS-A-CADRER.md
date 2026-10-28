@@ -3204,9 +3204,12 @@ gardé, et le pont refuse un numéro de version (`Archive.render_rules(n, v)` l�
 Paule}` de gabarit `{sujet} = {valeur}` : l'archive rend `my sister = Paule` ; pour chaque id, `render_rules` et `render_node` de
 l'archive rendent ce que rend la base chargée (le même texte ou la même erreur). **Sur la base réelle** (T11.66, ignoré) : les 491 043 ids
 rendus par les deux, **identiques** (489 403 textes, 1 640 refus `NoText`) ; une ligne de fait (20 666 composés sans étendue rendus sur une
-ligne) : 2,9 µs sur la base chargée, 4,7 µs sur l'archive. **Le chemin existant** : `render_rules` de tous les ids de la base chargée,
-avant / après (même machine, en alternance) : 21,76 / 22,12 s, 21,91 s / — (voir le rapport de Cortex
-`docs/rapports-agents/2026-10-28-takalaya-lectures-plan2.md`).
+ligne) : 2,9 µs sur la base chargée, 4,7 µs sur l'archive. **Le chemin existant** : `render_rules` de tous les ids de la base chargée et
+`render_node` d'un id sur cinq, l'ancien (8792818) et le neuf lancés en même temps sur deux cœurs, trois passes : neuf / ancien 1,011,
+1,015, 1,011 et 1,006, 1,015, 1,014 ; l'ancien contre lui-même dans les mêmes conditions : 1,013 et 1,023 — dans le bruit. Par le pont
+Python : une ligne de fait (les 484 du calque `résultats pytest`) 4,7 µs sur la base chargée, 6,1 µs sur l'archive ; `root_calques`
+4,8 ms / 3,8 ms, contre 128 / 151 ms pour le parcours des ids en Python. Rapport : Cortex
+`docs/rapports-agents/2026-10-28-takalaya-lectures-plan2.md`.
 
 ## D134 — Les calques racines : `root_calques` `✅` · codé (28 octobre 2026)
 
