@@ -2400,3 +2400,48 @@ l'appel : un autre fil qui voudrait écrire dans la même base reçoit l'erreur 
 **Mesuré.** Un fil Python qui compte pendant `save` puis `load` d'une base de 160 000 liens avance, rapporté à ce qu'il ferait libre :
 avant D99, 4 à 19 % (il ne tourne que dans les tranches de 5 ms autour de l'appel) ; après, 72 à 104 %. `test_gil_relache` (Python)
 exige plus de 35 % ; il échoue avec le module d'avant (6,7 % et 3,9 %).
+
+## D100 — `occurrence_in` vérifie une fois `✅` · codé (28 octobre 2026)
+
+**Le défaut** (l'audit §2.7, vérifié après D79–D91) : `occurrence_in` vérifiait le calque, le fichier et les règles, puis appelait
+`compound_in`, qui revérifiait le calque et les règles sur les mêmes parties plus `octet` — un rôle du noyau que `check_compound_rules`
+saute (`is_kernel`) : le même verdict, une seconde fois ; et les parties étaient recopiées deux fois. Les règles, elles, sont déjà en cache
+depuis D86.
+
+**La règle.** Une vérification ; un seul tableau de parties (`octet`, puis `dans` ajoutés) ; `compound` directement.
+
+**Mesuré** (T11.34 : 200 000 occurrences dans un calque à schéma `schéma:python`, alternance) : 3,8 → 3,4 µs, 4,4 → 4,2 µs, 9,3 → 8,2 µs
+par appel selon la charge (−5 à −12 %). Le reste du coût est le travail lui-même (le nombre de l'octet interné et déclaré, le
+hash-consing, la projection). Empreinte de toutes les arêtes et des étendues égale avant et après (`a7bb5274cd9b039d`).
+
+## D101 — Les écritures par lots au pont Python : `event_batch`, `accumulate_batch` `✅` · codé (28 octobre 2026)
+
+**Mesuré d'abord.** L'écrivain de l'ingestion de Cortex (`vers_takalaya.py::appliquer`) fait quatre traversées du pont par événement
+(`allocated`, `event`, `allocated`, `add_provenance`) et une par lien. Une ingestion réelle ne peut pas tourner sur le module V3 sans
+modifier Cortex (la bascule n'est pas faite) : la mesure est faite sur un flux de même forme (400 000 événements de 2 à 4 parties, une
+provenance par document de 40 ; 1 000 000 de liens), un à un comme l'écrivain de Cortex, puis par lots (un appel par document, 200 liens
+par appel). Événements : 7,84 → 5,36 µs puis 5,56 → 4,83 µs (−13 à −32 %) ; liens : 0,89 → 0,61 µs (−31 %). Les deux bases sont
+identiques octet pour octet.
+
+**La règle.** `event_batch([(verbe, parties, document ou None), …])` rend, par événement, `(id ou None, neuf, message du refus ou None)` :
+les mêmes écritures, dans le même ordre, que `allocated` / `event` / `allocated` / `add_provenance` un à un ; un refus n'arrête pas les
+suivants. `accumulate_batch([(source, rôle, cible, compte), …])` rend, par lien, rien ou le message du refus. Rien ne change pour les
+appelants actuels. Gain attendu sur la passe C entière : moins que ces chiffres (78 % du temps de l'écrivain est dans la préparation
+Python, l'audit §3.2). Test Python `test_ecritures_par_lots` (mêmes rendus, mêmes octets que un à un).
+
+## D102 — `matching` ne liste que la contrainte la plus petite `✅` · codé (28 octobre 2026)
+
+**Le défaut.** `matching` construisait, triait et dédoublonnait la liste complète de CHAQUE contrainte avant d'intersecter : la contrainte
+`kind = direct` listait les 57 842 événements du verbe et cherchait les groupes de chacun. La nuit l'appelle environ 6 000 fois
+(`motifs`), Cortex à chaque requête.
+
+**La règle.** La contrainte de départ est celle dont les tranches sont les plus courtes (la tranche (famille, rôle) de la table entrante
+du nœud, plus sa tranche `kind` en famille des structures) ; seule sa liste est construite (comme avant). Chaque autre contrainte se teste
+sur le candidat : l'arête (famille, rôle, nœud), ou en famille des structures une arête (famille, rôle, g) vers un groupe g de tête le nœud.
+C'est l'appartenance à la liste de cette contrainte, lue par le miroir. Le résultat est l'intersection triée par id, la même quelle que soit
+la contrainte de départ. `Memory::matching_by_lists` garde l'ancienne forme ; en debug, chaque `matching` lui est comparé (toute la suite de
+tests). L'archive fait de même (`slice_count` : une tranche comptée par deux recherches binaires).
+
+**Mesuré** (base à moyeux, 600 000 événements ; `matching(direct, agent: notion riche)`, 129 composés) : base chargée 2,5 → 0,27 à
+0,29 ms ; archive 3,1 → 0,09 ms ; T2.19 matching 215 à 290 → 81 µs ; la nuit à 200 000 événements 7,9 → 6,6 s, empreinte MOY.3 égale.
+T8.25 : base chargée = archive sur la tête et chaque partie de chaque composé, avec et sans interdit.

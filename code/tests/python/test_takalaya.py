@@ -381,6 +381,39 @@ def test_rendu():
     _, d, f = m.span(reposer)
     assert m.source(fichier) == attendu and attendu.encode()[d:f].decode() == "- laisser reposer"
 
+def test_ecritures_par_lots():
+    # D101 : event_batch et accumulate_batch écrivent la même base que les appels un à un (octet pour octet), et rendent les refus
+    def remplir(par_lots):
+        m = tk.Takalaya("fr", **FAMILIES)
+        agent, patient, assoc = m.role("agent"), m.role("patient"), m.role("assoc")
+        build, army, dam, cat = m.intern("build"), m.intern("army"), m.intern("dam"), m.intern("cat")
+        doc = m.intern_in("doc", "d1")
+        evenements = [(build, [(agent, army), (patient, dam)], doc), (build, [(agent, army), (patient, dam)], None), (build, [(agent, 999_999)], doc), (build, [(agent, cat)], doc)]
+        liens = [(army, assoc, dam, 2), (cat, assoc, cat, 1), (dam, assoc, army, 1)]
+        if par_lots:
+            rendus, refus = m.event_batch(evenements), m.accumulate_batch(liens)
+        else:
+            rendus, refus = [], []
+            for verbe, parties, d in evenements:
+                avant = m.allocated()
+                try:
+                    e = m.event(verbe, parties)
+                except Exception as erreur:
+                    rendus.append((None, False, str(erreur))); continue
+                if d is not None: m.add_provenance(e, d)
+                rendus.append((e, m.allocated() != avant, None))
+            for lien in liens:
+                try: m.accumulate(*lien); refus.append(None)
+                except Exception as erreur: refus.append(str(erreur))
+        p = os.path.join(tempfile.gettempdir(), f"takalaya_py_lots_{par_lots}.rkyv"); m.save(p)
+        octets = open(p, "rb").read(); os.remove(p)
+        return rendus, refus, octets
+    un_a_un, lots = remplir(False), remplir(True)
+    assert un_a_un == lots, (un_a_un[:2], lots[:2])
+    rendus, refus, _ = lots
+    assert rendus[0][1] and not rendus[1][1] and rendus[0][0] == rendus[1][0] and rendus[2][0] is None and rendus[2][2] and rendus[3][1]
+    assert refus[0] is None and refus[1] and refus[2] is None
+
 def test_gil_relache():
     # D99 : pendant save et load, le GIL est relâché : un autre fil Python avance d'au moins 35 % de ce qu'il ferait libre.
     # Mesuré le 28 octobre : avant D99, 4 à 19 % (il ne tourne que dans les tranches de 5 ms autour de l'appel) ; après, 72 à 104 %.
@@ -406,4 +439,4 @@ def test_gil_relache():
     arret.set(); fil.join(); os.remove(p)
     assert all(part > 0.35 for part in parts), parts
 
-for t in (t10_01, t10_02, t10_03, t10_04_scope, t10_05_walk, t10_10, test_archive, test_calques, test_occurrences_et_portee, test_regles_recette, test_rendu, test_gil_relache): t(); print(t.__name__, "ok")
+for t in (t10_01, t10_02, t10_03, t10_04_scope, t10_05_walk, t10_10, test_archive, test_calques, test_occurrences_et_portee, test_regles_recette, test_rendu, test_ecritures_par_lots, test_gil_relache): t(); print(t.__name__, "ok")

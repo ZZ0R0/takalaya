@@ -109,6 +109,11 @@ fn prose_to_py(prose: Prose) -> HashMap<&'static str, u32> {
 }
 
 /// La classe Python : la façade, dans une struct-tuple.
+/// Un événement de `event_batch` (D101) : (verbe, parties, document de provenance ou rien).
+type BatchEvent = (u32, Vec<(u32, u32)>, Option<u32>);
+/// Ce que `event_batch` rend pour un événement : (l'id ou rien, vrai si le composé est neuf, le message d'un refus).
+type BatchEventResult = (Option<u32>, bool, Option<String>);
+
 #[pyclass(name = "Takalaya")]
 pub struct PyTakalaya(Takalaya);
 
@@ -309,6 +314,40 @@ impl PyTakalaya {
     /// À quoi ça sert : la façade.
     fn event(&mut self, verb: u32, parts: Vec<(u32, u32)>) -> PyResult<u32> {
         Ok(self.0.event(verb, &parts)?)
+    }
+    /// event_batch — À quoi ça sert (D101) : l'écrivain de l'ingestion de Cortex en un appel par document au lieu de quatre par événement
+    /// (`allocated`, `event`, `allocated`, `add_provenance`).
+    /// Exemple : `m.event_batch([(build, [(agent, army)], doc), (eat, [(agent, cat)], None)])` rend `[(e1, True, None), (e2, True, None)]` ;
+    /// un événement refusé rend `(None, False, "message du refus")` et les suivants sont écrits.
+    /// Ce qu'elle fait : pour chaque (verbe, parties, document) dans l'ordre : `allocated()` avant, `event(verbe, parties)` ; écrit :
+    /// l'id, vrai si `allocated()` a bougé (un composé neuf), la provenance si un document est donné ; refusé : rien, le message. Les
+    /// mêmes écritures, dans le même ordre, que les appels un à un : la même base.
+    fn event_batch(&mut self, events: Vec<BatchEvent>) -> Vec<BatchEventResult> {
+        events
+            .into_iter()
+            .map(|(verb, parts, doc)| {
+                let allocated_before = self.0.allocated();
+                match self.0.event(verb, &parts) {
+                    Ok(event_node_id) => {
+                        if let Some(doc_node_id) = doc {
+                            self.0.add_provenance(event_node_id, doc_node_id);
+                        }
+                        (Some(event_node_id), self.0.allocated() != allocated_before, None)
+                    }
+                    Err(error) => (None, false, Some(error.to_string())),
+                }
+            })
+            .collect()
+    }
+    /// accumulate_batch — À quoi ça sert (D101) : les liens de profil d'un document en un appel (`accumulate` un à un : un appel par lien).
+    /// Exemple : `m.accumulate_batch([(army, agent, build, 1), (cat, agent, cat, 1)])` rend `[None, "lien réflexif"]` : le premier est
+    /// écrit, le second refusé, comme par `accumulate`. Ce qu'elle fait : `accumulate(source, rôle, cible, compte)` pour chaque lien, dans
+    /// l'ordre ; rend, par lien, rien s'il est écrit, sinon le message du refus.
+    fn accumulate_batch(&mut self, links: Vec<(u32, u32, u32, u32)>) -> Vec<Option<String>> {
+        links
+            .into_iter()
+            .map(|(source, role, target, count)| self.0.accumulate(source, role, target, count).err().map(|error| error.to_string()))
+            .collect()
     }
     /// group — Exemple : `m.group(mouse, [(attribut, blue)])`. Ce qu'elle fait : `Ok(self.0.group(noun, &parts)?)`. À quoi ça sert : la façade.
     fn group(&mut self, noun: u32, parts: Vec<(u32, u32)>) -> PyResult<u32> {

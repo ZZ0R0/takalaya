@@ -41,7 +41,9 @@ cargo test --release --test moyeux -- --ignored --nocapture --test-threads=1    
 - [x] **Pas 7 — `save` dans le fichier, `load` sans copie (D98) ; le GIL relâché (D99)** : pic de `save` +232 → +25 Mo, octets
       identiques (`cmp`) ; pic de `load` +666 → +462 Mo ; un fil Python avance pendant `save` / `load` (4–19 % → 72–104 %).
       `closests(k)` au pont : D95. Les lectures par lots : voir le pas 8.
-- [ ] Pas 8 — les autres trouvailles mesurées (`matching` sur un moyeu ; l'API d'écriture par lots ; `occurrence_in`).
+- [x] **Pas 8 — les trouvailles mesurées** : `occurrence_in` vérifie une fois (D100, −5 à −12 %) ; `event_batch` et
+      `accumulate_batch` au pont (D101, −13 à −32 % sur l'appel, bases identiques) ; `matching` ne liste que la contrainte la plus petite
+      (D102 : 2,5 → 0,28 ms sur un moyeu, archive 3,1 → 0,09 ms ; la nuit 7,9 → 6,6 s).
 
 ## Ce que ça change pour Cortex
 

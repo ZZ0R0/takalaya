@@ -964,7 +964,7 @@ impl Takalaya {
     /// déplacée par un `fold_into` dont l'octet de naissance est réutilisé).
     /// Ce qu'elle fait : 1. les refus de calque, d'étendue et de règles ; 2. si le nombre de l'octet existe déjà et qu'un composé de
     /// cette forme à cet octet existe (`find`), son étendue doit être celle-ci ; 3. le nombre (`number`, D45), les parties plus
-    /// `(OCTET, nombre)`, `compound_in` ; 4. l'étendue d'un composé neuf (`Memory::set_span`) ; 5. rend l'id.
+    /// `(OCTET, nombre)` et `(DANS, calque)`, `compound` (D100 : les vérifications de `compound_in` sont celles de l'étape 1) ; 4. l'étendue d'un composé neuf (`Memory::set_span`) ; 5. rend l'id.
     pub fn occurrence_in(
         &mut self,
         calque_node_id: NodeId,
@@ -981,20 +981,24 @@ impl Takalaya {
         }
         self.check_compound(calque_node_id, head_node_id, parts)?;
         let start_text = start.to_string();
+        let mut occurrence_parts = Vec::with_capacity(parts.len() + 2);
+        occurrence_parts.extend_from_slice(parts);
         if let Some(existing_octet_node_id) = self.id(&start_text) {
-            let mut existing_parts = parts.to_vec();
-            existing_parts.push((OCTET, existing_octet_node_id));
-            existing_parts.push((DANS, calque_node_id));
-            if let Some(existing_node_id) = self.find(head_node_id, &existing_parts)
+            occurrence_parts.push((OCTET, existing_octet_node_id));
+            occurrence_parts.push((DANS, calque_node_id));
+            if let Some(existing_node_id) = self.find(head_node_id, &occurrence_parts)
                 && self.memory.span(existing_node_id) != Some((file_calque_node_id, start, end))
             {
                 return Err(TakalayaError::OccurrenceTaken { node: existing_node_id, start });
             }
+            occurrence_parts.truncate(parts.len());
         }
         let octet_node_id = self.number(&start_text)?;
-        let mut occurrence_parts = parts.to_vec();
         occurrence_parts.push((OCTET, octet_node_id));
-        let (node_id, created) = self.compound_in(calque_node_id, head_node_id, &occurrence_parts, 1)?;
+        occurrence_parts.push((DANS, calque_node_id));
+        // D100 : `compound`, pas `compound_in` : le calque et les règles sont déjà vérifiés ci-dessus ; `compound_in` les revérifiait sur
+        // les mêmes parties plus `octet`, un rôle du noyau que les règles sautent (`is_kernel`) — le même verdict, une seconde fois.
+        let (node_id, created) = self.compound(head_node_id, &occurrence_parts, 1)?;
         if created {
             self.memory.set_span(node_id, file_calque_node_id, start, end);
         }

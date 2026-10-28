@@ -233,6 +233,12 @@ fn moyeux_lectures() {
     assert_eq!(sources_top, all_live[..200]);
     println!("MOY.1 closests_top(entité riche, 5) : chargée {top_loaded:?} ; archive {top_archived:?} ; sources_all_top(direct, 200) : chargée {sources_top_loaded:?} ; archive {sources_top_archived:?}");
 
+    // matching sur un moyeu : les événements de direct dont l'agent est la notion riche (`motifs` de la nuit, les requêtes de Cortex)
+    let (match_loaded, match_live) = timed(21, || loaded.matching(Some(hubs.direct), &[(hubs.agent, hubs.rich_entity)], &[], &[]));
+    let (match_archived, match_archive) = timed(21, || archive.matching(Some(hubs.direct), &[(hubs.agent, hubs.rich_entity)], &[], &[]));
+    assert_eq!(match_live, match_archive);
+    println!("MOY.1 matching(direct, agent: entité riche) ({} composés) : chargée {match_loaded:?} ; archive {match_archived:?}", match_live.len());
+
     // les lectures ponctuelles d'un moyeu : la tête et les parties d'un événement de direct, les liens du lieu-moyeu
     let some_event = occ_live[occ_live.len() / 2];
     let (head_loaded, _) = timed(1001, || loaded.head(some_event));

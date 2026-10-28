@@ -72,6 +72,12 @@ fn family_entries<A>(entries: &ArchivedEntries<A>, family: u8) -> impl Iterator<
     famrole_range(entries, (family, 0), (family, NodeId::MAX))
 }
 
+/// slice_count — Ce qu'elle fait (D102) : le nombre d'arêtes de la tranche d'un (famille, rôle), par deux recherches binaires, sans les lire.
+fn slice_count<A>(entries: &ArchivedEntries<A>, famrole: (u8, NodeId)) -> usize {
+    let low = entries.partition_point(|entry| archived_family_role(&entry.0) < famrole);
+    low.max(entries.partition_point(|entry| archived_family_role(&entry.0) <= famrole)) - low
+}
+
 /// get — À quoi ça sert : une lecture ponctuelle : la valeur d'une clé dans une table archivée.
 /// Exemple : `get(table de guitare, Key::new(1, assoc, corde))` rend l'arête de compte 12 400.
 /// Ce qu'elle fait : une recherche binaire qui compare le triplet (famille, rôle, cible) de chaque entrée, reconverti en natif, à
@@ -364,26 +370,34 @@ impl ArchivedMemory {
             return Vec::new();
         }
         let layout = self.layout();
-        let mut candidate_sets: Vec<Vec<NodeId>> = constraints
-            .iter()
-            .map(|&(family, role_node_id, node_id)| {
-                let mut candidates = self.sources(node_id, family, role_node_id);
-                if family == layout.families.structure {
-                    for group_node_id in self.occurrences(node_id, layout.kind) {
-                        candidates.extend(self.sources(group_node_id, family, role_node_id));
-                    }
-                }
-                candidates.sort_unstable();
-                candidates.dedup();
-                candidates
-            })
-            .collect();
-        candidate_sets.sort_by_key(|candidates| candidates.len());
-        let (smallest_set, other_sets) = candidate_sets.split_first().unwrap();
-        smallest_set
-            .iter()
-            .copied()
-            .filter(|compound_node_id| other_sets.iter().all(|candidates| candidates.binary_search(compound_node_id).is_ok()))
+        let (structure, kind) = (layout.families.structure, layout.kind);
+        // D102 : la contrainte la plus petite construit sa liste ; les autres se testent sur chaque candidat (voir `Memory::matching`)
+        let slice_len = |node_id: NodeId, family: u8, role_node_id: NodeId| -> usize {
+            self.node_in(node_id).map(|entries| slice_count(entries, (family, role_node_id))).unwrap_or(0)
+        };
+        let estimate = |&(family, role_node_id, node_id): &(u8, NodeId, NodeId)| -> usize {
+            slice_len(node_id, family, role_node_id) + if family == structure { slice_len(node_id, structure, kind) } else { 0 }
+        };
+        let base_index = (0..constraints.len()).min_by_key(|&index| estimate(&constraints[index])).unwrap();
+        let (family, role_node_id, node_id) = constraints[base_index];
+        let mut candidates = self.sources(node_id, family, role_node_id);
+        if family == structure {
+            for group_node_id in self.occurrences(node_id, kind) {
+                candidates.extend(self.sources(group_node_id, family, role_node_id));
+            }
+        }
+        candidates.sort_unstable();
+        candidates.dedup();
+        let satisfies = |candidate: NodeId, &(family, role_node_id, node_id): &(u8, NodeId, NodeId)| -> bool {
+            self.has(candidate, family, role_node_id, node_id)
+                || (family == structure
+                    && self.node_out(candidate).is_some_and(|entries| {
+                        slice_entries(entries, (family, role_node_id)).any(|(key, _)| self.has(key.node, structure, kind, node_id))
+                    }))
+        };
+        candidates
+            .into_iter()
+            .filter(|&candidate| constraints.iter().enumerate().all(|(index, constraint)| index == base_index || satisfies(candidate, constraint)))
             .filter(|&compound_node_id| !forbidden.iter().any(|&(role_node_id, part_node_id)| self.has_part(compound_node_id, role_node_id, part_node_id)))
             .collect()
     }

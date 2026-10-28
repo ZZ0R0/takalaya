@@ -1461,3 +1461,42 @@ fn t11_24_tree_follows_text() {
     assert_eq!(e.t.compound_count(call), Some(1));
     assert_eq!(e.t.links_in_family(call, FAMILIES.stats, fonction).len(), 1);
 }
+
+/// T11.34 — perf (étape 12) : `occurrence_in` dans un calque à schéma (`schéma:python`, une règle par sorte), 200 000 occurrences
+/// distinctes dans un fichier de 400 000 octets : le temps par appel (l'audit : 8,5 µs par appel pendant `vers_v3`, deux vérifications
+/// de calque et de règles par appel). Lancer : `cargo test --release --test calques t11_34 -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn t11_34_perf_occurrence_in() {
+    let mut s = schemas();
+    let source: String = "x".repeat(400_000);
+    s.t.set_source(s.fichier, &source).unwrap();
+    let fonction_type = s.t.declare_type(s.python, "fonction_def").unwrap();
+    let count = 200_000u32;
+    let started = std::time::Instant::now();
+    let mut last = 0;
+    for start in 0..count {
+        last = s.t.occurrence_in(s.est_date, fonction_type, &[(s.parametre, s.x)], s.fichier, start * 2, start * 2 + 1).unwrap();
+    }
+    let elapsed = started.elapsed();
+    let again = s.t.occurrence_in(s.est_date, fonction_type, &[(s.parametre, s.x)], s.fichier, (count - 1) * 2, (count - 1) * 2 + 1).unwrap();
+    assert_eq!(again, last);
+    println!("T11.34 occurrence_in : {:?} par appel ({count} occurrences, {elapsed:?})", elapsed / count);
+    // l'empreinte de toutes les arêtes (sortantes et entrantes) et des étendues : pour comparer deux versions du moteur
+    let mut digest = 0xcbf2_9ce4_8422_2325u64;
+    let mut fold = |value: u64| {
+        for byte in value.to_le_bytes() {
+            digest = (digest ^ byte as u64).wrapping_mul(0x0100_0000_01b3);
+        }
+    };
+    for node_id in 1..s.t.allocated() {
+        for (key, edge) in s.t.memory().out(node_id).map(|a| a.iter().map(|(k, e)| (*k, e.count)).collect::<Vec<_>>()).unwrap_or_default() {
+            for value in [node_id as u64, key.family as u64, key.role as u64, key.node as u64, edge as u64] { fold(value); }
+        }
+        for (key, count) in s.t.memory().r#in(node_id).map(|a| a.iter().map(|(k, c)| (*k, *c)).collect::<Vec<_>>()).unwrap_or_default() {
+            for value in [node_id as u64, key.family as u64, key.role as u64, key.node as u64, count as u64] { fold(value); }
+        }
+        if let Some((file, begin, end)) = s.t.span(node_id) { for value in [file as u64, begin as u64, end as u64] { fold(value); } }
+    }
+    println!("T11.34 empreinte {digest:016x}");
+}

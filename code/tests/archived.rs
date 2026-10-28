@@ -387,6 +387,23 @@ fn t8_25_top_reads_are_the_head_of_full_reads() {
             assert_eq!(view.fold().closests_top(node_id, k), through_view, "vue, nœud {node_id}, k {k}");
         }
     }
+    // D102 : matching, base chargée (comparée en debug à l'ancienne forme par listes) = archive, sur la tête et chaque partie de chaque
+    // composé, et sur des contraintes de moyeu (la tête direct seule ; direct et un agent)
+    let loaded = Takalaya::load(&path).unwrap();
+    let direct = m.id("direct").unwrap();
+    let agent = m.vocabulary_id("agent").unwrap();
+    for node_id in 1..m.allocated() {
+        let Some(head) = m.head(node_id) else { continue };
+        for (role, part) in m.parts(node_id) {
+            assert_eq!(loaded.matching(Some(head), &[(role, part)], &[], &[]), archive.matching(Some(head), &[(role, part)], &[], &[]));
+            assert_eq!(loaded.matching(None, &[(role, part)], &[(agent, direct)], &[]), archive.matching(None, &[(role, part)], &[(agent, direct)], &[]));
+        }
+    }
+    for name in names.iter().take(50) {
+        let entity = m.id(name).unwrap();
+        assert_eq!(loaded.matching(Some(direct), &[(agent, entity)], &[], &[]), archive.matching(Some(direct), &[(agent, entity)], &[], &[]));
+    }
+    assert_eq!(loaded.matching(Some(direct), &[], &[], &[]).len(), loaded.occurrences(direct, takalaya::reserved::KIND).len());
     drop(archive);
     std::fs::remove_file(&path).ok();
 }

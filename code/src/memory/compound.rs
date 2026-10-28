@@ -422,21 +422,66 @@ impl Memory {
     /// Exemple (0 : la famille des structures de la base) : `matching(&[(0, 1, 56), (0, 60, 58)], &[])` rend `[61, 64]` ; `matching(&[(0, 59, 57)], &[])`
     /// rend `[61, 64]` (64 par le groupe 63) ; `matching(&[], &[])` rend `[]`.
     ///
-    /// Ce qu'elle fait :
+    /// Ce qu'elle fait (D102) :
     ///   1. si `constraints` est vide, rend une liste vide ;
-    ///   2. pour chaque contrainte (famille, rôle, nœud), construit la liste de ses candidats :
-    ///      a. `self.sources(nœud, famille, rôle)` ;
-    ///      b. si `famille == self.layout.families.structure` : pour chaque groupe de `self.occurrences(nœud, self.layout.kind)`,
-    ///      y ajoute `self.sources(groupe, famille, rôle)` ;
-    ///      c. trie la liste (`sort_unstable`) et retire les doublons (`dedup`) ;
-    ///   3. trie les listes par longueur, la plus courte d'abord (`sort_by_key(|liste| liste.len())`) ;
-    ///   4. garde les ids de la plus courte qui sont présents dans toutes les autres (`binary_search`, les listes sont triées) ;
-    ///   5. écarte ceux qui contiennent une paire de `forbidden` (`self.has_part(id, rôle, partie)`, écrit à l'étape 3 —
-    ///      en attendant, `self.has(id, self.layout.families.structure, rôle, partie)` fait la même chose) ;
-    ///   6. rend la liste.
-    ///
-    /// Idiome : `let (smallest, others) = candidate_sets.split_first().unwrap();` sépare la plus courte des autres.
+    ///   2. la contrainte de départ : celle dont l'estimation est la plus petite — la longueur de la tranche (famille, rôle) de la
+    ///      table entrante du nœud, plus, en famille des structures, celle de sa tranche `kind` (le nombre de ses groupes) ;
+    ///   3. sa liste de candidats, comme avant D102 : `self.sources(nœud, famille, rôle)`, plus, en famille des structures,
+    ///      `self.sources(groupe, famille, rôle)` pour chaque groupe de `self.occurrences(nœud, kind)` ; triée, sans doublon ;
+    ///   4. garde les candidats qui satisfont chaque autre contrainte, testée sur le candidat : il a l'arête (famille, rôle, nœud), ou
+    ///      (en famille des structures) une arête (famille, rôle, g) vers un groupe g de tête le nœud (`g →kind→ nœud`) — c'est
+    ///      l'appartenance à la liste de cette contrainte, lue par le miroir (une arête et son miroir sont écrits ensemble) ;
+    ///   5. écarte ceux qui contiennent une paire de `forbidden` (`self.has(id, structure, rôle, partie)`) ;
+    ///   6. rend la liste, triée par id : l'intersection, la même quelle que soit la contrainte de départ. En debug, elle est comparée
+    ///      à `matching_by_lists` (la forme d'avant D102).
     pub fn matching(
+        &self,
+        constraints: &[(u8, NodeId, NodeId)],
+        forbidden: &[(NodeId, NodeId)],
+    ) -> Vec<NodeId> {
+        if constraints.is_empty() {
+            return Vec::new();
+        }
+        let (structure, kind) = (self.layout.families.structure, self.layout.kind);
+        // D102 : seule la contrainte la plus petite (estimée par la longueur de ses tranches) construit sa liste ; les autres se testent
+        // sur chaque candidat, arête par arête : la même intersection triée, sans lister les 57 842 événements d'un verbe-moyeu
+        let slice_len = |node_id: NodeId, family: u8, role_node_id: NodeId| -> usize {
+            self.r#in(node_id).map(|adjacency| adjacency.slice(Key::famrole(family, role_node_id)).count()).unwrap_or(0)
+        };
+        let estimate = |&(family, role_node_id, node_id): &(u8, NodeId, NodeId)| -> usize {
+            slice_len(node_id, family, role_node_id) + if family == structure { slice_len(node_id, structure, kind) } else { 0 }
+        };
+        let base_index = (0..constraints.len()).min_by_key(|&index| estimate(&constraints[index])).unwrap();
+        let (family, role_node_id, node_id) = constraints[base_index];
+        let mut candidates = self.sources(node_id, family, role_node_id);
+        if family == structure {
+            for group in self.occurrences(node_id, kind) {
+                candidates.extend_from_slice(&self.sources(group, family, role_node_id));
+            }
+        }
+        candidates.sort_unstable();
+        candidates.dedup();
+        let satisfies = |candidate: NodeId, &(family, role_node_id, node_id): &(u8, NodeId, NodeId)| -> bool {
+            self.has(candidate, family, role_node_id, node_id)
+                || (family == structure
+                    && self.out(candidate).is_some_and(|adjacency| {
+                        adjacency.slice(Key::famrole(family, role_node_id)).any(|(key, _)| self.has(key.node, structure, kind, node_id))
+                    }))
+        };
+        let result: Vec<NodeId> = candidates
+            .into_iter()
+            .filter(|&candidate| constraints.iter().enumerate().all(|(index, constraint)| index == base_index || satisfies(candidate, constraint)))
+            .filter(|&id| !forbidden.iter().any(|&(role_node_id, node_id)| self.has(id, structure, role_node_id, node_id)))
+            .collect();
+        debug_assert_eq!(result, self.matching_by_lists(constraints, forbidden), "D102 : matching ≠ la forme par listes");
+        result
+    }
+
+    // dans impl Memory
+    /// matching_by_lists — À quoi ça sert : la forme d'avant D102, gardée comme référence (vérifiée en debug à chaque `matching`) :
+    /// la liste complète de chaque contrainte, triée, sans doublon, puis l'intersection en partant de la plus courte.
+    #[allow(dead_code)]
+    pub(crate) fn matching_by_lists(
         &self,
         constraints: &[(u8, NodeId, NodeId)],
         forbidden: &[(NodeId, NodeId)],
