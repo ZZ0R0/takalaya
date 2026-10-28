@@ -18,8 +18,14 @@ thiserror = "2"
 # sinon `cargo test` ne lie plus (l'éditeur de liens cherche libpython).
 pyo3 = { version = "0.29", features = ["extension-module"], optional = true }
 
+# D103 : un allocateur intégré au module, facultatif (le second audit, §1.4 : jemalloc par LD_PRELOAD donnait load −14 %, save −20 %).
+mimalloc = { version = "0.1", optional = true, default-features = false }
+tikv-jemallocator = { version = "0.6", optional = true, features = ["disable_initial_exec_tls"] }   # chargé par dlopen (Python) : sans cette option, « cannot allocate memory in static TLS block »
+
 [features]
 python = ["dep:pyo3"]
+mimalloc = ["dep:mimalloc"]
+jemalloc = ["dep:tikv-jemallocator"]
 
 [lib]
 crate-type = ["cdylib", "rlib"]   # cdylib pour Python, rlib pour les tests Rust

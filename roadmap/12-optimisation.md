@@ -45,6 +45,9 @@ cargo test --release --test moyeux -- --ignored --nocapture --test-threads=1    
       `accumulate_batch` au pont (D101, −13 à −32 % sur l'appel, bases identiques) ; `matching` ne liste que la contrainte la plus petite
       (D102 : 2,5 → 0,28 ms sur un moyeu, archive 3,1 → 0,09 ms ; la nuit 7,9 → 6,6 s).
 
+- [x] **Pas 9 — l'allocateur (D103)** : features `jemalloc` / `mimalloc` ; mêmes octets ; par le module Python, `load` −23 % ;
+      proposé : `cargo build --profile dist --features python,jemalloc` pour le module installé (mimalloc : deux fois la mémoire).
+
 ## Ce que ça change pour Cortex
 
 D92 change le format des tables : toute base V3 écrite avant est à refaire. La bascule V3 de Cortex (PLAN-REFLEXION §4.3) n'est pas faite :

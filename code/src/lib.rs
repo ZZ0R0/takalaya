@@ -12,6 +12,15 @@
 //! Le contrat public est dans `tests/takalaya.rs` (T1.1 à T1.21) ; la marche à suivre
 //! pour le remplir, pas à pas, dans `../roadmap/01-noyau.md`.
 
+// D103 : l'allocateur du module, au choix à la compilation (`--features mimalloc` ou `--features jemalloc`) ; sans feature, celui du
+// système. Il ne sert qu'aux allocations de Rust : Python garde le sien.
+#[cfg(feature = "mimalloc")]
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+#[cfg(all(feature = "jemalloc", not(feature = "mimalloc")))]
+#[global_allocator]
+static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
+
 pub mod archive;
 pub mod calque;
 pub mod export;

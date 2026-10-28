@@ -2445,3 +2445,30 @@ tests). L'archive fait de même (`slice_count` : une tranche comptée par deux r
 **Mesuré** (base à moyeux, 600 000 événements ; `matching(direct, agent: notion riche)`, 129 composés) : base chargée 2,5 → 0,27 à
 0,29 ms ; archive 3,1 → 0,09 ms ; T2.19 matching 215 à 290 → 81 µs ; la nuit à 200 000 événements 7,9 → 6,6 s, empreinte MOY.3 égale.
 T8.25 : base chargée = archive sur la tête et chaque partie de chaque composé, avec et sans interdit.
+
+## D103 — Un allocateur intégré au module, au choix : `--features jemalloc` ou `mimalloc` `✅` codé · le choix par défaut `🔸` proposé
+
+**Source.** Le second audit (`../docs/rapports-agents/2026-10-28-plan1-audit-optimisation-2.md` §1.4) : jemalloc par `LD_PRELOAD` donnait
+`load` −14 %, `save` −20 %.
+
+**La règle.** `#[global_allocator]` dans `lib.rs`, derrière une feature : `mimalloc` (crate `mimalloc` 0.1) ou `jemalloc` (crate
+`tikv-jemallocator` 0.6, option `disable_initial_exec_tls` : sans elle, Python refuse de charger le module, « cannot allocate memory in
+static TLS block » — vérifié). Sans feature, l'allocateur du système, comme avant. Il ne sert qu'aux allocations de Rust.
+
+**Mesuré** (deux passages en alternance des trois versions ; puis trois passages par le module Python ; charge 10 à 25) :
+- les bases sont identiques octet pour octet avec les trois allocateurs (`cmp`, base à moyeux de 200 000 événements après la nuit) ;
+  empreinte MOY.3 égale ;
+- tests Rust : MOY.1 construction (600 000 événements) 3,47 / 2,78 s (système) ; 2,41 / 2,24 s (mimalloc) ; 2,82 / 2,29 s (jemalloc) ;
+  MOY.1 `load` 0,69 / 0,41 s ; 0,30 / 0,24 s ; 0,61 / 0,26 s ; T1.21 relecture 0,20 / 0,20 s ; 0,17 / 0,10 s ; 0,24 / 0,10 s ; la nuit et les
+  autres tests dans le bruit ;
+- par le module Python (base de 198 Mo) : `load` 0,263 à 0,267 s (système) → 0,197 à 0,205 s (mimalloc) et 0,202 à 0,207 s (jemalloc),
+  −23 % ; `save` et les lectures de moyeu inchangés ; **mémoire après `load`** : +225 Mo (système), **+456 Mo (mimalloc** : il garde le
+  tampon de lecture libéré), +237 à +239 Mo (jemalloc) ; pic de la nuit (200 000 événements) 0,84 Go, 1,28 à 1,34 Go, 1,07 à 1,15 Go.
+
+**Proposé (décision de l'utilisateur).** Construire le module installé avec `cargo build --profile dist --features python,jemalloc` :
+`load` −23 %, écriture −15 à −30 % dans les tests Rust, +6 % de mémoire après `load`, +30 % au pic de la nuit. mimalloc n'est pas
+recommandé (deux fois la mémoire après `load`, et 16 processus lisent chacun leur base). Rien n'est changé par défaut.
+
+**NUMA** (le second audit §1.3 : une lecture distante coûte +27 à +34 % sur `load`, `links_typed`, `sources_all`). Rien à faire côté
+Rust : un processus qui lit une base se lance lié à un nœud (`numactl --cpunodebind=N --membind=N`) ; pour une archive ouverte par
+plusieurs processus, les pages du fichier sont placées par le premier qui les lit. Une API de takalaya n'y ajouterait rien.
