@@ -664,7 +664,7 @@ dans une version (D114). `src/schema.rs` : `check_link_rules`, `is_part_role`, `
 (`exits`, `version_exits`, `ArchivedView::exits`, D116). Tests T11.50 à T11.57 (`tests/reflexion.rs`), T11.27b adapté (D114) ; Python
 `test_reflexion`.
 
-## Pas 16 — La vitesse des versions et du schéma, les liens de structure, la forme de la source (D117 à D122)
+## Pas 16 — La vitesse des versions et du schéma, les liens de structure, la forme de la source, le renommage (D117 à D123)
 
 > **Fait le 28 octobre 2026** (le chantier du code de Cortex : rendu et vitesse).
 
@@ -672,8 +672,8 @@ dans une version (D114). `src/schema.rs` : `check_link_rules`, `is_part_role`, `
 le cache de lecture ne tombe que pour une règle `office` ou `parmi` (D118) ; `src/python.rs` : `add_rules` (D119). `src/schema.rs` : une projection n'est pas
 une partie, un composé ne reçoit pas de lien de structure (D120). `src/render.rs` : la réécriture au plus près garde la forme de la source (séparateurs,
 bords, indentation d'un bloc, D121) ; un nœud existant sous un parent neuf garde sa priorité et suit sa nouvelle
-indentation (D122). Tests T11.43,
-T11.44 (perf), T11.54 (suit D120), T11.58, T11.59 ; le jeu de modifications de Cortex identique octet pour octet.
+indentation (D122) ; `version_rename_calque` (D123). Tests T11.43,
+T11.44 (perf), T11.54 (suit D120), T11.58, T11.59, T11.60 ; le jeu de modifications de Cortex identique octet pour octet.
 
 ---
 

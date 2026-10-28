@@ -1137,6 +1137,10 @@ impl PyTakalaya {
     fn version_move_calque(&mut self, version: u32, calque: u32, new_parent: u32, new_name: Option<&str>) -> PyResult<()> {
         Ok(self.0.version_move_calque(version, calque, new_parent, new_name)?)
     }
+    /// version_rename_calque — Exemple (D123) : `m.version_rename_calque(v, decode_bag, "print_bag")`. Ce qu'elle fait : la façade.
+    fn version_rename_calque(&mut self, version: u32, calque: u32, new_name: &str) -> PyResult<()> {
+        Ok(self.0.version_rename_calque(version, calque, new_name)?)
+    }
     /// version_occurrence_in — Exemple (D91) : `m.version_occurrence_in(v, est_date, nom, [(attr_nom, strict)])` : une occurrence neuve,
     /// distincte de toute autre. Ce qu'elle fait : la façade.
     fn version_occurrence_in(&mut self, version: u32, calque: u32, head: u32, parts: Vec<(u32, u32)>) -> PyResult<u32> {

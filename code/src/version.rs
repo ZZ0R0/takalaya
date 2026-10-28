@@ -102,6 +102,8 @@ struct NameChange {
     name: String,
     node: NodeId,
     add: bool,
+    /// D123 : le nom écrit devient le nom du nœud (un calque renommé : `name` rend le neuf après `fold_into`).
+    primary: bool,
 }
 
 /// Ce que le rendu lit d'une version (D89) : ses remplacements (le plus récent gagne), ses textes, ses parents reconstruits (D78),
@@ -898,6 +900,9 @@ impl Takalaya {
             let (scope_node_id, node_id) = (translate(change.scope), translate(change.node));
             if change.add {
                 self.symbols.denote_scoped(lang, &change.name, scope_node_id, node_id)?;
+                if change.primary {
+                    self.symbols.make_primary(lang, &change.name, node_id); // D123 : un calque renommé porte son nom neuf
+                }
             } else {
                 self.symbols.undenote_scoped(lang, &change.name, scope_node_id, node_id);
                 // un calque déplacé : son `dans→` vers l'ancien parent (posé à 0) est effacé, des deux côtés (les membres de l'ancien
@@ -1098,7 +1103,7 @@ impl Takalaya {
             .iter()
             .flatten()
             .chain(version.open_calques.iter())
-            .map(|(calque_node_id, parent_node_id, name)| NameChange { scope: *parent_node_id, name: name.clone(), node: *calque_node_id, add: true });
+            .map(|(calque_node_id, parent_node_id, name)| NameChange { scope: *parent_node_id, name: name.clone(), node: *calque_node_id, add: true, primary: false });
         Ok(calques.chain(version.frozen_names.iter().flatten().chain(version.open_names.iter()).cloned()).collect())
     }
 
@@ -1158,7 +1163,7 @@ impl Takalaya {
             return Err(crate::symbols::SymbolError::ScopeTaken { text: text.to_string(), calque: calque_node_id, existing }.into());
         }
         let version = self.versions.get_mut(&version_id).ok_or(TakalayaError::NoVersion(version_id))?;
-        version.open_names.push(NameChange { scope: calque_node_id, name: text.to_string(), node: node_id, add: true });
+        version.open_names.push(NameChange { scope: calque_node_id, name: text.to_string(), node: node_id, add: true, primary: false });
         Ok(())
     }
 
@@ -1213,11 +1218,49 @@ impl Takalaya {
         let version = self.versions.get_mut(&version_id).ok_or(TakalayaError::NoVersion(version_id))?;
         version.open_touched.insert(calque_node_id);
         if let (Some(old_name), Some(old_parent_node_id)) = (old_name, old_parent_node_id) {
-            version.open_names.push(NameChange { scope: old_parent_node_id, name: old_name, node: calque_node_id, add: false });
+            version.open_names.push(NameChange { scope: old_parent_node_id, name: old_name, node: calque_node_id, add: false, primary: false });
         }
         if let Some(name) = name {
-            version.open_names.push(NameChange { scope: new_parent_node_id, name, node: calque_node_id, add: true });
+            version.open_names.push(NameChange { scope: new_parent_node_id, name, node: calque_node_id, add: true, primary: false });
         }
+        Ok(())
+    }
+
+    /// version_rename_calque — À quoi ça sert (D123) : renommer un calque dans une version (une fonction `decode_bag` qui devient
+    /// `print_bag` : le jeu de modifications de Cortex l'apparie par ses descendants, et sans renommage le nom neuf ne désignait rien).
+    /// Exemple : `version_rename_calque(v, decode_bag, "print_bag")` : `version_resolve_name(v, "print_bag", fichier)` rend la fonction,
+    /// `version_resolve_name(v, "decode_bag", fichier)` plus rien ; après `fold_into`, `resolve_name` aussi, et `name` rend « print_bag ».
+    /// Refus : un nœud qui n'est pas un calque (`NotACalque`), un nom vide, un nom déjà pris dans le parent par un autre nœud
+    /// (`Symbol(ScopeTaken)`), hors de la version (`OutsideVersion`).
+    /// Ce qu'elle fait : l'ancien nom retiré de la portée du parent, le neuf écrit (D108, `open_names`), marqué comme le nom du calque.
+    pub fn version_rename_calque(&mut self, version_id: VersionId, calque_node_id: NodeId, new_name: &str) -> Result<(), TakalayaError> {
+        if new_name.is_empty() {
+            return Err(crate::symbols::SymbolError::EmptyName.into());
+        }
+        self.check_version_exists(version_id, &[calque_node_id])?;
+        let parent_node_id = {
+            let reader = self.version_reader(version_id)?;
+            if !is_calque(&reader, calque_node_id) {
+                return Err(TakalayaError::NotACalque(calque_node_id));
+            }
+            crate::calque::parent(&reader, calque_node_id)
+        };
+        self.check_version_node(version_id, calque_node_id)?;
+        let Some(parent_node_id) = parent_node_id else { return Ok(()) };
+        let old_name = self.version_name(version_id, calque_node_id)?;
+        if old_name.as_deref() == Some(new_name) {
+            return Ok(());
+        }
+        let names = self.version_names(version_id)?;
+        if let Some(&existing) = self.version_scope_candidates(&names, new_name, parent_node_id).iter().find(|&&existing| existing != calque_node_id) {
+            return Err(crate::symbols::SymbolError::ScopeTaken { text: new_name.to_string(), calque: parent_node_id, existing }.into());
+        }
+        let version = self.versions.get_mut(&version_id).ok_or(TakalayaError::NoVersion(version_id))?;
+        version.open_touched.insert(calque_node_id);
+        if let Some(old_name) = old_name {
+            version.open_names.push(NameChange { scope: parent_node_id, name: old_name, node: calque_node_id, add: false, primary: false });
+        }
+        version.open_names.push(NameChange { scope: parent_node_id, name: new_name.to_string(), node: calque_node_id, add: true, primary: true });
         Ok(())
     }
 
@@ -1388,7 +1431,15 @@ impl Takalaya {
             .chain(version.frozen_calques.iter().rev().flat_map(|calques| calques.iter().rev()))
             .find(|(calque_node_id, _, _)| *calque_node_id == node_id)
             .map(|(_, _, name)| name.clone());
-        Ok(created.or_else(|| self.name(node_id).map(str::to_string)))
+        // D123 : le dernier renommage de la version
+        let renamed = version
+            .open_names
+            .iter()
+            .rev()
+            .chain(version.frozen_names.iter().rev().flat_map(|names| names.iter().rev()))
+            .find(|change| change.node == node_id && change.add && change.primary)
+            .map(|change| change.name.clone());
+        Ok(renamed.or(created).or_else(|| self.name(node_id).map(str::to_string)))
     }
 
     /// version_exits — À quoi ça sert (D116) : `exits` à travers une version (les liens et les faits qu'elle a écrits, ceux qu'elle a

@@ -181,6 +181,16 @@ impl Symbols {
         true
     }
 
+    /// make_primary — À quoi ça sert (D123) : un nœud renommé porte son nom neuf : son étiquette dans cette langue passe en tête de ses
+    /// noms (`name`, `name_in` la rendent ; l'ancienne reste connue). Ce qu'elle fait : l'étiquette du texte (rien si elle n'existe pas),
+    /// retirée puis remise en tête de `of_notion[nœud]`.
+    pub fn make_primary(&mut self, lang_id: LangId, text: &str, node_id: NodeId) {
+        let Some(label_id) = self.label_of(lang_id, text) else { return };
+        let labels = self.of_notion.entry(node_id).or_default();
+        labels.retain(|&entry| entry != (lang_id, label_id));
+        labels.insert(0, (lang_id, label_id));
+    }
+
     /// denote_scoped_homonym — À quoi ça sert (D76) : écrire un SECOND nœud sous un nom déjà pris dans un calque. Symbols ne sait pas
     /// pourquoi deux nœuds peuvent partager un nom : la façade ne l'appelle que pour deux entrées d'un schéma de natures différentes
     /// (le type `paramètre`, le rôle `paramètre`), dans la table du vocabulaire.

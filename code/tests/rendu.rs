@@ -538,3 +538,23 @@ fn t11_59_the_near_rewrite_keeps_the_source_form() {
     t.version_accumulate(x, h, r_corps1, function, 1).unwrap();
     assert_eq!(t.render_source(file, Some(x)).unwrap(), "def h():\n    def f(\n        a,\n        b,\n    ):\n        return a\n");
 }
+
+/// T11.60 — D123 : un calque renommé dans une version : le nom neuf le désigne à travers la version (la base garde l'ancien) ; refusé
+/// s'il est pris dans le parent ; après `fold_into`, la portée et `name` suivent.
+#[test]
+fn t11_60_a_calque_renamed_in_a_version() {
+    let mut m = mini();
+    let (file, function) = (m.file, m.function);
+    let t = &mut m.t;
+    let v = t.open_version(Some(file)).unwrap();
+    t.version_rename_calque(v, function, "g").unwrap();
+    assert_eq!(t.version_resolve_name(v, "g", file).unwrap(), Some(function));
+    assert_eq!(t.version_name(v, function).unwrap().as_deref(), Some("g"));
+    assert_eq!(t.resolve_name("f", file), Some(function));                                   // la base ne voit rien
+    let fonction = t.calque_type(function).unwrap();
+    let other = t.version_create_calque(v, file, fonction, "h").unwrap();
+    assert!(matches!(t.version_rename_calque(v, other, "g"), Err(TakalayaError::Symbol(_))));
+    t.fold_into(v).unwrap();
+    assert_eq!(t.resolve_name("g", file), Some(function));
+    assert_eq!(t.name(function), Some("g"));
+}

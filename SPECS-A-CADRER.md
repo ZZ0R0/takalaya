@@ -2921,3 +2921,16 @@ syntaxe), 208 et 7 avaient un autre sens. Les classes :
 b,\n    ):\n        return a`. **Mesures** (Cortex, rendu par les seules opérations) : CommitPackFT identiques au texte d'après
 22 987 → 25 839, erreurs de syntaxe 2 122 → 384, autre sens 208 → 125 ; git identiques 77 → 92, erreurs 72 → 3, autre sens 7 → 9.
 **Codé** : `render.rs` (`emit`, `needs_parens`, `reindent_of`, `Out::copy`, `emit_region`).
+
+## D123 — Renommer un calque dans une version : `version_rename_calque` `✅` · codé (28 octobre 2026)
+
+**Le besoin, mesuré.** Le jeu de modifications de Cortex apparie une fonction renommée (`decode_bag` → `print_bag`) à l'ancienne par ses
+descendants ; rien ne changeait son nom : le nom neuf `print_bag` (la définition, les appels neufs) ne désignait rien, et les noms de ses
+paramètres et variables étaient rangés sous `decode_bag`. Sur CommitPackFT, ~2 000 des 3 574 occurrences neuves mal résolues.
+**La règle.** `version_rename_calque(v, calque, nom)` : l'ancien nom retiré de la portée du parent, le neuf écrit (les changements de noms
+de D108), marqué comme le nom du calque : `version_name` le rend, et à `fold_into` son étiquette passe en tête de ses noms
+(`Symbols::make_primary` ; l'ancienne reste connue). Refus : un nœud qui n'est pas un calque, un nom vide, un nom pris dans le parent par un
+autre nœud (`ScopeTaken`), hors de la version.
+**Exemple** (T11.60) : `f` renommée `g` : `version_resolve_name(v, "g", fichier)` rend `f` ; la base ne voit rien ; `h` ne peut pas prendre
+`g` ; après `fold_into`, `resolve_name("g", fichier)` et `name(f) = « g »`. **Codé** : `version.rs` (`version_rename_calque`,
+`NameChange.primary`, `version_name`, `fold_into`), `symbols.rs` (`make_primary`), pont Python.
