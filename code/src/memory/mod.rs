@@ -260,7 +260,9 @@ pub fn accumulate_counts(capacity: usize, visit: impl FnOnce(&mut dyn FnMut(Node
 pub struct Memory {
     pub(crate) nodes: NodeStore,
     pub(crate) layout: Layout,
+    #[rkyv(with = crate::sorted::Sorted)]
     skeletons: FxHashMap<u64, NodeId>,       // empreinte → id, VÉRIFIÉE
+    #[rkyv(with = crate::sorted::Sorted)]
     collisions: FxHashMap<u64, Vec<NodeId>>, // les rares empreintes partagées
     total_count: Count,
     update_count: Count,
@@ -270,17 +272,27 @@ pub struct Memory {
     live_pmi: bool,
     // ── étape 4 : les colonnes de valeurs (à côté du graphe, indexées par id ; le défaut n'est jamais stocké) ;
     //    étape 5 : les motifs ; étape 8 : la confiance — à leur pas
+    #[rkyv(with = crate::sorted::Sorted)]
     numbers: FxHashMap<NodeId, f64>,                              // notion-nombre → sa valeur (pas 2)
+    #[rkyv(with = crate::sorted::SortedOfSorted)]
     traits: FxHashMap<(NodeId, u16, u8), FxHashMap<u8, Count>>,  // (notion, langue, trait) → histogramme des catégories (pas 3)
+    #[rkyv(with = crate::sorted::Sorted)]
     seen: FxHashMap<NodeId, (u32, u32)>,                         // composé → (premier jour, dernier jour) (pas 4)
+    #[rkyv(with = crate::sorted::Sorted)]
     provenance: FxHashMap<NodeId, Vec<u32>>,                     // composé → ses documents, huit au plus (pas 4)
+    #[rkyv(with = crate::sorted::Sorted)]
     surface: FxHashMap<(NodeId, u16), Box<str>>,                 // (composé, langue) → la première phrase lue (pas 5)
     // ── étape 5 : la table des motifs (D24) et la confiance d'un schéma (remplie par la nuit, étape 8)
+    #[rkyv(with = crate::sorted::Sorted)]
     motifs: FxHashMap<(Vec<NodeId>, Option<NodeId>), f32>,       // (suite de rôles, tête ou aucune) → confiance ; 1,0 jamais stocké
+    #[rkyv(with = crate::sorted::Sorted)]
     confidence: FxHashMap<NodeId, f32>,                          // nœud dérivé → confiance
     // ── étape 11 (D70, D72) : les étendues dans un texte source, les textes sources des calques fichiers, les comptes par sous-arbre
+    #[rkyv(with = crate::sorted::Sorted)]
     spans: FxHashMap<NodeId, (NodeId, u32, u32)>,                // nœud → (calque fichier, octet de début, octet de fin)
+    #[rkyv(with = crate::sorted::Sorted)]
     sources: FxHashMap<NodeId, Box<str>>,                        // calque fichier → son texte source
+    #[rkyv(with = crate::sorted::Sorted)]
     pub(crate) subtree_counts: FxHashMap<NodeId, Vec<(NodeId, Key, Count)>>, // calque racine → (source, clé, compte), trié (la nuit)
     // ── D86 : le cache de lecture (les offices des schémas), vidé à toute écriture d'une règle ; ni sauvé ni copié
     #[rkyv(with = rkyv::with::Skip)]

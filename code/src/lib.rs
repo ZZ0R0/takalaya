@@ -32,6 +32,7 @@ pub mod night;
 pub mod render;
 pub mod reserved;
 pub mod schema;
+mod sorted;
 pub mod symbols;
 pub mod version;
 pub mod exits;
@@ -194,6 +195,7 @@ pub struct Takalaya {
     /// La langue des textes (D55) : la table où une chaîne nue est cherchée. Fixée par `new`, sauvée avec la base.
     pub(crate) lang: LangId,
     /// Les alias du jour (D49, étape 8) : « voiture → auto », résolus par `resolve`, fusionnés physiquement par `night`.
+    #[rkyv(with = sorted::Sorted)]
     alias: FxHashMap<NodeId, NodeId>,
     /// Les versions ouvertes (étape 11, D69) : des piles de deltas posées sur un calque, de la journée ; jamais sauvées (`Skip` :
     /// une base rechargée n'a aucune version ouverte).

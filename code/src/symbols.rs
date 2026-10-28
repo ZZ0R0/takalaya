@@ -29,8 +29,11 @@ pub struct Form {
 pub struct Language {
     pub(crate) name: String,
     pub(crate) labels: Vec<Label>,
+    #[rkyv(with = crate::sorted::Sorted)]
     pub(crate) by_string: FxHashMap<Box<str>, LabelId>,
+    #[rkyv(with = crate::sorted::Sorted)]
     pub(crate) by_len: FxHashMap<usize, Vec<LabelId>>,
+    #[rkyv(with = crate::sorted::Sorted)]
     pub(crate) forms: FxHashMap<Box<str>, Vec<Form>>,
 }
 
@@ -38,12 +41,16 @@ pub struct Language {
 #[derive(Archive, Serialize, Deserialize, Default)]
 pub struct Symbols {
     pub(crate) langs: Vec<Language>,                                 // LangId = l'index, dans l'ordre de création
+    #[rkyv(with = crate::sorted::Sorted)]
     pub(crate) of_notion: FxHashMap<NodeId, Vec<(LangId, LabelId)>>, // l'inverse : notion → ses étiquettes, toutes langues
     // ── étape 11 (D65) : la portée — une dénotation écrite DANS un calque, absente de `denotes` (la base ne la voit pas) ──
+    #[rkyv(with = crate::sorted::Sorted)]
     pub(crate) scoped: FxHashMap<(LangId, LabelId, NodeId), NodeId>, // (langue, étiquette, calque) → le nœud désigné
+    #[rkyv(with = crate::sorted::Sorted)]
     pub(crate) scoped_by_label: FxHashMap<(LangId, LabelId), Vec<(NodeId, NodeId)>>, // (langue, étiquette) → [(calque, nœud)]
     // ── D76 : les homonymes d'un calque — un nom qui y désigne PLUSIEURS nœuds (le type `paramètre` et le rôle `paramètre` d'un
     //    schéma, que la façade distingue par leur nature) ; la liste complète, le premier (celui de `scoped`) compris ──
+    #[rkyv(with = crate::sorted::Sorted)]
     pub(crate) scoped_homonyms: FxHashMap<(LangId, LabelId, NodeId), Vec<NodeId>>,
 }
 

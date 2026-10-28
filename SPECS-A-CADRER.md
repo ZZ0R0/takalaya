@@ -2935,7 +2935,7 @@ autre nœud (`ScopeTaken`), hors de la version.
 `g` ; après `fold_into`, `resolve_name("g", fichier)` et `name(f) = « g »`. **Codé** : `version.rs` (`version_rename_calque`,
 `NameChange.primary`, `version_name`, `fold_into`), `symbols.rs` (`make_primary`), pont Python.
 
-# 19. L'écriture (28 octobre 2026) — D124, D127 à D130 (D125 et D126 : partie 20)
+# 19. L'écriture (28 octobre 2026) — D124, D127 à D130, D132 (D125, D126, D131 : partie 20)
 
 Source : PLAN-REFLEXION §4 (le plan 1 ; priorité de l'utilisateur : l'écriture), le constat de la bascule V3
 (`../docs/rapports-agents/2026-10-28-plan1-bascule-v3.md` §5 : un événement ~6,5 µs par le pont, un lien ~1,2 µs ; lots de 2,4 événements
@@ -3044,6 +3044,37 @@ structures : la garde de debug posée sur toute lecture d'un miroir pendant un l
 le rejeu un à un 3,43 / 3,84 s. Dans le bruit. **Décidé** : retiré (un état de plus dans `Memory` et des gardes, pour un gain que la
 mesure ne voit pas).
 
+## D132 — Une table de hachage s'écrit dans un ordre qui ne dépend que de ses clés `✅` · codé (28 octobre 2026)
+
+**Le défaut (MOY.2).** Une base chargée puis resauvée ne donnait pas le même fichier (deux constructions, si). Mesuré : 5 000 mots
+internés, sauvés, rechargés, resauvés : 995 304 octets des deux côtés, 10 046 différents ; sur 2wiki-contextes (264 165 208 octets), le
+fichier resauvé a la même taille et d'autres octets. **La cause.** rkyv écrit un `HashMap` dans l'ordre où il l'itère, et range chaque
+entrée de la table archivée (une table « suisse ») à la première case libre de sa suite de sondage : la case d'une entrée dépend des
+entrées écrites avant elle, et l'ordre des valeurs hors ligne (les chaînes) suit l'itération. Or l'ordre d'itération d'une table en
+mémoire dépend de son histoire : une base construite a inséré dans l'ordre de l'écriture, une base rechargée insère dans l'ordre de la
+table archivée (`HashMap::with_capacity(n)` puis `insert` dans l'ordre des cases). Même contenu, deux ordres, deux fichiers. Les tables en
+cause : les 7 tables de hachage de `Symbols` (`by_string`, `by_len`, `forms` par langue, `of_notion`, `scoped`, `scoped_by_label`,
+`scoped_homonyms`), les 12 de `Memory` (`skeletons`, `collisions`, `numbers`, `traits` et ses histogrammes, `seen`, `provenance`,
+`surface`, `motifs`, `confidence`, `spans`, `sources`, `subtree_counts`), le magasin creux `NodeStore::Sparse` et les alias du jour.
+
+**Décidé.** Chacune est marquée `#[rkyv(with = Sorted)]` (`SortedOfSorted` pour `traits`, dont les valeurs sont des tables) : à
+l'écriture, ses entrées passent à `ArchivedHashMap::serialize_from_iter` (la fonction que rkyv appelle lui-même, même facteur de charge
+7/8) triées par (empreinte de la clé par `rkyv::hash::hash_value::<K, FxHasher64>`, la même que la table archivée calcule ; puis la clé
+si deux empreintes sont égales). L'empreinte plutôt que la clé seule : la comparaison porte sur un entier rangé dans le tableau trié,
+sans aller lire la clé (une chaîne) dans la table. Au-delà de 100 000 entrées, le tri est parallèle (rayon). La relecture ne change pas.
+
+**Ce qui ne change pas.** Le format : le type archivé est le même (`ArchivedHashMap<K, V>`) ; un fichier écrit avant D132 se lit tel
+quel par `load` et par `ArchivedView::open`. **Ce qui change** : les octets d'une base sauvée (pas sa taille) — un fichier écrit avant
+D132 et le même contenu sauvé après diffèrent ; deux sauvegardes après D132 de même contenu sont identiques, qu'il ait été construit ou
+rechargé. **Tests** : MOY.2 (`moyeux_deterministe`, 200 000 événements, 70 489 536 octets : trois fichiers identiques) ; T12.4
+(`save_load_save_same_bytes`, une base qui remplit chaque table : deux constructions, un rechargement resauvé, un second : quatre
+fichiers identiques ; échoue avant D132, 3 674 octets différents) ; T12.5 (`save_load_save_real_file`, ignoré, sur le fichier de
+`TAKALAYA_BASE_REELLE`) : la base de code de Cortex (`cortex-poc.rkyv`, 191 501 072 octets) et 2wiki-contextes : rechargées et resauvées,
+identiques. **Coût mesuré** : le tri, sur la base à moyeux (600 000 événements) : `skeletons` (612 031 clés) ~19 ms, `by_string`
+(208 520 chaînes) ~22 ms, `of_notion` ~7,5 ms ; `save` 400–490 → 475–540 ms (minimums de 15 sauvegardes vers `/dev/shm`, trois tours
+en alternance, charge 18 à 26), pic +24 → +48 Mo (le tableau trié de la plus grande table) ; `load`, l'archive, l'écriture : inchangés.
+
+# 20. Le chantier du code : les rendus faux par les seules opérations (28 octobre 2026) — D125 à D126
 # 20. Le chantier du code : les rendus faux par les seules opérations (28 octobre 2026) — D125, D126, D131
 
 Source : le jeu de modifications de Cortex (`../poc/code_python/jeu_operations.py`, `sens_du_rendu.py`) : chaque fichier modifié d'un

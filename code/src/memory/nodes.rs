@@ -21,7 +21,7 @@ pub struct Node {
 #[derive(Archive, Serialize, Deserialize)]
 pub enum NodeStore {
     Dense(Vec<Node>),
-    Sparse(FxHashMap<NodeId, Node>),
+    Sparse(#[rkyv(with = crate::sorted::Sorted)] FxHashMap<NodeId, Node>),
 }
 
 impl Default for NodeStore {

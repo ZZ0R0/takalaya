@@ -56,8 +56,10 @@ cargo test --release --test moyeux -- --ignored --nocapture --test-threads=1    
       par lots nommés (D129) : un document ou mille en un appel, mots neufs compris, mêmes octets que un à un ; l'écrivain principal de
       Cortex 7,0 → 5,4 s si les ouvriers construisent les lots. Tests T12.1 à T12.3, `test_ecriture_par_lots_nommes`. Le rapport :
       `../../docs/rapports-agents/2026-10-28-plan1-takalaya-ecriture.md`.
-- MOY.2 (`moyeux_deterministe`) échoue sur `b27fd17` comme après ce pas : « chargé puis resauvé : un autre fichier » (deux constructions
-  sont identiques ; une base chargée puis resauvée ne l'est pas). Non corrigé ici : à regarder (la cause n'est pas cherchée).
+- [x] **Pas 11 — MOY.2, le déterminisme du fichier (D132, 28 octobre)** : MOY.2 échouait depuis `b27fd17` au moins (« chargé puis resauvé :
+      un autre fichier »). La cause : rkyv écrit une table de hachage dans son ordre d'itération, qui dépend de l'histoire de la table
+      (construite ou rechargée). Chaque table de hachage sauvée s'écrit désormais triée par (empreinte, clé) (`src/sorted.rs`) ; le format
+      ne change pas. MOY.2 vert ; T12.4 (une base qui remplit chaque table) et T12.5 (un fichier réel, ignoré) ; `save` +10 à +15 %.
 
 ## Ce qui reste
 
