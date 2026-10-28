@@ -3227,3 +3227,36 @@ une notion rangée ne le sont pas ; la liste = le parcours de tous les ids, sur 
 `poc` dans une version puis `fold_into` n'en est plus une. **Sur la base réelle** (T11.66) : 4 racines (`schéma:python`, `cortex-poc`,
 `schéma:exécution`, `résultats pytest`), 4,4 ms sur la base chargée, 11,2 ms sur l'archive, contre 42 ms pour le parcours des 491 044 ids
 en Rust (≈ 150 ms en Python par le pont).
+
+## D135 — Le parent de structure d'une partie qu'un calque vise, rangée au-dessus de lui `✅` · codé (28 octobre 2026)
+
+**Le défaut, sur le cas.** `def f(x) -> int:` dans un fichier `m.py`, écrit par l'analyseur de Cortex : la fonction `f` est un calque
+rangé dans `m.py` ; son nom `f`, son annotation de retour `int`, ses décorateurs et, pour une classe, ses bases sont rangés dans le
+FICHIER, pas dans `f` — c'est la portée où Python les évalue (un paramètre `int` de `f` ne doit pas capter l'annotation ; `resolve_name`
+depuis le calque où le nœud est rangé le dit juste). `f` les vise par un lien compté de structure (`f →nom→ f`, `f →retour→ int`,
+`f →décorateur#1→ deco`, `C →base#1→ A`), écrit par `lier` dans `poc/code_python/`. D110 ne retenait un calque pour parent que s'il est le
+calque où le nœud est rangé : `structure_parent(int)` rendait rien. Sur la base de `poc/` (instantané `ae2d2a5`, 490 099 ids) : 5 019
+nœuds sans parent (2 898 noms de définition, 1 988 annotations de retour, 115 décorateurs, 18 bases), que l'environnement de réflexion de
+Cortex complétait lui-même par une liste de noms de rôles (`nom`, `retour`, `décorateur`, `base`) écrite dans `poc/reflexion/monde.py`.
+
+**Les deux voies.** (a) takalaya reconnaît un lien de structure d'un calque ; (b) l'analyseur range ces nœuds dans la fonction. (b) est
+écarté : le rangement dit la portée (D61, D65), et ces nœuds sont évalués dans la portée englobante — les ranger dans `f` rendrait
+`resolve_name` faux pour l'annotation et les décorateurs, changerait la base (tous les ids, les jeux et les modèles qui en dépendent) pour
+corriger une lecture. (a) est retenu : le critère existe dans les données depuis D114 — un rôle de STRUCTURE est la cible d'au moins une
+règle `accepte` ou `ordonné` ; un renvoi (`référence`, `appelle`, `hérite`) ne l'est d'aucune. takalaya ne connaît aucun des noms (D56).
+
+**La règle** (ajoutée au point 2 de D110). Est aussi candidat : (c) chaque calque qui vise le nœud par un lien compté vivant (compte
+positif) dont le rôle général est un rôle de structure (`schema::is_part_role`), même si le nœud est rangé ailleurs. Le reste de D110 ne
+change pas : un candidat, c'est le parent ; plusieurs, le plus intérieur par l'étendue ; un renvoi d'un calque (`C →hérite→ A`) n'est pas
+retenu ; un type du schéma visé par la projection d'un calque partie d'un composé (`calque →valeur→ tête`, D120) n'est ni composé ni
+calque, le point 1 de D110 l'écarte. À travers une version, les règles et les liens sont lus dans le pli (un décorateur neuf lié en
+`décorateur#2` a pour parent la fonction ; une annotation déliée n'en a plus).
+
+**Mesuré sur la base réelle** (`poc/` à `ae2d2a5`, analyseur de Cortex `28cf6cd`) : sur les 490 099 ids, 369 448 parents avant, 374 467
+après ; les 5 019 neufs sont exactement les nœuds que le complément de Cortex trouvait ; 0 parent changé. Sur les 393 725 nœuds des
+fichiers, `structure_parent` seul = l'ancien `Monde.parent` de Cortex (complément compris) pour chacun, rôle compris ; le coût des 393 725
+appels par le pont : 0,22 s (0,25 s avant).
+
+**Exemple** (T11.67) : `class A:` / `@deco def f(x) -> int: return x` / `class C(A):` : `structure_parent(nom f) = (f, nom)`,
+`(int) = (f, retour)`, `(deco) = (f, décorateur#1)`, `(lecture A de la base) = (C, base#1)`, `(nom C) = (C, nom)` ; `A` reste
+`(m.py, corps#1)` malgré `C →hérite→ A` et sans étendue ; `param_x`, `return x`, `f` inchangés.

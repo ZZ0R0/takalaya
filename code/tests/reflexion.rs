@@ -751,3 +751,99 @@ fn t11_57_exits_of_a_node() {
     }
     std::fs::remove_file(&path).unwrap();
 }
+
+// ═══════════════════════════════ T11.67 — les parties qu'un calque vise, rangées au-dessus de lui (D135) ═══════════════════════════════
+
+const SOURCE_RANGEES: &str = "class A:\n    pass\n\n@deco\ndef f(x) -> int:\n    return x\n\nclass C(A):\n    pass\n";
+
+/// T11.67 — le fichier écrit comme l'analyseur de Cortex l'écrit : le nom de `def f`, son annotation de retour `int`, son décorateur
+/// `deco`, les noms de `class A` et `class C` et la base `A` de `C` sont rangés dans le FICHIER (leurs noms se résolvent dans la portée
+/// englobante) ; la fonction ou la classe les vise par un lien de structure (`nom`, `retour`, `décorateur#1`, `base#1`). Leur parent est
+/// la fonction ou la classe, avec ce rôle (D135). Un renvoi d'un calque (`C →hérite→ A`, aucune règle `accepte` ne vise `hérite`) n'est
+/// pas un parent : `A` reste dans le fichier (`corps#1`), sans étendue pour départager. Un type du schéma visé par la projection d'un
+/// calque (`calque →valeur→ tête`, D120) n'a pas de parent. À travers une version : un décorateur neuf a pour parent la fonction ;
+/// l'annotation déliée n'en a plus.
+#[test]
+fn t11_67_parts_a_calque_aims_at_ranged_above_it() {
+    let mut t = Takalaya::new("en", FAMILIES);
+    let python = Schema::new(&mut t, "schéma:python");
+    let ty = |t: &mut Takalaya, name: &str| python.ty(t, name);
+    let (fichier, fonction, classe, nom, renvoi, parametre) =
+        (ty(&mut t, "fichier"), ty(&mut t, "fonction"), ty(&mut t, "classe"), ty(&mut t, "nom"), ty(&mut t, "renvoi"), ty(&mut t, "paramètre"));
+    let role = |t: &mut Takalaya, name: &str| python.role(t, name);
+    let (r_corps, r_nom, r_param, r_retour, r_deco, r_base, r_valeur) = (
+        role(&mut t, "corps"), role(&mut t, "nom"), role(&mut t, "paramètre"), role(&mut t, "retour"), role(&mut t, "décorateur"),
+        role(&mut t, "base"), role(&mut t, "valeur"),
+    );
+    let (r_reference, r_herite, r_attr_nom, r_contexte) =
+        (role(&mut t, "référence"), role(&mut t, "hérite"), role(&mut t, "attribut:nom"), role(&mut t, "attribut:contexte"));
+    let rank = |t: &mut Takalaya, general: NodeId, k: u32| t.ranked_role(general, k).unwrap();
+    let (r_corps1, r_corps2, r_corps3, r_param1) = (rank(&mut t, r_corps, 1), rank(&mut t, r_corps, 2), rank(&mut t, r_corps, 3), rank(&mut t, r_param, 1));
+    let (r_deco1, r_deco2, r_base1) = (rank(&mut t, r_deco, 1), rank(&mut t, r_deco, 2), rank(&mut t, r_base, 1));
+    // les règles de structure, comme `vers_v3` les écrit ; `référence` et `hérite` sont des renvois : aucune règle ne les vise
+    for (ty, role) in [(fichier, r_corps), (fonction, r_corps), (fonction, r_param), (fonction, r_deco), (classe, r_corps), (classe, r_base), (classe, r_deco)] {
+        t.add_rule(ty, ORDONNE, role).unwrap();
+    }
+    for (ty, role) in [(fonction, r_nom), (fonction, r_retour), (classe, r_nom), (parametre, r_nom), (nom, r_attr_nom), (nom, r_contexte), (renvoi, r_valeur)] {
+        t.write_rule(ty, &takalaya::schema::RuleSpec::new(ACCEPTE).target(role).at_most(1)).unwrap();
+    }
+    let at = |text: &str| SOURCE_RANGEES.find(text).unwrap() as u32;
+    let file = t.create_calque(None, fichier, "m.py").unwrap();
+    t.set_source(file, SOURCE_RANGEES).unwrap();
+    t.set_span(file, file, 0, SOURCE_RANGEES.len() as u32).unwrap();
+    let a = t.create_calque(Some(file), classe, "A").unwrap();
+    let f = t.create_calque(Some(file), fonction, "f").unwrap();
+    let c = t.create_calque(Some(file), classe, "C").unwrap();
+    let occurrence = |t: &mut Takalaya, calque: NodeId, name: &str, context: &str, start: u32| {
+        let (word, ctx) = (t.intern(name).unwrap(), t.intern(context).unwrap());
+        t.occurrence_in(calque, nom, &[(r_attr_nom, word), (r_contexte, ctx)], file, start, start + name.len() as u32).unwrap()
+    };
+    // rangés dans le fichier : les noms des définitions, le décorateur, l'annotation de retour, la base
+    let name_a = occurrence(&mut t, file, "A", "définition", at("A:"));
+    let deco = occurrence(&mut t, file, "deco", "lecture", at("deco"));
+    let name_f = occurrence(&mut t, file, "f", "définition", at("f(x)"));
+    let int = occurrence(&mut t, file, "int", "lecture", at("int"));
+    let name_c = occurrence(&mut t, file, "C", "définition", at("C(A)"));
+    let read_a = occurrence(&mut t, file, "A", "lecture", at("A):"));
+    // rangés dans f : le paramètre, le `return x`
+    let name_x = occurrence(&mut t, f, "x", "paramètre", at("x)"));
+    let param_x = t.occurrence_in(f, parametre, &[(r_nom, name_x)], file, at("x)"), at("x)") + 1).unwrap();
+    let read_x = occurrence(&mut t, f, "x", "lecture", at("return x") + 7);
+    let returned = t.occurrence_in(f, renvoi, &[(r_valeur, read_x)], file, at("return x"), at("return x") + 8).unwrap();
+    for (source, role, target) in [
+        (file, r_corps1, a), (file, r_corps2, f), (file, r_corps3, c), (a, r_nom, name_a), (f, r_nom, name_f), (f, r_deco1, deco),
+        (f, r_param1, param_x), (f, r_retour, int), (f, r_corps1, returned), (c, r_nom, name_c), (c, r_base1, read_a),
+        (read_x, r_reference, param_x), (c, r_herite, a),
+    ] {
+        t.accumulate(source, role, target, 1).unwrap();
+    }
+    // la projection d'un calque partie d'un composé (D120) : le calque vise la tête par le rôle de la partie
+    t.accumulate(f, r_valeur, renvoi, 1).unwrap();
+    // rangés au-dessus, visés par un rôle de structure : la fonction, la classe
+    assert_eq!(t.structure_parent(name_f), Some((f, r_nom)));
+    assert_eq!(t.structure_parent(int), Some((f, r_retour)));
+    assert_eq!(t.structure_parent(deco), Some((f, r_deco1)));
+    assert_eq!(t.structure_parent(name_a), Some((a, r_nom)));
+    assert_eq!(t.structure_parent(name_c), Some((c, r_nom)));
+    assert_eq!(t.structure_parent(read_a), Some((c, r_base1)));
+    // inchangés (D110) : rangés dans le calque qui les vise, ou parties d'un composé
+    assert_eq!(t.structure_parent(param_x), Some((f, r_param1)));
+    assert_eq!(t.structure_parent(returned), Some((f, r_corps1)));
+    assert_eq!(t.structure_parent(read_x), Some((returned, r_valeur)));
+    assert_eq!(t.structure_parent(f), Some((file, r_corps2)));
+    // un renvoi d'un calque n'est pas un parent : sans étendue pour départager, `C →hérite→ A` retenu rendrait rien
+    assert_eq!((t.span(a), t.structure_parent(a)), (None, Some((file, r_corps1))));
+    // un type du schéma visé par la projection n'est pas un nœud de l'arbre du texte (ni composé ni calque)
+    assert_eq!(t.structure_parent(renvoi), None);
+    assert_eq!(t.structure_parent(name_x), Some((param_x, r_nom)));
+    // à travers une version : un décorateur neuf, rangé dans le fichier, lié en `décorateur#2` ; l'annotation de retour déliée
+    let v = t.open_version(Some(file)).unwrap();
+    let (word, ctx) = (t.intern("cache").unwrap(), t.intern("lecture").unwrap());
+    let deco2 = t.version_occurrence_in(v, file, nom, &[(r_attr_nom, word), (r_contexte, ctx)]).unwrap();
+    t.version_accumulate(v, f, r_deco2, deco2, 1).unwrap();
+    t.version_set(v, f, r_retour, int, 0).unwrap();
+    assert_eq!(t.version_structure_parent(v, deco2).unwrap(), Some((f, r_deco2)));
+    assert_eq!(t.version_structure_parent(v, int).unwrap(), None);
+    assert_eq!(t.version_structure_parent(v, name_f).unwrap(), Some((f, r_nom)));
+    assert_eq!((t.structure_parent(deco2), t.structure_parent(int)), (None, Some((f, r_retour)))); // la base ne voit rien
+}

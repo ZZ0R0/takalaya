@@ -1461,8 +1461,9 @@ impl Takalaya {
 
     /// structure_parent — À quoi ça sert (D110) : le nœud qui contient celui-ci dans l'arbre du texte, et le rôle par lequel il le
     /// contient : depuis un argument, l'appel (`argument#2`) ; depuis l'appel, l'expression qui le porte ; depuis une instruction, la
-    /// fonction (`corps#3`). L'environnement de réflexion remonte ainsi d'un nœud profond à un nœud visible ; il construisait l'index
-    /// lui-même, fichier par fichier (≈ 20 s pour `poc/`).
+    /// fonction (`corps#3`) ; depuis le nom ou l'annotation de retour de `def f(x) -> int:`, la fonction (`nom`, `retour`), même s'ils
+    /// sont rangés dans le fichier (D135). L'environnement de réflexion remonte ainsi d'un nœud profond à un nœud visible ; il construisait
+    /// l'index lui-même, fichier par fichier (≈ 20 s pour `poc/`).
     /// Exemple : dans `return double(double(x))`, l'appel intérieur rend `(appel extérieur, argument#1)` ; l'appel extérieur, `(return,
     /// valeur)` ; le `return`, `(quadruple, corps#1)` ; la fonction `quadruple`, `(b.py, corps#1)` ; le fichier, rien ; la notion `«x»`
     /// (une valeur, partie de toutes les occurrences de `x`), rien.
@@ -1486,7 +1487,12 @@ impl Takalaya {
     ///   1. les candidats, lus dans la table entrante du nœud (le pli) : (a) chaque composé vivant (compte > 0) qui l'a en partie, par
     ///      un rôle qui n'est ni la tête, ni l'ancrage `dans`, ni l'`octet` ; (b) chaque calque qui le vise par un lien compté vivant
     ///      (compte positif) ET qui est le calque où il est rangé (`calque::parent`) — un `corps#k`, un `paramètre#k` ; un renvoi (`référence`,
-    ///      `appelle`) part d'une occurrence, pas du calque de sa cible, et n'est pas retenu ;
+    ///      `appelle`) part d'une occurrence, pas du calque de sa cible, et n'est pas retenu ; (c) D135 : chaque calque qui le vise par un
+    ///      lien compté vivant d'un rôle de STRUCTURE (`schema::is_part_role` du rôle général : la cible d'une règle `accepte` ou
+    ///      `ordonné`, D114), même si le nœud est rangé ailleurs — le nom de `def f`, son annotation de retour, ses décorateurs, les bases
+    ///      d'une classe sont rangés dans le calque au-dessus (leurs noms se résolvent dans la portée englobante) ; un renvoi d'un calque
+    ///      (`hérite`) n'est pas retenu ; un type du schéma visé par la projection `calque →rôle→ tête` (D120) n'est ni composé ni
+    ///      calque : le point 0 l'écarte ;
     ///   2. un seul candidat : il est le parent ;
     ///   3. plusieurs : si le nœud a une étendue, ceux dont l'étendue (même fichier) l'englobe, le plus intérieur (début le plus grand,
     ///      puis fin la plus petite, puis id le plus petit) ; sans étendue, ou si aucun ne l'englobe, rien : une notion partagée (le mot
@@ -1506,9 +1512,14 @@ impl Takalaya {
                     continue;
                 }
                 candidates.push((source_node_id, role_node_id));
-            } else if key.family() == stats_family && count > 0 {
+            } else if key.family() == stats_family && count > 0 && is_calque(reader, source_node_id) {
                 let calque_node_id = *calque_of_node.get_or_insert_with(|| crate::calque::parent(reader, node_id));
-                if calque_node_id == Some(source_node_id) && is_calque(reader, source_node_id) {
+                // D135 : le calque où le nœud est rangé, ou un calque qui le vise par un rôle de STRUCTURE (la cible d'une règle
+                // `accepte` ou `ordonné`, D114) — le `nom`, le `retour`, un `décorateur#k` d'une fonction, une `base#k` d'une classe,
+                // rangés dans le calque au-dessus
+                if calque_node_id == Some(source_node_id)
+                    || crate::schema::is_part_role(reader, crate::calque::general_role(reader, role_node_id))
+                {
                     candidates.push((source_node_id, role_node_id));
                 }
             }

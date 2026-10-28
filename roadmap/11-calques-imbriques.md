@@ -695,6 +695,12 @@ sans parent, par la table entrante de `calque`). Tests T11.64 (pour chaque id, l
 racines), T11.66 (ignoré : les deux sur la base à deux calques de Cortex). Pont : `Archive.render_rules`, `Archive.render_node`,
 `Archives.render_rules`, `root_calques` sur `Takalaya`, `Archive`, `Archives`.
 
+## Pas 20 — Le parent de structure d'une partie rangée au-dessus du calque qui la vise (D135)
+
+`structure_parent` retient aussi un calque qui vise le nœud par un rôle de structure (la cible d'une règle `accepte` ou `ordonné`, D114) :
+le nom, l'annotation de retour, les décorateurs d'une fonction, les bases d'une classe, rangés dans le calque au-dessus. Test T11.67 ;
+Cortex : le complément de `poc/reflexion/monde.py` retiré.
+
 ---
 
 ## Fin d'étape
