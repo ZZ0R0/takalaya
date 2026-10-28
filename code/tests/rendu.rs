@@ -687,9 +687,9 @@ fn t11_62_a_node_copied_in_another_context() {
     assert_eq!(t.render_source(file, Some(v)).unwrap(), "if t:\n    a\nelif s:\n    b\ndef f(x, *, j, k):\n    pass\n");
 }
 
-// ═══════════════════════════════ T11.63 — une liste neuve coupée à une largeur (D127) ═══════════════════════════════
+// ═══════════════════════════════ T11.63 — une liste neuve coupée à une largeur (D131) ═══════════════════════════════
 
-/// T11.63 — D127 : un tableau écrit par ses seules règles, sur une ligne s'il tient dans la largeur (`{?≤N}`), sinon son contenu sur
+/// T11.63 — D131 : un tableau écrit par ses seules règles, sur une ligne s'il tient dans la largeur (`{?≤N}`), sinon son contenu sur
 /// une ligne à lui (un pas plus loin), sinon un élément par ligne (`{R¶PAS¶SÉP}`) ; ou rempli, chaque ligne continuée sous la colonne
 /// notée (`{⇤}`, `{R⇥SÉP}`) ; `{?≤}` lit la largeur de la plus longue ligne du texte source du fichier, `{?≤N+}` la plus grande des
 /// deux.

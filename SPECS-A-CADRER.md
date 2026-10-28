@@ -3044,7 +3044,7 @@ structures : la garde de debug posée sur toute lecture d'un miroir pendant un l
 le rejeu un à un 3,43 / 3,84 s. Dans le bruit. **Décidé** : retiré (un état de plus dans `Memory` et des gardes, pour un gain que la
 mesure ne voit pas).
 
-# 20. Le chantier du code : les rendus faux par les seules opérations (28 octobre 2026) — D125 à D126
+# 20. Le chantier du code : les rendus faux par les seules opérations (28 octobre 2026) — D125, D126, D131
 
 Source : le jeu de modifications de Cortex (`../poc/code_python/jeu_operations.py`, `sens_du_rendu.py`) : chaque fichier modifié d'un
 commit de CommitPackFT (38 148) est rejoué par ses SEULES opérations, sans aucun texte donné, et le texte rendu est relu par `ast`.
@@ -3104,7 +3104,7 @@ paramètre qui couvre son `*`, les f-strings écrites exactement) : identiques 2
 jeu git, minimum de dix rendus, l'ancien et le neuf lancés en même temps sur deux cœurs (la machine est chargée) : rapport neuf / ancien
 0,997, 1,025, 1,009 ; sans le cache des suites des parents de `context_of`, 1,27.
 
-## D127 — Une liste neuve coupée à une largeur : `{?≤N}`, `{R¶PAS¶SÉP}`, `{⇤}` et `{R⇥SÉP}` `✅` · codé (28 octobre 2026)
+## D131 — Une liste neuve coupée à une largeur : `{?≤N}`, `{R¶PAS¶SÉP}`, `{⇤}` et `{R⇥SÉP}` `✅` · codé (28 octobre 2026)
 
 **Le besoin.** Un nœud neuf était toujours écrit sur une ligne par son gabarit : un appel neuf de 140 colonnes restait sur une ligne,
 même dans un fichier dont toutes les lignes tiennent en 79 (poc/ écrit par les seules règles : 6 292 lignes coupées dans la source,
@@ -3130,7 +3130,7 @@ alignée ; une largeur absente : jamais coupée).
 
 | largeur, forme | CommitPackFT identiques (38 148) | git identiques (331) | poc/ par les seules règles : lignes perdues (dont coupées) |
 |---|---|---|---|
-| sans coupure (avant D127) | 26 621 | 95 | 8 870 (6 292) |
+| sans coupure (avant D131) | 26 621 | 95 | 8 870 (6 292) |
 | `≤` (le fichier), alignée | 25 777 | 96 | 8 390 (5 812) |
 | `≤79+`, alignée | 26 447 | 96 | 8 390 (5 812) |
 | `≤99+`, alignée | 26 543 | 96 | 8 390 (5 812) |
@@ -3140,5 +3140,8 @@ alignée ; une largeur absente : jamais coupée).
 | style `pep8`, `≤79`, alignée | 26 281 | 78 | — |
 
 Les sources de CommitPackFT gardent souvent leurs lignes longues (`print("{}: {}/{}".format(frameset.name, …))` sur 90 colonnes) : une
-coupure y fait perdre l'égalité. **Codé** : `render.rs` (`TermKind::Fits`, `Form::Lines`, `Form::Fill`, `Piece::Align`, `Out::column`,
-`Out::append`, `fits`, `Renderer::width`, `fill_width`).
+coupure y fait perdre l'égalité. **Vitesse** : la branche « alors » est écrite à sa place et retirée si elle ne tient pas (pas de rendu à
+part puis recopié : cette première façon coûtait 3 à 7 %) ; `render_source` sur 120 fichiers du jeu git, l'ancien module (`b27fd17`,
+gabarits sans coupure) et le neuf lancés en même temps sur deux cœurs : neuf / ancien 0,986, 0,987, 0,974. **Codé** : `render.rs`
+(`TermKind::Fits`, `fits_limit`, `fits_from`, `Form::Lines`, `Form::Fill`, `Piece::Align`, `Out::column`, `Out::at_column`, `Out::append`,
+`Renderer::width`, `fill_width`, `render_rules`). Cortex garde un repli pour un module d'avant D131 (`schema.sans_coupure`).

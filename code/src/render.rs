@@ -62,10 +62,10 @@ pub(crate) enum Form {
     Block(String),
     Each(Vec<Piece>, Vec<Piece>),
     Repeat(String),
-    /// D127 : `{R¶PAS¶SÉP}` — un élément par ligne, indenté d'un pas de plus que le nœud, séparés par SÉP (écrit après chaque élément
+    /// D131 : `{R¶PAS¶SÉP}` — un élément par ligne, indenté d'un pas de plus que le nœud, séparés par SÉP (écrit après chaque élément
     /// sauf le dernier).
     Lines(String, Vec<Piece>),
-    /// D127 : `{R⇥SÉP}` — les éléments à la suite, séparés par SÉP ; un élément qui ne tient plus dans la largeur en vigueur passe à la
+    /// D131 : `{R⇥SÉP}` — les éléments à la suite, séparés par SÉP ; un élément qui ne tient plus dans la largeur en vigueur passe à la
     /// ligne suivante, à la colonne notée par `{⇤}` (le séparateur perd ses blancs de fin).
     Fill(Vec<Piece>),
 }
@@ -98,7 +98,7 @@ pub(crate) enum TermKind {
     TypeIs(Vec<RoleRef>, NodeId),
     Count(Vec<RoleRef>, usize),
     Mode(String),
-    /// D127 : `≤N` — la branche « alors » tient-elle dans N colonnes ? `≤` : dans la largeur de la plus longue ligne du fichier source ;
+    /// D131 : `≤N` — la branche « alors » tient-elle dans N colonnes ? `≤` : dans la largeur de la plus longue ligne du fichier source ;
     /// `≤N+` : dans la plus grande des deux. N'a de sens que seul dans sa condition ; évalué en écrivant (`run`), vrai partout ailleurs.
     Fits(Option<u32>, bool),
 }
@@ -125,7 +125,7 @@ pub(crate) enum Piece {
     Prec(PrecDecl),
     /// `[ … ]` : écrit si chaque partie qu'il nomme directement est présente.
     Group(Vec<Piece>),
-    /// D127 : `{⇤}` : la colonne courante notée, où une liste remplie (`{R⇥SÉP}`) continue ses lignes.
+    /// D131 : `{⇤}` : la colonne courante notée, où une liste remplie (`{R⇥SÉP}`) continue ses lignes.
     Align,
     /// `{?COND}…{:}…{;}` : une disjonction de conjonctions, puis les deux branches.
     Cond(Vec<Vec<Term>>, Vec<Piece>, Vec<Piece>),
@@ -665,7 +665,7 @@ pub(crate) struct Out {
     /// commence par l'ancienne indentation reçoit la nouvelle, sauf dans les étendues protégées (un texte sur plusieurs lignes d'une feuille :
     /// une chaîne entre triples guillemets garde sa valeur).
     reindent: Option<Reindent>,
-    /// D127 : la colonne où ce rendu commence (un rendu écrit à part puis ajouté à son parent) : de quoi savoir où tombe sa première ligne.
+    /// D131 : la colonne où ce rendu commence (un rendu écrit à part puis ajouté à son parent) : de quoi savoir où tombe sa première ligne.
     column_base: usize,
 }
 
@@ -682,12 +682,12 @@ impl Out {
         Out { recording, ..Out::default() }
     }
 
-    /// at_column — Ce qu'elle fait (D127) : un rendu à part qui commence à la colonne `column` de son parent.
+    /// at_column — Ce qu'elle fait (D131) : un rendu à part qui commence à la colonne `column` de son parent.
     fn at_column(recording: bool, column: usize) -> Out {
         Out { recording, column_base: column, ..Out::default() }
     }
 
-    /// column — Ce qu'elle fait (D127) : la colonne (en caractères) où le prochain texte sera écrit.
+    /// column — Ce qu'elle fait (D131) : la colonne (en caractères) où le prochain texte sera écrit.
     fn column(&self) -> usize {
         match self.text.rfind('\n') {
             Some(at) => self.text[at + 1..].chars().count(),
@@ -695,7 +695,7 @@ impl Out {
         }
     }
 
-    /// append — Ce qu'elle fait (D127) : ajoute un autre rendu tel quel, ses endroits et morceaux décalés.
+    /// append — Ce qu'elle fait (D131) : ajoute un autre rendu tel quel, ses endroits et morceaux décalés.
     fn append(&mut self, other: Out) {
         if self.stopped {
             return;
@@ -890,7 +890,7 @@ struct Frame<'f> {
     default_prec: u32,
     own_prec: Option<u32>,
     element: Option<(NodeId, f64)>,
-    /// D127 : la colonne notée par `{⇤}`, où une liste remplie (`{R⇥SÉP}`) continue ses lignes.
+    /// D131 : la colonne notée par `{⇤}`, où une liste remplie (`{R⇥SÉP}`) continue ses lignes.
     align: Option<usize>,
 }
 
@@ -953,9 +953,9 @@ pub(crate) struct Renderer<'t> {
     contexts: RefCell<FxHashMap<NodeId, Ctx>>,
     /// D126 : la suite de la base de chaque parent lu par `context_of` (sans elle, chaque enfant d'un fichier retraçait le fichier).
     parent_traces: RefCell<FxHashMap<NodeId, Option<Rc<Vec<Token>>>>>,
-    /// D127 : la largeur (en caractères) de la plus longue ligne du texte source du fichier — ce que `{?≤}` lit.
+    /// D131 : la largeur (en caractères) de la plus longue ligne du texte source du fichier — ce que `{?≤}` lit.
     width: Option<usize>,
-    /// D127 : la largeur de la condition `{?≤…}` dont on écrit la branche « sinon » : celle que remplit `{R⇥SÉP}`.
+    /// D131 : la largeur de la condition `{?≤…}` dont on écrit la branche « sinon » : celle que remplit `{R⇥SÉP}`.
     fill_width: std::cell::Cell<Option<usize>>,
     depth: RefCell<usize>,
 }
@@ -1371,19 +1371,21 @@ impl<'t> Renderer<'t> {
                         && let Sink::Render(out) = sink
                         && !out.prefix_only
                     {
-                        // D127 : la branche « alors » écrite à part, à la colonne courante ; gardée si chacune de ses lignes tient
+                        // D131 : la branche « alors » écrite à sa place ; retirée (et la branche « sinon » écrite) si une de ses lignes ne
+                        // tient pas
                         let limit = match (limit, at_least) {
                             (Some(width), true) => Some(self.width.unwrap_or(0).max(width as usize)),
                             (Some(width), false) => Some(width as usize),
                             (None, _) => self.width,
                         };
-                        let mut trial = Out::at_column(out.recording, out.column());
-                        trial.reindent = out.reindent.clone();
+                        let (text_len, records_len, segments_len, column) = (out.text.len(), out.records.len(), out.segments.len(), out.column());
                         let mut trial_frame = frame.clone();
-                        self.run(then_pieces, &mut trial_frame, &mut Sink::Render(&mut trial))?;
-                        if limit.is_none_or(|limit| fits(&trial, limit)) {
-                            out.append(trial);
-                        } else {
+                        self.run(then_pieces, &mut trial_frame, &mut Sink::Render(out))?;
+                        let fits_here = limit.is_none_or(|limit| fits_from(&out.text[text_len..], column, limit));
+                        if !fits_here {
+                            out.text.truncate(text_len);
+                            out.records.truncate(records_len);
+                            out.segments.truncate(segments_len);
                             let previous = self.fill_width.replace(limit);
                             let result = self.run(else_pieces, frame, sink);
                             self.fill_width.set(previous);
@@ -1461,7 +1463,7 @@ impl<'t> Renderer<'t> {
                 }
             }
             Form::Fill(separator) => {
-                // D127 : remplir la ligne ; un élément qui dépasse la largeur va à la ligne, sous la colonne notée par `{⇤}`
+                // D131 : remplir la ligne ; un élément qui dépasse la largeur va à la ligne, sous la colonne notée par `{⇤}`
                 let (limit, align) = (self.fill_width.get(), frame.align);
                 for (position, &(_, node_id)) in targets.iter().enumerate() {
                     let (previous, next) = neighbours(position);
@@ -1492,7 +1494,7 @@ impl<'t> Renderer<'t> {
                 }
             }
             Form::Lines(step, separator) => {
-                // D127 : chaque élément sur sa ligne, un pas plus loin que le nœud
+                // D131 : chaque élément sur sa ligne, un pas plus loin que le nœud
                 let indent = format!("{frame_indent}{step}");
                 for (position, &(_, node_id)) in targets.iter().enumerate() {
                     if position > 0 {
@@ -2391,7 +2393,7 @@ fn wrapped_in_parens(text: &str) -> bool {
     false
 }
 
-/// fits_limit — Ce qu'elle fait (D127) : la largeur d'une condition faite du seul terme `≤N` (`None` pour `≤`, et vrai pour `≤N+`),
+/// fits_limit — Ce qu'elle fait (D131) : la largeur d'une condition faite du seul terme `≤N` (`None` pour `≤`, et vrai pour `≤N+`),
 /// sinon rien.
 fn fits_limit(condition: &[Vec<Term>]) -> Option<(Option<u32>, bool)> {
     match condition {
@@ -2403,9 +2405,9 @@ fn fits_limit(condition: &[Vec<Term>]) -> Option<(Option<u32>, bool)> {
     }
 }
 
-/// fits — Ce qu'elle fait (D127) : chaque ligne d'un rendu (la première à partir de sa colonne de départ) tient dans `limit` colonnes.
-fn fits(out: &Out, limit: usize) -> bool {
-    out.text.split('\n').enumerate().all(|(index, line)| (if index == 0 { out.column_base } else { 0 }) + line.chars().count() <= limit)
+/// fits_from — Ce qu'elle fait (D131) : chaque ligne d'un texte (la première à partir de la colonne `column`) tient dans `limit` colonnes.
+fn fits_from(text: &str, column: usize, limit: usize) -> bool {
+    text.split('\n').enumerate().all(|(index, line)| (if index == 0 { column } else { 0 }) + line.chars().count() <= limit)
 }
 
 /// without_trailing — Ce qu'elle fait : la suite de morceaux sans `suffix` à la fin de son dernier texte (s'il y est).
@@ -2476,7 +2478,7 @@ impl Takalaya {
     /// guillemets et nombres des littéraux tels qu'écrits) ; `render_rules(paramètre_neuf, Some(v))` rend `strict: bool=False`.
     /// Refus : un nœud sans gabarit ni nom (`NoText`), un gabarit illisible (`Schema(BadTemplate)`).
     /// Ce qu'elle fait : un `Renderer` sans texte source, sur la version si elle est donnée ; `render_alone`. La largeur que lit `{?≤}`
-    /// (D127) est celle du texte source du fichier du nœud (le nœud lui-même s'il est un fichier), s'il en a un.
+    /// (D131) est celle du texte source du fichier du nœud (le nœud lui-même s'il est un fichier), s'il en a un.
     pub fn render_rules(&self, node_id: NodeId, version_id: Option<VersionId>) -> Result<String, TakalayaError> {
         let mut renderer = Renderer::new(self, None, version_id, true)?;
         let file = self.memory.span(node_id).map(|(file_node_id, _, _)| file_node_id).unwrap_or(node_id);

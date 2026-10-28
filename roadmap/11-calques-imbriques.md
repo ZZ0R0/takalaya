@@ -683,7 +683,7 @@ autre contexte que celui de la source — mode, voisins, indentation du bloc —
 CommitPackFT rendu par les seules opérations, erreurs de syntaxe 258 → 72, autre sens 110 → 38.
 
 
-## Pas 18 — Une liste neuve coupée à une largeur (D127)
+## Pas 18 — Une liste neuve coupée à une largeur (D131)
 
 `{?≤N}`, `{R¶PAS¶SÉP}`, `{⇤}`, `{R⇥SÉP}` : la coupure d'une liste neuve est dans les données du gabarit (le moteur ne connaît pas Python).
 Test T11.63 ; Cortex : les gabarits de Python coupent un appel, une liste, des paramètres, un import neufs selon le style.
