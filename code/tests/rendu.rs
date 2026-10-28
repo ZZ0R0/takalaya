@@ -452,6 +452,8 @@ fn t11_42_the_names_of_a_version() {
     assert_ne!(t.version_resolve_name(v, "normaliser", file).unwrap(), Some(m));
     assert_eq!(t.version_resolve_name(v, "total", f).unwrap(), Some(total));
     t.version_move_calque(v, m, file, None).unwrap();
+    let g = t.version_create_calque(v, file, fonction, "g").unwrap(); // une fonction neuve : son nom se résout à travers la version
+    assert_eq!(t.version_resolve_name(v, "g", f).unwrap(), Some(g));
     t.fold_into(v).unwrap();
     assert_eq!(t.resolve_name("total", f), Some(total));
     assert_eq!(t.calque_parent(m), Some(file));

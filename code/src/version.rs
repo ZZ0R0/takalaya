@@ -846,7 +846,15 @@ impl Takalaya {
     /// version_names — Ce qu'elle fait (D108) : les noms écrits ou retirés par la version, gelés puis ouvert, dans l'ordre.
     fn version_names(&self, version_id: VersionId) -> Result<Vec<NameChange>, TakalayaError> {
         let version = self.version(version_id)?;
-        Ok(version.frozen_names.iter().flatten().chain(version.open_names.iter()).cloned().collect())
+        // les calques créés dans la version d'abord (D91 : leur nom est écrit dans la portée du parent à `fold_into`), puis les
+        // changements de noms
+        let calques = version
+            .frozen_calques
+            .iter()
+            .flatten()
+            .chain(version.open_calques.iter())
+            .map(|(calque_node_id, parent_node_id, name)| NameChange { scope: *parent_node_id, name: name.clone(), node: *calque_node_id, add: true });
+        Ok(calques.chain(version.frozen_names.iter().flatten().chain(version.open_names.iter()).cloned()).collect())
     }
 
     /// version_scope_lookup — Ce qu'elle fait (D108) : ce qu'un nom désigne dans la portée d'UN calque, vu par la version : le dernier
@@ -868,7 +876,8 @@ impl Takalaya {
     }
 
     /// version_resolve_name — À quoi ça sert (D108) : `resolve_name` à travers une version : les noms qu'elle a écrits (une variable
-    /// neuve `total` dans `est_date`) et retirés (une fonction déplacée hors de sa classe), les calques déplacés (leur `dans→`).
+    /// neuve `total` dans `est_date`, une fonction neuve `_entier` dans le fichier) et retirés (une fonction déplacée hors de sa classe),
+    /// les calques déplacés (leur `dans→`).
     /// Exemple : la version écrit `total = 0` dans `est_date` et dénote `total` ; `version_resolve_name(v, "total", est_date)` rend la
     /// variable neuve ; `resolve_name("total", est_date)` (la base) ne rend rien avant `fold_into`.
     /// Ce qu'elle fait : la recherche de portée de la base (`resolve_scoped`, règles comprises : `invisible_depuis`, `puis`) sur le
