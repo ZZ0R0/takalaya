@@ -24,12 +24,13 @@ fn base(node_count: NodeId) -> Memory {
 #[test]
 fn adj_slices_and_promotes() {
     let mut adjacency: Adj<Edge> = Adj::default();
-    for index in 0..20u32 {
-        adjacency.entry(Key::new(FAMILIES.stats, 5, 100 - index)).count = index;
+    let entries = PROMOTE_AT as u32 + 12;
+    for index in 0..entries {
+        adjacency.entry(Key::new(FAMILIES.stats, 5, 10_000 - index)).count = index;
     }
     assert!(matches!(adjacency, Adj::Large(_)));
-    assert_eq!(adjacency.get(Key::new(FAMILIES.stats, 5, 95)).map(|edge| edge.count), Some(5));
-    assert_eq!(adjacency.slice(Key::famrole(FAMILIES.stats, 5)).count(), 20);
+    assert_eq!(adjacency.get(Key::new(FAMILIES.stats, 5, 9_995)).map(|edge| edge.count), Some(5));
+    assert_eq!(adjacency.slice(Key::famrole(FAMILIES.stats, 5)).count(), entries as usize);
     assert_eq!(adjacency.slice(Key::famrole(FAMILIES.stats, 6)).count(), 0);
     adjacency.entry(Key::new(FAMILIES.nature, EST, 22));
     assert_eq!(adjacency.family(FAMILIES.nature).count(), 1);
@@ -37,6 +38,88 @@ fn adj_slices_and_promotes() {
     assert!(matches!(adjacency, Adj::Small(_)));
     let target_node_ids: Vec<u32> = adjacency.slice(Key::famrole(FAMILIES.stats, 5)).map(|(key, _)| key.node).collect();
     assert!(target_node_ids.windows(2).all(|pair| pair[0] < pair[1]));
+}
+
+/// T12.1 adj_large_matches_a_tree — À quoi ça sert (D128) : la disposition en morceaux (`Chunked`) rend exactement ce qu'un arbre ordonné
+/// rendrait, sur toutes les lectures et toutes les écritures d'une table, à travers des milliers de coupes de morceaux.
+/// Exemple : 60 000 écritures pseudo-aléatoires (générateur congruentiel à graine fixe) : ajouts en fin de table (les ids neufs),
+/// ajouts en fin de tranche, clés au milieu, comptes ajoutés à une clé existante, retraits ; toutes les 997 écritures, la table entière,
+/// des tranches, des familles et des plages sont comparées à un `BTreeMap` tenu à côté ; à la fin, le gel (`freeze`) aussi.
+/// Ce qu'elle fait : les mêmes opérations sur `Adj` et sur l'arbre ; `get`, `iter`, `slice`, `family`, `famrole_range`, `len` égaux.
+#[test]
+fn adj_large_matches_a_tree() {
+    use std::collections::BTreeMap;
+    let mut state: u64 = 0x2545_f491_4f6c_dd1d;
+    let mut next = move |bound: u64| -> u64 {
+        state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        (state >> 33) % bound
+    };
+    let mut adjacency: Adj<Count> = Adj::default();
+    let mut tree: BTreeMap<Key, Count> = BTreeMap::new();
+    let mut newest: NodeId = 1_000;
+    let compare = |adjacency: &Adj<Count>, tree: &BTreeMap<Key, Count>, probe: u64| {
+        let entries: Vec<(Key, Count)> = adjacency.iter().map(|(key, count)| (*key, *count)).collect();
+        let expected: Vec<(Key, Count)> = tree.iter().map(|(key, count)| (*key, *count)).collect();
+        assert_eq!(entries, expected);
+        assert_eq!(adjacency.len(), tree.len());
+        for family in 0..4u8 {
+            let got: Vec<Key> = adjacency.family(family).map(|(key, _)| *key).collect();
+            let want: Vec<Key> = tree.range(Key::new(family, 0, 0)..=Key::new(family, NodeId::MAX, NodeId::MAX)).map(|(key, _)| *key).collect();
+            assert_eq!(got, want);
+            for role in 0..6u32 {
+                let got: Vec<Key> = adjacency.slice(Key::famrole(family, role)).map(|(key, _)| *key).collect();
+                let want: Vec<Key> = tree.range(Key::new(family, role, 0)..=Key::new(family, role, NodeId::MAX)).map(|(key, _)| *key).collect();
+                assert_eq!(got, want);
+                let high = (family.saturating_add((probe % 2) as u8), role + (probe % 3) as u32);
+                let got: Vec<Key> = adjacency.famrole_range((family, role), high).map(|(key, _)| *key).collect();
+                let want: Vec<Key> = if (family, role) <= high {
+                    tree.range(Key::new(family, role, 0)..=Key::new(high.0, high.1, NodeId::MAX)).map(|(key, _)| *key).collect()
+                } else {
+                    Vec::new()
+                };
+                assert_eq!(got, want);
+            }
+        }
+    };
+    for step in 0..60_000u64 {
+        let family = next(4) as u8;
+        let role = next(6) as u32;
+        let key = match next(10) {
+            0..=3 => {
+                newest += 1;
+                Key::new(family, role, newest) // la fin d'une tranche : un id neuf
+            }
+            4 => Key::new(3, 5, newest + 1_000_000 + step as u32), // la fin de la table
+            _ => Key::new(family, role, next(2_000) as u32 + 1),  // une clé au milieu, souvent déjà là
+        };
+        if next(13) == 0 {
+            let removed_key = Key::new(family, role, next(2_000) as u32 + 1);
+            assert_eq!(adjacency.remove(removed_key), tree.remove(&removed_key));
+        } else {
+            *adjacency.entry(key) += 1;
+            *tree.entry(key).or_default() += 1;
+        }
+        assert_eq!(adjacency.get(key), tree.get(&key));
+        if step % 997 == 0 {
+            compare(&adjacency, &tree, step);
+        }
+    }
+    assert!(matches!(adjacency, Adj::Large(_)));
+    compare(&adjacency, &tree, 1);
+    adjacency.freeze();
+    assert!(matches!(adjacency, Adj::Small(_)));
+    compare(&adjacency, &tree, 2);
+    // un tableau gelé de 20 000 entrées et plus se recoupe en morceaux à la première clé neuve
+    *adjacency.entry(Key::new(0, 0, 0)) += 1;
+    *tree.entry(Key::new(0, 0, 0)).or_default() += 1;
+    compare(&adjacency, &tree, 3);
+    for (key, _) in tree.clone() {
+        assert_eq!(adjacency.remove(key), tree.remove(&key));
+    }
+    assert!(adjacency.is_empty());
+    assert_eq!(adjacency.iter().count(), 0);
+    *adjacency.entry(Key::new(1, 1, 1)) += 1;
+    assert_eq!(adjacency.get(Key::new(1, 1, 1)), Some(&1));
 }
 
 #[test]
