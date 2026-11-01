@@ -3632,3 +3632,54 @@ de chaque composé entrant) ; `pack` ajoute ~0,2 ms pour 15 000 arêtes. La cibl
 pour 2 000 fonctions riches : à mesurer sur les vrais lots de F2. En Python : `neighbors(nodes, families=None, limit=None, incoming=False,
 version=None) -> list[(source, role, target, family)]`, `neighbors_packed(…) -> bytes` (`numpy.frombuffer(b, dtype=numpy.uint32).reshape(-1,
 4)` ; `uint64` sur `Archives`).
+
+## D149 — Des versions posées sur une `Archive` : `Fold` générique sur sa base, l'export des opérations à la place de `fold_into` `✅` · codé, sous-ensemble (1er novembre 2026)
+
+**Le besoin** (D145, estimé la veille). Poser un trou (P3) ou une tâche (F2) dans une base de 1,8 Go obligeait à la charger
+(`Takalaya::load` : ~5 s, ~2 Go résidents par processus) ; l'archive mappée s'ouvre en quelques dizaines de microsecondes mais ne portait
+aucune version.
+
+**Décidé.** (1) Le pli devient générique sur sa base : `Fold<'a, B: FoldBase + ?Sized = Memory>` (`layer.rs`) ; le trait `FoldBase: Read`
+porte les cinq accès bruts que `Fold` faisait sur `&Memory` — `base_exists`, `base_find` (le hash-consing), `base_out_get`, `base_out_range`
+et `base_in_range` (une plage (famille, rôle) parcourue par rappel, sans copier la plage : `merge_with_base` fusionne la plage de la base et
+les clés des calques comme avant, D96) — implémenté par `Memory` et par `ArchivedView` (`ArchivedMemory::out_range_visit`, `in_range_visit`,
+`out_get`). `stack_compound` et le `Renderer` (`RenderBase::Reader: FoldBase`, `fold: Option<Fold<'t, B::Reader>>`) suivent : le même code de
+pli, de création de composé et de rendu lit la base chargée ou le fichier. Le paramètre a une valeur par défaut : `Fold<'a>` reste
+`Fold<'a, Memory>` partout (un seul appel de test à adapter, `&*base` pour un `Arc<Memory>`). (2) `src/archive_version.rs` : une
+`ArchiveVersion` = le point d'attache, des étapes gelées (`Arc<Layer>` + remplacements, textes, noms, calques créés, nœuds touchés, noms des
+nœuds neufs, journal), l'ouvert, les vecteurs d'activation (D147 b) ; rangée dans `ArchivedView` sous un verrou (`Mutex` : l'archive reste
+partageable entre fils) avec un compteur d'ids commun qui repart de `allocated()` (la base ne grandit pas : aucun id n'est repris ; deux
+versions de la même archive ne se donnent jamais le même id). Les mêmes noms que sur `Takalaya` : `open_version(calque)`, `open_versions`,
+`version_calque`, `drop_version`, `commit_version`, `rewind_version`, `rewind_to`, `version_step_count` ; écritures `version_compound_in`,
+`version_occurrence_in` (l'octet de naissance D91 est un nœud de la version, de valeur `−id`, nommé par `version_name`), `version_accumulate`,
+`version_set`, `version_fact`, `version_retire`, `version_replace`, `version_set_text`, `version_create_calque`,
+`version_denote_in_calque` ; lectures `version_exists`, `version_is_compound`, `version_head`, `version_parts`, `version_compound_count`,
+`version_numeric`, `version_weight`, `version_links_typed`, `version_links_in_family`, `version_sources_in_family`, `version_matching`,
+`version_is_calque`, `version_calque_parent`, `version_calque_path`, `version_calque_type`, `version_calque_members`, `version_name`,
+`version_span`, `version_resolve_name`, `version_visible_names`, `version_exits`, `version_neighbors`, `version_render_node`,
+`version_render_source`, `version_vector_dimension`, `version_vectors_set`, `version_vectors_get` ; les refus de la façade (`NotACalque`,
+`OutsideVersion`, `Memory(NENode)`, `Schema(…)`, `Symbol(ScopeTaken)`, `NoStep`, `NoVersion`), les règles lues par `schema::uncached` sur le
+pli, la portée de l'archive par `label_of` / `scoped_candidates` / `scope_index` corrigée par les noms de la version (la règle de D108).
+(3) **`fold_into` n'existe pas sur une archive** (lecture seule) : `version_operations(v)` rend le journal des écritures, dans l'ordre
+(`Operation::{CompoundIn, OccurrenceIn, Accumulate, Set, Fact, Retire, Replace, SetText, CreateCalque, DenoteInCalque}`), à rejouer sur la
+base chargée par qui veut garder le travail, en traduisant les ids nés dans la version au fil des créations (T11.79 le fait et compare les
+rendus). En Python : les mêmes méthodes sur `Archive`, `render_node(node, version=None)`, `render_source(file_calque, version=None)`,
+`version_operations(version) -> list[dict]`.
+
+**Non repris, consigné** : la reconstruction des parents après un remplacement (D78 : `version_replace` note le remplacement, le rendu
+l'applique, les composés qui contiennent l'ancien nœud ne sont pas recréés) ; le renommage et le déplacement de calque (D108, D123) ; les
+règles écrites dans une version (D85) ; les versions sur `Archives` (plusieurs bases) ; `version_structure_parent`.
+
+**Cas concret** (T11.79 ; la fixture : `f` définie dans `a.py`, appelée trois fois dans `a.py`, une fois dans `b.py`, sauvée puis ouverte en
+archive) : `open_version(Some(a.py))` → 0 ; `version_occurrence_in(0, f, nom, {attribut:nom: «y», contexte: lecture})` → un id ≥
+`allocated()`, inconnu de l'archive et de la version 1 ; `version_denote_in_calque(0, f, "y", occ)` → `version_resolve_name(0, "y", f)` = occ,
+`version_visible_names(0, f)[0]` = ("y", occ, f), le trou `[f]` le cache, l'archive répond toujours la notion « y » ; `version_create_calque(0,
+a.py, fonction, "g")` → `version_calque_members(0, a.py, fonction)` = [f, g] ; `version_retire(0, appel_1)` → compte 0, trois appelants dans
+`version_neighbors`, quatre dans l'archive ; `version_set_text(0, occ, "y")` + `version_replace(0, x_du_2ᵉ_appel, occ)` →
+`version_render_node(0, appel_2)` = `f(y)`, `version_render_source(0, a.py)` = le texte avec `f(y)` à la place du second `f(x)` ;
+`commit_version`, un texte « z » puis `rewind_version` → `f(y)` ; `rewind_to(0, 0)` → le texte de l'archive, octet pour octet ; une version
+sur `a.py` refuse `b.py` (`OutsideVersion`) ; `version_operations` d'une version neuve (occurrence, dénotation, texte, remplacement) rejouées
+par `Takalaya::load` + `version_*` donnent le même `render_source` ; le fichier `.rkyv` n'a pas changé d'un octet. Mesures (T11.80, release,
+`code-stdlib.rkyv`, 1 004 502 ids) : ouverture de l'archive 21 µs, `open_version` 208 ns, première occurrence 5,7 ms puis 192 µs par
+occurrence (les règles rerésolues à travers le pli), `version_visible_names` 81 ms la première fois (l'index de portée) puis 162 µs,
+`version_neighbors` de 200 fonctions (4 509 arêtes) 0,9 ms, `rewind_version` 31 µs.

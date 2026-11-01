@@ -727,7 +727,10 @@ La commande de `../docs/PLAN-FUSION.md` (§2.1, §2.2, §5). `src/vectors.rs` (n
 `Takalaya::load`, écrit par lots (`vectors_set`, en place sur l'archive), lu par lots (`vectors_get` → matrice + masque) ; les vecteurs
 d'activation d'une version (`version_vectors_*`), qui suivent `commit` / `rewind` / `rewind_to`, jetés au `fold_into` sauf
 `fold_into_with(v, true)`. `src/neighbors.rs` (neuf) : `neighbors(ids, familles, limite, entrantes)` sur les trois classes et à travers une
-version, par `Read::edges_out` / `edges_in` (nouvelles méthodes du trait) ; `pack` pour numpy. D149 : voir sa décision (`src/archive_version.rs`).
+version, par `Read::edges_out` / `edges_in` (nouvelles méthodes du trait) ; `pack` pour numpy. D149 : `Fold<'a, B: FoldBase = Memory>`
+(le pli générique sur sa base, `ArchivedView` l'implémente), `src/archive_version.rs` (neuf) : les versions posées sur une `Archive` (ouvrir,
+écrire une occurrence, un fait, un calque, dénoter, retirer, remplacer, rendre, geler, rembobiner, les vecteurs d'activation),
+`version_operations` à la place de `fold_into` (l'archive est en lecture seule : le journal se rejoue sur la base chargée).
 Tests T11.76 à T11.78 (`tests/vecteurs_voisinage.rs`), T11.79, T11.80 (`tests/archive_versions.rs`) ; Python `test_vecteurs_voisinage`,
 `test_versions_sur_archive`. Le format `.rkyv` ne change pas : les archives existantes se lisent telles quelles, avec ou sans fichier de vecteurs.
 
@@ -762,6 +765,10 @@ Tests T11.76 à T11.78 (`tests/vecteurs_voisinage.rs`), T11.79, T11.80 (`tests/a
       (sha256 `77cdb015…`), `code-*.rkyv` ouverts sans reconstruction — le 1er novembre 2026 au soir ; module NON installé dans le `.venv`.
 - [x] Pas 22 (D142 à D146) : `cargo test` 208 verts, 21 ignorés ; clippy 0 avec et sans `--features python` ; `test_takalaya.py` 17/17
       (le test D137–D141 étendu) — le 1er novembre 2026 au soir ; module NON installé dans le `.venv`.
+- [x] Pas 23 (D147 à D149) : `cargo test` 214 verts, 23 ignorés ; clippy 0 avec et sans `--features python` (et `--tests`) ;
+      `test_takalaya.py` 19/19 ; T11.78 et T11.80 en release (chiffres dans D147 à D149) ; `2wiki-contextes.rkyv` rechargée puis resauvée
+      identique (sha256 `77cdb015…`), `code-stdlib`, `code-cortex`, `2wiki-contextes` ouvertes sans reconstruction — le 1er novembre 2026,
+      nuit ; module NON installé dans le `.venv`.
 - [x] D61 à D73 dans `SPECS-A-CADRER.md`, avec les mesures avant / après de D61 (trois binaires en alternance).
 - [ ] La bascule de Cortex (les `.rkyv` d'avant le pas 1 ne se relisent plus ; le module V3 n'est pas installé dans `Cortex/.venv`) :
       à faire au moment convenu avec l'utilisateur — un entraînement tournait sur les bases actuelles le 27 octobre au soir.
