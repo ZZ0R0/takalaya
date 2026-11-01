@@ -701,6 +701,17 @@ racines), T11.66 (ignoré : les deux sur la base à deux calques de Cortex). Pon
 le nom, l'annotation de retour, les décorateurs d'une fonction, les bases d'une classe, rangés dans le calque au-dessus. Test T11.67 ;
 Cortex : le complément de `poc/reflexion/monde.py` retiré.
 
+## Pas 21 — Les lectures de la base de connaissance de code (D137 à D141, 1er novembre 2026)
+
+La commande de l'agent P2 de Cortex (`../docs/rapports-agents/2026-11-01-plan-intelligence-p2-connaissance.md` §6) : cinq manques
+contournés par un index externe. `src/form.rs` (neuf, générique sur `Read` + `Names`) : la forme d'un composé (`form_key`, `form_leaves`,
+`FormIndex` sauvé à côté de la base, 24 octets par composé), les mots d'un nom (`words_of`, `search_words`), l'ordre du texte des parties
+(`parts_ordered`), l'appartenance d'une liste (`in_calque_many`) ; `Archives` reçoit toutes les lectures de calque, une entrée de schéma
+(rôle, type, rang) d'une base est traduite par son nom dans les autres (`localize_entry`). Tests T11.68 à T11.72 ; T11.73 (ignoré,
+release) sur `code-stdlib.rkyv` : index des formes 797 859 composés en 656 ms, première `search_words` 331 ms puis 1,8 ms, ouverture 31 µs.
+Pont : `Takalaya` / `Archive` / `Archives` + classes `FormIndex`, `FormIndexes` ; `test_lectures_archive_code`. Le format `.rkyv` ne change
+pas : toutes les archives existantes se lisent telles quelles.
+
 ---
 
 ## Fin d'étape
@@ -727,6 +738,9 @@ Cortex : le complément de `poc/reflexion/monde.py` retiré.
 - [x] Pas 19 (D133, D134) : `cargo test` 197 verts, 19 ignorés ; clippy 0 avec et sans `--features python` ; `test_takalaya.py`
       16/16 ; T11.34, T11.44, T2.19, T8.7, T5.7 en alternance avec `8792818`, trois passes : dans le bruit ; T11.66 sur la base à deux
       calques de Cortex : 491 043 ids rendus identiques par l'archive et la base chargée — le 28 octobre 2026.
+- [x] Pas 21 (D137 à D141) : `cargo test` 206 verts, 21 ignorés ; clippy 0 avec et sans `--features python` ; `test_takalaya.py`
+      17/17 ; T11.73 en release sur `code-stdlib.rkyv` (chiffres dans D138 à D141) ; `2wiki-contextes.rkyv` rechargée puis resauvée identique
+      (sha256 `77cdb015…`), `code-*.rkyv` ouverts sans reconstruction — le 1er novembre 2026 au soir ; module NON installé dans le `.venv`.
 - [x] D61 à D73 dans `SPECS-A-CADRER.md`, avec les mesures avant / après de D61 (trois binaires en alternance).
 - [ ] La bascule de Cortex (les `.rkyv` d'avant le pas 1 ne se relisent plus ; le module V3 n'est pas installé dans `Cortex/.venv`) :
       à faire au moment convenu avec l'utilisateur — un entraînement tournait sur les bases actuelles le 27 octobre au soir.

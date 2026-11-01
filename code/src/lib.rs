@@ -37,6 +37,7 @@ mod file_writer;
 pub mod symbols;
 pub mod version;
 pub mod exits;
+pub mod form;
 pub mod walk;
 #[cfg(feature = "python")]
 pub mod python;
@@ -212,6 +213,9 @@ pub struct Takalaya {
     /// Jamais sauvé (`Skip` : une base rechargée l'a vide), vidé par la nuit quand elle fusionne des alias.
     #[rkyv(with = rkyv::with::Skip)]
     pub(crate) name_cache: FxHashMap<Box<str>, NodeId>,
+    /// L'index des mots des noms (D139) : un cache, pas une donnée (non sauvé ; refait quand la langue des textes a reçu des étiquettes).
+    #[rkyv(with = rkyv::with::Skip)]
+    pub(crate) word_cache: std::sync::Mutex<Option<form::WordIndex>>,
 }
 
 impl Takalaya {
@@ -248,6 +252,7 @@ impl Takalaya {
             prose_cache: None,
             rule_cache: schema::RuleCache::default(),
             name_cache: FxHashMap::default(),
+            word_cache: std::sync::Mutex::new(None),
         };
         // les 39 réservés, ids 1..=39 dans l'ordre de RESERVED (pas notion_in : NOTION n'existe pas encore)
         for reserved_name in RESERVED {

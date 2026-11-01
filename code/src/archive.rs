@@ -26,6 +26,8 @@ const VALIDATED_UP_TO: usize = 64 << 20;
 pub struct ArchivedView {
     _mapping: memmap2::Mmap,
     root_ptr: *const ArchivedTakalaya,
+    /// L'index des mots des noms (D139), construit au premier `search_words` ; rien à l'ouverture (elle reste à ~0 ms).
+    word_index: std::sync::OnceLock<crate::form::WordIndex>,
 }
 
 // Le pointeur brut vise dans la map que la struct possède : la vue se partage entre fils comme la map elle-même.
@@ -53,7 +55,7 @@ impl ArchivedView {
             unsafe { rkyv::access_unchecked::<ArchivedTakalaya>(&mapping[..]) }
         };
         let root_ptr = root as *const ArchivedTakalaya;
-        Ok(ArchivedView { _mapping: mapping, root_ptr })
+        Ok(ArchivedView { _mapping: mapping, root_ptr, word_index: std::sync::OnceLock::new() })
     }
 
     /// check — À quoi ça sert : la validation complète, à la demande : une fois après un `save`, pas à chaque ouverture.
@@ -777,6 +779,80 @@ impl ArchivedView {
     }
 }
 
+impl crate::form::Names for ArchivedView {
+    fn name_of(&self, node_id: NodeId) -> Option<&str> {
+        ArchivedView::name(self, node_id)
+    }
+    fn span_of(&self, node_id: NodeId) -> Option<(NodeId, u32, u32)> {
+        self.memory().span(node_id)
+    }
+}
+
+impl ArchivedView {
+    // ════ D138 à D141 : les formes, les mots, l'ordre du texte, l'appartenance — les mêmes lectures que la façade, sur le fichier ════
+
+    /// parts_ordered — Exemple (D140) : `[(cible#1, nom), (valeur, appel), (dans, log.py), (octet, 84)]`. Ce qu'elle fait :
+    /// `form::parts_ordered` sur l'archive.
+    pub fn parts_ordered(&self, compound_node_id: NodeId) -> Vec<(NodeId, NodeId)> {
+        crate::form::parts_ordered(self, self, compound_node_id)
+    }
+
+    /// form_key — Exemple (D138) : la même clé que `Takalaya::form_key` pour le même composé. Ce qu'elle fait : `form::form_key`.
+    pub fn form_key(&self, compound_node_id: NodeId, fixed_roles: &[NodeId]) -> Option<u64> {
+        crate::form::form_key(self, self, compound_node_id, fixed_roles)
+    }
+
+    /// form_leaves — Exemple (D138) : `[logging, getLogger, name]`. Ce qu'elle fait : `form::form_leaves`.
+    pub fn form_leaves(&self, compound_node_id: NodeId, fixed_roles: &[NodeId]) -> Vec<NodeId> {
+        crate::form::form_leaves(self, self, compound_node_id, fixed_roles)
+    }
+
+    /// form_index — Exemple (D138) : sur `code-stdlib.rkyv`, 731 420 composés en ~1,5 s ; le fichier n'est pas copié (l'index : 24
+    /// octets par composé). Ce qu'elle fait : `FormIndex::build` sur l'archive, jusqu'à `allocated()`.
+    pub fn form_index(&self, fixed_roles: &[NodeId]) -> crate::form::FormIndex {
+        crate::form::FormIndex::build(self, self, self.allocated(), fixed_roles)
+    }
+
+    /// in_calque_many — Exemple (D141) : `[true, false]`. Ce qu'elle fait : `form::in_calque_many` sur l'archive.
+    pub fn in_calque_many(&self, node_ids: &[NodeId], calque_node_id: NodeId) -> Vec<bool> {
+        crate::form::in_calque_many(self, node_ids, calque_node_id)
+    }
+
+    /// word_index — Ce qu'elle fait : l'index des mots de la langue des textes, construit au premier appel (`OnceLock`), gardé ensuite.
+    fn word_index(&self) -> &crate::form::WordIndex {
+        self.word_index.get_or_init(|| {
+            let language = &self.symbols().langs[self.text_lang_id() as usize];
+            crate::form::WordIndex::build(language.labels.iter().map(|label| &*label.text))
+        })
+    }
+
+    /// search_words — Exemple (D139) : `search_words("logger", Some(10))` rend les dix premiers (calque ou rien, nœud, nom) dont le nom
+    /// contient le mot « logger » (`getLogger`, `Logger`…), comme `Takalaya::search_words`. Ce qu'elle fait : la règle de la façade, sur
+    /// les tables archivées (`scoped_by_label` pour les dénotations de portée, `denotes` pour celles de la base).
+    pub fn search_words(&self, word: &str, limit: Option<usize>) -> Vec<crate::form::WordHit> {
+        let lang_id = self.text_lang_id();
+        let symbols = self.symbols();
+        let language = &symbols.langs[lang_id as usize];
+        let mut hits: Vec<crate::form::WordHit> = Vec::new();
+        for &label_id in self.word_index().labels_with(word) {
+            let label = &language.labels[label_id as usize];
+            let text = label.text.to_string();
+            if let Some(entries) = symbols
+                .scoped_by_label
+                .get_with(&(lang_id, label_id), |query, archived| archived.0.to_native() == query.0 && archived.1.to_native() == query.1)
+            {
+                for entry in entries.iter() {
+                    hits.push((Some(entry.0.to_native()), entry.1.to_native(), text.clone()));
+                }
+            }
+            for entry in label.denotes.iter() {
+                hits.push((None, entry.0.to_native(), text.clone()));
+            }
+        }
+        crate::form::sort_hits(hits, limit)
+    }
+}
+
 /// `walk.rs` lit une archive comme il lit la base (le trait de l'étape 5) : `step(&view, …)`, `fill(&view, …)` sont le même code que
 /// sur `Memory`. Chaque méthode appelle la lecture de `ArchivedView` du même nom ; les tris en plus ne changent rien au raisonneur.
 impl Read for ArchivedView {
@@ -1260,5 +1336,311 @@ impl Archives {
     pub fn find(&self, head_id: GlobalId, parts: &[(GlobalId, GlobalId)]) -> Option<GlobalId> {
         let (base_index, view, head_node_id) = self.home(head_id)?;
         view.find(head_node_id, &self.local_parts(base_index, parts)?).map(|compound_node_id| self.globalize(base_index, compound_node_id))
+    }
+}
+
+// ═══════════════════════════════════ D137 : les lectures de calque sur plusieurs archives ═══════════════════════════════════
+
+/// Les index des formes de plusieurs archives (D138 sur `Archives`) : un `FormIndex` par base, lus avec des ids globaux. Les clés sont
+/// comparables d'une base à l'autre (l'empreinte des noms, pas des ids) : `nodes_of_form(clé)` rend les composés de TOUTES les bases.
+pub struct FormIndexes {
+    indexes: Vec<crate::form::FormIndex>,
+}
+
+impl FormIndexes {
+    /// open — Exemple : `FormIndexes::open(&["a.rkyv.formes", "b.rkyv.formes"])`, dans l'ordre des bases de `Archives::open`. Ce qu'elle
+    /// fait : `FormIndex::open` sur chaque chemin.
+    pub fn open<P: AsRef<Path>>(paths: &[P]) -> Result<FormIndexes, TakalayaError> {
+        Ok(FormIndexes { indexes: paths.iter().map(|path| crate::form::FormIndex::open(path.as_ref())).collect::<Result<_, _>>()? })
+    }
+    /// save — Ce qu'elle fait : chaque index dans le chemin de même indice ; refuse (`Corrupt`) un nombre de chemins différent.
+    pub fn save<P: AsRef<Path>>(&self, paths: &[P]) -> Result<(), TakalayaError> {
+        if paths.len() != self.indexes.len() {
+            return Err(TakalayaError::Corrupt(format!("{} chemins pour {} index", paths.len(), self.indexes.len())));
+        }
+        self.indexes.iter().zip(paths).try_for_each(|(index, path)| index.save(path.as_ref()))
+    }
+    /// base_count — Ce qu'elle fait : le nombre d'index.
+    pub fn base_count(&self) -> usize {
+        self.indexes.len()
+    }
+    /// len — Ce qu'elle fait : le nombre de composés indexés, toutes bases.
+    pub fn len(&self) -> usize {
+        self.indexes.iter().map(crate::form::FormIndex::len).sum()
+    }
+    /// is_empty — Ce qu'elle fait : `len() == 0`.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+    /// index — Ce qu'elle fait : l'index d'une base.
+    pub fn index(&self, base_index: usize) -> Option<&crate::form::FormIndex> {
+        self.indexes.get(base_index)
+    }
+    /// key_of — Exemple : `key_of(3 << 40 | appel)` rend la clé rangée par l'index de la base 3. Ce qu'elle fait : `decompose`, puis
+    /// `FormIndex::key_of`.
+    pub fn key_of(&self, global_id: GlobalId) -> Option<u64> {
+        let (base_index, node_id) = decompose(global_id);
+        self.indexes.get(base_index)?.key_of(node_id)
+    }
+    /// nodes_of_form — Exemple : `nodes_of_form(clé, Some(20))` rend jusqu'à 20 composés de cette forme, base par base dans l'ordre des
+    /// bases, par id croissant dans chacune. Ce qu'elle fait : la plage dans chaque index, composée, tronquée.
+    pub fn nodes_of_form(&self, key: u64, limit: Option<usize>) -> Vec<GlobalId> {
+        let mut found: Vec<GlobalId> = Vec::new();
+        for (base_index, index) in self.indexes.iter().enumerate() {
+            let remaining = limit.map(|limit| limit.saturating_sub(found.len()));
+            if remaining == Some(0) {
+                break;
+            }
+            found.extend(index.nodes_of_form(key, remaining).into_iter().map(|node_id| compose(base_index, node_id)));
+        }
+        found
+    }
+    /// count_of_form — Ce qu'elle fait : la somme des plages.
+    pub fn count_of_form(&self, key: u64) -> usize {
+        self.indexes.iter().map(|index| index.count_of_form(key)).sum()
+    }
+}
+
+impl Archives {
+    /// localize_entry — À quoi ça sert : l'id local d'un id global DANS une base, y compris pour une entrée de schéma (un rôle `fonction`,
+    /// un type `appel`, un rang `argument#1`) : ces noms sont liés DANS le calque du schéma (D76), pas dans la table 0 de la base, donc
+    /// `localize` ne les connaît que dans leur base d'origine. Un rôle de la base 0 passé pour lire la base 3 est traduit PAR SON NOM.
+    /// Exemple : `localize_entry(3, 0 << 40 | fonction)` rend l'id du rôle `fonction` du schéma `schéma:python` de la base 3.
+    /// Ce qu'elle fait : `localize` ; sinon le nom de l'entrée dans le vocabulaire, sa nature (`rôle` ou `type`), le schéma racine de son
+    /// chemin ; dans la base visée, le calque racine de même nom, puis `schema_entry(schéma, nom, nature)`.
+    fn localize_entry(&self, base_index: usize, global_id: GlobalId) -> Option<NodeId> {
+        if let Some(local_id) = self.localize(base_index, global_id) {
+            return Some(local_id);
+        }
+        let (_, home_view, home_id) = self.home(global_id)?;
+        let name = home_view.name_in_id(home_id, VOCABULARY)?;
+        let nature_node_id = if home_view.is(home_id, ROLE) {
+            ROLE
+        } else if home_view.is(home_id, TYPE) {
+            TYPE
+        } else {
+            return None;
+        };
+        let path = home_view.calque_path(home_id);
+        let schema_name = home_view.name(*path.last().filter(|_| path.len() >= 2)?)?;
+        let target_view = self.views.get(base_index)?;
+        let schema_node_id = target_view.root_calques().into_iter().find(|&root_id| target_view.name(root_id) == Some(schema_name))?;
+        target_view.schema_entry(schema_node_id, name, nature_node_id)
+    }
+
+    /// calque_parent — Exemple : `calque_parent(3 << 40 | est_date)` rend `Some(3 << 40 | dates)`. Ce qu'elle fait : dans la base de
+    /// l'id, globalisé.
+    pub fn calque_parent(&self, global_id: GlobalId) -> Option<GlobalId> {
+        let (base_index, view, node_id) = self.home(global_id)?;
+        view.calque_parent(node_id).map(|parent_id| self.globalize(base_index, parent_id))
+    }
+
+    /// calque_path — Exemple : `[3 << 40 | est_date, 3 << 40 | dates, 3 << 40 | poc]` ; un id hors des bases rend `[]`. Ce qu'elle fait :
+    /// `calque_path` dans la base de l'id, globalisé.
+    pub fn calque_path(&self, global_id: GlobalId) -> Vec<GlobalId> {
+        let Some((base_index, view, node_id)) = self.home(global_id) else { return Vec::new() };
+        self.ids_of(base_index, view.calque_path(node_id))
+    }
+
+    /// calque_type — Exemple : `Some(3 << 40 | fonction)` : le type garde l'id de SA base (une entrée de schéma n'est pas dans la table 0 ;
+    /// comparer les types de deux bases se fait par `name`). Ce qu'elle fait : `calque_type` dans la base de l'id, globalisé.
+    pub fn calque_type(&self, global_id: GlobalId) -> Option<GlobalId> {
+        let (base_index, view, node_id) = self.home(global_id)?;
+        view.calque_type(node_id).map(|type_id| self.globalize(base_index, type_id))
+    }
+
+    /// calque_members — Exemple : `calque_members(3 << 40 | dates, Some(0 << 40 | fonction))` : le type de la base 0 est traduit par son
+    /// nom dans la base 3. Ce qu'elle fait : le type par `localize_entry` (un type inconnu de cette base : `[]`), puis `calque_members`.
+    pub fn calque_members(&self, calque_id: GlobalId, type_id: Option<GlobalId>) -> Vec<GlobalId> {
+        let Some((base_index, view, calque_node_id)) = self.home(calque_id) else { return Vec::new() };
+        let type_node_id = match type_id {
+            None => None,
+            Some(type_id) => match self.localize_entry(base_index, type_id) {
+                Some(type_node_id) => Some(type_node_id),
+                None => return Vec::new(),
+            },
+        };
+        self.ids_of(base_index, view.calque_members(calque_node_id, type_node_id))
+    }
+
+    /// is_in_calque — Exemple (D141) : `is_in_calque(3 << 40 | appel, 3 << 40 | stdlib)` vrai ; deux ids de bases différentes : faux.
+    /// Ce qu'elle fait : même base, puis `is_in_calque`.
+    pub fn is_in_calque(&self, global_id: GlobalId, calque_id: GlobalId) -> bool {
+        let (Some((base_index, view, node_id)), Some((calque_base_index, _, calque_node_id))) = (self.home(global_id), self.home(calque_id)) else {
+            return false;
+        };
+        base_index == calque_base_index && view.is_in_calque(node_id, calque_node_id)
+    }
+
+    /// in_calque_many — Exemple (D141) : `in_calque_many(&[a, b, c], stdlib)` rend un verdict par nœud ; un nœud d'une autre base : faux.
+    /// Ce qu'elle fait : les nœuds de la base du calque, jugés ensemble par `ArchivedView::in_calque_many` ; les autres faux.
+    pub fn in_calque_many(&self, global_ids: &[GlobalId], calque_id: GlobalId) -> Vec<bool> {
+        let Some((calque_base_index, view, calque_node_id)) = self.home(calque_id) else { return vec![false; global_ids.len()] };
+        let same_base: Vec<NodeId> = global_ids.iter().filter_map(|&global_id| self.localize(calque_base_index, global_id)).collect();
+        let mut verdicts = view.in_calque_many(&same_base, calque_node_id).into_iter();
+        global_ids
+            .iter()
+            .map(|&global_id| match self.localize(calque_base_index, global_id) {
+                Some(_) => verdicts.next().unwrap_or(false),
+                None => false,
+            })
+            .collect()
+    }
+
+    /// resolve_name — Exemple : `resolve_name("logging", 3 << 40 | stdlib)` rend le fichier `logging/__init__.py` de la base 3. Ce qu'elle
+    /// fait : `resolve_name` dans la base du calque de départ, globalisé.
+    pub fn resolve_name(&self, text: &str, from_id: GlobalId) -> Option<GlobalId> {
+        let (base_index, view, from_node_id) = self.home(from_id)?;
+        view.resolve_name(text, from_node_id).map(|node_id| self.globalize(base_index, node_id))
+    }
+
+    /// resolve_name_in — Ce qu'elle fait : `resolve_name_in` dans la base du calque de départ ; un départ hors des bases rend `Ok(None)`.
+    pub fn resolve_name_in(&self, lang_name: &str, text: &str, from_id: GlobalId) -> Result<Option<GlobalId>, TakalayaError> {
+        let Some((base_index, view, from_node_id)) = self.home(from_id) else { return Ok(None) };
+        Ok(view.resolve_name_in(lang_name, text, from_node_id)?.map(|node_id| self.globalize(base_index, node_id)))
+    }
+
+    /// resolve_name_as — Exemple : `resolve_name_as("vocabulaire", "fonction", 3 << 40 | schéma, rôle)` rend le rôle de la base 3. Ce
+    /// qu'elle fait : la nature traduite dans la base du départ (`localize_entry`), puis `resolve_name_as`, globalisé.
+    pub fn resolve_name_as(&self, lang_name: &str, text: &str, from_id: GlobalId, nature_id: GlobalId) -> Option<GlobalId> {
+        let (base_index, view, from_node_id) = self.home(from_id)?;
+        let nature_node_id = self.localize_entry(base_index, nature_id)?;
+        view.resolve_name_as(lang_name, text, from_node_id, nature_node_id).map(|node_id| self.globalize(base_index, node_id))
+    }
+
+    /// denotations_in — Exemple : `denotations_in("en", "getLogger")` rend les (calque, nœud) de TOUTES les bases, globalisés, triés.
+    /// Ce qu'elle fait : l'union des `denotations_in` de chaque base.
+    pub fn denotations_in(&self, lang_name: &str, text: &str) -> Vec<(GlobalId, GlobalId)> {
+        let mut entries: Vec<(GlobalId, GlobalId)> = self
+            .views
+            .iter()
+            .enumerate()
+            .flat_map(|(base_index, view)| {
+                view.denotations_in(lang_name, text)
+                    .into_iter()
+                    .map(move |(calque_node_id, node_id)| (self.globalize(base_index, calque_node_id), self.globalize(base_index, node_id)))
+            })
+            .collect();
+        entries.sort_unstable();
+        entries
+    }
+
+    /// denotations — Ce qu'elle fait : `denotations_in` dans la langue des textes (celle de la base 0).
+    pub fn denotations(&self, text: &str) -> Vec<(GlobalId, GlobalId)> {
+        self.denotations_in(self.text_lang(), text)
+    }
+
+    /// search_words — Exemple (D139) : `search_words("logger", Some(10))` rend les dix premiers résultats de toutes les bases, dans
+    /// l'ordre de `sort_hits` (nom court d'abord, puis nom, portée avant base, calque, nœud). Ce qu'elle fait : l'union des
+    /// `search_words` de chaque base (chacune tronquée à la limite : au-delà, un résultat ne peut pas entrer), globalisée, retriée.
+    pub fn search_words(&self, word: &str, limit: Option<usize>) -> Vec<(Option<GlobalId>, GlobalId, String)> {
+        let hits: Vec<(Option<GlobalId>, GlobalId, String)> = self
+            .views
+            .iter()
+            .enumerate()
+            .flat_map(|(base_index, view)| {
+                view.search_words(word, limit).into_iter().map(move |(calque_node_id, node_id, text)| {
+                    (calque_node_id.map(|calque_node_id| self.globalize(base_index, calque_node_id)), self.globalize(base_index, node_id), text)
+                })
+            })
+            .collect();
+        crate::form::sort_hits(hits, limit)
+    }
+
+    /// span — Exemple : `span(3 << 40 | littéral)` rend `Some((3 << 40 | dates, 13, 35))`. Ce qu'elle fait : `span` dans la base de l'id,
+    /// le fichier globalisé.
+    pub fn span(&self, global_id: GlobalId) -> Option<(GlobalId, u32, u32)> {
+        let (base_index, view, node_id) = self.home(global_id)?;
+        view.span(node_id).map(|(file_node_id, start, end)| (self.globalize(base_index, file_node_id), start, end))
+    }
+
+    /// span_line — Ce qu'elle fait : `span_line` dans la base de l'id.
+    pub fn span_line(&self, global_id: GlobalId) -> Option<u32> {
+        let (_, view, node_id) = self.home(global_id)?;
+        view.span_line(node_id)
+    }
+
+    /// source — Ce qu'elle fait : `source` dans la base de l'id.
+    pub fn source(&self, file_id: GlobalId) -> Option<&str> {
+        let (_, view, node_id) = self.home(file_id)?;
+        view.source(node_id)
+    }
+
+    /// render_node — Ce qu'elle fait (D133) : `render_node` dans la base de l'id ; un id hors des bases rend `NoText`.
+    pub fn render_node(&self, global_id: GlobalId) -> Result<String, TakalayaError> {
+        let (_, view, node_id) = self.home(global_id).ok_or(TakalayaError::NoText(decompose(global_id).1))?;
+        view.render_node(node_id)
+    }
+
+    /// links_in_family — Exemple : `links_in_family(3 << 40 | fonction, structure, 0 << 40 | corps#1)` : le rôle de la base 0 est traduit
+    /// par son nom dans la base 3. Ce qu'elle fait : le rôle par `localize_entry` (inconnu : `[]`), `links_in_family`, globalisé.
+    pub fn links_in_family(&self, source_id: GlobalId, family: u8, role_id: GlobalId) -> Vec<(GlobalId, Count)> {
+        let Some((base_index, view, source_node_id)) = self.home(source_id) else { return Vec::new() };
+        let Some(role_node_id) = self.localize_entry(base_index, role_id) else { return Vec::new() };
+        self.pairs(base_index, view.links_in_family(source_node_id, family, role_node_id))
+    }
+
+    /// sources_in_family — Ce qu'elle fait : comme `links_in_family`, dans le sens entrant.
+    pub fn sources_in_family(&self, target_id: GlobalId, family: u8, role_id: GlobalId) -> Vec<GlobalId> {
+        let Some((base_index, view, target_node_id)) = self.home(target_id) else { return Vec::new() };
+        let Some(role_node_id) = self.localize_entry(base_index, role_id) else { return Vec::new() };
+        self.ids_of(base_index, view.sources_in_family(target_node_id, family, role_node_id))
+    }
+
+    /// weight_in_family — Ce qu'elle fait : les trois ids dans la base de la source (rôle par le nom), `weight_in_family`.
+    pub fn weight_in_family(&self, source_id: GlobalId, family: u8, role_id: GlobalId, target_id: GlobalId) -> Option<Count> {
+        let (base_index, view, source_node_id) = self.home(source_id)?;
+        let role_node_id = self.localize_entry(base_index, role_id)?;
+        let target_node_id = self.localize(base_index, target_id)?;
+        view.weight_in_family(source_node_id, family, role_node_id, target_node_id)
+    }
+
+    /// callers — Ce qu'elle fait : dans la base de la cible, le rôle par le nom, `callers`, globalisé.
+    pub fn callers(&self, target_id: GlobalId, role_id: GlobalId) -> Vec<(GlobalId, Option<GlobalId>)> {
+        let Some((base_index, view, target_node_id)) = self.home(target_id) else { return Vec::new() };
+        let Some(role_node_id) = self.localize_entry(base_index, role_id) else { return Vec::new() };
+        view.callers(target_node_id, role_node_id)
+            .into_iter()
+            .map(|(occurrence_node_id, calque_node_id)| {
+                (self.globalize(base_index, occurrence_node_id), calque_node_id.map(|calque_node_id| self.globalize(base_index, calque_node_id)))
+            })
+            .collect()
+    }
+
+    /// parts_ordered — Ce qu'elle fait (D140) : `parts_ordered` dans la base de l'id, globalisé.
+    pub fn parts_ordered(&self, global_id: GlobalId) -> Vec<(GlobalId, GlobalId)> {
+        let Some((base_index, view, node_id)) = self.home(global_id) else { return Vec::new() };
+        view.parts_ordered(node_id).into_iter().map(|(role_node_id, part_node_id)| (self.globalize(base_index, role_node_id), self.globalize(base_index, part_node_id))).collect()
+    }
+
+    /// form_key — Ce qu'elle fait (D138) : les rôles fixés traduits par le nom dans la base de l'id (un rôle inconnu de cette base est
+    /// ignoré : il n'y a aucune feuille de ce rôle à fixer), puis `form_key`.
+    pub fn form_key(&self, global_id: GlobalId, fixed_roles: &[GlobalId]) -> Option<u64> {
+        let (base_index, view, node_id) = self.home(global_id)?;
+        let fixed: Vec<NodeId> = fixed_roles.iter().filter_map(|&role_id| self.localize_entry(base_index, role_id)).collect();
+        view.form_key(node_id, &fixed)
+    }
+
+    /// form_leaves — Ce qu'elle fait (D138) : comme `form_key`, pour les feuilles, globalisées.
+    pub fn form_leaves(&self, global_id: GlobalId, fixed_roles: &[GlobalId]) -> Vec<GlobalId> {
+        let Some((base_index, view, node_id)) = self.home(global_id) else { return Vec::new() };
+        let fixed: Vec<NodeId> = fixed_roles.iter().filter_map(|&role_id| self.localize_entry(base_index, role_id)).collect();
+        self.ids_of(base_index, view.form_leaves(node_id, &fixed))
+    }
+
+    /// form_index — Exemple (D138) : `form_index(&[0 << 40 | contexte])` construit un index par base, le rôle traduit par son nom dans
+    /// chacune. Ce qu'elle fait : `FormIndex::build` sur chaque base.
+    pub fn form_index(&self, fixed_roles: &[GlobalId]) -> FormIndexes {
+        FormIndexes {
+            indexes: self
+                .views
+                .iter()
+                .enumerate()
+                .map(|(base_index, view)| {
+                    let fixed: Vec<NodeId> = fixed_roles.iter().filter_map(|&role_id| self.localize_entry(base_index, role_id)).collect();
+                    view.form_index(&fixed)
+                })
+                .collect(),
+        }
     }
 }

@@ -3314,3 +3314,143 @@ tableau de seaux) ; 2wiki-contextes +2 → +47 Mo. **Tests** : FW.1 (les octets 
 2wiki-contextes (resauvée identique à l'original) et sur `cortex-poc.rkyv` (rechargée et resauvée identique), MOY.5 (neuf, ignoré : le
 temps de `save` sur la base à moyeux, construite puis rechargée, et l'égalité des deux fichiers).
 
+
+---
+
+# 23. Les lectures de la base de connaissance de code (1er novembre 2026) — D137 à D141
+
+Source : la commande de l'agent P2 (`../docs/rapports-agents/2026-11-01-plan-intelligence-p2-connaissance.md` §6), qui a construit sept
+bases de code (`poc/data/takalaya/code-*.rkyv`, 7,9 Go, 22 M d'ids) lues en mmap par `poc/connaissance/recherche.py`, et qui contournait
+cinq manques de takalaya avec un index externe (`code-*.index/`, 12 fichiers numpy) et des ids composés à la main. Le rapport complet :
+`../docs/rapports-agents/2026-11-01-takalaya-lectures-archive.md`. Le code : `src/form.rs` (neuf : les fonctions génériques sur le trait
+`Read`, appelées par la façade et par l'archive), `src/archive.rs` (`Archives`), `src/python.rs`. Tests : `tests/archive_lectures.rs`
+(T11.68 à T11.73), `test_takalaya.py::test_lectures_archive_code`.
+
+## D137 — `Archives` porte les lectures de calque, les rôles d'une base traduits par leur nom dans les autres `✅` · codé (1er novembre 2026)
+
+**Le manque.** `Archives` (D60 : plusieurs bases lues comme une seule, ids `base << 40 | id`) n'avait que les lectures de l'étape 5 (liens,
+composés, `matching`). Les lectures de calque de l'étape 11 (`resolve_name`, `calque_parent`, `calque_path`, `calque_type`,
+`calque_members`, `span`, `span_line`, `source`, `render_node`, `denotations`, `links_in_family`, `sources_in_family`, `callers`) n'existaient
+que sur `Takalaya` et `Archive`. `recherche.py` ouvrait donc une `Archive` par base et composait les ids lui-même.
+
+**Le second manque, découvert en codant.** Le vocabulaire de D60 s'accorde par le nom à partir de la table 0 de chaque base (`denotes` de
+chaque étiquette du vocabulaire). Or les rôles et les types d'un SCHÉMA (`fonction`, `appel`, `argument#1`, `attribut:contexte`) sont des
+dénotations de portée dans le calque `schéma:python` (D76), absentes de `denotes` : dans `code-stdlib.rkyv` le rôle `fonction` a l'id 140,
+dans `code-cortex.rkyv` un autre ; aucun n'est dans la table accordée. Un appel `links_in_family(3 << 40 | appel, structure, 0 << 40 |
+fonction)` rendait `[]` : le rôle de la base 0 n'existe pas dans la base 3.
+
+**Décidé.** Toutes les lectures de calque sur `Archives`, chacune dans la base de l'id (`home`), résultats globalisés ; et une entrée de
+schéma passée en argument est traduite PAR SON NOM dans la base lue (`localize_entry`) : son nom dans le vocabulaire, sa nature (`rôle` ou
+`type`), le schéma racine de son chemin (`schéma:python`) ; dans la base visée, le calque racine de même nom, puis `schema_entry(schéma,
+nom, nature)`. Les lectures : `calque_parent`, `calque_path`, `calque_type`, `calque_members(calque, type)`, `is_in_calque`,
+`in_calque_many`, `resolve_name`, `resolve_name_in`, `resolve_name_as`, `denotations`, `denotations_in` (l'union des bases, triée), `span`
+(le fichier globalisé), `span_line`, `source`, `render_node`, `links_in_family`, `sources_in_family`, `weight_in_family`, `callers`, plus
+celles de D138 à D141 (`parts_ordered`, `form_key`, `form_leaves`, `form_index`, `search_words`).
+
+**Cas concret** (T11.72, deux bases dont le schéma est déclaré dans l'ordre inverse, donc tous les ids diffèrent) : `both.resolve_name(
+"getLogger", 1 << 40 | log_py)` rend `1 << 40 | la fonction getLogger de la base 1` ; `both.links_in_family(1 << 40 | appel, structure,
+0 << 40 | fonction)` rend la partie `fonction` de l'appel de la base 1, la même liste qu'avec `1 << 40 | fonction` ; `both.calque_members(
+1 << 40 | log_py, Some(0 << 40 | fonction_type))` rend `[1 << 40 | getLogger]` ; une notion de la base 0 passée en rôle (`0 << 40 |
+logging`, pas une entrée de schéma) rend `[]`.
+
+**Ce qui reste tel quel.** Un type ou un rôle RENDU par `Archives` (`calque_type`, `links_typed`) garde l'id de sa base : comparer les
+types de deux bases se fait par `name`. L'accord par le nom des entrées de schéma dans `Archives::open` (un seul id global pour `fonction`)
+n'est pas fait : un nom de schéma porte parfois deux nœuds (le type et le rôle `paramètre`, D76), il faudrait une clé (nom, nature).
+En Python : `Archives.calque_parent`, `.calque_path`, `.calque_type`, `.calque_members(calque, type_node=None)`, `.is_in_calque`,
+`.in_calque_many`, `.resolve_name`, `.resolve_name_in`, `.resolve_name_as`, `.denotations`, `.denotations_in`, `.span`, `.span_line`,
+`.source`, `.render_node(node, version=None)`, `.links_in_family`, `.sources_in_family`, `.weight_in_family`, `.callers`.
+
+## D138 — La forme d'un composé : `form_key`, `form_leaves`, `FormIndex` `✅` · codé (1er novembre 2026)
+
+**Le manque.** La « forme » d'un nœud (M1, PLAN-INTELLIGENCE) : son type, ses rôles (rangs compris) et la forme de chacune de ses parties, à
+toute profondeur, SANS ses feuilles de texte ; deux nœuds de même forme ne diffèrent que par leurs feuilles (`logging.getLogger(name)` et
+`os.path.join(a)` : appel d'un attribut d'un nom, un argument qui est un nom). `matching` ne sert pas : chaque occurrence est unique par
+son `octet` (D74), deux appels ne partagent aucune partie au-dessus des feuilles. P2 calculait les formes hors de takalaya
+(`code-*.index/places.npy`).
+
+**Décidé.** Trois lectures génériques (`src/form.rs`, sur le trait `Read` + le trait `Names` pour les noms et les étendues, donc les mêmes
+sur `Takalaya`, `Archive`, `Archives`) :
+1. **`form_key(composé, rôles_fixés) -> Option<u64>`** : l'empreinte stable (FNV-1a 64 puis le mélange `fmix64`, écrite dans takalaya, jamais
+   une bibliothèque : une clé se sauve) de : « compound », le NOM de la tête, le nombre de parties, puis chaque (nom du rôle, clé de la
+   partie) triés par nom de rôle puis clé. Une partie qui est une notion ou un nombre vaut la constante `□` (`LEAF_KEY`), sauf si son rôle
+   est dans `rôles_fixés` : alors l'empreinte de son nom (« value », « lecture »). Une partie qui est un calque (une `lambda`, une
+   compréhension) vaut l'empreinte de « calque » et du nom de son type (son contenu n'est pas lu). Les parties `dans` (l'ancrage, D64) et
+   `octet` (D74) ne comptent pas : elles disent où est l'occurrence, pas ce qu'elle est. Une notion ou un calque rend rien.
+   **Des noms, pas des ids** : la clé est la même d'une base à l'autre (T11.69 : deux bases dont tous les ids du schéma diffèrent, même clé).
+   `rôles_fixés` : les attributs à valeur fermée que l'appelant choisit (`attribut:contexte` : une lecture et une écriture de `x` sont deux
+   formes ; `attribut:sorte` d'un littéral ; `attribut:résolution` d'un appel) — takalaya ne sait pas distinguer un attribut fermé d'un nom
+   (les deux sont des notions ; le schéma Python n'écrit pas de règle `parmi`). Les clés calculées avec deux listes différentes ne se
+   comparent pas.
+2. **`form_leaves(composé, rôles_fixés) -> Vec<NodeId>`** : les feuilles libres, dans l'ordre du texte (D140), hors `dans`, `octet` et
+   rôles fixés ; un calque en partie n'en donne aucune. C'est le vecteur que Cortex compare (« à au plus 2 feuilles près »).
+3. **`FormIndex`** : l'index de toute une base : `form_index(rôles_fixés)` sur `Takalaya` et `Archive` (`FormIndex::build` : chaque id de 1 à
+   `allocated`, un mémo par id : chaque composé calculé une fois) ; `key_of(composé)`, `nodes_of_form(clé, limite)` (par id croissant),
+   `count_of_form(clé)`, `len`, `fixed_role_names` ; `save(chemin)` / `FormIndex::open(chemin)` : un fichier à côté de la base (`TKFORM01`, les
+   noms des rôles fixés, puis deux tableaux triés (clé, nœud) et (nœud, clé), 24 octets par composé), déterministe (deux constructions =
+   les mêmes octets ; T11.69). Sur `Archives` : `form_index` rend `FormIndexes` (un par base), `nodes_of_form` rend les composés de toutes
+   les bases en ids globaux, `key_of`, `save(chemins)`, `FormIndexes::open(chemins)`. L'index n'est PAS dans le format `.rkyv` : rien à
+   reconstruire ; il se construit à la demande ou se relit.
+
+**Cas concret** (T11.69, `log.py` : `logger = logging.getLogger(__package__)` puis `y = mod.func(b)`) : `form_key(appel_1, [contexte])` =
+`form_key(appel_2, [contexte])` ≠ `form_key(affectation_1, …)` ; `form_leaves(appel_1, [contexte])` = `[logging, getLogger, __package__]` ;
+sans rôle fixé : `[logging, lecture, getLogger, lecture, __package__, lecture]` ; `nodes_of_form(clé)` = `[appel_1, appel_2]` ; la cible
+(`écriture`) et l'objet (`lecture`) ont la même forme sans rôle fixé, deux formes avec `contexte` fixé. Sur `code-stdlib.rkyv` (T11.73,
+release) : 797 859 composés indexés en **656 ms** (653 ns par id), 19,1 Mo sauvés en 26 ms, relus en 28 ms ; `nodes_of_form` 1,5 µs ;
+`form_key` à la demande 4,1 µs par composé ; la forme de `logger = logging.getLogger(__package__)` a 2 207 composés dans la stdlib.
+En Python : `form_key(compound, fixed_roles)`, `form_leaves`, `form_index(fixed_roles) -> FormIndex` (le GIL relâché sur l'archive),
+`FormIndex.open / save / key_of / nodes_of_form(key, limit=None) / count_of_form / len() / fixed_role_names()`, `FormIndexes` pareil avec
+`base_count()`.
+
+## D139 — La recherche par mot dans les noms : `search_words` `✅` · codé (1er novembre 2026)
+
+**Le manque.** `denotations(texte)` cherche le texte exact : « logger » ne trouve ni `getLogger` ni `setup_logging`. P2 avait son index des
+mots (`mots.npy`).
+
+**Décidé.** `words_of(nom)` (`src/form.rs`) : les mots d'un nom en minuscules — un morceau s'ouvre à chaque changement de classe (lettre /
+chiffre / autre), à une majuscule après une minuscule (`getLogger` → get | Logger), à une majuscule suivie d'une minuscule après une suite
+de majuscules (`HTTPServer` → HTTP | Server) ; tout ce qui n'est ni lettre ni chiffre coupe et est jeté (`_`, `.`, `/`) ; les lettres
+accentuées sont des lettres (`écrire_opération` → écrire, opération) ; le nom entier en minuscules en plus. `search_words(mot, limite)` sur
+`Takalaya`, `Archive`, `Archives` : les nœuds dont un nom (dans la langue des textes) a ce mot parmi ses mots : pour chaque étiquette qui le
+contient, ses dénotations de portée (`scoped_by_label` : un nom lié dans un calque — une fonction, une variable, un fichier) ET ses
+dénotations de la base (`denotes` : une notion, le texte d'une feuille). Résultat : `[(calque ou rien, nœud, nom)]`, trié par (longueur du
+nom en caractères, nom, portée avant base, calque, nœud), sans doublon, tronqué. Un mot vide ou fait de blancs rend `[]` ; la casse de la
+question ne compte pas ; un morceau n'est pas un préfixe (« logg » ne trouve rien). L'index des mots (mot → étiquettes) est construit au
+premier appel : sur l'archive un `OnceLock` (l'ouverture reste à ~0 ms) ; sur la base chargée un cache refait quand la langue a reçu des
+étiquettes (elles ne font que s'ajouter). Sur `Archives` : l'union des bases, globalisée, retriée.
+
+**Cas concret** (T11.70) : `search_words("logger")` sur `log.py` rend `[(log.py, la cible « logger »), (rien, la notion « logger »), (log.py,
+la fonction getLogger), (rien, la notion « getLogger »), (other.py, other_logger)]` ; `search_words("LOGGER")` la même liste ;
+`search_words("getlogger")` les deux `getLogger` (le nom entier). Sur `code-stdlib.rkyv` : la première recherche **331 ms** (construit
+l'index : 263 553 étiquettes), les suivantes 1,8 ms par mot (limite 50 ; des mots fréquents comme « self », « x ») ; `search_words("logger",
+8)` rend `LOGGER` (`_base.py`), `Logger` (`logging/__init__.py`), `logger` (`base_events.py`…). En Python : `search_words(word, limit=None)`.
+
+## D140 — L'ordre du texte des parties : `parts_ordered` ; `parts()` ne change pas `✅` · codé (1er novembre 2026)
+
+**Le manque.** `parts()` rend la table de structure telle qu'elle est rangée : triée par (rôle, nœud) (D127, D128 : une table triée, pas une
+liste d'écriture), donc une `affectation` rend `valeur` avant `cible#1` quand le rôle `valeur` a été créé avant le rang `cible#1`. L'ordre
+d'écriture n'est gardé nulle part et ne peut pas l'être sans changer la clé (D61) ou le format ; le squelette d'un composé est son identité
+(D42 : `f(a, b)` ≠ `f(b, a)` parce que les rangs sont dans les clés), pas une liste.
+
+**Décidé.** `parts()` garde l'ordre des clés (le format et l'identité ne bougent pas). `parts_ordered(composé)` rend l'ORDRE DU TEXTE : les
+parties dont l'étendue (`span`) est contenue dans celle du composé (même fichier, début ≥ son début, fin ≤ sa fin), triées par (début, fin,
+rôle, nœud) ; puis les autres (l'ancrage `dans`, l'`octet`, les notions sans étendue, un calque englobant) dans l'ordre des clés. Un composé
+sans étendue (la prose) rend `parts()` tel quel ; un nœud qui n'est pas un composé rend `[]`. Sur `Takalaya`, `Archive`, `Archives`.
+
+**Cas concret** (T11.68 ; `code-stdlib.rkyv`, `logger = logging.getLogger(__package__)` dans `log.py`) : `parts(197750)` = `[dans, octet,
+valeur, cible#1]` ; `parts_ordered(197750)` = `[(cible#1, 197744), (valeur, 197749), (dans, log.py), (octet, 84)]`. Coût : 3,4 µs par
+composé (une lecture d'étendue par partie).
+
+## D141 — L'appartenance à un calque sur `Archive` et `Archives`, et pour une liste : `in_calque_many` `✅` · codé (1er novembre 2026)
+
+**Le manque.** `is_in_calque` existait sur `Takalaya` et dans `ArchivedView` (Rust) mais pas dans la classe Python `Archive`, ni sur
+`Archives` ; le filtre par projet de `chercher` (`recherche.py`) reposait sur la contiguïté des ids d'un projet (une base écrite projet par
+projet), ce qui casse dès qu'un projet est écrit en deux fois.
+
+**Décidé.** `is_in_calque(nœud, calque)` sur les trois classes (transitif par `dans` : `calque::is_in_subtree`, le chemin contient le calque ;
+un nœud est dans lui-même, un id inconnu n'est que dans lui-même). `in_calque_many(nœuds, calque) -> Vec<bool>` : un verdict par nœud en un
+appel ; chaque chaîne de parents remontée jusqu'au calque, à un nœud déjà jugé (un mémo : deux nœuds d'un même fichier ne remontent le
+dossier qu'une fois) ou à la racine. Sur `Archives` : un nœud d'une autre base que le calque est dehors.
+
+**Cas concret** (T11.71) : `in_calque_many([appel, getLogger, log.py, stdlib, schéma, « logging », other.py], log.py)` = `[vrai, vrai, vrai,
+faux, faux, faux, faux]` ; `both.in_calque_many([0 << 40 | appel, 1 << 40 | appel], 1 << 40 | log.py)` = `[faux, vrai]`. Sur
+`code-stdlib.rkyv` : 10 000 nœuds en 15,7 ms (19,6 ms un à un). En Python : `is_in_calque(node, calque)`, `in_calque_many(nodes, calque)`.

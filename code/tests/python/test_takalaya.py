@@ -8,6 +8,8 @@ D60 : `test_archive` lit une base sauvée sans la charger (`Archive`) et deux ba
 
 Construire le module :  cargo build --release --features python && cp target/release/libtakalaya.so tests/python/takalaya.so
 Lancer :                python3 tests/python/test_takalaya.py
+D137–D141 : `test_lectures_archive_code` (1er novembre 2026) — les lectures de calque sur `Archives`, les formes, `search_words`,
+`parts_ordered`, `in_calque_many`.
 """
 import sys, os, tempfile
 sys.path.insert(0, os.path.dirname(__file__))
@@ -619,4 +621,93 @@ def test_lectures_plan2():
     assert b.render_rules(tk.Archives.compose(1, ecrit)) == "my sister = Paule"
     del a, b; os.remove(chemin)
 
-for t in (t10_01, t10_02, t10_03, t10_04_scope, t10_05_walk, t10_10, test_archive, test_calques, test_occurrences_et_portee, test_regles_recette, test_rendu, test_ecritures_par_lots, test_ecriture_par_lots_nommes, test_gil_relache, test_reflexion, test_lectures_plan2): t(); print(t.__name__, "ok")
+def test_lectures_archive_code():
+    """D137 à D141 à travers le pont (1er novembre 2026) : une base de code (un schéma, un projet, un fichier avec son texte, deux appels
+    de même forme) ; `parts_ordered` (l'ordre du texte), `form_key` / `form_leaves` / `form_index` (`FormIndex`, sauvé et relu),
+    `search_words`, `is_in_calque` et `in_calque_many`, sur `Takalaya`, `Archive` et `Archives` (ids 64 bits, rôles traduits par le nom)."""
+    def base(inverse):
+        m = tk.Takalaya("en", **FAMILIES)
+        s = m.declare_schema("schéma:python")
+        types, roles = ["projet", "fichier", "fonction", "nom", "appel", "attribut", "affectation"], ["attribut:nom", "attribut:contexte", "fonction", "objet", "argument", "cible", "valeur"]
+        for n in (reversed(types) if inverse else types): m.declare_type(s, n)
+        for n in (reversed(roles) if inverse else roles): m.declare_role(s, n)
+        T = {n: m.resolve_name_as("vocabulaire", n, s, m.vocabulary_id("type")) for n in types}
+        R = {n: m.resolve_name_as("vocabulaire", n, s, m.vocabulary_id("rôle")) for n in roles}
+        R["argument#1"], R["cible#1"] = m.ranked_role(R["argument"], 1), m.ranked_role(R["cible"], 1)
+        projet = m.create_calque(None, T["projet"], "stdlib"); fichier = m.create_calque(projet, T["fichier"], "log.py")
+        texte = "logger = logging.getLogger(__package__)\ndef getLogger(name):\n    return name\ny = mod.func(b)\n"
+        m.set_source(fichier, texte)
+        lecture, ecriture = m.intern("lecture"), m.intern("écriture")
+        def occ(head, parts, debut, longueur): return m.occurrence_in(fichier, head, parts, fichier, debut, debut + longueur)
+        def nom(mot, debut, ctx=lecture): return occ(T["nom"], [(R["attribut:nom"], m.intern(mot)), (R["attribut:contexte"], ctx)], debut, len(mot))
+        def ligne(cible_mot, objet_mot, func_mot, arg_mot, debut):
+            c = nom(cible_mot, debut, ecriture); o = texte.index(objet_mot + ".", debut)
+            objet = nom(objet_mot, o); attr = occ(T["attribut"], [(R["objet"], objet), (R["attribut:nom"], m.intern(func_mot)), (R["attribut:contexte"], lecture)], o, len(objet_mot) + 1 + len(func_mot))
+            a = texte.index(arg_mot + ")", o); arg = nom(arg_mot, a)
+            appel = occ(T["appel"], [(R["fonction"], attr), (R["argument#1"], arg)], o, a + len(arg_mot) + 1 - o)
+            return occ(T["affectation"], [(R["cible#1"], c), (R["valeur"], appel)], debut, a + len(arg_mot) + 1 - debut), appel, c, objet, arg
+        aff1, appel1, cible1, objet1, arg1 = ligne("logger", "logging", "getLogger", "__package__", 0)
+        aff2, appel2, *_ = ligne("y", "mod", "func", "b", texte.index("y = mod"))
+        fn = m.create_calque(fichier, T["fonction"], "getLogger"); m.set_span(fn, fichier, texte.index("def "), texte.index("y = mod"))
+        m.denote_in_calque(fichier, "logger", cible1)
+        return m, dict(s=s, projet=projet, fichier=fichier, fn=fn, aff1=aff1, appel1=appel1, cible1=cible1, objet1=objet1, arg1=arg1, aff2=aff2, appel2=appel2,
+                       contexte=R["attribut:contexte"], fonction=R["fonction"], cible_1=R["cible#1"], valeur=R["valeur"], logging=m.id("logging"), lecture=lecture)
+    m, n = base(False); m2, n2 = base(True)
+    assert n2["contexte"] != n["contexte"]                                     # les ids du schéma diffèrent entre les deux bases
+    # D140 : l'ordre du texte — la cible avant la valeur, puis `dans` et `octet`
+    po = m.parts_ordered(n["aff1"])
+    assert po[0] == (n["cible_1"], n["cible1"]) and po[1] == (n["valeur"], n["appel1"]) and len(po) == len(m.parts(n["aff1"]))
+    assert {r for r, _ in po[2:]} == {m.vocabulary_id("dans"), m.vocabulary_id("octet")} and m.parts_ordered(n["logging"]) == []
+    # D138 : la forme — deux appels `mod.func(arg)` : même clé ; les feuilles dans l'ordre du texte ; l'index
+    k = m.form_key(n["appel1"], [n["contexte"]])
+    assert k is not None and k == m.form_key(n["appel2"], [n["contexte"]]) and k != m.form_key(n["aff1"], [n["contexte"]]) and m.form_key(n["logging"], []) is None
+    assert m.form_leaves(n["appel1"], [n["contexte"]]) == [n["logging"], m.id("getLogger"), m.id("__package__")]
+    assert m.form_leaves(n["appel1"], [])[:2] == [n["logging"], n["lecture"]]
+    idx = m.form_index([n["contexte"]])
+    assert idx.key_of(n["appel1"]) == k and idx.nodes_of_form(k) == [n["appel1"], n["appel2"]] and idx.nodes_of_form(k, 1) == [n["appel1"]]
+    assert idx.count_of_form(k) == 2 and idx.key_of(n["logging"]) is None and idx.fixed_role_names() == ["attribut:contexte"] and len(idx) == sum(1 for i in range(1, m.allocated()) if m.is_compound(i))
+    assert m2.form_key(n2["appel1"], [n2["contexte"]]) == k                   # la même clé dans l'autre base : des noms, pas des ids
+    # D139 : la recherche par mot
+    hits = m.search_words("logger")
+    assert (n["fichier"], n["cible1"], "logger") in hits and (n["fichier"], n["fn"], "getLogger") in hits and (None, m.id("getLogger"), "getLogger") in hits
+    assert hits[0][2] == "logger" and m.search_words("logger", 1) == hits[:1] and m.search_words("") == [] and m.search_words("logg") == []
+    # D141 : l'appartenance
+    assert m.in_calque_many([n["appel1"], n["fn"], n["projet"], n["s"], n["logging"]], n["fichier"]) == [True, True, False, False, False]
+    # l'archive : les mêmes réponses ; `FormIndex` sauvé et relu
+    p = os.path.join(tempfile.gettempdir(), f"takalaya_py_code_{os.getpid()}.rkyv"); m.save(p)
+    q = os.path.join(tempfile.gettempdir(), f"takalaya_py_code2_{os.getpid()}.rkyv"); m2.save(q)
+    a = tk.Archive.open(p)
+    assert a.parts_ordered(n["aff1"]) == po and a.form_key(n["appel1"], [n["contexte"]]) == k and a.form_leaves(n["appel1"], [n["contexte"]]) == m.form_leaves(n["appel1"], [n["contexte"]])
+    assert a.search_words("logger") == hits and a.is_in_calque(n["appel1"], n["projet"]) and not a.is_in_calque(n["appel1"], n["s"])
+    assert a.in_calque_many([n["appel1"], n["s"]], n["fichier"]) == [True, False]
+    ia = a.form_index([n["contexte"]]); assert ia.nodes_of_form(k) == [n["appel1"], n["appel2"]] and len(ia) == len(idx)
+    f = p + ".formes"; ia.save(f); relu = tk.FormIndex.open(f)
+    assert relu.nodes_of_form(k) == [n["appel1"], n["appel2"]] and relu.key_of(n["appel2"]) == k and len(relu) == len(ia)
+    try: tk.FormIndex.open(f + ".absent"); assert False
+    except tk.TakalayaError: pass
+    # deux archives (D137) : les lectures de calque par ids globaux ; le rôle de la base 0 lu dans la base 1 par son nom
+    b = tk.Archives.open([p, q]); g = lambda i: tk.Archives.compose(1, i)
+    assert b.calque_parent(g(n2["fn"])) == g(n2["fichier"]) and b.calque_path(g(n2["appel1"])) == [g(n2["appel1"]), g(n2["fichier"]), g(n2["projet"])]
+    assert b.name(b.calque_type(g(n2["fn"]))) == "fonction" and b.calque_members(g(n2["fichier"]), m.calque_type(n["fn"])) == [g(n2["fn"])]
+    assert b.resolve_name("getLogger", g(n2["fichier"])) == g(n2["fn"]) and b.resolve_name("getLogger", n["fichier"]) == n["fn"] and b.resolve_name("inconnu", g(n2["fichier"])) is None
+    assert b.resolve_name_as("vocabulaire", "fonction", g(n2["s"]), m.vocabulary_id("rôle")) == g(n2["fonction"])
+    assert b.denotations("getLogger") == [(n["fichier"], n["fn"]), (g(n2["fichier"]), g(n2["fn"]))]
+    assert b.span(g(n2["appel1"])) == (g(n2["fichier"]), 9, 39) and b.span_line(g(n2["aff2"])) == 4 and b.source(g(n2["fichier"])).startswith("logger = ")
+    assert b.render_node(g(n2["appel1"])) == "logging.getLogger(__package__)"
+    S = FAMILIES["structure"]
+    assert b.links_in_family(g(n2["appel1"]), S, n["fonction"]) == b.links_in_family(g(n2["appel1"]), S, g(n2["fonction"])) == [(g(m2.part(n2["appel1"], n2["fonction"])), 1)]
+    assert b.sources_in_family(g(n2["appel1"]), S, n["valeur"]) == [g(n2["aff1"])]
+    assert b.callers(g(m2.part(n2["appel1"], n2["fonction"])), n["fonction"]) == [(g(n2["appel1"]), g(n2["fichier"]))]
+    assert b.is_in_calque(g(n2["appel1"]), g(n2["projet"])) and not b.is_in_calque(g(n2["appel1"]), n["projet"])
+    assert b.in_calque_many([n["appel1"], g(n2["appel1"]), n["logging"]], g(n2["fichier"])) == [False, True, False]
+    assert b.parts_ordered(g(n2["aff1"]))[0] == (g(n2["cible_1"]), g(n2["cible1"]))
+    assert b.form_key(g(n2["appel1"]), [n["contexte"]]) == k and b.form_leaves(g(n2["appel1"]), [n["contexte"]]) == [g(n2["logging"]), g(m2.id("getLogger")), g(m2.id("__package__"))]
+    ib = b.form_index([n["contexte"]])
+    assert ib.base_count() == 2 and len(ib) == 2 * len(idx) and ib.nodes_of_form(k) == [n["appel1"], n["appel2"], g(n2["appel1"]), g(n2["appel2"])] and ib.nodes_of_form(k, 3)[-1] == g(n2["appel1"])
+    assert ib.key_of(g(n2["appel2"])) == k and ib.count_of_form(k) == 4
+    ib.save([f, q + ".formes"]); assert tk.FormIndexes.open([f, q + ".formes"]).nodes_of_form(k) == ib.nodes_of_form(k)
+    both_hits = b.search_words("logger"); assert len(both_hits) == 2 * len(hits) and both_hits[0] == (n["fichier"], n["cible1"], "logger") and b.search_words("logger", 2) == both_hits[:2]
+    del a, b, ia, relu, ib
+    for chemin in (p, q, f, q + ".formes"): os.remove(chemin)
+
+for t in (t10_01, t10_02, t10_03, t10_04_scope, t10_05_walk, t10_10, test_archive, test_calques, test_occurrences_et_portee, test_regles_recette, test_rendu, test_ecritures_par_lots, test_ecriture_par_lots_nommes, test_gil_relache, test_reflexion, test_lectures_plan2, test_lectures_archive_code): t(); print(t.__name__, "ok")

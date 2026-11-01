@@ -1408,6 +1408,36 @@ impl PyTakalaya {
     fn compute_subtree_counts(&mut self) -> usize {
         self.0.compute_subtree_counts()
     }
+    // ════ D138 à D141 (1er novembre 2026) : les formes, les mots, l'ordre du texte, l'appartenance d'une liste ════
+    /// parts_ordered — Exemple (D140) : `m.parts_ordered(affectation)` rend `[(cible#1, nom), (valeur, appel), (dans, log.py), (octet,
+    /// 84)]` : l'ordre du texte, puis les parties sans étendue dans l'ordre des clés. Ce qu'elle fait : la façade.
+    fn parts_ordered(&self, compound: u32) -> Vec<(u32, u32)> {
+        self.0.parts_ordered(compound)
+    }
+    /// form_key — Exemple (D138) : `m.form_key(appel, [contexte])` : la clé de forme (64 bits) ; `None` pour une notion ou un calque.
+    /// `fixed_roles` : les rôles dont la valeur entre dans la forme. Ce qu'elle fait : la façade.
+    fn form_key(&self, compound: u32, fixed_roles: Vec<u32>) -> Option<u64> {
+        self.0.form_key(compound, &fixed_roles)
+    }
+    /// form_leaves — Exemple (D138) : `[logging, getLogger, name]` : les feuilles libres, dans l'ordre du texte. Ce qu'elle fait : la façade.
+    fn form_leaves(&self, compound: u32, fixed_roles: Vec<u32>) -> Vec<u32> {
+        self.0.form_leaves(compound, &fixed_roles)
+    }
+    /// form_index — Exemple (D138) : `m.form_index([contexte])` rend un `FormIndex` de tous les composés. Ce qu'elle fait : la façade.
+    fn form_index(&self, fixed_roles: Vec<u32>) -> PyFormIndex {
+        PyFormIndex(self.0.form_index(&fixed_roles))
+    }
+    /// in_calque_many — Exemple (D141) : `m.in_calque_many([a, b], poc)` rend `[True, False]`. Ce qu'elle fait : la façade.
+    fn in_calque_many(&self, nodes: Vec<u32>, calque: u32) -> Vec<bool> {
+        self.0.in_calque_many(&nodes, calque)
+    }
+    /// search_words — Exemple (D139) : `m.search_words("logger", 10)` rend `[(calque ou None, nœud, nom), …]` : les nœuds dont un nom
+    /// contient le mot (« getLogger », « logger_name »…), les noms courts d'abord. Ce qu'elle fait : la façade.
+    #[pyo3(signature = (word, limit=None))]
+    fn search_words(&self, word: &str, limit: Option<usize>) -> Vec<(Option<u32>, u32, String)> {
+        self.0.search_words(word, limit)
+    }
+
 }
 
 /// parse_operation — Ce qu'elle fait : traduit (nom, argument) en `walk::Operation` ; une opération inconnue lève `ValueError`.
@@ -1733,6 +1763,32 @@ impl PyArchive {
     fn subtree_weight(&self, calque: u32, source: u32, role: u32, target: u32) -> Option<u32> {
         self.0.subtree_weight(calque, source, role, target)
     }
+
+    // ════ D138 à D141 : les mêmes lectures sur le fichier ════
+    /// is_in_calque — Exemple (D141) : `a.is_in_calque(appel, stdlib)` vrai ; transitif par `dans`. Ce qu'elle fait : la façade archivée.
+    fn is_in_calque(&self, node: u32, calque: u32) -> bool {
+        self.0.is_in_calque(node, calque)
+    }
+    fn in_calque_many(&self, nodes: Vec<u32>, calque: u32) -> Vec<bool> {
+        self.0.in_calque_many(&nodes, calque)
+    }
+    fn parts_ordered(&self, compound: u32) -> Vec<(u32, u32)> {
+        self.0.parts_ordered(compound)
+    }
+    fn form_key(&self, compound: u32, fixed_roles: Vec<u32>) -> Option<u64> {
+        self.0.form_key(compound, &fixed_roles)
+    }
+    fn form_leaves(&self, compound: u32, fixed_roles: Vec<u32>) -> Vec<u32> {
+        self.0.form_leaves(compound, &fixed_roles)
+    }
+    /// form_index — Exemple (D138) : sur `code-stdlib.rkyv`, 797 859 composés en 0,66 s, sans charger la base ; le GIL est relâché.
+    fn form_index(&self, py: Python<'_>, fixed_roles: Vec<u32>) -> PyFormIndex {
+        py.detach(|| PyFormIndex(self.0.form_index(&fixed_roles)))
+    }
+    #[pyo3(signature = (word, limit=None))]
+    fn search_words(&self, word: &str, limit: Option<usize>) -> Vec<(Option<u32>, u32, String)> {
+        self.0.search_words(word, limit)
+    }
 }
 
 #[pymethods]
@@ -1889,6 +1945,153 @@ impl PyArchives {
     fn notion_count(&self) -> usize {
         self.0.notion_count()
     }
+
+    // ════ D137 : les lectures de calque, par ids globaux (la base de l'id ; un rôle ou un type d'une autre base est traduit par son nom) ════
+    fn calque_parent(&self, node: u64) -> Option<u64> {
+        self.0.calque_parent(node)
+    }
+    fn calque_path(&self, node: u64) -> Vec<u64> {
+        self.0.calque_path(node)
+    }
+    fn calque_type(&self, node: u64) -> Option<u64> {
+        self.0.calque_type(node)
+    }
+    #[pyo3(signature = (calque, type_node=None))]
+    fn calque_members(&self, calque: u64, type_node: Option<u64>) -> Vec<u64> {
+        self.0.calque_members(calque, type_node)
+    }
+    fn is_in_calque(&self, node: u64, calque: u64) -> bool {
+        self.0.is_in_calque(node, calque)
+    }
+    fn in_calque_many(&self, nodes: Vec<u64>, calque: u64) -> Vec<bool> {
+        self.0.in_calque_many(&nodes, calque)
+    }
+    fn resolve_name(&self, text: &str, from_calque: u64) -> Option<u64> {
+        self.0.resolve_name(text, from_calque)
+    }
+    fn resolve_name_in(&self, lang_name: &str, text: &str, from_calque: u64) -> PyResult<Option<u64>> {
+        Ok(self.0.resolve_name_in(lang_name, text, from_calque)?)
+    }
+    fn resolve_name_as(&self, lang_name: &str, text: &str, from_calque: u64, nature: u64) -> Option<u64> {
+        self.0.resolve_name_as(lang_name, text, from_calque, nature)
+    }
+    fn denotations(&self, text: &str) -> Vec<(u64, u64)> {
+        self.0.denotations(text)
+    }
+    fn denotations_in(&self, lang_name: &str, text: &str) -> Vec<(u64, u64)> {
+        self.0.denotations_in(lang_name, text)
+    }
+    fn span(&self, node: u64) -> Option<(u64, u32, u32)> {
+        self.0.span(node)
+    }
+    fn span_line(&self, node: u64) -> Option<u32> {
+        self.0.span_line(node)
+    }
+    fn source(&self, file_calque: u64) -> Option<String> {
+        self.0.source(file_calque).map(str::to_string)
+    }
+    #[pyo3(signature = (node, version=None))]
+    fn render_node(&self, node: u64, version: Option<u32>) -> PyResult<String> {
+        if let Some(version) = version {
+            return Err(TakalayaError::NoVersion(version).into());
+        }
+        Ok(self.0.render_node(node)?)
+    }
+    fn links_in_family(&self, source: u64, family: u8, role: u64) -> Vec<(u64, u32)> {
+        self.0.links_in_family(source, family, role)
+    }
+    fn sources_in_family(&self, target: u64, family: u8, role: u64) -> Vec<u64> {
+        self.0.sources_in_family(target, family, role)
+    }
+    fn weight_in_family(&self, source: u64, family: u8, role: u64, target: u64) -> Option<u32> {
+        self.0.weight_in_family(source, family, role, target)
+    }
+    fn callers(&self, target: u64, role: u64) -> Vec<(u64, Option<u64>)> {
+        self.0.callers(target, role)
+    }
+    // ════ D138 à D141, par ids globaux ════
+    fn parts_ordered(&self, compound: u64) -> Vec<(u64, u64)> {
+        self.0.parts_ordered(compound)
+    }
+    fn form_key(&self, compound: u64, fixed_roles: Vec<u64>) -> Option<u64> {
+        self.0.form_key(compound, &fixed_roles)
+    }
+    fn form_leaves(&self, compound: u64, fixed_roles: Vec<u64>) -> Vec<u64> {
+        self.0.form_leaves(compound, &fixed_roles)
+    }
+    /// form_index — Exemple (D138) : `b.form_index([contexte])` rend un `FormIndexes` (un index par base, ids globaux) ; le GIL est relâché.
+    fn form_index(&self, py: Python<'_>, fixed_roles: Vec<u64>) -> PyFormIndexes {
+        py.detach(|| PyFormIndexes(self.0.form_index(&fixed_roles)))
+    }
+    #[pyo3(signature = (word, limit=None))]
+    fn search_words(&self, word: &str, limit: Option<usize>) -> Vec<(Option<u64>, u64, String)> {
+        self.0.search_words(word, limit)
+    }
+}
+
+/// L'index des formes d'une base (D138) : `FormIndex` en Python. `Takalaya.form_index` / `Archive.form_index` le construisent ;
+/// `FormIndex.open(chemin)` le relit ; `save(chemin)` l'écrit à côté de la base (24 octets par composé).
+#[pyclass(name = "FormIndex", skip_from_py_object)]
+pub struct PyFormIndex(crate::form::FormIndex);
+
+#[pymethods]
+impl PyFormIndex {
+    #[staticmethod]
+    fn open(path: &str) -> PyResult<Self> {
+        Ok(PyFormIndex(crate::form::FormIndex::open(Path::new(path))?))
+    }
+    fn save(&self, path: &str) -> PyResult<()> {
+        Ok(self.0.save(Path::new(path))?)
+    }
+    fn __len__(&self) -> usize {
+        self.0.len()
+    }
+    fn fixed_role_names(&self) -> Vec<String> {
+        self.0.fixed_role_names().to_vec()
+    }
+    /// key_of — Exemple : `index.key_of(appel)` rend la clé de forme rangée ; une notion rend `None`.
+    fn key_of(&self, compound: u32) -> Option<u64> {
+        self.0.key_of(compound)
+    }
+    /// nodes_of_form — Exemple : `index.nodes_of_form(key, 20)` rend jusqu'à 20 composés de cette forme, par id croissant.
+    #[pyo3(signature = (key, limit=None))]
+    fn nodes_of_form(&self, key: u64, limit: Option<usize>) -> Vec<u32> {
+        self.0.nodes_of_form(key, limit)
+    }
+    fn count_of_form(&self, key: u64) -> usize {
+        self.0.count_of_form(key)
+    }
+}
+
+/// Les index des formes de plusieurs bases (D138 sur `Archives`) : `FormIndexes` en Python, ids globaux `base << 40 | id`.
+#[pyclass(name = "FormIndexes", skip_from_py_object)]
+pub struct PyFormIndexes(crate::archive::FormIndexes);
+
+#[pymethods]
+impl PyFormIndexes {
+    #[staticmethod]
+    fn open(paths: Vec<String>) -> PyResult<Self> {
+        Ok(PyFormIndexes(crate::archive::FormIndexes::open(&paths)?))
+    }
+    fn save(&self, paths: Vec<String>) -> PyResult<()> {
+        Ok(self.0.save(&paths)?)
+    }
+    fn __len__(&self) -> usize {
+        self.0.len()
+    }
+    fn base_count(&self) -> usize {
+        self.0.base_count()
+    }
+    fn key_of(&self, compound: u64) -> Option<u64> {
+        self.0.key_of(compound)
+    }
+    #[pyo3(signature = (key, limit=None))]
+    fn nodes_of_form(&self, key: u64, limit: Option<usize>) -> Vec<u64> {
+        self.0.nodes_of_form(key, limit)
+    }
+    fn count_of_form(&self, key: u64) -> usize {
+        self.0.count_of_form(key)
+    }
 }
 
 /// takalaya — À quoi ça sert : le point d'entrée du module Python. PIÈGE : le nom de cette fonction DOIT être le nom du module
@@ -1902,6 +2105,8 @@ fn takalaya(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyArchives>()?;
     module.add_class::<PyFrontier>()?;
     module.add_class::<PyTree>()?;
+    module.add_class::<PyFormIndex>()?;
+    module.add_class::<PyFormIndexes>()?;
     module.add("TakalayaError", module.py().get_type::<TakalayaException>())?;
     Ok(())
 }

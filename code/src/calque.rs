@@ -18,7 +18,7 @@ use crate::symbols::SymbolError;
 use crate::{Count, LangId, NodeId, Takalaya, TakalayaError};
 
 /// La garde de `path` : un arbre de calques plus profond n'existe pas (un module, une classe, une méthode, un bloc : 5 étages).
-const PATH_GUARD: usize = 4_096;
+pub(crate) const PATH_GUARD: usize = 4_096;
 
 /// Une contrainte de `matching_any` : (famille, rôles possibles, nœuds possibles) — une seule paire (rôle, nœud) doit tenir.
 pub type AnyConstraint = (u8, Vec<NodeId>, Vec<NodeId>);
