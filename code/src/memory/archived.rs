@@ -219,6 +219,30 @@ impl ArchivedMemory {
         }
     }
 
+    /// out_range_visit — Ce qu'elle fait (D149) : la plage (famille, rôle) de la table sortante, dans l'ordre des clés, par rappel (ce que
+    /// `FoldBase::base_out_range` demande d'une archive).
+    pub fn out_range_visit(&self, source_node_id: NodeId, low: (u8, NodeId), high: (u8, NodeId), visit: &mut dyn FnMut(Key, Count)) {
+        if let Some(adjacency) = self.node_out(source_node_id) {
+            for (key, edge) in famrole_range(adjacency, low, high) {
+                visit(key, edge.count());
+            }
+        }
+    }
+
+    /// in_range_visit — Ce qu'elle fait (D149) : la même plage de la table entrante.
+    pub fn in_range_visit(&self, target_node_id: NodeId, low: (u8, NodeId), high: (u8, NodeId), visit: &mut dyn FnMut(Key, Count)) {
+        if let Some(adjacency) = self.node_in(target_node_id) {
+            for (key, count) in famrole_range(adjacency, low, high) {
+                visit(key, count.count());
+            }
+        }
+    }
+
+    /// out_get — Ce qu'elle fait (D149) : le compte d'une arête sortante, ou rien.
+    pub fn out_get(&self, source_node_id: NodeId, key: Key) -> Option<Count> {
+        self.node_out(source_node_id).and_then(|adjacency| get(adjacency, key)).map(|edge| edge.count())
+    }
+
     /// all_out — À quoi ça sert (D148) : toute la table sortante d'un nœud, toutes familles, dans l'ordre des clés, en (clé, compte).
     /// Exemple : `all_out(e)` rend la tête, les parties et l'ancrage de `e`. Ce qu'elle fait : chaque entrée reconvertie en natif.
     pub fn all_out(&self, source_node_id: NodeId) -> Vec<(Key, Count)> {

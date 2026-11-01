@@ -165,6 +165,49 @@ pub trait Read {
 /// (`self.layout.families.stats`, ou `.derived`), jamais un numéro. On redéfinit aussi les quatre méthodes par défaut : les versions de
 /// `Memory` lisent une tranche au lieu de filtrer une liste. L'écriture `Memory::links(self, …)` est obligatoire : `self.links(…)`
 /// appellerait la méthode du trait, qui porte le même nom, et l'appel tournerait en rond.
+/// Ce qu'un PLI lit de sa base (D149) : les cinq accès bruts que `Fold` faisait sur `&Memory` et qu'une archive mappée sait rendre aussi,
+/// depuis ses tables archivées. Une version posée sur une `Archive` est un `Fold<'_, ArchivedView>` : le même code de pli que sur la base
+/// chargée, la base lue dans le fichier.
+pub trait FoldBase: Read {
+    /// base_exists — Ce qu'elle fait : vrai si le nœud existe dans la base.
+    fn base_exists(&self, node_id: NodeId) -> bool;
+    /// base_find — Ce qu'elle fait : le composé de ce squelette dans la base (le hash-consing), ou rien.
+    fn base_find(&self, skeleton: &Skeleton) -> Option<NodeId>;
+    /// base_out_get — Ce qu'elle fait : le compte d'une arête sortante de la base, ou rien.
+    fn base_out_get(&self, source_node_id: NodeId, key: Key) -> Option<Count>;
+    /// base_out_range — Ce qu'elle fait : parcourt la plage (famille, rôle) de `low` à `high` incluses de la table sortante du nœud, dans
+    /// l'ordre des clés, en appelant `visit(clé, compte)` ; rien si le nœud n'existe pas.
+    fn base_out_range(&self, source_node_id: NodeId, low: (u8, NodeId), high: (u8, NodeId), visit: &mut dyn FnMut(Key, Count));
+    /// base_in_range — Ce qu'elle fait : la même plage de la table entrante (le miroir : des comptes).
+    fn base_in_range(&self, target_node_id: NodeId, low: (u8, NodeId), high: (u8, NodeId), visit: &mut dyn FnMut(Key, Count));
+}
+
+impl FoldBase for Memory {
+    fn base_exists(&self, node_id: NodeId) -> bool {
+        Memory::exists(self, node_id)
+    }
+    fn base_find(&self, skeleton: &Skeleton) -> Option<NodeId> {
+        Memory::find(self, skeleton)
+    }
+    fn base_out_get(&self, source_node_id: NodeId, key: Key) -> Option<Count> {
+        self.out(source_node_id).and_then(|adjacency| adjacency.get(key)).map(|edge| edge.count)
+    }
+    fn base_out_range(&self, source_node_id: NodeId, low: (u8, NodeId), high: (u8, NodeId), visit: &mut dyn FnMut(Key, Count)) {
+        if let Some(adjacency) = self.out(source_node_id) {
+            for (key, edge) in adjacency.famrole_range(low, high) {
+                visit(*key, edge.count);
+            }
+        }
+    }
+    fn base_in_range(&self, target_node_id: NodeId, low: (u8, NodeId), high: (u8, NodeId), visit: &mut dyn FnMut(Key, Count)) {
+        if let Some(adjacency) = self.r#in(target_node_id) {
+            for (key, &count) in adjacency.famrole_range(low, high) {
+                visit(*key, count);
+            }
+        }
+    }
+}
+
 impl Read for Memory {
     fn layout(&self) -> Layout {
         Memory::layout(self)
@@ -291,16 +334,17 @@ pub fn freeze(layer: Layer) -> Arc<Layer> {
 /// Le pli sur une base EMPRUNTÉE (étape 11) : la base et les calques d'une pile, du plus récent au plus ancien. C'est ce qu'une `View`
 /// lit (sa base est un `Arc<Memory>`) et ce qu'une version de la façade lit (sa base est la `Memory` de la `Takalaya`, empruntée) :
 /// un seul code pour les deux. Il implémente le trait `Read` : `walk.rs`, `calque.rs` et `schema.rs` le lisent comme la base.
-pub struct Fold<'a> {
-    pub base: &'a Memory,
+pub struct Fold<'a, B: FoldBase + ?Sized = Memory> {
+    pub base: &'a B,
     pub layers: Vec<&'a Layer>,
 }
 
-impl<'a> Fold<'a> {
+impl<'a, B: FoldBase + ?Sized> Fold<'a, B> {
     /// new — À quoi ça sert : le pli d'une pile : une base, des calques gelés (du plus ancien au plus récent), un ouvert éventuel.
-    /// Exemple : `Fold::new(&base, &[v1, v2], Some(&v3))` lit `v3`, puis `v2`, puis `v1`, puis la base.
+    /// Exemple : `Fold::new(&base, &[v1, v2], Some(&v3))` lit `v3`, puis `v2`, puis `v1`, puis la base. D149 : la base est tout
+    /// `FoldBase` — la `Memory` chargée (le défaut du type) ou une `ArchivedView`.
     /// Ce qu'elle fait : l'ouvert s'il existe, puis les gelés parcourus à l'envers, dans `layers`.
-    pub fn new(base: &'a Memory, frozen: &'a [Arc<Layer>], open: Option<&'a Layer>) -> Fold<'a> {
+    pub fn new(base: &'a B, frozen: &'a [Arc<Layer>], open: Option<&'a Layer>) -> Fold<'a, B> {
         let mut layers: Vec<&'a Layer> = Vec::with_capacity(frozen.len() + 1);
         if let Some(open_layer) = open {
             layers.push(open_layer);
@@ -315,7 +359,7 @@ impl<'a> Fold<'a> {
     /// Exemple : un nœud de la base, vrai ; un composé créé dans l'ouvert, vrai ; 999 999, faux.
     /// Ce qu'elle fait : vrai si la base l'a, ou les `adds` ou les `sets` d'un calque.
     pub fn exists(&self, node_id: NodeId) -> bool {
-        self.base.exists(node_id) || self.layers.iter().any(|layer| layer.adds.exists(node_id) || layer.sets.exists(node_id))
+        self.base.base_exists(node_id) || self.layers.iter().any(|layer| layer.adds.exists(node_id) || layer.sets.exists(node_id))
     }
 
     /// families — À quoi ça sert : les numéros de famille de la base sous la vue (D58). Un calque a la disposition de la base
@@ -347,8 +391,8 @@ impl<'a> Fold<'a> {
                 return Some(edge.count + added);
             }
         }
-        match self.base.out(source_node_id).and_then(|adjacency| adjacency.get(key)) {
-            Some(edge) => Some(edge.count + added),
+        match self.base.base_out_get(source_node_id, key) {
+            Some(count) => Some(count + added),
             None if found => Some(added),
             None => None,
         }
@@ -378,21 +422,21 @@ impl<'a> Fold<'a> {
     /// triée, puis un pli par clé — 61 ms pour les 152 728 arêtes entrantes de `direct` sous un calque d'une arête, contre 0,8 ms sur la base.
     /// Exemple : guitare, base (corde 12 400, luthier 2), calques (luthier à 0, micro +1) : corde vient de la base (12 400), luthier et micro
     /// du pli (0 : écarté, sauf en famille des structures ; 1).
-    /// Ce qu'elle fait : parcourt la plage de la base dans l'ordre ; avant chaque clé de la base, les clés des calques plus petites (leur
-    /// valeur par `fold`) ; une clé de la base que les calques touchent aussi prend la valeur de `fold` ; une autre, la valeur de la base
-    /// (`base_count`) : le pli d'une clé qu'aucun calque n'a est la valeur de la base. Puis les clés des calques restantes. Une paire est
-    /// gardée si son compte est positif ou si sa famille est celle des structures (la règle de `merged_out`). L'ordre rendu est celui des
-    /// clés : le même qu'avant D96.
-    fn merge_with_base<V: Copy + Default>(
+    /// Ce qu'elle fait : `base_range` parcourt la plage de la base dans l'ordre (D149 : par rappel, `FoldBase::base_*_range`, sans copier la
+    /// plage) ; avant chaque clé de la base, les clés des calques plus petites (leur valeur par `fold`) ; une clé de la base que les calques
+    /// touchent aussi prend la valeur de `fold` ; une autre, la valeur de la base : le pli d'une clé qu'aucun calque n'a est la valeur de la
+    /// base. Puis les clés des calques restantes. Une paire est gardée si son compte est positif ou si sa famille est celle des structures
+    /// (la règle de `merged_out`). L'ordre rendu est celui des clés : le même qu'avant D96.
+    fn merge_with_base(
         &self,
-        base_range: Option<crate::memory::adj::AdjIter<'_, V>>,
         layer_keys: Vec<Key>,
-        base_count: impl Fn(&Key, &V) -> Count,
+        base_count: impl Fn(Key, Count) -> Count,
         fold: impl Fn(Key) -> Option<Count>,
+        base_range: impl FnOnce(&mut dyn FnMut(Key, Count)),
     ) -> Vec<(Key, Count)> {
         let structure_family = self.families().structure;
         let mut merged: Vec<(Key, Count)> = Vec::new();
-        let mut keep = |key: Key, count: Option<Count>| {
+        let keep = |merged: &mut Vec<(Key, Count)>, key: Key, count: Option<Count>| {
             if let Some(count) = count
                 && (count > 0 || key.family() == structure_family)
             {
@@ -400,22 +444,20 @@ impl<'a> Fold<'a> {
             }
         };
         let mut layer_index = 0;
-        if let Some(base_range) = base_range {
-            for (base_key, base_value) in base_range {
-                while layer_index < layer_keys.len() && layer_keys[layer_index] < *base_key {
-                    keep(layer_keys[layer_index], fold(layer_keys[layer_index]));
-                    layer_index += 1;
-                }
-                if layer_index < layer_keys.len() && layer_keys[layer_index] == *base_key {
-                    keep(*base_key, fold(*base_key));
-                    layer_index += 1;
-                } else {
-                    keep(*base_key, Some(base_count(base_key, base_value)));
-                }
+        base_range(&mut |base_key: Key, base_count_value: Count| {
+            while layer_index < layer_keys.len() && layer_keys[layer_index] < base_key {
+                keep(&mut merged, layer_keys[layer_index], fold(layer_keys[layer_index]));
+                layer_index += 1;
             }
-        }
+            if layer_index < layer_keys.len() && layer_keys[layer_index] == base_key {
+                keep(&mut merged, base_key, fold(base_key));
+                layer_index += 1;
+            } else {
+                keep(&mut merged, base_key, Some(base_count(base_key, base_count_value)));
+            }
+        });
         for &key in &layer_keys[layer_index..] {
-            keep(key, fold(key));
+            keep(&mut merged, key, fold(key));
         }
         merged
     }
@@ -426,8 +468,7 @@ impl<'a> Fold<'a> {
     /// touchée par `fold_out`.
     pub fn merged_out_range(&self, source_node_id: NodeId, low: (u8, NodeId), high: (u8, NodeId)) -> Vec<(Key, Count)> {
         let layer_keys = self.layer_keys(source_node_id, low, high, |memory, node_id| memory.out(node_id));
-        let base_range = self.base.out(source_node_id).map(|adjacency| adjacency.famrole_range(low, high));
-        self.merge_with_base(base_range, layer_keys, |_, edge| edge.count, |key| self.fold_out(source_node_id, key))
+        self.merge_with_base(layer_keys, |_, count| count, |key| self.fold_out(source_node_id, key), |visit| self.base.base_out_range(source_node_id, low, high, visit))
     }
 
     /// merged_in_range — À quoi ça sert (D96) : la table entrante vue par le contexte, sur une plage, calculée côté source : le pli de
@@ -439,15 +480,14 @@ impl<'a> Fold<'a> {
     /// égaux — vérifié en debug, sur chaque clé, contre `fold_out`. Une clé touchée par un calque passe par `fold_out`.
     pub fn merged_in_range(&self, target_node_id: NodeId, low: (u8, NodeId), high: (u8, NodeId)) -> Vec<(Key, Count)> {
         let layer_keys = self.layer_keys(target_node_id, low, high, |memory, node_id| memory.r#in(node_id));
-        let base_range = self.base.r#in(target_node_id).map(|adjacency| adjacency.famrole_range(low, high));
         self.merge_with_base(
-            base_range,
             layer_keys,
-            |key, &mirror_count| {
+            |key, mirror_count| {
                 debug_assert_eq!(Some(mirror_count), self.fold_out(key.node, key.with_node(target_node_id)), "miroir de la base ≠ pli, {key:?}");
                 mirror_count
             },
             |key| self.fold_out(key.node, key.with_node(target_node_id)),
+            |visit| self.base.base_in_range(target_node_id, low, high, visit),
         )
     }
 
@@ -499,7 +539,7 @@ impl<'a> Fold<'a> {
         self.layers
             .iter()
             .find_map(|layer| layer.adds.find(skeleton))
-            .or_else(|| self.base.find(skeleton))
+            .or_else(|| self.base.base_find(skeleton))
     }
 
     /// head_chains — À quoi ça sert : la projection (D44) a besoin des têtes de chaque partie ; dans une vue, la tête peut vivre
@@ -530,7 +570,7 @@ impl<'a> Fold<'a> {
 
 /// `walk.rs`, `calque.rs`, `schema.rs` lisent un pli comme une base (le trait de l'étape 5). Tout passe par le pli. Chaque famille est
 /// lue une fois par `self.families()`, avant la fermeture qui filtre.
-impl Read for Fold<'_> {
+impl<B: FoldBase + ?Sized> Read for Fold<'_, B> {
     /// layout — Ce qu'elle fait : rend `self.base.layout()` (D58 : le raisonneur y lit les familles).
     fn layout(&self) -> Layout {
         self.base.layout()
@@ -800,7 +840,7 @@ impl View {
         let layout = self.base.layout();
         let View { base, frozen, open } = self;
         let open_layer = open.get_or_insert_with(|| Layer::new(layout));
-        stack_compound(base, frozen, open_layer, ids, skeleton, count)
+        stack_compound(&**base, frozen, open_layer, ids, skeleton, count)
     }
 
     /// commit — À quoi ça sert : « nouvelle version » : l'ouvert devient un gelé, un ouvert neuf commence.
@@ -884,7 +924,7 @@ impl Read for View {
 /// la projection. Rend (id, faux). Sinon : un id de l'`IdSpace` ; le composé, chaque partie et chaque rôle existants dans l'ouvert ;
 /// `insert_compound_raw` (la structure seule) ; la même projection. Rend (id, vrai). Une règle de schéma (tête `layout.rule`, D79) n'a pas
 /// de chaînes : rien n'est projeté.
-pub(crate) fn stack_compound(base: &Memory, frozen: &[Arc<Layer>], open_layer: &mut Layer, ids: &IdSpace, skeleton: Skeleton, count: Count) -> Result<(NodeId, bool), MemoryError> {
+pub(crate) fn stack_compound<B: FoldBase + ?Sized>(base: &B, frozen: &[Arc<Layer>], open_layer: &mut Layer, ids: &IdSpace, skeleton: Skeleton, count: Count) -> Result<(NodeId, bool), MemoryError> {
     let layout = base.layout();
     let (structure_family, stats_family, kind_node_id) = (layout.families.structure, layout.families.stats, layout.kind);
     let head_node_id = skeleton.head(&layout).ok_or(MemoryError::NENode)?;

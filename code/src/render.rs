@@ -935,7 +935,7 @@ pub(crate) struct Renderer<'t, B: RenderBase> {
     base: &'t B,
     /// Ses lectures du trait `Read` (`Memory`, ou l'archive elle-même).
     memory: &'t B::Reader,
-    fold: Option<Fold<'t>>,
+    fold: Option<Fold<'t, B::Reader>>,
     /// Les seules règles : aucun texte source (`render_rules`).
     rules_only: bool,
     file: Option<NodeId>,
@@ -994,11 +994,11 @@ impl<'t, B: RenderBase> Renderer<'t, B> {
     /// compris) ; puis, pour un fichier, les éditions : chaque ancien nœud remplacé, et chaque nœud touché par la version dont le
     /// gabarit lu sur la base et sur la version ne donne pas la même suite (D89 point 4).
     #[allow(clippy::too_many_arguments)]
-    fn with_version(
+    pub(crate) fn with_version(
         base: &'t B,
         file: Option<NodeId>,
         rules_only: bool,
-        fold: Option<Fold<'t>>,
+        fold: Option<Fold<'t, B::Reader>>,
         replacements: FxHashMap<NodeId, NodeId>,
         texts: FxHashMap<NodeId, Box<str>>,
         rebuilt: Vec<(NodeId, NodeId)>,
@@ -2491,8 +2491,9 @@ fn longest_common(left: &[NodeId], right: &[NodeId]) -> Vec<(usize, usize)> {
 /// fait, le même fichier par les seules règles. Le moteur (`Renderer`) est générique sur ce trait : les mêmes gabarits, lus dans la
 /// mémoire ou dans le fichier mappé, sans charger la base.
 pub(crate) trait RenderBase {
-    /// Les lectures du trait `Read` : `Memory` pour la base chargée, l'archive elle-même pour une archive.
-    type Reader: Read;
+    /// Les lectures du trait `Read` : `Memory` pour la base chargée, l'archive elle-même pour une archive ; une base de pli (D149 : une
+    /// version se rend sur l'une comme sur l'autre).
+    type Reader: crate::layer::FoldBase;
     fn reader(&self) -> &Self::Reader;
     /// Le nom affiché d'un nœud (l'étiquette dans la langue des textes, sinon la première).
     fn name(&self, node_id: NodeId) -> Option<&str>;

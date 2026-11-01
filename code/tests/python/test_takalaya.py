@@ -787,4 +787,74 @@ def test_vecteurs_voisinage():
     del a, a2, b
     for chemin in (p, p + ".vecteurs", q, q + ".vecteurs"): os.remove(chemin)
 
-for t in (t10_01, t10_02, t10_03, t10_04_scope, t10_05_walk, t10_10, test_archive, test_calques, test_occurrences_et_portee, test_regles_recette, test_rendu, test_ecritures_par_lots, test_ecriture_par_lots_nommes, test_gil_relache, test_reflexion, test_lectures_plan2, test_lectures_archive_code, test_vecteurs_voisinage): t(); print(t.__name__, "ok")
+def test_versions_sur_archive():
+    """D149 à travers le pont (1er novembre 2026, plan de fusion F1) : une version posée sur une `Archive` : une occurrence neuve dans une
+    fonction, sa dénotation (`version_resolve_name`, `version_visible_names`), un calque créé, un composé retiré, un remplacement rendu
+    (`render_node(n, v)`, `render_source(f, v)`), les étapes (`commit_version`, `rewind_version`, `rewind_to`), les vecteurs d'activation, et
+    l'export des opérations (`version_operations`) rejoué sur la base chargée : le même texte."""
+    import array, struct
+    m = tk.Takalaya("en", **FAMILIES)
+    s = m.declare_schema("schéma:python")
+    for n in ("projet", "fichier", "fonction", "nom", "appel"): m.declare_type(s, n)
+    for n in ("attribut:nom", "attribut:contexte", "fonction", "argument"): m.declare_role(s, n)
+    T = {n: m.resolve_name_as("vocabulaire", n, s, m.vocabulary_id("type")) for n in ("projet", "fichier", "fonction", "nom", "appel")}
+    R = {n: m.resolve_name_as("vocabulaire", n, s, m.vocabulary_id("rôle")) for n in ("attribut:nom", "attribut:contexte", "fonction", "argument")}
+    arg1 = m.ranked_role(R["argument"], 1)
+    projet = m.create_calque(None, T["projet"], "projet"); a_py = m.create_calque(projet, T["fichier"], "a.py")
+    texte = "def f(x):\n    return x\nf(x)\n"; m.set_source(a_py, texte)
+    f = m.create_calque(a_py, T["fonction"], "f"); m.set_span(f, a_py, 0, texte.index("f(x)\n")); m.denote_in_calque(a_py, "f", f)
+    lecture, x, y = m.intern("lecture"), m.intern("x"), m.intern("y")
+    debut = texte.index("f(x)\n")
+    arg = m.occurrence_in(a_py, T["nom"], [(R["attribut:nom"], x), (R["attribut:contexte"], lecture)], a_py, debut + 2, debut + 3)
+    appel = m.occurrence_in(a_py, T["appel"], [(R["fonction"], f), (arg1, arg)], a_py, debut, debut + 4)
+    p = os.path.join(tempfile.gettempdir(), f"takalaya_py_archver_{os.getpid()}.rkyv"); m.save(p); avant = open(p, "rb").read()
+    a = tk.Archive.open(p)
+    v = a.open_version(a_py); assert v == 0 and a.open_versions() == [0] and a.version_calque(v) == a_py
+    nom_y = [(R["attribut:nom"], y), (R["attribut:contexte"], lecture)]
+    occ = a.version_occurrence_in(v, f, T["nom"], nom_y)
+    assert occ >= a.allocated() and a.version_exists(v, occ) and a.version_head(v, occ) == T["nom"] and a.version_compound_count(v, occ) == 1
+    assert (m.vocabulary_id("dans"), f) in a.version_parts(v, occ) and a.version_occurrence_in(v, f, T["nom"], nom_y) != occ
+    for mauvais in (lambda: a.open_version(x), lambda: a.version_occurrence_in(v, 999999, T["nom"], nom_y), lambda: a.version_occurrence_in(7, f, T["nom"], nom_y)):
+        try: mauvais(); assert False
+        except tk.TakalayaError: pass
+    assert a.version_resolve_name(v, "y", f) == y
+    a.version_denote_in_calque(v, f, "y", occ)
+    assert a.version_resolve_name(v, "y", f) == occ and a.version_visible_names(v, f)[0] == ("y", occ, f) and a.resolve_name("y", f) == y
+    assert a.version_visible_names(v, f)[1:] == a.visible_names(f) and all(nom != "y" for nom, _, _ in a.version_visible_names(v, f, [f]))
+    g = a.version_create_calque(v, a_py, T["fonction"], "g")
+    assert a.version_is_calque(v, g) and a.version_calque_parent(v, g) == a_py and a.version_calque_type(v, g) == T["fonction"] and a.version_calque_path(v, g) == [g, a_py, projet]
+    assert a.version_resolve_name(v, "g", a_py) == g and a.version_name(v, g) == "g" and a.version_calque_members(v, a_py, T["fonction"]) == [f, g] and a.calque_members(a_py, T["fonction"]) == [f]
+    a.version_accumulate(v, g, arg1, occ, 2)
+    assert a.version_weight(v, g, arg1, occ) == 2 and a.version_links_typed(v, g) == [(arg1, occ, 2)] and a.version_neighbors(v, [g], families=[FAMILIES["stats"]]) == [(g, arg1, occ, FAMILIES["stats"])]
+    a.version_set(v, g, arg1, occ, 0); assert a.version_weight(v, g, arg1, occ) == 0
+    a.version_retire(v, appel); assert a.version_compound_count(v, appel) == 0 and a.compound_count(appel) == 1 and a.version_exits(v, f)[1] == [] and a.exits(f)[1] != []
+    a.version_set_text(v, occ, "y"); a.version_replace(v, arg, occ)
+    assert a.render_node(appel, v) == "f(y)" and a.render_node(appel) == "f(x)" and a.render_source(a_py, v) == texte.replace("f(x)\n", "f(y)\n") and a.render_source(a_py) == texte
+    assert a.version_span(v, occ) == a.span(arg)
+    a.version_vectors_set(v, [occ, f], array.array("f", [1.0] * 4 + [2.0] * 4))
+    assert a.version_vector_dimension(v) == 4 and a.version_vectors_get(v, [f, occ, g])[1] == [True, True, False] and a.vectors_get([f]) == (b"", [False])
+    assert struct.unpack("<8f", a.version_vectors_get(v, [f, occ])[0]) == (2.0,) * 4 + (1.0,) * 4
+    a.commit_version(v); assert a.version_step_count(v) == 1
+    a.version_set_text(v, occ, "z"); assert a.render_node(appel, v) == "f(z)"
+    a.rewind_version(v); assert a.render_node(appel, v) == "f(y)"
+    a.rewind_to(v, 0); assert not a.version_exists(v, occ) and a.render_source(a_py, v) == texte and a.version_operations(v) == []
+    try: a.rewind_to(v, 3); assert False
+    except tk.TakalayaError: pass
+    # l'export rejoué sur la base chargée : le même texte
+    v3 = a.open_version(a_py); occ3 = a.version_occurrence_in(v3, f, T["nom"], nom_y)
+    a.version_denote_in_calque(v3, f, "y", occ3); a.version_set_text(v3, occ3, "y"); a.version_replace(v3, arg, occ3)
+    ops = a.version_operations(v3)
+    assert [o["op"] for o in ops] == ["occurrence_in", "denote_in_calque", "set_text", "replace"] and ops[0]["node"] == occ3 and ops[0]["parts"] == nom_y and ops[3] == {"op": "replace", "old": arg, "new": occ3}
+    m2 = tk.Takalaya.load(p); tv = m2.open_version(a_py); ids = {}
+    for o in ops:
+        if o["op"] == "occurrence_in": ids[o["node"]] = m2.version_occurrence_in(tv, ids.get(o["calque"], o["calque"]), o["head"], [(r, ids.get(n, n)) for r, n in o["parts"]])
+        elif o["op"] == "denote_in_calque": m2.version_denote_in_calque(tv, o["calque"], o["text"], ids[o["node"]])
+        elif o["op"] == "set_text": m2.version_set_text(tv, ids[o["node"]], o["text"])
+        elif o["op"] == "replace": m2.version_replace(tv, o["old"], ids[o["new"]])
+    assert m2.render_source(a_py, tv) == a.render_source(a_py, v3) == texte.replace("f(x)\n", "f(y)\n")
+    assert open(p, "rb").read() == avant                                      # l'archive est en lecture seule
+    a.drop_version(v); assert a.open_versions() == [1]
+    del a
+    os.remove(p)
+
+for t in (t10_01, t10_02, t10_03, t10_04_scope, t10_05_walk, t10_10, test_archive, test_calques, test_occurrences_et_portee, test_regles_recette, test_rendu, test_ecritures_par_lots, test_ecriture_par_lots_nommes, test_gil_relache, test_reflexion, test_lectures_plan2, test_lectures_archive_code, test_vecteurs_voisinage, test_versions_sur_archive): t(); print(t.__name__, "ok")

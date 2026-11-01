@@ -1000,6 +1000,25 @@ impl Read for ArchivedView {
     }
 }
 
+/// D149 : une version se pose sur une archive : `Fold<'_, ArchivedView>` lit la pile par-dessus le fichier mappé.
+impl crate::layer::FoldBase for ArchivedView {
+    fn base_exists(&self, node_id: NodeId) -> bool {
+        self.memory().exists(node_id)
+    }
+    fn base_find(&self, skeleton: &Skeleton) -> Option<NodeId> {
+        self.memory().find(skeleton)
+    }
+    fn base_out_get(&self, source_node_id: NodeId, key: crate::memory::Key) -> Option<Count> {
+        self.memory().out_get(source_node_id, key)
+    }
+    fn base_out_range(&self, source_node_id: NodeId, low: (u8, NodeId), high: (u8, NodeId), visit: &mut dyn FnMut(crate::memory::Key, Count)) {
+        self.memory().out_range_visit(source_node_id, low, high, visit)
+    }
+    fn base_in_range(&self, target_node_id: NodeId, low: (u8, NodeId), high: (u8, NodeId), visit: &mut dyn FnMut(crate::memory::Key, Count)) {
+        self.memory().in_range_visit(target_node_id, low, high, visit)
+    }
+}
+
 impl Takalaya {
     /// open_or_rebuild — À quoi ça sert : ouvrir le cache archivé, ou, s'il est absent ou illisible, le refaire depuis le canonique.
     /// Exemple : un fichier écrit par une version précédente que `open` refuse : il est rechargé par `load`, réécrit par `save`, et

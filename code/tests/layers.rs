@@ -250,7 +250,7 @@ fn t8_26_sorted_merge_fold_equals_reference() {
     v.link_derived(ids[1], assoc, ids[2], 900).unwrap();
     v.commit();
     let consolidated = consolidate_into_base(&base, &v.frozen).unwrap().0;
-    let fold = Fold::new(&base, &v.frozen, None);
+    let fold = Fold::new(&*base, &v.frozen, None);
     let structure = FAMILIES.structure;
     let (stats, derived) = (FAMILIES.stats, FAMILIES.derived);
     for node_id in 1..=born {

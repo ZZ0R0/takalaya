@@ -286,6 +286,75 @@ fn vectors_to_py<'py>(py: Python<'py>, (matrix, mask): (Vec<f32>, Vec<bool>)) ->
     (PyBytes::new(py, &bytes), mask)
 }
 
+/// operation_to_py — Ce qu'elle fait (D149) : une opération du journal d'une version sur archive en dictionnaire Python : `{"op": "occurrence_in",
+/// "node": 2000017, "calque": 56, "head": 61, "parts": [(70, 90), (71, 91)]}`, `{"op": "denote_in_calque", "calque": …, "text": "y", "node": …}`,
+/// `{"op": "set_text", …}`, `{"op": "replace", "old": …, "new": …}`, `{"op": "accumulate" | "set", "source", "role", "target", "count"}`,
+/// `{"op": "fact", …}`, `{"op": "retire", "compound": …}`, `{"op": "create_calque", "node", "parent", "type", "name"}`,
+/// `{"op": "compound_in", "node", "calque", "head", "parts", "count", "created"}`.
+fn operation_to_py<'py>(py: Python<'py>, operation: &crate::archive_version::Operation) -> PyResult<Bound<'py, pyo3::types::PyDict>> {
+    use crate::archive_version::Operation as Op;
+    let dict = pyo3::types::PyDict::new(py);
+    match operation {
+        Op::CompoundIn { node, calque, head, parts, count, created } => {
+            dict.set_item("op", "compound_in")?;
+            dict.set_item("node", node)?;
+            dict.set_item("calque", calque)?;
+            dict.set_item("head", head)?;
+            dict.set_item("parts", parts.clone())?;
+            dict.set_item("count", count)?;
+            dict.set_item("created", created)?;
+        }
+        Op::OccurrenceIn { node, calque, head, parts } => {
+            dict.set_item("op", "occurrence_in")?;
+            dict.set_item("node", node)?;
+            dict.set_item("calque", calque)?;
+            dict.set_item("head", head)?;
+            dict.set_item("parts", parts.clone())?;
+        }
+        Op::Accumulate { source, role, target, count } | Op::Set { source, role, target, count } => {
+            dict.set_item("op", if matches!(operation, Op::Accumulate { .. }) { "accumulate" } else { "set" })?;
+            dict.set_item("source", source)?;
+            dict.set_item("role", role)?;
+            dict.set_item("target", target)?;
+            dict.set_item("count", count)?;
+        }
+        Op::Fact { source, role, target } => {
+            dict.set_item("op", "fact")?;
+            dict.set_item("source", source)?;
+            dict.set_item("role", role)?;
+            dict.set_item("target", target)?;
+        }
+        Op::Retire { compound } => {
+            dict.set_item("op", "retire")?;
+            dict.set_item("compound", compound)?;
+        }
+        Op::Replace { old, new } => {
+            dict.set_item("op", "replace")?;
+            dict.set_item("old", old)?;
+            dict.set_item("new", new)?;
+        }
+        Op::SetText { node, text } => {
+            dict.set_item("op", "set_text")?;
+            dict.set_item("node", node)?;
+            dict.set_item("text", text)?;
+        }
+        Op::CreateCalque { node, parent, type_node, name } => {
+            dict.set_item("op", "create_calque")?;
+            dict.set_item("node", node)?;
+            dict.set_item("parent", parent)?;
+            dict.set_item("type", type_node)?;
+            dict.set_item("name", name)?;
+        }
+        Op::DenoteInCalque { calque, text, node } => {
+            dict.set_item("op", "denote_in_calque")?;
+            dict.set_item("calque", calque)?;
+            dict.set_item("text", text)?;
+            dict.set_item("node", node)?;
+        }
+    }
+    Ok(dict)
+}
+
 #[pyclass(name = "Takalaya")]
 pub struct PyTakalaya(Takalaya);
 
@@ -1734,6 +1803,173 @@ impl PyArchive {
     fn vectors_get<'py>(&self, py: Python<'py>, nodes: Vec<u32>) -> (Bound<'py, PyBytes>, Vec<bool>) {
         vectors_to_py(py, self.0.vectors_get(&nodes))
     }
+    // ════ D149 : les versions posées sur l'archive (les mêmes noms que sur `Takalaya` ; `fold_into` n'existe pas : `version_operations`) ════
+
+    /// open_version — Exemple (D149) : `v = a.open_version(log_py)` : une version posée sur un calque de l'archive, sans charger la base ;
+    /// `a.open_version(None)` : sur toute l'archive. Ce qu'elle fait : l'archive.
+    #[pyo3(signature = (calque=None))]
+    fn open_version(&self, calque: Option<u32>) -> PyResult<u32> {
+        Ok(self.0.open_version(calque)?)
+    }
+    fn open_versions(&self) -> Vec<u32> {
+        self.0.open_versions()
+    }
+    fn version_calque(&self, version: u32) -> PyResult<Option<u32>> {
+        Ok(self.0.version_calque(version)?)
+    }
+    fn drop_version(&self, version: u32) -> PyResult<()> {
+        Ok(self.0.drop_version(version)?)
+    }
+    fn commit_version(&self, version: u32) -> PyResult<()> {
+        Ok(self.0.commit_version(version)?)
+    }
+    fn rewind_version(&self, version: u32) -> PyResult<()> {
+        Ok(self.0.rewind_version(version)?)
+    }
+    fn version_step_count(&self, version: u32) -> PyResult<usize> {
+        Ok(self.0.version_step_count(version)?)
+    }
+    fn rewind_to(&self, version: u32, step: usize) -> PyResult<()> {
+        Ok(self.0.rewind_to(version, step)?)
+    }
+    /// version_operations — Exemple (D149) : `a.version_operations(v)` rend la liste des écritures de la version, dans l'ordre, chacune un
+    /// dictionnaire (`{"op": "occurrence_in", "node": …, "calque": …, "head": …, "parts": […]}`…) : ce que Cortex rejoue sur la base chargée
+    /// pour garder le travail (l'archive est en lecture seule). Ce qu'elle fait : le journal, en dictionnaires.
+    fn version_operations<'py>(&self, py: Python<'py>, version: u32) -> PyResult<Vec<Bound<'py, pyo3::types::PyDict>>> {
+        self.0.version_operations(version)?.iter().map(|operation| operation_to_py(py, operation)).collect()
+    }
+    fn version_compound_in(&self, version: u32, calque: u32, head: u32, parts: Vec<(u32, u32)>, count: u32) -> PyResult<(u32, bool)> {
+        Ok(self.0.version_compound_in(version, calque, head, &parts, count)?)
+    }
+    /// version_occurrence_in — Exemple (D149) : `a.version_occurrence_in(v, f, nom, [(attribut_nom, y), (contexte, lecture)])` rend un id
+    /// au-delà de ceux de l'archive. Ce qu'elle fait : l'archive.
+    fn version_occurrence_in(&self, version: u32, calque: u32, head: u32, parts: Vec<(u32, u32)>) -> PyResult<u32> {
+        Ok(self.0.version_occurrence_in(version, calque, head, &parts)?)
+    }
+    fn version_accumulate(&self, version: u32, source: u32, role: u32, target: u32, count: u32) -> PyResult<()> {
+        Ok(self.0.version_accumulate(version, source, role, target, count)?)
+    }
+    fn version_set(&self, version: u32, source: u32, role: u32, target: u32, count: u32) -> PyResult<()> {
+        Ok(self.0.version_set(version, source, role, target, count)?)
+    }
+    fn version_fact(&self, version: u32, source: u32, role: u32, target: u32) -> PyResult<()> {
+        Ok(self.0.version_fact(version, source, role, target)?)
+    }
+    fn version_retire(&self, version: u32, compound: u32) -> PyResult<()> {
+        Ok(self.0.version_retire(version, compound)?)
+    }
+    fn version_replace(&self, version: u32, old: u32, new: u32) -> PyResult<()> {
+        Ok(self.0.version_replace(version, old, new)?)
+    }
+    fn version_set_text(&self, version: u32, node: u32, text: &str) -> PyResult<()> {
+        Ok(self.0.version_set_text(version, node, text)?)
+    }
+    fn version_create_calque(&self, version: u32, parent: u32, type_node: u32, name: &str) -> PyResult<u32> {
+        Ok(self.0.version_create_calque(version, parent, type_node, name)?)
+    }
+    fn version_denote_in_calque(&self, version: u32, calque: u32, text: &str, node: u32) -> PyResult<()> {
+        Ok(self.0.version_denote_in_calque(version, calque, text, node)?)
+    }
+    fn version_exists(&self, version: u32, node: u32) -> PyResult<bool> {
+        Ok(self.0.version_exists(version, node)?)
+    }
+    fn version_is_compound(&self, version: u32, node: u32) -> PyResult<bool> {
+        Ok(self.0.version_is_compound(version, node)?)
+    }
+    fn version_head(&self, version: u32, compound: u32) -> PyResult<Option<u32>> {
+        Ok(self.0.version_head(version, compound)?)
+    }
+    fn version_parts(&self, version: u32, compound: u32) -> PyResult<Vec<(u32, u32)>> {
+        Ok(self.0.version_parts(version, compound)?)
+    }
+    fn version_compound_count(&self, version: u32, compound: u32) -> PyResult<Option<u32>> {
+        Ok(self.0.version_compound_count(version, compound)?)
+    }
+    fn version_numeric(&self, version: u32, node: u32) -> PyResult<Option<f64>> {
+        Ok(self.0.version_numeric(version, node)?)
+    }
+    fn version_weight(&self, version: u32, source: u32, role: u32, target: u32) -> PyResult<Option<u32>> {
+        Ok(self.0.version_weight(version, source, role, target)?)
+    }
+    fn version_links_typed(&self, version: u32, source: u32) -> PyResult<Vec<(u32, u32, u32)>> {
+        Ok(self.0.version_links_typed(version, source)?)
+    }
+    fn version_links_in_family(&self, version: u32, source: u32, family: u8, role: u32) -> PyResult<Vec<(u32, u32)>> {
+        Ok(self.0.version_links_in_family(version, source, family, role)?)
+    }
+    fn version_sources_in_family(&self, version: u32, target: u32, family: u8, role: u32) -> PyResult<Vec<u32>> {
+        Ok(self.0.version_sources_in_family(version, target, family, role)?)
+    }
+    fn version_matching(&self, version: u32, head: Option<u32>, parts: Vec<(u32, u32)>) -> PyResult<Vec<u32>> {
+        Ok(self.0.version_matching(version, head, &parts)?)
+    }
+    fn version_is_calque(&self, version: u32, node: u32) -> PyResult<bool> {
+        Ok(self.0.version_is_calque(version, node)?)
+    }
+    fn version_calque_parent(&self, version: u32, node: u32) -> PyResult<Option<u32>> {
+        Ok(self.0.version_calque_parent(version, node)?)
+    }
+    fn version_calque_path(&self, version: u32, node: u32) -> PyResult<Vec<u32>> {
+        Ok(self.0.version_calque_path(version, node)?)
+    }
+    fn version_calque_type(&self, version: u32, node: u32) -> PyResult<Option<u32>> {
+        Ok(self.0.version_calque_type(version, node)?)
+    }
+    #[pyo3(signature = (version, calque, type_node=None))]
+    fn version_calque_members(&self, version: u32, calque: u32, type_node: Option<u32>) -> PyResult<Vec<u32>> {
+        Ok(self.0.version_calque_members(version, calque, type_node)?)
+    }
+    fn version_name(&self, version: u32, node: u32) -> PyResult<Option<String>> {
+        Ok(self.0.version_name(version, node)?)
+    }
+    fn version_span(&self, version: u32, node: u32) -> PyResult<Option<(u32, u32, u32)>> {
+        Ok(self.0.version_span(version, node)?)
+    }
+    fn version_resolve_name(&self, version: u32, text: &str, from_node: u32) -> PyResult<Option<u32>> {
+        Ok(self.0.version_resolve_name(version, text, from_node)?)
+    }
+    #[pyo3(signature = (version, from_node, excluded=None))]
+    fn version_visible_names(&self, version: u32, from_node: u32, excluded: Option<Vec<u32>>) -> PyResult<Vec<(String, u32, u32)>> {
+        Ok(self.0.version_visible_names(version, from_node, excluded.as_deref().unwrap_or(&[]))?)
+    }
+    #[pyo3(signature = (version, node, limit=None))]
+    fn version_exits(&self, version: u32, node: u32, limit: Option<usize>) -> PyResult<PyExits> {
+        Ok(py_exits(self.0.version_exits(version, node, limit)?))
+    }
+    #[pyo3(signature = (version, nodes, families=None, limit=None, incoming=false))]
+    fn version_neighbors(&self, version: u32, nodes: Vec<u32>, families: Option<Vec<u8>>, limit: Option<usize>, incoming: bool) -> PyResult<Vec<(u32, u32, u32, u8)>> {
+        Ok(self.0.version_neighbors(version, &nodes, families.as_deref(), limit, incoming)?)
+    }
+    /// render_node — Exemple (D133, D149) : `a.render_node(n)` : le texte d'un nœud tel que l'archive le garde ; `a.render_node(n, v)` : tel
+    /// que la version `v` le voit (ses remplacements, ses textes). Ce qu'elle fait : l'archive.
+    #[pyo3(signature = (node, version=None))]
+    fn render_node(&self, node: u32, version: Option<u32>) -> PyResult<String> {
+        Ok(match version {
+            Some(version) => self.0.version_render_node(version, node)?,
+            None => self.0.render_node(node)?,
+        })
+    }
+    /// render_source — Exemple (D149) : `a.render_source(fichier, v)` : le texte du fichier tel que la version le voit ; sans version, le
+    /// texte de l'archive. Ce qu'elle fait : l'archive.
+    #[pyo3(signature = (file_calque, version=None))]
+    fn render_source(&self, file_calque: u32, version: Option<u32>) -> PyResult<String> {
+        Ok(match version {
+            Some(version) => self.0.version_render_source(version, file_calque)?,
+            None => self.0.render_source(file_calque)?,
+        })
+    }
+    fn version_vector_dimension(&self, version: u32) -> PyResult<Option<u32>> {
+        Ok(self.0.version_vector_dimension(version)?)
+    }
+    /// version_vectors_set — Ce qu'elle fait (D147 b, D149) : les vecteurs d'activation de la version posée sur l'archive.
+    fn version_vectors_set(&self, py: Python<'_>, version: u32, nodes: Vec<u32>, matrix: PyBuffer<f32>) -> PyResult<()> {
+        let values = matrix_of(py, &matrix)?;
+        Ok(self.0.version_vectors_set(version, &nodes, &values)?)
+    }
+    /// version_vectors_get — Ce qu'elle fait (D147 b, D149) : l'activation si la version l'a, sinon le fichier de vecteurs de l'archive.
+    fn version_vectors_get<'py>(&self, py: Python<'py>, version: u32, nodes: Vec<u32>) -> PyResult<(Bound<'py, PyBytes>, Vec<bool>)> {
+        Ok(vectors_to_py(py, self.0.version_vectors_get(version, &nodes)?))
+    }
     fn find(&self, head: u32, parts: Vec<(u32, u32)>) -> Option<u32> {
         self.0.find(head, &parts)
     }
@@ -1876,9 +2112,6 @@ impl PyArchive {
     fn source(&self, file_calque: u32) -> Option<String> {
         self.0.source(file_calque).map(str::to_string)
     }
-    fn render_source(&self, file_calque: u32) -> PyResult<String> {
-        Ok(self.0.render_source(file_calque)?)
-    }
     /// render_rules — Exemple (D133) : `a.render_rules(fait)` rend la ligne du fait par le gabarit de son type, la même que
     /// `Takalaya.load(chemin).render_rules(fait)`, sans charger la base. `version` : la même signature que `Takalaya.render_rules` ;
     /// une archive n'a pas de version, un numéro lève `TakalayaError` (`NoVersion`). Ce qu'elle fait : la façade.
@@ -1888,15 +2121,6 @@ impl PyArchive {
             return Err(TakalayaError::NoVersion(version).into());
         }
         Ok(self.0.render_rules(node)?)
-    }
-    /// render_node — Exemple (D133) : `a.render_node(est_date)` rend la fonction telle qu'écrite dans le fichier ; un nœud sans étendue,
-    /// par son gabarit. `version` : comme `render_rules`. Ce qu'elle fait : la façade.
-    #[pyo3(signature = (node, version=None))]
-    fn render_node(&self, node: u32, version: Option<u32>) -> PyResult<String> {
-        if let Some(version) = version {
-            return Err(TakalayaError::NoVersion(version).into());
-        }
-        Ok(self.0.render_node(node)?)
     }
     fn subtree_weight(&self, calque: u32, source: u32, role: u32, target: u32) -> Option<u32> {
         self.0.subtree_weight(calque, source, role, target)
