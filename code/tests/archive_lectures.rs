@@ -145,7 +145,7 @@ fn t11_68_parts_ordered_follows_the_text() {
     // `parts()` : l'ordre des clés — `cible#1` a un id plus grand que `valeur` (le rang est créé après les rôles), donc vient après
     let parts = c.t.parts(c.affectation);
     assert!(c.valeur < c.cible_1);
-    assert_eq!(parts.iter().position(|&(role, _)| role == c.valeur).unwrap() < parts.iter().position(|&(role, _)| role == c.cible_1).unwrap(), true);
+    assert!(parts.iter().position(|&(role, _)| role == c.valeur).unwrap() < parts.iter().position(|&(role, _)| role == c.cible_1).unwrap());
     // `parts_ordered()` : l'ordre du texte — la cible (octets 15–21) avant la valeur (24–54), puis l'ancrage et l'octet (sans étendue)
     let ordered = c.t.parts_ordered(c.affectation);
     assert_eq!(ordered.len(), parts.len());
@@ -456,6 +456,116 @@ fn t11_72_archives_calque_reads() {
     std::fs::remove_dir_all(path.parent().unwrap()).ok();
 }
 
+// ═══════════════════════════════ T11.74 — D142, D143, D146 : les noms visibles, à travers une version, avec un trou ═══════════════════════════════
+
+#[test]
+fn t11_74_visible_names() {
+    let mut c = code(false);
+    // deux noms liés dans la fonction : `name` (le paramètre) et `logger` (qui cache le `logger` du fichier)
+    let name_param = c.t.intern_in_calque(c.get_logger_def, "name", None).unwrap();
+    let logger_local = c.t.intern_in_calque(c.get_logger_def, "logger", None).unwrap();
+    let expected = vec![
+        ("logger".to_string(), logger_local, c.get_logger_def),
+        ("name".to_string(), name_param, c.get_logger_def),
+        ("<lambda>".to_string(), c.lambda, c.fichier),
+        ("getLogger".to_string(), c.get_logger_def, c.fichier),
+        ("log.py".to_string(), c.fichier, c.projet),
+        ("other.py".to_string(), c.autre_fichier, c.projet),
+    ];
+    let visible = c.t.visible_names(c.get_logger_def, &[]);
+    assert_eq!(visible, expected);
+    // l'ordre est celui de `resolve_name` : chaque nom rendu se résout sur le nœud rendu, depuis le départ
+    for (name, node_id, _) in &visible {
+        assert_eq!(c.t.resolve_name(name, c.get_logger_def), Some(*node_id), "{name}");
+    }
+    assert_eq!(c.t.resolve_name("logger", c.get_logger_def), Some(logger_local));
+    // depuis le fichier : pas les noms de la fonction ; depuis une notion de la base : rien ; depuis un id inconnu : rien
+    assert_eq!(c.t.visible_names(c.fichier, &[]).iter().map(|(name, _, _)| name.as_str()).collect::<Vec<_>>(), ["<lambda>", "getLogger", "logger", "log.py", "other.py"]);
+    assert_eq!(c.t.visible_names(c.logging, &[]), Vec::<(String, NodeId, NodeId)>::new());
+    assert_eq!(c.t.visible_names(c.t.allocated() + 10, &[]), Vec::new());
+    // D146 : un sous-arbre exclu (le trou) : ses étages ne sont pas lus, ses nœuds ne sont pas visibles, le nom est pris plus loin
+    let hole = c.t.visible_names(c.get_logger_def, &[c.get_logger_def]);
+    assert_eq!(hole, vec![("<lambda>".to_string(), c.lambda, c.fichier), ("logger".to_string(), c.cible, c.fichier), ("log.py".to_string(), c.fichier, c.projet), ("other.py".to_string(), c.autre_fichier, c.projet)]);
+    assert!(!c.t.visible_names(c.fichier, &[c.lambda]).iter().any(|(name, _, _)| name == "<lambda>"));
+    assert_eq!(c.t.visible_names(c.get_logger_def, &[c.projet]), Vec::new());
+    // l'archive et deux archives rendent la même liste
+    let path = temp_path("t11_74.rkyv");
+    c.t.save(&path).unwrap();
+    let view = ArchivedView::open(&path).unwrap();
+    assert_eq!(view.visible_names(c.get_logger_def, &[]), expected);
+    assert_eq!(view.visible_names(c.get_logger_def, &[c.get_logger_def]), hole);
+    assert_eq!(view.visible_names(c.logging, &[]), Vec::new());
+    let reloaded = Takalaya::load(&path).unwrap();
+    assert_eq!(reloaded.visible_names(c.get_logger_def, &[]), expected); // l'index par calque refait au chargement
+    let both = Archives::open(&[&path, &path]).unwrap();
+    let g = |node_id: NodeId| compose(1, node_id);
+    assert_eq!(both.visible_names(g(c.get_logger_def), &[]), expected.iter().map(|(name, node_id, calque_node_id)| (name.clone(), g(*node_id), g(*calque_node_id))).collect::<Vec<_>>());
+    assert_eq!(both.visible_names(g(c.get_logger_def), &[g(c.get_logger_def)]).len(), hole.len());
+    assert_eq!(both.visible_names(compose(9, 1), &[]), Vec::new());
+    // D143 : dans une version, un `nom_importé` créé par une opération puis dénoté dans la fonction se résout depuis la fonction, et il
+    // est dans `version_visible_names` ; la base ne le voit pas avant `fold_into`
+    let v = c.t.open_version(None).unwrap();
+    let imported = c.t.version_occurrence_in(v, c.get_logger_def, c.nom_type, &[(c.attribut_nom, c.logging)]).unwrap();
+    // avant la dénotation : la recherche reste ouverte (pas de règle `puis`) et tombe sur la notion « logging » de la base, pas sur le nœud
+    // neuf ; avec une règle `puis` (Python : fichier → natifs), elle rendrait rien — c'est le cas relevé par P1
+    assert_eq!(c.t.version_resolve_name(v, "logging", c.get_logger_def).unwrap(), Some(c.logging));
+    c.t.version_denote_in_calque(v, c.get_logger_def, "logging", imported).unwrap();
+    assert_eq!(c.t.version_resolve_name(v, "logging", c.get_logger_def).unwrap(), Some(imported));
+    assert_eq!(c.t.version_resolve_name(v, "logging", c.fichier).unwrap(), Some(c.logging)); // depuis le fichier : lié dans la fonction seulement, donc la notion de la base
+    let in_version = c.t.version_visible_names(v, c.get_logger_def, &[]).unwrap();
+    assert_eq!(in_version[0], ("logger".to_string(), logger_local, c.get_logger_def));
+    assert_eq!(in_version[1], ("logging".to_string(), imported, c.get_logger_def));
+    assert_eq!(in_version[2..], expected[1..]);
+    assert!(!c.t.visible_names(c.get_logger_def, &[]).iter().any(|(name, _, _)| name == "logging"));
+    // un nom de la version qui cache un nom de la base ; l'exclusion à travers la version
+    let shadow = c.t.version_occurrence_in(v, c.get_logger_def, c.nom_type, &[(c.attribut_nom, c.get_logger_word)]).unwrap();
+    c.t.version_denote_in_calque(v, c.get_logger_def, "getLogger", shadow).unwrap();
+    let shadowed = c.t.version_visible_names(v, c.get_logger_def, &[]).unwrap();
+    assert!(shadowed.contains(&("getLogger".to_string(), shadow, c.get_logger_def)) && !shadowed.iter().any(|entry| entry.1 == c.get_logger_def));
+    assert_eq!(c.t.version_visible_names(v, c.get_logger_def, &[c.get_logger_def]).unwrap(), hole);
+    assert!(c.t.version_visible_names(v + 100, c.get_logger_def, &[]).is_err());
+    // après la clôture et le pli, la base les voit
+    c.t.commit_version(v).unwrap();
+    c.t.fold_into(v).unwrap();
+    assert_eq!(c.t.resolve_name("logging", c.get_logger_def), Some(imported));
+    assert!(c.t.visible_names(c.get_logger_def, &[]).contains(&("logging".to_string(), imported, c.get_logger_def)));
+    std::fs::remove_dir_all(path.parent().unwrap()).ok();
+}
+
+// ═══════════════════════════════ T11.75 — D144 : un nœud par son étendue ═══════════════════════════════
+
+#[test]
+fn t11_75_nodes_at() {
+    let c = code(false);
+    let path = temp_path("t11_75.rkyv");
+    c.t.save(&path).unwrap();
+    let view = ArchivedView::open(&path).unwrap();
+    let (file, start, end) = c.t.span(c.affectation).unwrap();
+    assert_eq!((file, start, end), (c.fichier, 15, 54));
+    assert_eq!(c.t.nodes_at(c.fichier, 15, 54), vec![c.affectation]);
+    assert_eq!(c.t.nodes_at(c.fichier, 24, 54), vec![c.appel]);
+    assert_eq!(c.t.nodes_at(c.fichier, 15, 21), vec![c.cible]);
+    assert_eq!(c.t.nodes_at(c.fichier, 0, 0), Vec::<NodeId>::new());
+    assert_eq!(c.t.nodes_at(c.fichier, 15, 55), Vec::<NodeId>::new()); // l'étendue exacte, pas une étendue qui contient
+    assert_eq!(c.t.nodes_at(c.autre_fichier, 15, 54), Vec::<NodeId>::new());
+    assert_eq!(c.t.nodes_at(c.t.allocated() + 10, 15, 54), Vec::<NodeId>::new());
+    let (_, lambda_start, lambda_end) = c.t.span(c.lambda).unwrap();
+    assert_eq!(c.t.nodes_at(c.fichier, lambda_start, lambda_end), vec![c.lambda]); // un calque avec une étendue aussi
+    // l'archive, puis deux archives, répondent pareil pour chaque étendue de la base
+    for node_id in 1..c.t.allocated() {
+        if let Some((file_node_id, span_start, span_end)) = c.t.span(node_id) {
+            let live = c.t.nodes_at(file_node_id, span_start, span_end);
+            assert!(live.contains(&node_id));
+            assert_eq!(view.nodes_at(file_node_id, span_start, span_end), live, "{node_id}");
+        }
+    }
+    let both = Archives::open(&[&path, &path]).unwrap();
+    assert_eq!(both.nodes_at(compose(1, c.fichier), 24, 54), vec![compose(1, c.appel)]);
+    assert_eq!(both.nodes_at(compose(0, c.fichier), 24, 54), vec![c.appel as u64]);
+    assert_eq!(both.nodes_at(compose(9, 1), 24, 54), Vec::<u64>::new());
+    std::fs::remove_dir_all(path.parent().unwrap()).ok();
+}
+
 // ═══════════════════════════════ T11.73 — perf : le coût des nouvelles lectures sur une vraie base de code ═══════════════════════════════
 
 /// T11.73 — perf (ignoré) : sur `code-stdlib.rkyv` de Cortex (330 Mo, 1,0 M d'ids), en lecture seule : l'ouverture reste ~0 ms ; le
@@ -528,5 +638,28 @@ fn t11_73_perf_code_stdlib() {
         view.parts_ordered(node_id);
     }
     println!("T11.73 parts_ordered : {:?} par composé", started.elapsed() / sample.len() as u32);
+    // D142 : les noms visibles depuis la fonction `getLogger` de `logging/__init__.py` (la première fois construit l'index par calque)
+    let get_logger = view.denotations("getLogger").first().map(|&(_, node_id)| node_id).unwrap();
+    let started = Instant::now();
+    let visible = view.visible_names(get_logger, &[]);
+    println!("T11.73 visible_names(getLogger) première fois : {:?}, {} noms, premiers {:?}", started.elapsed(), visible.len(), &visible[..visible.len().min(3)]);
+    let started = Instant::now();
+    for &node_id in sample.iter().take(200) {
+        view.visible_names(node_id, &[]);
+    }
+    println!("T11.73 visible_names ensuite : {:?} par nœud", started.elapsed() / 200);
+    // D144 : un nœud par son étendue (la première fois construit l'index par fichier)
+    let (file_node_id, span_start, span_end) = view.span(get_logger).unwrap();
+    let started = Instant::now();
+    let found = view.nodes_at(file_node_id, span_start, span_end);
+    println!("T11.73 nodes_at première fois : {:?}, {found:?}", started.elapsed());
+    assert!(found.contains(&get_logger));
+    let started = Instant::now();
+    for &node_id in &sample {
+        if let Some((f, s, e)) = view.span(node_id) {
+            assert!(view.nodes_at(f, s, e).contains(&node_id));
+        }
+    }
+    println!("T11.73 nodes_at ensuite : {:?} par requête", started.elapsed() / sample.len() as u32);
     std::fs::remove_file(&index_path).ok();
 }

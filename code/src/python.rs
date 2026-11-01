@@ -1437,6 +1437,24 @@ impl PyTakalaya {
     fn search_words(&self, word: &str, limit: Option<usize>) -> Vec<(Option<u32>, u32, String)> {
         self.0.search_words(word, limit)
     }
+    /// visible_names — Exemple (D142) : `m.visible_names(getLogger)` rend `[(nom, nœud, calque), …]` : tous les noms visibles depuis le
+    /// nœud, dans l'ordre de `resolve_name` (le plus proche d'abord ; un nom vu cache les suivants) ; `excluded` : des sous-arbres ignorés
+    /// (D146 : le trou). Ce qu'elle fait : la façade.
+    #[pyo3(signature = (from_node, excluded=None))]
+    fn visible_names(&self, from_node: u32, excluded: Option<Vec<u32>>) -> Vec<(String, u32, u32)> {
+        self.0.visible_names(from_node, &excluded.unwrap_or_default())
+    }
+    /// version_visible_names — Exemple (D142) : `m.version_visible_names(v, getLogger)` : les noms visibles à travers la version (ceux
+    /// qu'elle a dénotés compris). Ce qu'elle fait : la façade.
+    #[pyo3(signature = (version, from_node, excluded=None))]
+    fn version_visible_names(&self, version: u32, from_node: u32, excluded: Option<Vec<u32>>) -> PyResult<Vec<(String, u32, u32)>> {
+        Ok(self.0.version_visible_names(version, from_node, &excluded.unwrap_or_default())?)
+    }
+    /// nodes_at — Exemple (D144) : `m.nodes_at(log_py, 84, 123)` rend `[affectation]` : les nœuds de cette étendue exacte, par id
+    /// croissant. Ce qu'elle fait : la façade.
+    fn nodes_at(&self, file_calque: u32, start: u32, end: u32) -> Vec<u32> {
+        self.0.nodes_at(file_calque, start, end)
+    }
 
 }
 
@@ -1789,6 +1807,13 @@ impl PyArchive {
     fn search_words(&self, word: &str, limit: Option<usize>) -> Vec<(Option<u32>, u32, String)> {
         self.0.search_words(word, limit)
     }
+    #[pyo3(signature = (from_node, excluded=None))]
+    fn visible_names(&self, from_node: u32, excluded: Option<Vec<u32>>) -> Vec<(String, u32, u32)> {
+        self.0.visible_names(from_node, &excluded.unwrap_or_default())
+    }
+    fn nodes_at(&self, file_calque: u32, start: u32, end: u32) -> Vec<u32> {
+        self.0.nodes_at(file_calque, start, end)
+    }
 }
 
 #[pymethods]
@@ -2026,6 +2051,13 @@ impl PyArchives {
     #[pyo3(signature = (word, limit=None))]
     fn search_words(&self, word: &str, limit: Option<usize>) -> Vec<(Option<u64>, u64, String)> {
         self.0.search_words(word, limit)
+    }
+    #[pyo3(signature = (from_node, excluded=None))]
+    fn visible_names(&self, from_node: u64, excluded: Option<Vec<u64>>) -> Vec<(String, u64, u64)> {
+        self.0.visible_names(from_node, &excluded.unwrap_or_default())
+    }
+    fn nodes_at(&self, file_calque: u64, start: u32, end: u32) -> Vec<u64> {
+        self.0.nodes_at(file_calque, start, end)
     }
 }
 

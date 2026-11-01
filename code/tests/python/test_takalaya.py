@@ -707,6 +707,19 @@ def test_lectures_archive_code():
     assert ib.key_of(g(n2["appel2"])) == k and ib.count_of_form(k) == 4
     ib.save([f, q + ".formes"]); assert tk.FormIndexes.open([f, q + ".formes"]).nodes_of_form(k) == ib.nodes_of_form(k)
     both_hits = b.search_words("logger"); assert len(both_hits) == 2 * len(hits) and both_hits[0] == (n["fichier"], n["cible1"], "logger") and b.search_words("logger", 2) == both_hits[:2]
+    # D142, D143, D144, D146 : les noms visibles (base, version, archive, archives, avec un trou), un nœud par son étendue
+    visibles = m.visible_names(n["fn"])
+    assert visibles == [("getLogger", n["fn"], n["fichier"]), ("logger", n["cible1"], n["fichier"]), ("log.py", n["fichier"], n["projet"])]
+    assert all(m.resolve_name(nom, n["fn"]) == noeud for nom, noeud, _ in visibles)
+    assert m.visible_names(n["fn"], [n["projet"]]) == [] and m.visible_names(n["fn"], [n["fichier"]]) == [] and m.visible_names(n["logging"]) == []
+    assert a.visible_names(n["fn"]) == visibles and b.visible_names(g(n2["fn"])) == [(nom, g(x), g(c)) for nom, x, c in [("getLogger", n2["fn"], n2["fichier"]), ("logger", n2["cible1"], n2["fichier"]), ("log.py", n2["fichier"], n2["projet"])]]
+    v = m.open_version(None)
+    importe = m.version_occurrence_in(v, n["fn"], m.resolve_name_as("vocabulaire", "nom", n["s"], m.vocabulary_id("type")), [(m.resolve_name_as("vocabulaire", "attribut:nom", n["s"], m.vocabulary_id("rôle")), n["logging"])])
+    m.version_denote_in_calque(v, n["fn"], "logging", importe)
+    assert m.version_resolve_name(v, "logging", n["fn"]) == importe and m.version_visible_names(v, n["fn"])[0] == ("logging", importe, n["fn"])
+    assert m.version_visible_names(v, n["fn"], [n["fn"]]) == visibles[1:] and m.resolve_name("logging", n["fn"]) == n["logging"]   # le trou = la fonction : son nom et son import disparaissent
+    assert m.nodes_at(n["fichier"], 0, 39) == [n["aff1"]] and m.nodes_at(n["fichier"], 9, 39) == [n["appel1"]] and m.nodes_at(n["fichier"], 0, 1) == []
+    assert a.nodes_at(n["fichier"], 9, 39) == [n["appel1"]] and b.nodes_at(g(n2["fichier"]), 9, 39) == [g(n2["appel1"])]
     del a, b, ia, relu, ib
     for chemin in (p, q, f, q + ".formes"): os.remove(chemin)
 

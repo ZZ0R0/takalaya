@@ -1144,6 +1144,43 @@ impl Takalaya {
         }
     }
 
+    /// version_visible_names — À quoi ça sert (D142) : `visible_names` à travers une version : les noms que la version a écrits
+    /// (`version_denote_in_calque`, un calque créé) y sont, ceux qu'elle a retirés n'y sont plus, les calques déplacés comptent où ils sont.
+    /// Exemple : la version crée `nom_importé{nom: logging}` dans `log.py` et le dénote « logging » ; `version_visible_names(v, getLogger,
+    /// &[])` contient `("logging", le nœud neuf, log.py)` ; `visible_names(getLogger, &[])` (la base) ne l'a pas avant `fold_into`.
+    /// Ce qu'elle fait : `calque::visible_names` sur le lecteur de la version, avec son résolveur ; la portée d'un calque = celle de la
+    /// base (`scope_names`) corrigée par les changements de noms de la version, dans l'ordre (un ajout remplace les nœuds du nom, un
+    /// retrait ôte le sien) — la règle de `version_scope_candidates`, pour tous les noms d'un calque à la fois.
+    pub fn version_visible_names(&self, version_id: VersionId, from_node_id: NodeId, excluded: &[NodeId]) -> Result<Vec<crate::calque::VisibleName>, TakalayaError> {
+        let reader = self.version_reader(version_id)?;
+        let names = self.version_names(version_id)?;
+        let scope_of = |calque_node_id: NodeId| -> Vec<(String, NodeId)> {
+            let mut entries = self.scope_names(calque_node_id);
+            for change in names.iter().filter(|change| change.scope == calque_node_id) {
+                if change.add {
+                    entries.retain(|(name, _)| *name != change.name);
+                    entries.push((change.name.clone(), change.node));
+                } else {
+                    entries.retain(|(name, node_id)| !(*name == change.name && *node_id == change.node));
+                }
+            }
+            entries
+        };
+        Ok(crate::calque::visible_names(&reader, &self.version_resolver(version_id, &reader)?, from_node_id, excluded, &scope_of))
+    }
+
+    /// nodes_at — À quoi ça sert (D144) : retrouver les nœuds par leur étendue exacte dans un fichier (le trou d'un exercice : « le nœud
+    /// des octets 84 à 123 de log.py »), sans lire tous les membres de la fonction.
+    /// Exemple : `nodes_at(log.py, 84, 123)` rend `[l'affectation]` ; `nodes_at(log.py, 93, 123)` rend `[l'appel]` ; deux nœuds de même
+    /// étendue (une instruction-expression et son expression) sont rendus tous les deux, par id croissant ; rien pour une étendue inconnue.
+    /// Ce qu'elle fait : les étendues du fichier (`Memory::spans_in`), gardées si (début, fin) sont ceux demandés.
+    pub fn nodes_at(&self, file_calque_node_id: NodeId, start: u32, end: u32) -> Vec<NodeId> {
+        let mut node_ids: Vec<NodeId> =
+            self.memory.spans_in(file_calque_node_id).into_iter().filter(|&(_, span_start, span_end)| span_start == start && span_end == end).map(|(node_id, _, _)| node_id).collect();
+        node_ids.sort_unstable();
+        node_ids
+    }
+
     /// version_denote_in_calque — À quoi ça sert (D108) : la portée d'un nom neuf écrit dans une version : la variable `total` créée
     /// par `total = 0` dans `est_date` est dénotée `total` dans `est_date` — lue par `version_resolve_name`, écrite dans la portée à
     /// `fold_into`, oubliée par `rewind_version`.

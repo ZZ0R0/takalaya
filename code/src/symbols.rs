@@ -52,6 +52,10 @@ pub struct Symbols {
     //    schéma, que la façade distingue par leur nature) ; la liste complète, le premier (celui de `scoped`) compris ──
     #[rkyv(with = crate::sorted::Sorted)]
     pub(crate) scoped_homonyms: FxHashMap<(LangId, LabelId, NodeId), Vec<NodeId>>,
+    // ── D142 : l'inverse par calque — calque → [(langue, étiquette, nœud)], dans l'ordre d'écriture ; ce que `visible_names` lit.
+    //    Un index, pas une donnée (non sauvé : `Skip` ; refait à `load` par `rebuild_scoped_by_calque`, tenu à jour par chaque écriture).
+    #[rkyv(with = rkyv::with::Skip)]
+    pub(crate) scoped_by_calque: FxHashMap<NodeId, Vec<(LangId, LabelId, NodeId)>>,
 }
 
 /// levenshtein — À quoi ça sert : la distance d'édition entre deux chaînes : le nombre minimal de lettres à insérer, supprimer ou
@@ -181,6 +185,7 @@ impl Symbols {
         }
         self.scoped.insert((lang_id, label_id, calque_node_id), node_id);
         self.scoped_by_label.entry((lang_id, label_id)).or_default().push((calque_node_id, node_id));
+        self.scoped_by_calque.entry(calque_node_id).or_default().push((lang_id, label_id, node_id));
         let labels = self.of_notion.entry(node_id).or_default();
         if !labels.contains(&(lang_id, label_id)) {
             labels.push((lang_id, label_id));
@@ -201,6 +206,9 @@ impl Symbols {
         self.scoped.remove(&key);
         if let Some(entries) = self.scoped_by_label.get_mut(&(lang_id, label_id)) {
             entries.retain(|&(calque, node)| (calque, node) != (calque_node_id, node_id));
+        }
+        if let Some(entries) = self.scoped_by_calque.get_mut(&calque_node_id) {
+            entries.retain(|&(lang, label, node)| (lang, label, node) != (lang_id, label_id, node_id));
         }
         true
     }
@@ -235,11 +243,34 @@ impl Symbols {
         }
         homonyms.push(node_id);
         self.scoped_by_label.entry((lang_id, label_id)).or_default().push((calque_node_id, node_id));
+        self.scoped_by_calque.entry(calque_node_id).or_default().push((lang_id, label_id, node_id));
         let labels = self.of_notion.entry(node_id).or_default();
         if !labels.contains(&(lang_id, label_id)) {
             labels.push((lang_id, label_id));
         }
         Ok(label_id)
+    }
+
+    /// rebuild_scoped_by_calque — À quoi ça sert (D142) : refaire l'index par calque après `load` (il n'est pas sauvé).
+    /// Exemple : sur `2wiki-contextes` rechargée, l'index est vide avant, complet après. Ce qu'elle fait : vide, puis chaque entrée de
+    /// `scoped_by_label` (qui a toutes les dénotations de portée, homonymes compris) rangée sous son calque ; chaque liste triée par
+    /// (langue, étiquette, nœud) — l'ordre d'écriture est perdu au rechargement, l'ordre trié est le même à chaque chargement.
+    pub(crate) fn rebuild_scoped_by_calque(&mut self) {
+        self.scoped_by_calque.clear();
+        for (&(lang_id, label_id), entries) in &self.scoped_by_label {
+            for &(calque_node_id, node_id) in entries {
+                self.scoped_by_calque.entry(calque_node_id).or_default().push((lang_id, label_id, node_id));
+            }
+        }
+        for entries in self.scoped_by_calque.values_mut() {
+            entries.sort_unstable();
+        }
+    }
+
+    /// scoped_in_calque — Exemple (D142) : `scoped_in_calque(log.py)` rend `[(1, «logger», cible), (1, «getLogger», fonction)]`. Ce qu'elle
+    /// fait : la liste de l'index, ou la tranche vide.
+    pub fn scoped_in_calque(&self, calque_node_id: NodeId) -> &[(LangId, LabelId, NodeId)] {
+        self.scoped_by_calque.get(&calque_node_id).map(|entries| entries.as_slice()).unwrap_or(&[])
     }
 
     /// scoped_get — À quoi ça sert : un étage de la résolution d'un nom : ce que l'étiquette désigne dans CE calque seulement, quand

@@ -716,8 +716,9 @@ impl Takalaya {
         let length = file.metadata().map_err(io_error)?.len() as usize;
         let mut aligned = rkyv::util::AlignedVec::<16>::with_capacity(length);
         aligned.extend_from_reader(&mut file).map_err(io_error)?;
-        let snap = from_bytes::<Takalaya, rkyv::rancor::Error>(&aligned)
+        let mut snap = from_bytes::<Takalaya, rkyv::rancor::Error>(&aligned)
             .map_err(|e| TakalayaError::Corrupt(e.to_string()))?;
+        snap.symbols.rebuild_scoped_by_calque(); // D142 : l'index par calque n'est pas sauvé
         Ok(snap)
     }
 

@@ -712,6 +712,14 @@ release) sur `code-stdlib.rkyv` : index des formes 797 859 composés en 656 ms, 
 Pont : `Takalaya` / `Archive` / `Archives` + classes `FormIndex`, `FormIndexes` ; `test_lectures_archive_code`. Le format `.rkyv` ne change
 pas : toutes les archives existantes se lisent telles quelles.
 
+## Pas 22 — Les lectures des agents P1 et P3 (D142 à D146, 1er novembre 2026, au soir)
+
+`visible_names` (tous les noms visibles depuis un nœud, dans l'ordre de `resolve_name`, avec l'ombre et les règles ; `excluded` : un
+sous-arbre ignoré, D146), `version_visible_names` (à travers une version), l'index `Symbols::scoped_by_calque` (non sauvé, refait à `load`),
+`nodes_at(fichier, début, fin)` (D144 ; l'archive : un index par fichier au premier appel). D143 partiel : un nom créé dans une version se
+résout dès que la version le dénote (`version_denote_in_calque`, D108) — testé ; l'inférence par le type demande un office réservé (une
+bascule), proposée. D145 (versions sur une `Archive`) : estimé, non codé. Tests T11.74, T11.75 ; T11.73 complété.
+
 ---
 
 ## Fin d'étape
@@ -741,6 +749,8 @@ pas : toutes les archives existantes se lisent telles quelles.
 - [x] Pas 21 (D137 à D141) : `cargo test` 206 verts, 21 ignorés ; clippy 0 avec et sans `--features python` ; `test_takalaya.py`
       17/17 ; T11.73 en release sur `code-stdlib.rkyv` (chiffres dans D138 à D141) ; `2wiki-contextes.rkyv` rechargée puis resauvée identique
       (sha256 `77cdb015…`), `code-*.rkyv` ouverts sans reconstruction — le 1er novembre 2026 au soir ; module NON installé dans le `.venv`.
+- [x] Pas 22 (D142 à D146) : `cargo test` 208 verts, 21 ignorés ; clippy 0 avec et sans `--features python` ; `test_takalaya.py` 17/17
+      (le test D137–D141 étendu) — le 1er novembre 2026 au soir ; module NON installé dans le `.venv`.
 - [x] D61 à D73 dans `SPECS-A-CADRER.md`, avec les mesures avant / après de D61 (trois binaires en alternance).
 - [ ] La bascule de Cortex (les `.rkyv` d'avant le pas 1 ne se relisent plus ; le module V3 n'est pas installé dans `Cortex/.venv`) :
       à faire au moment convenu avec l'utilisateur — un entraînement tournait sur les bases actuelles le 27 octobre au soir.

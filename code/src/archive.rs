@@ -28,7 +28,14 @@ pub struct ArchivedView {
     root_ptr: *const ArchivedTakalaya,
     /// L'index des mots des noms (D139), construit au premier `search_words` ; rien à l'ouverture (elle reste à ~0 ms).
     word_index: std::sync::OnceLock<crate::form::WordIndex>,
+    /// La portée par calque (D142) : calque → [(nom, nœud)] dans la langue des textes, construite au premier `visible_names`.
+    scope_index: std::sync::OnceLock<FxHashMap<NodeId, Vec<(String, NodeId)>>>,
+    /// Les étendues par fichier (D144) : fichier → [(début, fin, nœud)] trié, construites au premier `nodes_at`.
+    span_index: std::sync::OnceLock<SpanIndex>,
 }
+
+/// L'index des étendues d'une archive (D144) : fichier → [(début, fin, nœud)], chaque liste triée.
+type SpanIndex = FxHashMap<NodeId, Vec<(u32, u32, NodeId)>>;
 
 // Le pointeur brut vise dans la map que la struct possède : la vue se partage entre fils comme la map elle-même.
 unsafe impl Send for ArchivedView {}
@@ -55,7 +62,13 @@ impl ArchivedView {
             unsafe { rkyv::access_unchecked::<ArchivedTakalaya>(&mapping[..]) }
         };
         let root_ptr = root as *const ArchivedTakalaya;
-        Ok(ArchivedView { _mapping: mapping, root_ptr, word_index: std::sync::OnceLock::new() })
+        Ok(ArchivedView {
+            _mapping: mapping,
+            root_ptr,
+            word_index: std::sync::OnceLock::new(),
+            scope_index: std::sync::OnceLock::new(),
+            span_index: std::sync::OnceLock::new(),
+        })
     }
 
     /// check — À quoi ça sert : la validation complète, à la demande : une fois après un `save`, pas à chaque ouverture.
@@ -816,6 +829,64 @@ impl ArchivedView {
     /// in_calque_many — Exemple (D141) : `[true, false]`. Ce qu'elle fait : `form::in_calque_many` sur l'archive.
     pub fn in_calque_many(&self, node_ids: &[NodeId], calque_node_id: NodeId) -> Vec<bool> {
         crate::form::in_calque_many(self, node_ids, calque_node_id)
+    }
+
+    /// scope_index — Ce qu'elle fait (D142) : calque → [(nom, nœud)] pour la langue des textes, construit au premier appel depuis la table
+    /// archivée `scoped_by_label` (toutes les dénotations de portée, homonymes compris), chaque liste triée.
+    fn scope_index(&self) -> &FxHashMap<NodeId, Vec<(String, NodeId)>> {
+        self.scope_index.get_or_init(|| {
+            let symbols = self.symbols();
+            let lang_id = self.text_lang_id();
+            let language = &symbols.langs[lang_id as usize];
+            let mut index: FxHashMap<NodeId, Vec<(String, NodeId)>> = FxHashMap::default();
+            for (key, entries) in symbols.scoped_by_label.iter() {
+                if key.0.to_native() != lang_id {
+                    continue;
+                }
+                let text = &language.labels[key.1.to_native() as usize].text;
+                for entry in entries.iter() {
+                    index.entry(entry.0.to_native()).or_default().push((text.to_string(), entry.1.to_native()));
+                }
+            }
+            for entries in index.values_mut() {
+                entries.sort_unstable();
+            }
+            index
+        })
+    }
+
+    /// visible_names — Exemple (D142) : les mêmes noms, dans le même ordre, que `Takalaya::visible_names` sur la base chargée (T11.74).
+    /// Ce qu'elle fait : `calque::visible_names` sur l'archive, les règles lues dans le fichier (`schema::uncached`), la portée de chaque
+    /// calque dans `scope_index`.
+    pub fn visible_names(&self, from_node_id: NodeId, excluded: &[NodeId]) -> Vec<crate::calque::VisibleName> {
+        let index = self.scope_index();
+        calque::visible_names(self, &crate::schema::uncached(self), from_node_id, excluded, &|calque_node_id| {
+            index.get(&calque_node_id).cloned().unwrap_or_default()
+        })
+    }
+
+    /// span_index — Ce qu'elle fait (D144) : fichier → [(début, fin, nœud)] trié, construit au premier appel depuis la table archivée des
+    /// étendues.
+    fn span_index(&self) -> &SpanIndex {
+        self.span_index.get_or_init(|| {
+            let mut index: FxHashMap<NodeId, Vec<(u32, u32, NodeId)>> = FxHashMap::default();
+            for (node_id, file_node_id, start, end) in self.memory().all_spans() {
+                index.entry(file_node_id).or_default().push((start, end, node_id));
+            }
+            for entries in index.values_mut() {
+                entries.sort_unstable();
+            }
+            index
+        })
+    }
+
+    /// nodes_at — Exemple (D144) : `nodes_at(log.py, 84, 123)` rend `[l'affectation]`, comme `Takalaya::nodes_at`. Ce qu'elle fait : la
+    /// plage (début, fin) dans la liste triée du fichier (deux recherches dichotomiques).
+    pub fn nodes_at(&self, file_calque_node_id: NodeId, start: u32, end: u32) -> Vec<NodeId> {
+        let Some(entries) = self.span_index().get(&file_calque_node_id) else { return Vec::new() };
+        let from = entries.partition_point(|&(span_start, span_end, _)| (span_start, span_end) < (start, end));
+        let to = entries.partition_point(|&(span_start, span_end, _)| (span_start, span_end) <= (start, end));
+        entries[from..to].iter().map(|&(_, _, node_id)| node_id).collect()
     }
 
     /// word_index — Ce qu'elle fait : l'index des mots de la langue des textes, construit au premier appel (`OnceLock`), gardé ensuite.
@@ -1605,6 +1676,23 @@ impl Archives {
                 (self.globalize(base_index, occurrence_node_id), calque_node_id.map(|calque_node_id| self.globalize(base_index, calque_node_id)))
             })
             .collect()
+    }
+
+    /// visible_names — Ce qu'elle fait (D142) : `visible_names` dans la base du nœud de départ ; les sous-arbres exclus d'une autre base
+    /// sont ignorés ; (nom, nœud global, calque global).
+    pub fn visible_names(&self, from_id: GlobalId, excluded: &[GlobalId]) -> Vec<(String, GlobalId, GlobalId)> {
+        let Some((base_index, view, from_node_id)) = self.home(from_id) else { return Vec::new() };
+        let excluded: Vec<NodeId> = excluded.iter().filter_map(|&excluded_id| self.localize(base_index, excluded_id)).collect();
+        view.visible_names(from_node_id, &excluded)
+            .into_iter()
+            .map(|(name, node_id, calque_node_id)| (name, self.globalize(base_index, node_id), self.globalize(base_index, calque_node_id)))
+            .collect()
+    }
+
+    /// nodes_at — Ce qu'elle fait (D144) : `nodes_at` dans la base du fichier, globalisé.
+    pub fn nodes_at(&self, file_id: GlobalId, start: u32, end: u32) -> Vec<GlobalId> {
+        let Some((base_index, view, file_node_id)) = self.home(file_id) else { return Vec::new() };
+        self.ids_of(base_index, view.nodes_at(file_node_id, start, end))
     }
 
     /// parts_ordered — Ce qu'elle fait (D140) : `parts_ordered` dans la base de l'id, globalisé.

@@ -539,6 +539,12 @@ impl ArchivedMemory {
             .map(|span| (span.0.to_native(), span.1.to_native(), span.2.to_native()))
     }
 
+    /// all_spans — À quoi ça sert (D144) : toutes les étendues archivées, pour l'index par fichier de `ArchivedView::nodes_at`.
+    /// Exemple : `all_spans()` rend `[(littéral, dates, 13, 35), …]` dans l'ordre de la table. Ce qu'elle fait : chaque entrée en natif.
+    pub fn all_spans(&self) -> Vec<(NodeId, NodeId, u32, u32)> {
+        self.spans.iter().map(|(node_id, span)| (node_id.to_native(), span.0.to_native(), span.1.to_native(), span.2.to_native())).collect()
+    }
+
     /// source — Exemple : `source(dates)` rend le texte de `dates.py`, lu en place. Ce qu'elle fait : `get_with` sur la table
     /// archivée des textes, en `&str`.
     pub fn source(&self, file_node_id: NodeId) -> Option<&str> {

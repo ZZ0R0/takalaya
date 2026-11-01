@@ -3454,3 +3454,96 @@ dossier qu'une fois) ou à la racine. Sur `Archives` : un nœud d'une autre base
 **Cas concret** (T11.71) : `in_calque_many([appel, getLogger, log.py, stdlib, schéma, « logging », other.py], log.py)` = `[vrai, vrai, vrai,
 faux, faux, faux, faux]` ; `both.in_calque_many([0 << 40 | appel, 1 << 40 | appel], 1 << 40 | log.py)` = `[faux, vrai]`. Sur
 `code-stdlib.rkyv` : 10 000 nœuds en 15,7 ms (19,6 ms un à un). En Python : `is_in_calque(node, calque)`, `in_calque_many(nodes, calque)`.
+
+---
+
+# 24. Les lectures demandées par les agents P1 et P3 (1er novembre 2026, au soir) — D142 à D146
+
+Source : deux besoins de l'agent P1 (génération typée, `poc/pilote/code_typee.py`) et trois de l'agent P3 (générateur de trous,
+`poc/trous/`), transmis pendant le chantier de la partie 23. Code : `src/calque.rs` (`visible_stages`, `visible_names`), `src/symbols.rs`
+(`scoped_by_calque`), `src/version.rs` (`version_visible_names`, `nodes_at`), `src/archive.rs`, `src/memory/archived.rs` (`all_spans`),
+`src/python.rs`. Tests T11.74, T11.75 (`tests/archive_lectures.rs`), `test_lectures_archive_code` (Python).
+
+## D142 — Les noms visibles depuis un nœud, en une lecture : `visible_names` `✅` · codé (1er novembre 2026)
+
+**Le manque.** P1 reconstituait la portée d'un pas par 10 à 20 appels `version_calque_members(v, calque, type)` (un par calque du chemin et
+par type de symbole), puis triait lui-même — sans l'ombre (un `a` de la fonction cache le `a` du fichier) ni les règles `invisible_depuis`
+/ `puis` que `resolve_name` applique.
+
+**Décidé.** `visible_names(départ, exclus) -> [(nom, nœud, calque)]` sur `Takalaya`, `Archive`, `Archives`, et `version_visible_names(v,
+départ, exclus)` sur `Takalaya` : TOUS les noms que `resolve_name` trouverait depuis le départ, dans son ordre : `calque::visible_stages`
+(le même parcours que `resolve_scoped` : à chaque étage non caché, le calque puis ses importés ; après un type à `puis{C}`, les C et
+arrêt) ; dans un étage, les (nom, nœud) de la portée propre du calque, triés par (nom, nœud) ; un nom déjà vu à un étage plus proche cache
+les suivants. La portée d'un calque se lit dans un index inverse neuf, `Symbols::scoped_by_calque` (calque → [(langue, étiquette, nœud)]),
+tenu à jour par `denote_scoped`, `undenote_scoped`, `denote_scoped_homonym`, non sauvé (`Skip` : le format ne change pas), refait à `load`
+(`rebuild_scoped_by_calque`, depuis `scoped_by_label`) ; sur l'archive, un `OnceLock` construit au premier appel depuis la table archivée
+`scoped_by_label`. À travers une version : la portée de chaque calque est celle de la base corrigée par les changements de noms de la
+version dans l'ordre (un ajout remplace les nœuds du nom, un retrait ôte le sien : la règle de `version_scope_candidates` pour tous les
+noms à la fois), le chemin lu par le lecteur de la version (calques déplacés), les règles par son résolveur. Les mots de la base entière
+n'y sont pas (quand la liste n'est pas fermée par `puis`, un nom absent peut encore se résoudre dans la base : `id`).
+
+**Cas concret** (T11.74 ; `log.py` : la fonction `getLogger` lie `name` et un `logger` local ; le fichier lie `logger`, `getLogger`,
+`<lambda>` ; le projet lie `log.py`, `other.py`) : `visible_names(getLogger, [])` = `[("logger", le local, getLogger), ("name", paramètre,
+getLogger), ("<lambda>", lambda, log.py), ("getLogger", fonction, log.py), ("log.py", fichier, stdlib), ("other.py", fichier, stdlib)]` — le
+`logger` du fichier est caché ; pour chaque (nom, nœud) rendu, `resolve_name(nom, getLogger) == nœud` ; l'archive, une base rechargée et
+`Archives` rendent la même liste. Sur `code-stdlib.rkyv` (T11.73, release) : depuis la fonction `getLogger` de `logging/__init__.py`, la
+première fois (construit l'index : toutes les dénotations de portée) et les suivantes : chiffres dans le rapport. En Python :
+`visible_names(from_node, excluded=None)`, `version_visible_names(version, from_node, excluded=None)`.
+
+## D143 — Un nom défini dans une version se résout quand la version le dénote ; l'inférence du nom par le type est proposée `🔸` · partiel (1er novembre 2026)
+
+**Le cas de P1.** Dans une version, P1 crée `nom_importé{attribut:nom: «logging»}` dans une fonction (`version_occurrence_in`) puis
+`version_resolve_name(v, "logging", fonction)` rend rien (avec la règle `puis` de Python la recherche se ferme sur les natifs ; sans règle
+elle tomberait sur la notion « logging » de la base) ; P1 se replie sur « nom de module standard ».
+
+**Ce qui est vrai aujourd'hui.** takalaya ne sait pas quel rôle d'un composé est « son nom » : `attribut:nom` nomme un `nom_importé`, une
+`variable`, un `paramètre`, mais pas un `nom` en lecture (qui porte le même rôle et ne lie rien). La liaison d'un nom à un nœud est une
+OPÉRATION de l'analyseur (`denoter`, `vers_v3.py` ligne 411), pas une conséquence du type. Dans une version, cette opération existe
+depuis D108 : `version_denote_in_calque(v, calque, nom, nœud)` — `poc/code_python/portee_neuve.py` l'appelle pour chaque variable neuve
+(lignes 100 et 162).
+
+**Décidé (partiel).** (1) Codé et testé (T11.74) : un `nom_importé` créé par `version_occurrence_in` dans la fonction puis dénoté par
+`version_denote_in_calque` se résout depuis la fonction (`version_resolve_name` rend le nœud neuf), figure dans `version_visible_names`
+à l'étage de la fonction, cache le nom de la base de même texte, et passe dans la base à `fold_into`. **P1 doit appeler
+`version_denote_in_calque` après avoir créé le `nom_importé`**, comme `portee_neuve.py`. (2) Proposé, non codé : l'inférence « un nœud
+de type T créé dans un calque lie le texte de sa partie R » demande une déclaration dans le schéma (« le rôle qui nomme un type ») : un
+nouvel office réservé (`office_nom`, un id après 39) — un id réservé de plus décale tous les ids des bases existantes (une bascule, comme
+D61), donc à faire au prochain changement de format, pas maintenant ; l'autre voie (apprendre les couples (type, rôle) qui lient depuis
+les dénotations existantes de la base) est déterministe mais heuristique.
+
+## D144 — Un nœud par son étendue : `nodes_at(fichier, début, fin)` `✅` · codé (1er novembre 2026)
+
+**Le manque.** P3 retrouvait le nœud d'un trou en lisant tous les membres de la fonction et en comparant type et étendue.
+
+**Décidé.** `nodes_at(fichier, début, fin) -> [nœuds]` sur les trois classes : les nœuds dont l'étendue est EXACTEMENT (début, fin) dans ce
+fichier, par id croissant (deux nœuds de même étendue — une instruction-expression et son expression — sont rendus tous les deux ; une
+étendue qui contient n'est pas une égalité). Base chargée : `Memory::spans_in(fichier)` filtré ; archive : un index fichier → [(début, fin,
+nœud)] trié, construit au premier appel (`OnceLock`, depuis `ArchivedMemory::all_spans`), puis deux recherches dichotomiques.
+
+**Cas concret** (T11.75 ; `log.py`, `logger = logging.getLogger(__package__)` aux octets 15–54) : `nodes_at(log.py, 15, 54)` = `[affectation]`,
+`nodes_at(log.py, 24, 54)` = `[appel]`, `nodes_at(log.py, 15, 55)` = `[]` ; un calque avec une étendue (la lambda) est trouvé aussi ; l'archive
+rend la même liste pour chaque étendue de la base. En Python : `nodes_at(file_calque, start, end)`.
+
+## D145 — Des versions posées sur une `Archive` `🔸` · proposé, non codé (1er novembre 2026)
+
+**Le besoin de P3.** Poser un trou (une version qui retire un sous-arbre) dans une base de 1,8 Go oblige à la charger en entier
+(`Takalaya::load`, ~0,7 s par 264 Mo, donc ~5 s et ~2 Go résidents par base, par processus).
+
+**Ce que ça coûterait.** Une version est déjà une copie sur écriture : un `Layer` (deux `Memory` creuses : `adds`, `sets`) posé sur la base
+par le lecteur `Fold` (`layer.rs`), qui lit la version puis la base. Le lecteur est générique sur le trait `Read` ; `ArchivedView`
+l'implémente. Il manque : (a) un `Fold` dont la base est `&dyn Read` (aujourd'hui `&Memory`) — un paramètre de type, ~20 lignes ; (b) les
+tables hors `Memory` que les écritures de version touchent : les ids neufs (`IdSpace` : repartir de `allocated()` de l'archive, ou les ids
+propres de D112), les noms (`version_names` lit `Symbols` natif : la portée archivée se lit déjà par `scoped_candidates` archivé, à
+brancher par un trait `ScopeRead`), les textes et étendues (`span`, `source` : lus dans l'archive, écrits dans la version), les règles
+(`schema::uncached(&view)` existe déjà) ; (c) `fold_into` n'a pas de sens sur une archive (lecture seule) : la version reste une
+surcouche, rendue par `render_node` à travers le `Fold`. Estimation : la moitié des ~60 fonctions `version_*` de `version.rs` sont à rendre
+génériques sur le lecteur ; le gain : ouvrir en 30 µs au lieu de 5 s, 0 octet résident au lieu de 2 Go, et autant de processus que de
+cœurs sur la même base. À décider avec l'utilisateur : c'est un chantier d'une journée, pas une lecture.
+
+## D146 — `visible_names` avec exclusion d'un sous-arbre `✅` · codé avec D142 (1er novembre 2026)
+
+Le paramètre `excluded` de `visible_names` et `version_visible_names` : des sous-arbres (le trou) dont les étages ne sont pas lus et dont
+les nœuds ne sont pas visibles ; le nom caché par le trou est pris à l'étage suivant, dans le même ordre que `resolve_name` sans le trou.
+**Cas concret** (T11.74) : `visible_names(getLogger, [getLogger])` = `[("<lambda>", …), ("logger", la cible du fichier, log.py), ("log.py", …),
+("other.py", …)]` — le `logger` local et `name` ont disparu, le `logger` du fichier réapparaît ; `visible_names(fichier, [lambda])` n'a plus
+`<lambda>` ; `visible_names(getLogger, [stdlib])` = `[]`.

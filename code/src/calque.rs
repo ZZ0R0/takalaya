@@ -304,6 +304,89 @@ pub fn resolve_scoped<R: Read + ?Sized>(reader: &R, resolver: Resolver, from_nod
     Scoped::Open
 }
 
+/// visible_stages — À quoi ça sert (D142) : les calques qu'une résolution de nom consulte depuis un nœud, DANS L'ORDRE EXACT de
+/// `resolve_scoped` : à chaque étage du chemin qui n'est pas caché par `invisible_depuis`, le calque puis ses importés ; après un calque
+/// dont le type porte `puis{C}`, les C et leurs importés, et la liste s'arrête (`closed` vrai : la base n'est pas regardée).
+/// Exemple : depuis une méthode de `C` dans `m.py` avec les règles de `schéma:python` : `([methode, m.py, python:natifs], true)` — la
+/// classe est sautée, le dossier et le projet aussi (la règle `puis` du fichier ferme) ; sans règle : `([methode, C, m.py, projet],
+/// false)`.
+/// Ce qu'elle fait : le même parcours que `resolve_scoped`, sans chercher de nom : les calques dans l'ordre où leur portée serait lue.
+pub fn visible_stages<R: Read + ?Sized>(reader: &R, resolver: Resolver, from_node_id: NodeId) -> (Vec<NodeId>, bool) {
+    let chain = path(reader, from_node_id);
+    let start = chain.iter().position(|&node_id| is_calque(reader, node_id));
+    let start_type_node_id = start.and_then(|start_index| type_of(reader, chain[start_index]));
+    let mut stages: Vec<NodeId> = Vec::new();
+    let push_with_imports = |stages: &mut Vec<NodeId>, calque_node_id: NodeId| {
+        stages.push(calque_node_id);
+        stages.extend(imports_of(reader, calque_node_id));
+    };
+    for (index, &calque_node_id) in chain.iter().enumerate() {
+        let calque_type_node_id = if is_calque(reader, calque_node_id) { type_of(reader, calque_node_id) } else { None };
+        let hidden = match (start, calque_type_node_id) {
+            (Some(start_index), Some(calque_type_node_id)) if index > start_index => {
+                let hidden_from = &resolver(calque_type_node_id).hidden_from;
+                hidden_from.contains(&CALQUE) || start_type_node_id.is_some_and(|start_type_node_id| hidden_from.contains(&start_type_node_id))
+            }
+            _ => false,
+        };
+        if !hidden {
+            push_with_imports(&mut stages, calque_node_id);
+        }
+        if let Some(calque_type_node_id) = calque_type_node_id {
+            let then_node_ids = resolver(calque_type_node_id).then.clone();
+            if !then_node_ids.is_empty() {
+                for then_node_id in then_node_ids {
+                    push_with_imports(&mut stages, then_node_id);
+                }
+                return (stages, true);
+            }
+        }
+    }
+    (stages, false)
+}
+
+/// Un nom visible (D142) : le nom, le nœud qu'il désigne, le calque dont la portée le lie.
+pub type VisibleName = (String, NodeId, NodeId);
+
+/// visible_names — À quoi ça sert (D142) : TOUS les noms visibles depuis un nœud, en une lecture, dans l'ordre où `resolve_name` les
+/// trouverait : étage par étage (`visible_stages`), et dans un étage par nom ; un nom déjà vu à un étage plus proche cache celui d'un étage
+/// plus loin (l'ombre : le `a` de la fonction cache le `a` du fichier). `excluded` : des sous-arbres à ignorer (D146 : le trou d'un
+/// exercice) : un étage qui est dans un sous-arbre exclu n'est pas lu, et un nœud lié qui est dans un sous-arbre exclu n'est pas visible —
+/// le nom est alors pris à l'étage suivant, comme si le trou n'existait pas.
+/// Exemple : depuis `getLogger` dans `log.py` : `[("name", le paramètre, getLogger), ("logger", la cible, log.py), ("getLogger", la
+/// fonction, log.py), …]`. Les mots de la base entière (la prose, les natifs non rangés) n'y sont pas : quand la liste n'est pas fermée
+/// (`closed` faux), un nom absent peut encore se résoudre dans la base (`id`).
+/// Ce qu'elle fait : `visible_stages` ; pour chaque étage retenu, `scope_of(calque)` (les (nom, nœud) de sa portée, fournis par la façade
+/// ou l'archive : la base, ou la base vue par une version) triés par (nom, nœud) ; chaque nom pas encore vu est retenu avec son calque.
+pub fn visible_names<R: Read + ?Sized>(
+    reader: &R,
+    resolver: Resolver,
+    from_node_id: NodeId,
+    excluded: &[NodeId],
+    scope_of: &dyn Fn(NodeId) -> Vec<(String, NodeId)>,
+) -> Vec<VisibleName> {
+    let (stages, _) = visible_stages(reader, resolver, from_node_id);
+    let is_excluded = |node_id: NodeId| excluded.iter().any(|&excluded_node_id| is_in_subtree(reader, node_id, excluded_node_id));
+    let mut seen: rustc_hash::FxHashSet<String> = rustc_hash::FxHashSet::default();
+    let mut visible: Vec<VisibleName> = Vec::new();
+    for calque_node_id in stages {
+        if is_excluded(calque_node_id) {
+            continue;
+        }
+        let mut entries = scope_of(calque_node_id);
+        entries.sort_unstable();
+        entries.dedup();
+        for (name, node_id) in entries {
+            if seen.contains(&name) || is_excluded(node_id) {
+                continue;
+            }
+            seen.insert(name.clone());
+            visible.push((name, node_id, calque_node_id));
+        }
+    }
+    visible
+}
+
 /// matching_any — À quoi ça sert (pas 3, D66) : la subsomption avec des ALTERNATIVES, sur n'importe quel lecteur : chaque contrainte
 /// est (famille, rôles, nœuds) et vaut « le candidat a une arête (famille, r, n) pour un r et un n de ces listes ». C'est ce qui
 /// permet qu'un rôle général vaille tous ses rangs, et la forme « par étiquettes » (les nœuds = toutes les dénotations d'un nom).
@@ -785,6 +868,27 @@ impl Takalaya {
     pub fn resolve_name(&self, text: &str, from_node_id: NodeId) -> Option<NodeId> {
         self.resolve_name_lang(self.lang, text, from_node_id, None)
             .expect("D76 : les homonymes de portée ne s'écrivent que dans la table du vocabulaire, jamais dans la langue des textes")
+    }
+
+    /// scope_names — Ce qu'elle fait (D142) : les (nom, nœud) de la portée propre d'un calque dans la langue des textes, lus dans l'index
+    /// `scoped_by_calque`.
+    pub(crate) fn scope_names(&self, calque_node_id: NodeId) -> Vec<(String, NodeId)> {
+        self.symbols
+            .scoped_in_calque(calque_node_id)
+            .iter()
+            .filter(|&&(lang_id, _, _)| lang_id == self.lang)
+            .map(|&(lang_id, label_id, node_id)| (self.symbols.label_text(lang_id, label_id).to_string(), node_id))
+            .collect()
+    }
+
+    /// visible_names — À quoi ça sert (D142) : les noms visibles depuis un nœud, en une lecture, dans l'ordre de `resolve_name` (le plus
+    /// proche d'abord, l'ombre comprise), avec le nœud et le calque de chacun ; `excluded` : des sous-arbres ignorés (D146).
+    /// Exemple : `visible_names(getLogger, &[])` rend `[("name", paramètre, getLogger), ("logger", cible, log.py), ("getLogger", fonction,
+    /// log.py), …]` ; pour chaque (nom, nœud, _) rendu, `resolve_name(nom, getLogger) == Some(nœud)` (T11.74).
+    /// Ce qu'elle fait : `calque::visible_names` sur la base, avec le cache des règles et `scope_names`.
+    pub fn visible_names(&self, from_node_id: NodeId, excluded: &[NodeId]) -> Vec<VisibleName> {
+        let resolver = self.cached_resolver();
+        visible_names(&self.memory, &resolver, from_node_id, excluded, &|calque_node_id| self.scope_names(calque_node_id))
     }
 
     /// denotations_in — À quoi ça sert : toutes les dénotations de portée d'un nom, tous calques, dans une langue nommée : la forme « par
