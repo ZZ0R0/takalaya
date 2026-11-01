@@ -38,6 +38,9 @@ pub mod symbols;
 pub mod version;
 pub mod exits;
 pub mod form;
+pub mod neighbors;
+pub mod vectors;
+pub mod archive_version;
 pub mod walk;
 #[cfg(feature = "python")]
 pub mod python;
@@ -175,6 +178,16 @@ pub enum TakalayaError {
     // ── D129 : l'écriture par lots nommés ──
     #[error("l'opération {0} du lot n'a pas d'id (refusée, sans id, ou pas encore écrite)")]
     BatchReference(usize),
+    // ── D147 : les vecteurs ──
+    #[error("dimension de vecteur {0} : attendue entre 1 et 4096 (le plan : 64 à 256)")]
+    BadVectorDimension(u32),
+    #[error("les vecteurs de cette base ont d = {expected}, pas {got}")]
+    VectorDimension { expected: u32, got: u32 },
+    #[error("la matrice a {values} valeurs pour {ids} ids : pas un multiple entier, ou pas la dimension de la base")]
+    VectorShape { ids: usize, values: usize },
+    // ── D149 : une version posée sur une archive ──
+    #[error("l'archive est en lecture seule : la version {0} s'exporte (version_operations), elle ne se consolide pas")]
+    ReadOnlyArchive(u32),
 }
 
 /// Ce que la nuit rapporte (étape 8) : le nombre d'alias fusionnés, d'arêtes ≈ écrites, de schémas, d'exceptions, de motifs posés.
@@ -216,6 +229,10 @@ pub struct Takalaya {
     /// L'index des mots des noms (D139) : un cache, pas une donnée (non sauvé ; refait quand la langue des textes a reçu des étiquettes).
     #[rkyv(with = rkyv::with::Skip)]
     pub(crate) word_cache: std::sync::Mutex<Option<form::WordIndex>>,
+    /// Les vecteurs des nœuds (D147) : une table à côté de la base (`<base>.rkyv.vecteurs`), jamais dans le `.rkyv` (`Skip`) ; chargée
+    /// par `load` si le fichier existe, écrite par `save` si elle est là.
+    #[rkyv(with = rkyv::with::Skip)]
+    pub(crate) vectors: Option<vectors::Vectors>,
 }
 
 impl Takalaya {
@@ -253,6 +270,7 @@ impl Takalaya {
             rule_cache: schema::RuleCache::default(),
             name_cache: FxHashMap::default(),
             word_cache: std::sync::Mutex::new(None),
+            vectors: None,
         };
         // les 39 réservés, ids 1..=39 dans l'ordre de RESERVED (pas notion_in : NOTION n'existe pas encore)
         for reserved_name in RESERVED {
@@ -702,7 +720,12 @@ impl Takalaya {
             };
             let writer = serialized.map_err(|e| TakalayaError::Corrupt(e.to_string()))?;
             writer.finish().map_err(io_error)
-        })
+        })?;
+        // D147 : les vecteurs, dans leur fichier à côté (rien si la base n'en a pas : un fichier existant est laissé tel quel)
+        if let Some(vectors) = &self.vectors {
+            vectors.save(&vectors::vectors_path(path), self.allocated())?;
+        }
+        Ok(())
     }
 
     /// load — À quoi ça sert : relire une base sauvée, entière, en mémoire (pour écrire ; pour lire seulement, `ArchivedView::open`).
@@ -719,6 +742,10 @@ impl Takalaya {
         let mut snap = from_bytes::<Takalaya, rkyv::rancor::Error>(&aligned)
             .map_err(|e| TakalayaError::Corrupt(e.to_string()))?;
         snap.symbols.rebuild_scoped_by_calque(); // D142 : l'index par calque n'est pas sauvé
+        let vectors_file = vectors::vectors_path(path);
+        if vectors_file.is_file() {
+            snap.vectors = Some(vectors::Vectors::open(&vectors_file)?); // D147
+        }
         Ok(snap)
     }
 

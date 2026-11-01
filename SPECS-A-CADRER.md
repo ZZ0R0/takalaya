@@ -3547,3 +3547,88 @@ les nœuds ne sont pas visibles ; le nom caché par le trou est pris à l'étage
 **Cas concret** (T11.74) : `visible_names(getLogger, [getLogger])` = `[("<lambda>", …), ("logger", la cible du fichier, log.py), ("log.py", …),
 ("other.py", …)]` — le `logger` local et `name` ont disparu, le `logger` du fichier réapparaît ; `visible_names(fichier, [lambda])` n'a plus
 `<lambda>` ; `visible_names(getLogger, [stdlib])` = `[]`.
+
+# 25. Le plan de fusion F1 : le nœud et son vecteur comme unité d'échange (1er novembre 2026, nuit) — D147 à D149
+
+Source : `../docs/PLAN-FUSION.md` §2.1, §2.2, §5 (l'utilisateur : « takalaya et le modèle sont très mal couplés »). Code : `src/vectors.rs`
+(neuf), `src/neighbors.rs` (neuf), `src/archive_version.rs` (neuf), `src/layer.rs` (`Read::edges_out`, `edges_in`, `FoldBase`),
+`src/version.rs`, `src/archive.rs`, `src/memory/archived.rs`, `src/python.rs`. Tests T11.76 à T11.80 (`tests/vecteurs_voisinage.rs`,
+`tests/archive_versions.rs`), `test_vecteurs_voisinage` et `test_versions_sur_archive` (Python). Le format `.rkyv` ne change pas.
+
+## D147 — Le vecteur d'un nœud est un attribut de takalaya : de base dans un fichier à côté, d'activation dans une version `✅` · codé (1er novembre 2026)
+
+**Le manque.** Le réseau de Cortex (`poc/pilote/code_etat.py`) reconstruit à chaque pas, en Python, un vecteur par « élément pointable »
+depuis quelques traits écrits à la main ; rien n'est gardé entre deux pas sauf un vecteur de liaison (la dégradation v1 du 1er novembre :
+le vecteur du mauvais candidat). Le plan veut que le vecteur vive avec le nœud : calculé une fois, lu par lots, et pendant une tâche une
+activation posée dans la version de la tâche — rembobiner la version rembobine la pensée.
+
+**Décidé.** (a) Le **vecteur de base** : `d` nombres en demi-précision (f16, `d` fixé par fichier à la première écriture ; 1 à 4 096
+acceptés, le plan prévoit 64 à 256) par nœud, dans un fichier à côté de la base, `<base>.rkyv.vecteurs`, jamais dans le `.rkyv`. Format
+`TKVEC01` (7 lettres + un octet nul) : en-tête de 32 octets (magie, d, n lignes, lignes présentes, zéros), carte de présence (un bit par
+ligne, arrondie à 16 octets), table dense `n × d` f16 petit-boutiens, une ligne absente à zéro ; `n` = `allocated()` de la base (une ligne
+par id alloué), donc 1 M de nœuds × d = 128 = 256 Mo + 128 Ko, et deux écritures des mêmes vecteurs donnent le même fichier octet pour
+octet (T11.76b : les mêmes lignes écrites dans un autre ordre, le même fichier). Lu par `Takalaya` (chargé en mémoire par `load` si le
+fichier existe, sauvé par `save` s'il est là), par `Archive` (mappé, `OnceLock`-like : ouvert à la première lecture, rien à l'ouverture de
+l'archive) et `Archives` (chaque id lu dans le fichier de sa base ; deux dimensions différentes → `VectorDimension`). Écrit par lots :
+`vectors_set(ids, matrice)` sur les trois classes — sur l'archive, en place dans le fichier (`MmapMut`, créé dense à la première
+écriture, le `.rkyv` intact) ; lu par lots : `vectors_get(ids) -> (matrice N × d, masque de présence)` ; `vector_dimension`,
+`vectors_count`, `vector_has`, `vectors_remove` (base chargée), `vectors_path`, `vectors_check` (archive). Refus : un nœud inexistant
+(`Memory(NENode)`), une matrice qui n'a pas `ids × d` valeurs (`VectorShape`), une autre dimension que celle du fichier
+(`VectorDimension`), d hors de 1..4096 (`BadVectorDimension`) ; un fichier illisible rend `Corrupt` à `load` et est tenu pour absent par
+l'archive (`vectors_check` le dit). La conversion f32 ↔ f16 est écrite dans `vectors.rs` (arrondi au plus près, pair en cas d'égalité ;
+relecture par une table de 65 536 f32).
+
+(b) Le **vecteur d'activation** d'une version : `version_vectors_set(v, ids, matrice)`, `version_vectors_get(v, ids)` (l'activation si la
+version l'a écrite — l'ouvert, puis les étapes gelées de la plus récente à la plus ancienne —, sinon le vecteur de base),
+`version_vector_dimension(v)` (la base, sinon la dimension fixée par le premier lot de la version). Il suit `commit_version` (gelé avec
+l'étape ; une activation seule suffit à geler une étape), `rewind_version` (l'ouvert jeté), `rewind_to` (les étapes tronquées) ; `fold_into`
+le jette ; `fold_into_with(v, true)` (Python : `fold_into(v, keep_vectors=True)`) l'écrit dans les vecteurs de base, les ids d'une version
+à ids propres (D112) traduits par la table de la consolidation ; une base sans vecteurs en reçoit avec la dimension de la version. Sur une
+`Archive`, les mêmes fonctions valent pour une version posée sur l'archive (D149) ; `fold_into` n'existe pas là.
+
+**Cas concret** (T11.76d). La base a `army` avec le vecteur [1, 1,125, 1,25, 1,375] (d = 4). Une tâche ouvre `v`, pose
+`version_vectors_set(v, [army, dam], [10…, 20…])` : `version_vectors_get(v, [army, dam])` rend 10… et 20…, `vectors_get([army, dam])` rend
+toujours 1… et (zéros, faux) ; `commit_version(v)`, puis 30… sur army dans l'ouvert, `rewind_version(v)` : on relit 10… (l'étape gelée) ;
+`rewind_to(v, 0)` : on relit la base. Sur une version à ids propres : un `appel` né dans la version (id 2³¹ + k) reçoit un vecteur ;
+`fold_into_with(v, true)` rend sa paire (2³¹ + k, id de base) et `vectors_get([id de base])` rend ce vecteur. Mesures (T11.78, release,
+machine à charge 10) : 1 M × 128 : f32 → f16 466 ms, table 100 ms, `save` 256 ms, fichier 256 125 040 octets ; `VectorsFile::write` en place
+205 ms (le même fichier que `save`) ; ouverture du fichier 29 µs ; `get_many` de 2 000 lignes 71 µs, plus f16 → f32 par le calcul 1,06 ms
+→ par la table ~0,1 ms (chiffre dans le rapport). En Python : `vectors_set(nodes, matrix, version=None)` (`matrix` : tout tampon
+`float32` — `numpy.ndarray`, `array.array("f")` —, aplati ligne par ligne), `vectors_get(nodes, version=None) -> (bytes float32 N × d,
+list[bool])`, `vector_dimension()`, `vectors_count()`, `vector_has(node)`, `vectors_remove(node)`, `version_vector_dimension(version)`,
+`fold_into(version, keep_vectors=False)` ; sur `Archive` en plus `vectors_path()`, `vectors_check()` ; sur `Archives` `vectors_get` /
+`vectors_set` par ids globaux.
+
+## D148 — Le voisinage par lots : `neighbors(ids, families, limit, incoming)` sur les trois classes `✅` · codé (1er novembre 2026)
+
+**Le manque.** Pour une fonction `f` avec 12 appelants dans 4 fichiers, `code_etat.py` pose une dizaine de questions par nœud
+(`parts`, `links_typed`, `callers`, `calque_members`, `sources_in_family`…) et aplatit en traits : « l'appel n° 7 est dans la fonction
+n° 3 » devient trois traits séparés, rien ne relie les appelants entre eux. Le réseau du plan (PLAN-FUSION §2.3) propage sur le graphe : il
+lui faut, pour N nœuds, leurs arêtes avec le rôle et la famille, en une lecture.
+
+**Décidé.** Deux lectures de plus dans le trait `Read` (donc sur `Memory`, le pli d'une version, `View`, `ArchivedView`) : `edges_out(n)`
+et `edges_in(n)` — toute la table sortante / entrante d'un nœud, toutes familles, dans l'ordre des clés (famille, rôle, cible | source), en
+(famille, rôle, nœud, compte) ; sur l'archive `ArchivedMemory::all_out` / `all_in`. Puis `neighbors::neighbors_of(lecteur, ids, familles,
+limite, entrantes)` → `[(source, rôle, cible, famille)]` : pour chaque nœud, dans l'ordre donné, ses arêtes sortantes (le nœud est la
+source) de compte positif, filtrées par famille (toutes si rien), au plus `limite` ; puis, si `entrantes`, ses arêtes entrantes (le nœud
+est la cible), mêmes filtres, même borne — la borne vaut par nœud et par sens. Les arêtes de structure d'un composé retiré (compte 0,
+`version_retire`) ne sont pas rendues, comme dans `exits` (le compte du composé est lu une fois par requête). Un nœud inconnu rend rien ;
+un nœud répété est rendu deux fois. Exposé sur `Takalaya` (`neighbors`, `version_neighbors`), `Archive`, `Archives` (ids globaux : les
+rôles du vocabulaire et les réservés accordés par le nom, D60 ; un rôle de SCHÉMA — `fonction`, `argument#1` — garde l'id de sa base,
+comme toute lecture rendue par `Archives`, D137 : comparer par `name`). Forme compacte `pack` / `pack_global` : 16 (32) octets par
+arête, quatre `uint32` (`uint64`), pour numpy.
+
+**Cas concret** (T11.77, le cas du plan en petit : `f` définie dans `a.py`, appelée trois fois dans `a.py` et une fois dans `b.py`) :
+`neighbors([f], [structure], None, incoming=True)` = `[(lecture_de_x, dans, f, structure), (appel_1, fonction, f, structure), (appel_2, …),
+(appel_3, …), (appel_4, …)]` — l'occurrence ancrée dans `f` (sa partie `dans`), puis les quatre `appel{fonction: f}` par id croissant ;
+`neighbors([f], [stats], None, False)` = `[(f, fonction, appel (le type), stats), (f, corps#1, lecture_de_x, stats)]` (la projection D44,
+puis le corps). Sur la prose : `build{agent: army, patient: dam}` (3) et `army →assoc→ cat` (1) : `neighbors([army], None, None, True)` =
+`[(army, agent, build, stats), (army, assoc, cat, stats), (army, est, notion, nature), (e, agent, army, structure)]`. L'archive rend la
+même liste que la base pour chaque id (T11.77, les deux bases entières) ; à travers une version, `version_accumulate` s'y voit et
+`version_retire` en retire le composé. Mesures (T11.78, release, `code-stdlib.rkyv` en lecture seule, charge 10) : 2 000 composés,
+sortantes : 12 580 arêtes en 348 µs (28 ns par arête) ; sortantes + entrantes : 15 234 arêtes en 546 µs ; 2 000 FONCTIONS (40 arêtes
+chacune en moyenne : leurs membres, leurs appels) sortantes + entrantes : 80 323 arêtes en 7,5 ms (93 ns par arête, le coût est le compte
+de chaque composé entrant) ; `pack` ajoute ~0,2 ms pour 15 000 arêtes. La cible « < 1 ms par tour » tient pour 2 000 nœuds ordinaires, pas
+pour 2 000 fonctions riches : à mesurer sur les vrais lots de F2. En Python : `neighbors(nodes, families=None, limit=None, incoming=False,
+version=None) -> list[(source, role, target, family)]`, `neighbors_packed(…) -> bytes` (`numpy.frombuffer(b, dtype=numpy.uint32).reshape(-1,
+4)` ; `uint64` sur `Archives`).

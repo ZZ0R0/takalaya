@@ -18,7 +18,8 @@ use crate::{Families, Takalaya, TakalayaError};
 use pyo3::create_exception;
 use pyo3::exceptions::{PyException, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyString, PyTuple};
+use pyo3::buffer::PyBuffer;
+use pyo3::types::{PyBytes, PyString, PyTuple};
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -266,6 +267,23 @@ fn py_exits(exits: crate::exits::Exits) -> PyExits {
         exits.links.into_iter().map(|link| (link.role, link.targets, link.count)).collect(),
         exits.events.into_iter().map(|event| (event.head, event.role, event.other_role, event.compounds, event.count)).collect(),
     )
+}
+
+/// matrix_of — À quoi ça sert (D147) : la matrice que Python donne à `vectors_set` : tout objet qui expose le protocole tampon en
+/// `float32` (`numpy.ndarray` de dtype float32, `array.array("f")`, `bytes` vus par `memoryview(...).cast("f")`), aplatie ligne par
+/// ligne. Exemple : `numpy.zeros((2, 128), dtype=numpy.float32)` → 256 valeurs. Ce qu'elle fait : `PyBuffer<f32>::to_vec`.
+fn matrix_of(py: Python<'_>, matrix: &PyBuffer<f32>) -> PyResult<Vec<f32>> {
+    matrix.to_vec(py)
+}
+
+/// vectors_to_py — Ce qu'elle fait (D147) : une matrice `N × d` de f32 en `bytes` petit-boutiens (à relire par
+/// `numpy.frombuffer(octets, dtype=numpy.float32).reshape(N, d)`), et le masque de présence en `list[bool]`.
+fn vectors_to_py<'py>(py: Python<'py>, (matrix, mask): (Vec<f32>, Vec<bool>)) -> (Bound<'py, PyBytes>, Vec<bool>) {
+    let mut bytes = Vec::with_capacity(matrix.len() * 4);
+    for value in matrix {
+        bytes.extend_from_slice(&value.to_le_bytes());
+    }
+    (PyBytes::new(py, &bytes), mask)
 }
 
 #[pyclass(name = "Takalaya")]
@@ -696,6 +714,66 @@ impl PyTakalaya {
             Some(version) => self.0.version_exits(version, node, limit)?,
             None => self.0.exits(node, limit),
         }))
+    }
+    /// neighbors — Exemple (D148) : `m.neighbors([f], incoming=True)` rend `[(source, rôle, cible, famille)]` : les arêtes sortantes de
+    /// `f` puis les entrantes (les `appel{fonction: f}`) ; `families=[S]` ne garde qu'une famille ; `limit` borne par nœud et par sens ;
+    /// `version=v` lit à travers la version. Ce qu'elle fait : la façade (`neighbors_of`).
+    #[pyo3(signature = (nodes, families=None, limit=None, incoming=false, version=None))]
+    fn neighbors(&self, nodes: Vec<u32>, families: Option<Vec<u8>>, limit: Option<usize>, incoming: bool, version: Option<u32>) -> PyResult<Vec<(u32, u32, u32, u8)>> {
+        Ok(match version {
+            Some(version) => self.0.version_neighbors(version, &nodes, families.as_deref(), limit, incoming)?,
+            None => self.0.neighbors(&nodes, families.as_deref(), limit, incoming),
+        })
+    }
+    /// neighbors_packed — Exemple (D148) : les mêmes arêtes en `bytes` : 16 octets par arête, quatre `uint32` (source, rôle, cible,
+    /// famille), à relire par `numpy.frombuffer(b, dtype=numpy.uint32).reshape(-1, 4)`. Ce qu'elle fait : `neighbors` puis `pack`.
+    #[pyo3(signature = (nodes, families=None, limit=None, incoming=false, version=None))]
+    fn neighbors_packed<'py>(&self, py: Python<'py>, nodes: Vec<u32>, families: Option<Vec<u8>>, limit: Option<usize>, incoming: bool, version: Option<u32>) -> PyResult<Bound<'py, PyBytes>> {
+        let neighbors = self.neighbors(nodes, families, limit, incoming, version)?;
+        Ok(PyBytes::new(py, &crate::neighbors::pack(&neighbors)))
+    }
+    /// vector_dimension — Exemple (D147) : `m.vector_dimension()` rend 128, ou `None` sur une base sans vecteurs. Ce qu'elle fait : la façade.
+    fn vector_dimension(&self) -> Option<u32> {
+        self.0.vector_dimension()
+    }
+    /// vectors_count — Ce qu'elle fait (D147) : le nombre de nœuds qui ont un vecteur de base.
+    fn vectors_count(&self) -> usize {
+        self.0.vectors_count()
+    }
+    /// vector_has — Ce qu'elle fait (D147) : vrai si ce nœud a un vecteur de base.
+    fn vector_has(&self, node: u32) -> bool {
+        self.0.vector_has(node)
+    }
+    /// vectors_set — Exemple (D147) : `m.vectors_set([a, b], numpy.ones((2, 128), dtype=numpy.float32))` ; la première écriture fixe d ;
+    /// `matrix` est tout tampon `float32` de `len(nodes) × d` valeurs ; `version=v` pose des vecteurs d'ACTIVATION dans la version (ils
+    /// masquent la base pour qui lit à travers `v`, suivent `rewind_version`, disparaissent au `fold_into`). Refus : `TakalayaError`
+    /// (forme, dimension, nœud inconnu). Ce qu'elle fait : la façade.
+    #[pyo3(signature = (nodes, matrix, version=None))]
+    fn vectors_set(&mut self, py: Python<'_>, nodes: Vec<u32>, matrix: PyBuffer<f32>, version: Option<u32>) -> PyResult<()> {
+        let values = matrix_of(py, &matrix)?;
+        match version {
+            Some(version) => self.0.version_vectors_set(version, &nodes, &values)?,
+            None => self.0.vectors_set(&nodes, &values)?,
+        }
+        Ok(())
+    }
+    /// vectors_get — Exemple (D147) : `octets, masque = m.vectors_get([a, b, c])` ; `numpy.frombuffer(octets, dtype=numpy.float32).reshape(3,
+    /// m.vector_dimension())` ; `masque == [True, True, False]` si `c` n'a pas de vecteur (sa ligne est à zéro) ; sans vecteurs, `octets`
+    /// est vide. `version=v` : l'activation si la version l'a, sinon la base. Ce qu'elle fait : la façade, f16 → f32.
+    #[pyo3(signature = (nodes, version=None))]
+    fn vectors_get<'py>(&self, py: Python<'py>, nodes: Vec<u32>, version: Option<u32>) -> PyResult<(Bound<'py, PyBytes>, Vec<bool>)> {
+        Ok(vectors_to_py(py, match version {
+            Some(version) => self.0.version_vectors_get(version, &nodes)?,
+            None => self.0.vectors_get(&nodes),
+        }))
+    }
+    /// vectors_remove — Ce qu'elle fait (D147) : retire le vecteur de base d'un nœud.
+    fn vectors_remove(&mut self, node: u32) {
+        self.0.vectors_remove(node)
+    }
+    /// version_vector_dimension — Ce qu'elle fait (D147) : la dimension vue par la version (la base, sinon celle fixée par la version).
+    fn version_vector_dimension(&self, version: u32) -> PyResult<Option<u32>> {
+        Ok(self.0.version_vector_dimension(version)?)
     }
     /// closests — Exemple : `m.closests(math)[0]` vaut `(physique, 4/3 + 0.75)` ; `m.closests(math, 5)` rend les 5 premiers.
     /// Ce qu'elle fait : `self.0.closests(source)`, ou `self.0.closests_top(source, k)` avec `k` (D95 : les mêmes premiers, sans
@@ -1238,9 +1316,11 @@ impl PyTakalaya {
     fn drop_version(&mut self, version: u32) -> PyResult<()> {
         Ok(self.0.drop_version(version)?)
     }
-    /// fold_into — Exemple : `m.fold_into(v)` rend le nombre de composés réunis. Ce qu'elle fait : la façade.
-    fn fold_into(&mut self, version: u32) -> PyResult<usize> {
-        Ok(self.0.fold_into(version)?)
+    /// fold_into — Exemple : `m.fold_into(v)` rend le nombre de composés réunis ; `m.fold_into(v, keep_vectors=True)` écrit en plus les
+    /// vecteurs d'activation de la version dans les vecteurs de base (D147). Ce qu'elle fait : la façade (`fold_into_with`).
+    #[pyo3(signature = (version, keep_vectors=false))]
+    fn fold_into(&mut self, version: u32, keep_vectors: bool) -> PyResult<usize> {
+        Ok(self.0.fold_into_with(version, keep_vectors)?.0)
     }
     /// version_weight — Ce qu'elle fait : la façade.
     fn version_weight(&self, version: u32, source: u32, role: u32, target: u32) -> PyResult<Option<u32>> {
@@ -1614,6 +1694,46 @@ impl PyArchive {
     fn exits(&self, node: u32, limit: Option<usize>) -> PyExits {
         py_exits(self.0.exits(node, limit))
     }
+    /// neighbors — Ce qu'elle fait (D148) : le voisinage par lots lu dans le fichier mappé (voir `Takalaya.neighbors`).
+    #[pyo3(signature = (nodes, families=None, limit=None, incoming=false))]
+    fn neighbors(&self, nodes: Vec<u32>, families: Option<Vec<u8>>, limit: Option<usize>, incoming: bool) -> Vec<(u32, u32, u32, u8)> {
+        self.0.neighbors(&nodes, families.as_deref(), limit, incoming)
+    }
+    /// neighbors_packed — Ce qu'elle fait (D148) : les mêmes arêtes en `bytes` (quatre `uint32` par arête).
+    #[pyo3(signature = (nodes, families=None, limit=None, incoming=false))]
+    fn neighbors_packed<'py>(&self, py: Python<'py>, nodes: Vec<u32>, families: Option<Vec<u8>>, limit: Option<usize>, incoming: bool) -> Bound<'py, PyBytes> {
+        PyBytes::new(py, &crate::neighbors::pack(&self.0.neighbors(&nodes, families.as_deref(), limit, incoming)))
+    }
+    /// vectors_path — Exemple (D147) : `"…/code-stdlib.rkyv.vecteurs"`. Ce qu'elle fait : le chemin du fichier de vecteurs de l'archive.
+    fn vectors_path(&self) -> String {
+        self.0.vectors_path().display().to_string()
+    }
+    /// vectors_check — Ce qu'elle fait (D147) : lève `TakalayaError` si le fichier de vecteurs est absent ou illisible.
+    fn vectors_check(&self) -> PyResult<()> {
+        Ok(self.0.vectors_check()?)
+    }
+    /// vector_dimension — Ce qu'elle fait (D147) : d, lu dans l'en-tête du fichier de vecteurs ; `None` sans fichier.
+    fn vector_dimension(&self) -> Option<u32> {
+        self.0.vector_dimension()
+    }
+    /// vectors_count — Ce qu'elle fait (D147) : le nombre de lignes présentes.
+    fn vectors_count(&self) -> usize {
+        self.0.vectors_count()
+    }
+    /// vector_has — Ce qu'elle fait (D147) : vrai si ce nœud a une ligne.
+    fn vector_has(&self, node: u32) -> bool {
+        self.0.vector_has(node)
+    }
+    /// vectors_set — Exemple (D147) : `a.vectors_set(ids, matrice_float32)` écrit dans `<base>.rkyv.vecteurs`, en place (le fichier est créé
+    /// à la première écriture, une ligne par id de la base) ; le `.rkyv` ne bouge pas. Ce qu'elle fait : l'archive (GIL relâché).
+    fn vectors_set(&self, py: Python<'_>, nodes: Vec<u32>, matrix: PyBuffer<f32>) -> PyResult<()> {
+        let values = matrix_of(py, &matrix)?;
+        Ok(py.detach(|| self.0.vectors_set(&nodes, &values))?)
+    }
+    /// vectors_get — Exemple (D147) : `octets, masque = a.vectors_get(ids)` (voir `Takalaya.vectors_get`). Ce qu'elle fait : le fichier mappé.
+    fn vectors_get<'py>(&self, py: Python<'py>, nodes: Vec<u32>) -> (Bound<'py, PyBytes>, Vec<bool>) {
+        vectors_to_py(py, self.0.vectors_get(&nodes))
+    }
     fn find(&self, head: u32, parts: Vec<(u32, u32)>) -> Option<u32> {
         self.0.find(head, &parts)
     }
@@ -1950,6 +2070,31 @@ impl PyArchives {
             Some(k) => self.0.closests_top(source, k),
             None => self.0.closests(source),
         }
+    }
+    /// neighbors — Ce qu'elle fait (D148) : le voisinage par lots en ids globaux (les rôles du vocabulaire accordés par le nom ; un rôle de
+    /// schéma garde l'id de sa base, D137).
+    #[pyo3(signature = (nodes, families=None, limit=None, incoming=false))]
+    fn neighbors(&self, nodes: Vec<u64>, families: Option<Vec<u8>>, limit: Option<usize>, incoming: bool) -> Vec<(u64, u64, u64, u8)> {
+        self.0.neighbors(&nodes, families.as_deref(), limit, incoming)
+    }
+    /// neighbors_packed — Ce qu'elle fait (D148) : les mêmes arêtes en `bytes` : 32 octets par arête, quatre `uint64`.
+    #[pyo3(signature = (nodes, families=None, limit=None, incoming=false))]
+    fn neighbors_packed<'py>(&self, py: Python<'py>, nodes: Vec<u64>, families: Option<Vec<u8>>, limit: Option<usize>, incoming: bool) -> Bound<'py, PyBytes> {
+        PyBytes::new(py, &crate::neighbors::pack_global(&self.0.neighbors(&nodes, families.as_deref(), limit, incoming)))
+    }
+    /// vector_dimension — Ce qu'elle fait (D147) : d de la première base qui a des vecteurs.
+    fn vector_dimension(&self) -> Option<u32> {
+        self.0.vector_dimension()
+    }
+    /// vectors_get — Ce qu'elle fait (D147) : les vecteurs d'ids globaux, chacun lu dans le fichier de sa base ; une base sans fichier rend
+    /// `False` pour ses nœuds ; deux dimensions différentes lèvent `TakalayaError`.
+    fn vectors_get<'py>(&self, py: Python<'py>, nodes: Vec<u64>) -> PyResult<(Bound<'py, PyBytes>, Vec<bool>)> {
+        Ok(vectors_to_py(py, self.0.vectors_get(&nodes)?))
+    }
+    /// vectors_set — Ce qu'elle fait (D147) : chaque ligne écrite dans le fichier de la base de son id.
+    fn vectors_set(&self, py: Python<'_>, nodes: Vec<u64>, matrix: PyBuffer<f32>) -> PyResult<()> {
+        let values = matrix_of(py, &matrix)?;
+        Ok(py.detach(|| self.0.vectors_set(&nodes, &values))?)
     }
     fn weight(&self, source: u64, role: u64, target: u64) -> Option<u32> {
         self.0.weight(source, role, target)

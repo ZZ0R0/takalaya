@@ -723,4 +723,68 @@ def test_lectures_archive_code():
     del a, b, ia, relu, ib
     for chemin in (p, q, f, q + ".formes"): os.remove(chemin)
 
-for t in (t10_01, t10_02, t10_03, t10_04_scope, t10_05_walk, t10_10, test_archive, test_calques, test_occurrences_et_portee, test_regles_recette, test_rendu, test_ecritures_par_lots, test_ecriture_par_lots_nommes, test_gil_relache, test_reflexion, test_lectures_plan2, test_lectures_archive_code): t(); print(t.__name__, "ok")
+def test_vecteurs_voisinage():
+    """D147 et D148 à travers le pont (1er novembre 2026, plan de fusion F1) : le vecteur d'un nœud (base, archive, archives, version :
+    `vectors_set` / `vectors_get` par lots en `float32`, le fichier `<base>.rkyv.vecteurs`), le voisinage par lots (`neighbors`,
+    `neighbors_packed`) sur `Takalaya`, `Archive`, `Archives` et à travers une version."""
+    import array, struct
+    def mat(*rows): return array.array("f", [x for r in rows for x in r])
+    def rows_of(octets, d): v = struct.unpack(f"<{len(octets) // 4}f", octets); return [list(v[i:i + d]) for i in range(0, len(v), d)]
+    m = tk.Takalaya("en", **FAMILIES)
+    army, dam, cat, build = (m.intern(w) for w in ("army", "dam", "cat", "build"))
+    agent, patient, assoc = (m.role(r) for r in ("agent", "patient", "assoc"))
+    e, _ = m.compound(build, [(agent, army), (patient, dam)], 3)
+    m.accumulate(army, assoc, cat, 1)
+    S, T, N = FAMILIES["structure"], FAMILIES["stats"], FAMILIES["nature"]
+    # D148 : le voisinage
+    out = m.neighbors([army])
+    assert out == [(army, agent, build, T), (army, assoc, cat, T), (army, m.vocabulary_id("est"), m.vocabulary_id("notion"), N)]
+    assert m.neighbors([army], incoming=True) == out + [(e, agent, army, S)]
+    assert m.neighbors([army, dam], families=[S], incoming=True) == [(e, agent, army, S), (e, patient, dam, S)]
+    assert m.neighbors([army], families=[T], limit=1) == out[:1] and m.neighbors([999999], incoming=True) == []
+    packed = m.neighbors_packed([army], families=[S], incoming=True)
+    assert len(packed) == 16 and struct.unpack("<4I", packed) == (e, agent, army, S)
+    v = m.open_version(None)
+    m.version_accumulate(v, army, assoc, dam, 2)
+    assert m.neighbors([army], families=[T], version=v) == [(army, agent, build, T), (army, assoc, dam, T), (army, assoc, cat, T)]
+    assert m.neighbors([army], families=[T]) == out[:2]
+    # D147 : les vecteurs de base et d'activation
+    assert m.vector_dimension() is None and m.vectors_get([army]) == (b"", [False]) and m.vectors_count() == 0
+    m.vectors_set([army, dam], mat([1.0] * 4, [2.0, 2.5, -3.0, 0.0]))
+    assert m.vector_dimension() == 4 and m.vectors_count() == 2 and m.vector_has(army) and not m.vector_has(cat)
+    octets, masque = m.vectors_get([dam, cat, army])
+    assert masque == [True, False, True] and rows_of(octets, 4) == [[2.0, 2.5, -3.0, 0.0], [0.0] * 4, [1.0] * 4]
+    for mauvais in (lambda: m.vectors_set([cat], mat([1.0] * 3)), lambda: m.vectors_set([999999], mat([1.0] * 4)), lambda: m.vectors_set([cat], mat([1.0] * 4), version=99)):
+        try: mauvais(); assert False
+        except tk.TakalayaError: pass
+    assert m.version_vector_dimension(v) == 4
+    m.vectors_set([army], mat([9.0] * 4), version=v)
+    assert rows_of(m.vectors_get([army, dam], version=v)[0], 4) == [[9.0] * 4, [2.0, 2.5, -3.0, 0.0]] and rows_of(m.vectors_get([army])[0], 4) == [[1.0] * 4]
+    m.commit_version(v); m.vectors_set([army], mat([8.0] * 4), version=v); m.rewind_version(v)
+    assert rows_of(m.vectors_get([army], version=v)[0], 4) == [[9.0] * 4]
+    assert m.fold_into(v) == 0 and rows_of(m.vectors_get([army])[0], 4) == [[1.0] * 4]           # jetés
+    v = m.open_version(None); m.vectors_set([cat], mat([7.0] * 4), version=v); m.fold_into(v, keep_vectors=True)
+    assert m.vectors_get([cat])[1] == [True] and m.vectors_count() == 3                             # gardés
+    m.vectors_remove(cat); assert m.vectors_count() == 2
+    # sauvée à côté de la base ; l'archive la lit en mmap, l'écrit en place ; deux archives
+    p = os.path.join(tempfile.gettempdir(), f"takalaya_py_vec_{os.getpid()}.rkyv"); m.save(p)
+    assert os.path.isfile(p + ".vecteurs") and open(p + ".vecteurs", "rb").read(8) == b"TKVEC01\0"
+    a = tk.Archive.open(p)
+    assert a.vectors_path() == p + ".vecteurs" and a.vector_dimension() == 4 and a.vectors_count() == 2 and a.vectors_get([dam, cat, army]) == (octets, masque)
+    a.vectors_check()
+    assert a.neighbors([army], incoming=True) == m.neighbors([army], incoming=True) and a.neighbors_packed([army], families=[S], incoming=True) == packed
+    a.vectors_set([cat], mat([5.0] * 4))
+    assert a.vectors_count() == 3 and rows_of(a.vectors_get([cat])[0], 4) == [[5.0] * 4] and tk.Takalaya.load(p).vectors_count() == 3
+    q = os.path.join(tempfile.gettempdir(), f"takalaya_py_vec2_{os.getpid()}.rkyv"); m2 = tk.Takalaya("en", **FAMILIES); boat = m2.intern("boat"); m2.save(q)
+    b = tk.Archives.open([p, q]); g = lambda i: tk.Archives.compose(1, i)
+    assert b.vector_dimension() == 4 and b.vectors_get([g(boat), army])[1] == [False, True]
+    b.vectors_set([g(boat)], mat([6.0] * 4)); assert rows_of(b.vectors_get([g(boat)])[0], 4) == [[6.0] * 4]
+    assert b.neighbors([army], families=[S], incoming=True) == [(e, agent, army, S)] and len(b.neighbors_packed([army], families=[S], incoming=True)) == 32
+    a2 = tk.Archive.open(q)
+    assert a2.vector_dimension() == 4 and a2.vectors_count() == 1 and a2.vectors_get([boat])[1] == [True]
+    try: tk.Archive.open(p).vectors_set([army], mat([1.0] * 8)); assert False
+    except tk.TakalayaError: pass
+    del a, a2, b
+    for chemin in (p, p + ".vecteurs", q, q + ".vecteurs"): os.remove(chemin)
+
+for t in (t10_01, t10_02, t10_03, t10_04_scope, t10_05_walk, t10_10, test_archive, test_calques, test_occurrences_et_portee, test_regles_recette, test_rendu, test_ecritures_par_lots, test_ecriture_par_lots_nommes, test_gil_relache, test_reflexion, test_lectures_plan2, test_lectures_archive_code, test_vecteurs_voisinage): t(); print(t.__name__, "ok")

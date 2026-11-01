@@ -219,6 +219,23 @@ impl ArchivedMemory {
         }
     }
 
+    /// all_out — À quoi ça sert (D148) : toute la table sortante d'un nœud, toutes familles, dans l'ordre des clés, en (clé, compte).
+    /// Exemple : `all_out(e)` rend la tête, les parties et l'ancrage de `e`. Ce qu'elle fait : chaque entrée reconvertie en natif.
+    pub fn all_out(&self, source_node_id: NodeId) -> Vec<(Key, Count)> {
+        match self.node_out(source_node_id) {
+            Some(adjacency) => adjacency.iter().map(|entry| (native_key(&entry.0), entry.1.count())).collect(),
+            None => Vec::new(),
+        }
+    }
+
+    /// all_in — Ce qu'elle fait (D148) : toute la table entrante (le miroir) d'un nœud, en (clé, compte), dans l'ordre des clés.
+    pub fn all_in(&self, target_node_id: NodeId) -> Vec<(Key, Count)> {
+        match self.node_in(target_node_id) {
+            Some(adjacency) => adjacency.iter().map(|entry| (native_key(&entry.0), entry.1.count())).collect(),
+            None => Vec::new(),
+        }
+    }
+
     /// sources — Exemple : `sources(build, 1, agent)` rend `[army]`. Ce qu'elle fait : la tranche (famille, rôle) de la table entrante,
     /// en ids de sources, dans l'ordre des ids.
     pub fn sources(&self, target_node_id: NodeId, family: u8, role_node_id: NodeId) -> Vec<NodeId> {

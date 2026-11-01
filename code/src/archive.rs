@@ -32,6 +32,12 @@ pub struct ArchivedView {
     scope_index: std::sync::OnceLock<FxHashMap<NodeId, Vec<(String, NodeId)>>>,
     /// Les étendues par fichier (D144) : fichier → [(début, fin, nœud)] trié, construites au premier `nodes_at`.
     span_index: std::sync::OnceLock<SpanIndex>,
+    /// Le chemin du fichier ouvert (D147 : le fichier de vecteurs est à côté, `<chemin>.vecteurs`).
+    pub(crate) path: std::path::PathBuf,
+    /// Les vecteurs de base (D147) : pas encore cherchés, absents, ou le fichier mappé ; rouvert après chaque `vectors_set`.
+    pub(crate) vectors: std::sync::Mutex<crate::vectors::VectorsSlot>,
+    /// Les versions posées sur l'archive (D149) : des piles de deltas lues par-dessus le fichier, jamais écrites dedans.
+    pub(crate) versions: std::sync::Mutex<crate::archive_version::ArchiveVersions>,
 }
 
 /// L'index des étendues d'une archive (D144) : fichier → [(début, fin, nœud)], chaque liste triée.
@@ -62,12 +68,16 @@ impl ArchivedView {
             unsafe { rkyv::access_unchecked::<ArchivedTakalaya>(&mapping[..]) }
         };
         let root_ptr = root as *const ArchivedTakalaya;
+        let allocated = root.ids.allocated();
         Ok(ArchivedView {
             _mapping: mapping,
             root_ptr,
             word_index: std::sync::OnceLock::new(),
             scope_index: std::sync::OnceLock::new(),
             span_index: std::sync::OnceLock::new(),
+            path: path.to_path_buf(),
+            vectors: std::sync::Mutex::new(crate::vectors::VectorsSlot::Unknown),
+            versions: std::sync::Mutex::new(crate::archive_version::ArchiveVersions::new(allocated)),
         })
     }
 
@@ -108,7 +118,7 @@ impl ArchivedView {
     }
 
     /// text_lang_id — Ce qu'elle fait : le numéro archivé de la langue des textes (D55).
-    fn text_lang_id(&self) -> LangId {
+    pub(crate) fn text_lang_id(&self) -> LangId {
         self.root().lang.to_native()
     }
 
@@ -170,7 +180,7 @@ impl ArchivedView {
 
     /// id_in — Ce qu'elle fait : l'id d'une chaîne dans une langue archivée : `by_string` par `get_with` (une table archivée se consulte
     /// avec la clé cherchée et une fonction de comparaison avec une clé archivée), puis la première notion de `denotes`.
-    fn id_in(&self, lang_id: LangId, text: &str) -> Option<NodeId> {
+    pub(crate) fn id_in(&self, lang_id: LangId, text: &str) -> Option<NodeId> {
         let language = self.symbols().langs.get(lang_id as usize)?;
         let label_id = language.by_string.get_with(text, |query, archived_key| &**archived_key == query)?;
         language.labels[label_id.to_native() as usize].denotes.first().map(|entry| entry.0.to_native())
@@ -560,7 +570,7 @@ impl ArchivedView {
     // ════ étape 11 : les calques, la portée, les étendues, les comptes par sous-arbre (F11, D73) — les lectures de la façade ════
 
     /// label_of — Ce qu'elle fait : le numéro de l'étiquette d'une chaîne dans une langue archivée (`by_string`, `get_with`).
-    fn label_of(&self, lang_id: LangId, text: &str) -> Option<u32> {
+    pub(crate) fn label_of(&self, lang_id: LangId, text: &str) -> Option<u32> {
         let language = self.symbols().langs.get(lang_id as usize)?;
         language.by_string.get_with(text, |query, archived_key| &**archived_key == query).map(|label_id| label_id.to_native())
     }
@@ -577,7 +587,7 @@ impl ArchivedView {
 
     /// scoped_candidates — Ce qu'elle fait (D76) : tous les nœuds qu'un nom désigne dans un calque, lus dans l'archive : la liste des
     /// homonymes s'il y en a, sinon le nœud de `scoped`.
-    fn scoped_candidates(&self, lang_id: LangId, label_id: u32, calque_node_id: NodeId) -> Vec<NodeId> {
+    pub(crate) fn scoped_candidates(&self, lang_id: LangId, label_id: u32, calque_node_id: NodeId) -> Vec<NodeId> {
         let homonyms = self.symbols().scoped_homonyms.get_with(&(lang_id, label_id, calque_node_id), |query, archived| {
             archived.0.to_native() == query.0 && archived.1.to_native() == query.1 && archived.2.to_native() == query.2
         });
@@ -833,7 +843,7 @@ impl ArchivedView {
 
     /// scope_index — Ce qu'elle fait (D142) : calque → [(nom, nœud)] pour la langue des textes, construit au premier appel depuis la table
     /// archivée `scoped_by_label` (toutes les dénotations de portée, homonymes compris), chaque liste triée.
-    fn scope_index(&self) -> &FxHashMap<NodeId, Vec<(String, NodeId)>> {
+    pub(crate) fn scope_index(&self) -> &FxHashMap<NodeId, Vec<(String, NodeId)>> {
         self.scope_index.get_or_init(|| {
             let symbols = self.symbols();
             let lang_id = self.text_lang_id();
@@ -982,6 +992,12 @@ impl Read for ArchivedView {
     fn sources_of_family(&self, target_node_id: NodeId, family: u8, role_node_id: NodeId) -> Vec<NodeId> {
         self.memory().sources(target_node_id, family, role_node_id)
     }
+    fn edges_out(&self, source_node_id: NodeId) -> Vec<(u8, NodeId, NodeId, Count)> {
+        self.memory().all_out(source_node_id).into_iter().map(|(key, count)| (key.family(), key.role(), key.node, count)).collect()
+    }
+    fn edges_in(&self, target_node_id: NodeId) -> Vec<(u8, NodeId, NodeId, Count)> {
+        self.memory().all_in(target_node_id).into_iter().map(|(key, count)| (key.family(), key.role(), key.node, count)).collect()
+    }
 }
 
 impl Takalaya {
@@ -1090,7 +1106,7 @@ impl Archives {
     /// globalize — À quoi ça sert : l'id global d'un id local : par le nom s'il est du vocabulaire, sinon composé.
     /// Exemple : dans la base 3, le rôle agent (65) rend 70 ; la notion paris (900) rend `3 << 40 | 900`.
     /// Ce qu'elle fait : `vocabulary_to_global[base].get(&id)`, sinon `compose(base, id)`.
-    fn globalize(&self, base_index: usize, node_id: NodeId) -> GlobalId {
+    pub(crate) fn globalize(&self, base_index: usize, node_id: NodeId) -> GlobalId {
         self.vocabulary_to_global[base_index].get(&node_id).copied().unwrap_or_else(|| compose(base_index, node_id))
     }
 
@@ -1099,7 +1115,7 @@ impl Archives {
     /// Exemple : `localize(3, 70)` rend 65 (agent) ; `localize(3, 3 << 40 | 900)` rend 900 ; `localize(3, 0 << 40 | 900)` rend rien :
     /// un nœud de la base 0 n'existe pas dans la base 3.
     /// Ce qu'elle fait : `vocabulary_to_local[base].get(&id)`, sinon `decompose` et la garde sur l'indice.
-    fn localize(&self, base_index: usize, global_id: GlobalId) -> Option<NodeId> {
+    pub(crate) fn localize(&self, base_index: usize, global_id: GlobalId) -> Option<NodeId> {
         if let Some(&local_id) = self.vocabulary_to_local[base_index].get(&global_id) {
             return Some(local_id);
         }
@@ -1110,7 +1126,7 @@ impl Archives {
     /// home — À quoi ça sert : la base d'un id global et son id local là-bas : là où chaque lecture s'adresse.
     /// Exemple : `home(3 << 40 | 900)` rend (la vue 3, 900) ; un indice au-delà des bases rend rien.
     /// Ce qu'elle fait : `decompose`, puis la vue à cet indice.
-    fn home(&self, global_id: GlobalId) -> Option<(usize, &ArchivedView, NodeId)> {
+    pub(crate) fn home(&self, global_id: GlobalId) -> Option<(usize, &ArchivedView, NodeId)> {
         let (base_index, local_id) = decompose(global_id);
         self.views.get(base_index).map(|view| (base_index, view, local_id))
     }

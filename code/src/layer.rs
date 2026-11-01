@@ -117,6 +117,17 @@ pub trait Read {
     /// Exemple : `sources_of_family(dates, nature, DANS)` rend `[est_date, autre]` (l'ordre des ids). Ce qu'elle fait : à fournir.
     fn sources_of_family(&self, target_node_id: NodeId, family: u8, role_node_id: NodeId) -> Vec<NodeId>;
 
+    /// edges_out — À quoi ça sert (D148) : TOUTES les arêtes sortantes d'un nœud, toutes familles, dans l'ordre des clés (famille, rôle,
+    /// cible) : la matière du voisinage par lots. Exemple : pour `e = build{agent: army, patient: dam}` : `[(structure, kind, build, 3),
+    /// (structure, agent, army, 3), (structure, patient, dam, 3), (structure, dans, calque, 3)]`. Ce qu'elle fait : la table sortante
+    /// entière, en (famille, rôle, cible, compte).
+    fn edges_out(&self, source_node_id: NodeId) -> Vec<(u8, NodeId, NodeId, Count)>;
+
+    /// edges_in — À quoi ça sert (D148) : toutes les arêtes entrantes d'un nœud (le miroir), toutes familles, dans l'ordre des clés
+    /// (famille, rôle, source). Exemple : pour `army` : `[(structure, agent, e, 3), (stats, agent, …)]`. Ce qu'elle fait : la table
+    /// entrante entière, en (famille, rôle, source, compte).
+    fn edges_in(&self, target_node_id: NodeId) -> Vec<(u8, NodeId, NodeId, Count)>;
+
     /// has_edge — À quoi ça sert (D79) : « cette arête existe-t-elle ? », sans construire de liste : la question que posent les
     /// règles à chaque écriture (`est→ calque`, la partie `sorte` d'une règle).
     /// Exemple : `has_edge(fonction, nature, EST, CALQUE)` vrai ; `has_edge(army, nature, EST, CALQUE)` faux.
@@ -208,6 +219,12 @@ impl Read for Memory {
     }
     fn sources_of_family(&self, target_node_id: NodeId, family: u8, role_node_id: NodeId) -> Vec<NodeId> {
         Memory::sources(self, target_node_id, family, role_node_id)
+    }
+    fn edges_out(&self, source_node_id: NodeId) -> Vec<(u8, NodeId, NodeId, Count)> {
+        self.out(source_node_id).map(|adjacency| adjacency.iter().map(|(key, edge)| (key.family(), key.role(), key.node, edge.count)).collect()).unwrap_or_default()
+    }
+    fn edges_in(&self, target_node_id: NodeId) -> Vec<(u8, NodeId, NodeId, Count)> {
+        self.r#in(target_node_id).map(|adjacency| adjacency.iter().map(|(key, &count)| (key.family(), key.role(), key.node, count)).collect()).unwrap_or_default()
     }
     fn has_edge(&self, source_node_id: NodeId, family: u8, role_node_id: NodeId, target_node_id: NodeId) -> bool {
         Memory::has(self, source_node_id, family, role_node_id, target_node_id)
@@ -637,6 +654,14 @@ impl Read for Fold<'_> {
         let (low, high) = slice_bounds(family, role_node_id);
         self.merged_in_range(target_node_id, low, high).into_iter().map(|(key, _)| key.node).collect()
     }
+    /// edges_out — Ce qu'elle fait (D148) : `merged_out` (le pli de toute la table), en (famille, rôle, cible, compte).
+    fn edges_out(&self, source_node_id: NodeId) -> Vec<(u8, NodeId, NodeId, Count)> {
+        self.merged_out(source_node_id).into_iter().map(|(key, count)| (key.family(), key.role(), key.node, count)).collect()
+    }
+    /// edges_in — Ce qu'elle fait (D148) : `merged_in`, en (famille, rôle, source, compte).
+    fn edges_in(&self, target_node_id: NodeId) -> Vec<(u8, NodeId, NodeId, Count)> {
+        self.merged_in(target_node_id).into_iter().map(|(key, count)| (key.family(), key.role(), key.node, count)).collect()
+    }
 }
 
 
@@ -840,6 +865,12 @@ impl Read for View {
     }
     fn sources_of_family(&self, target_node_id: NodeId, family: u8, role_node_id: NodeId) -> Vec<NodeId> {
         self.fold().sources_of_family(target_node_id, family, role_node_id)
+    }
+    fn edges_out(&self, source_node_id: NodeId) -> Vec<(u8, NodeId, NodeId, Count)> {
+        self.fold().edges_out(source_node_id)
+    }
+    fn edges_in(&self, target_node_id: NodeId) -> Vec<(u8, NodeId, NodeId, Count)> {
+        self.fold().edges_in(target_node_id)
     }
 }
 

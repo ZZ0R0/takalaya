@@ -720,6 +720,17 @@ sous-arbre ignoré, D146), `version_visible_names` (à travers une version), l'i
 résout dès que la version le dénote (`version_denote_in_calque`, D108) — testé ; l'inférence par le type demande un office réservé (une
 bascule), proposée. D145 (versions sur une `Archive`) : estimé, non codé. Tests T11.74, T11.75 ; T11.73 complété.
 
+## Pas 23 — Le plan de fusion F1 : vecteurs, voisinage par lots, versions sur une archive (D147 à D149, 1er novembre 2026, nuit)
+
+La commande de `../docs/PLAN-FUSION.md` (§2.1, §2.2, §5). `src/vectors.rs` (neuf) : le vecteur d'un nœud en f16, dans un fichier
+`TKVEC01` à côté de la base (`<base>.rkyv.vecteurs`, dense : une ligne par id alloué, déterministe), lu en mmap par `Archive(s)`, chargé par
+`Takalaya::load`, écrit par lots (`vectors_set`, en place sur l'archive), lu par lots (`vectors_get` → matrice + masque) ; les vecteurs
+d'activation d'une version (`version_vectors_*`), qui suivent `commit` / `rewind` / `rewind_to`, jetés au `fold_into` sauf
+`fold_into_with(v, true)`. `src/neighbors.rs` (neuf) : `neighbors(ids, familles, limite, entrantes)` sur les trois classes et à travers une
+version, par `Read::edges_out` / `edges_in` (nouvelles méthodes du trait) ; `pack` pour numpy. D149 : voir sa décision (`src/archive_version.rs`).
+Tests T11.76 à T11.78 (`tests/vecteurs_voisinage.rs`), T11.79, T11.80 (`tests/archive_versions.rs`) ; Python `test_vecteurs_voisinage`,
+`test_versions_sur_archive`. Le format `.rkyv` ne change pas : les archives existantes se lisent telles quelles, avec ou sans fichier de vecteurs.
+
 ---
 
 ## Fin d'étape

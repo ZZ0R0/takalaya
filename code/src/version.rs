@@ -93,6 +93,8 @@ pub struct Version {
     /// retirée, un fait de la famille nature depuis un nœud de la base : un héritage, un calque rangé ailleurs). Tant qu'il est faux,
     /// les règles d'un nœud de la base lues à travers la version sont celles de la base : le cache de la façade les sert.
     rules_written: bool,
+    /// D147 : les vecteurs d'activation posés par la version (par étape gelée, puis l'ouvert).
+    pub(crate) vectors: crate::vectors::VersionVectors,
 }
 
 /// Un nom écrit (`add`) ou retiré dans la portée d'un calque par une version (D108).
@@ -173,6 +175,7 @@ impl Takalaya {
                 open_names: Vec::new(),
                 own_ids,
                 rules_written: false,
+                vectors: crate::vectors::VersionVectors::default(),
             },
         );
         Ok(version_id)
@@ -758,7 +761,7 @@ impl Takalaya {
         let open_calques = std::mem::take(&mut version.open_calques);
         let open_names = std::mem::take(&mut version.open_names);
         if !open.is_empty() || !open_replaced.is_empty() || !open_texts.is_empty() || !open_rebuilt.is_empty() || !open_calques.is_empty()
-            || !open_names.is_empty()
+            || !open_names.is_empty() || !version.vectors.open.is_empty()
         {
             version.frozen.push(freeze(open));
             version.frozen_replaced.push(open_replaced);
@@ -767,6 +770,7 @@ impl Takalaya {
             version.frozen_touched.push(open_touched);
             version.frozen_calques.push(open_calques);
             version.frozen_names.push(open_names);
+            version.vectors.commit(); // D147 : les vecteurs d'activation gelés avec l'étape
         }
         Ok(())
     }
@@ -787,6 +791,7 @@ impl Takalaya {
         version.open_touched.clear();
         version.open_calques.clear();
         version.open_names.clear();
+        version.vectors.rewind(); // D147 : les activations de l'ouvert partent avec lui
         Ok(())
     }
 
@@ -817,6 +822,7 @@ impl Takalaya {
         version.frozen_touched.truncate(step);
         version.frozen_calques.truncate(step);
         version.frozen_names.truncate(step);
+        version.vectors.rewind_to(step); // D147
         self.rewind_version(version_id)
     }
 
@@ -849,6 +855,35 @@ impl Takalaya {
     /// ids de la base). Ce qu'elle fait : `fold_into` (voir ci-dessus), qui garde la table de la consolidation ; rend (réunions, les paires
     /// (id de la version, id de la base) triées).
     pub fn fold_into_ids(&mut self, version_id: VersionId) -> Result<(usize, Vec<(NodeId, NodeId)>), TakalayaError> {
+        self.fold_into_with(version_id, false)
+    }
+
+    /// fold_into_with — À quoi ça sert (D147) : `fold_into_ids`, et le sort des vecteurs d'activation de la version : jetés
+    /// (`keep_vectors` faux, le défaut : une activation est la pensée d'une tâche, pas une connaissance), ou écrits dans les vecteurs de
+    /// base (vrai : la tâche a appris quelque chose sur ces nœuds), chaque id de version traduit en id de la base.
+    /// Exemple : la version écrit un vecteur sur le paramètre neuf 2³¹+2 ; `fold_into_with(v, true)` rend `(0, [(2³¹+2, 501), …])` et
+    /// `vectors_get(&[501])` rend ce vecteur ; avec `false`, `vectors_get(&[501])` rend `[false]`. Une base sans vecteurs en reçoit (sa
+    /// dimension devient celle de la version).
+    pub fn fold_into_with(&mut self, version_id: VersionId, keep_vectors: bool) -> Result<(usize, Vec<(NodeId, NodeId)>), TakalayaError> {
+        let kept = if keep_vectors { Some((self.version(version_id)?.vectors.all(), self.version(version_id)?.vectors.dimension)) } else { None };
+        let (merged_count, renumbered) = self.fold_into_inner(version_id)?;
+        if let Some((rows, dimension)) = kept
+            && !rows.is_empty()
+        {
+            let dimension = self.vectors.as_ref().map(crate::vectors::Vectors::dimension).or(dimension).expect("une version qui a des vecteurs a une dimension");
+            let translate: FxHashMap<NodeId, NodeId> = renumbered.iter().copied().collect();
+            let mut pairs: Vec<(NodeId, Vec<u16>)> = rows.into_iter().map(|(node_id, row)| (*translate.get(&node_id).unwrap_or(&node_id), row)).collect();
+            pairs.sort_unstable_by_key(|(node_id, _)| *node_id);
+            let vectors = self.vectors.get_or_insert(crate::vectors::Vectors::new(dimension)?);
+            for (node_id, row) in pairs {
+                vectors.set(node_id, &row)?;
+            }
+        }
+        Ok((merged_count, renumbered))
+    }
+
+    /// fold_into_inner — Ce qu'elle fait : le corps de `fold_into_ids` (voir ci-dessus), sans les vecteurs.
+    fn fold_into_inner(&mut self, version_id: VersionId) -> Result<(usize, Vec<(NodeId, NodeId)>), TakalayaError> {
         let mut rendered: Vec<(NodeId, crate::render::Out)> = Vec::new();
         for file_node_id in self.version_files(version_id)? {
             let renderer = Renderer::new(self, Some(file_node_id), Some(version_id), false)?;
@@ -1326,6 +1361,51 @@ impl Takalaya {
         self.check_version_node(version_id, compound_node_id)?;
         let structure_family = self.families().structure;
         self.version_put(version_id, structure_family, (compound_node_id, KIND, head_node_id), 0)
+    }
+
+    // ════ D147 : les vecteurs d'activation d'une version ════
+
+    /// version_vector_dimension — Ce qu'elle fait : la dimension des vecteurs vus par la version : celle de la base, sinon celle fixée par
+    /// la version, sinon rien.
+    pub fn version_vector_dimension(&self, version_id: VersionId) -> Result<Option<u32>, TakalayaError> {
+        Ok(self.vector_dimension().or(self.version(version_id)?.vectors.dimension))
+    }
+
+    /// version_vectors_set — À quoi ça sert (D147 b) : le vecteur d'activation de N nœuds pendant une tâche : posé dans l'étape ouverte de
+    /// la version, il masque le vecteur de base pour qui lit à travers la version, suit `commit_version` (gelé avec l'étape),
+    /// `rewind_version` (jeté avec l'ouvert) et `rewind_to` ; `fold_into` le jette, `fold_into_with(v, true)` l'écrit dans la base.
+    /// Exemple : `version_vectors_set(v, &[f], &activation)` ; `version_vectors_get(v, &[f])` rend l'activation, `vectors_get(&[f])`
+    /// toujours le vecteur de base ; après `rewind_version(v)`, `version_vectors_get(v, &[f])` rend de nouveau celui de la base.
+    /// Refus : un nœud que la version ne voit pas (`Memory(NENode)`), une matrice de la mauvaise forme (`VectorShape`).
+    /// Ce qu'elle fait : les nœuds existent dans le pli ; d (base, puis version, puis inférée) ; f32 → f16 ; l'ouvert.
+    pub fn version_vectors_set(&mut self, version_id: VersionId, node_ids: &[NodeId], values: &[f32]) -> Result<(), TakalayaError> {
+        self.version_vectors_set_f16(version_id, node_ids, &crate::vectors::to_f16(values))
+    }
+
+    /// version_vectors_set_f16 — Ce qu'elle fait : `version_vectors_set` avec des f16.
+    pub fn version_vectors_set_f16(&mut self, version_id: VersionId, node_ids: &[NodeId], values: &[u16]) -> Result<(), TakalayaError> {
+        self.check_version_exists(version_id, node_ids)?;
+        let base_dimension = self.vector_dimension();
+        let version = self.versions.get_mut(&version_id).ok_or(TakalayaError::NoVersion(version_id))?;
+        let dimension = version.vectors.dimension_for(base_dimension, node_ids.len(), values.len())?;
+        version.vectors.set_many(node_ids, values, dimension);
+        Ok(())
+    }
+
+    /// version_vectors_get — À quoi ça sert (D147 b) : les vecteurs de N nœuds tels que la version les voit : l'activation si la version
+    /// l'a écrite (ouvert, puis gelés du plus récent au plus ancien), sinon le vecteur de base ; le masque dit qui en a un.
+    /// Exemple : voir `version_vectors_set`. Ce qu'elle fait : `vectors::get_many_over`, f16 → f32 ; sans dimension connue, (vide, tout faux).
+    pub fn version_vectors_get(&self, version_id: VersionId, node_ids: &[NodeId]) -> Result<(Vec<f32>, Vec<bool>), TakalayaError> {
+        let (halves, mask) = self.version_vectors_get_f16(version_id, node_ids)?;
+        Ok((crate::vectors::to_f32(&halves), mask))
+    }
+
+    /// version_vectors_get_f16 — Ce qu'elle fait : les f16 bruts.
+    pub fn version_vectors_get_f16(&self, version_id: VersionId, node_ids: &[NodeId]) -> Result<(Vec<u16>, Vec<bool>), TakalayaError> {
+        let version = self.version(version_id)?;
+        let Some(dimension) = self.vector_dimension().or(version.vectors.dimension) else { return Ok((Vec::new(), vec![false; node_ids.len()])) };
+        let base = |node_id: NodeId| self.vectors.as_ref().and_then(|vectors| vectors.get(node_id)).map(|row| row.to_vec());
+        Ok(crate::vectors::get_many_over(&version.vectors, base, node_ids, dimension))
     }
 
     // ════ lire à travers une version ════
