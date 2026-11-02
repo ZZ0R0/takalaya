@@ -750,6 +750,25 @@ Mesures sur `code-stdlib.rkyv` : `node_lines` 2 000 nœuds 1,15 ms (dist) à 1,6
 
 ---
 
+## Pas 25 — Les lectures demandées par F3, F2-corrections et P4 (D155 à D159, 2 novembre 2026, midi)
+
+La commande des rapports F3 (§9), F2-corrections (§6) et P4 (§8) de Cortex. **D155** le voisinage et les lignes d'une version de la base CHARGÉE,
+faits de P4 compris (`version_neighbors`, `version_node_lines`, `version_names`, `version_incoming_counts` nommés au pont Python, `version=` sur
+`names` / `name_keys` / `nodes_with_name` / `incoming_counts` / `short_texts`), et le pli (`Fold`) qui lit la base sans copie pour un nœud que la
+version ne touche pas (`out_touched`, `in_touched` : `edges_out`, `edges_in`, `in_degree`, `in_slices`, `edges_in_visit`, `first_source_of_family`) ;
+**D156** les noms vus par une version (`VersionNames`, `ArchiveVersionNames` : calque créé, renommage, texte posé, portée corrigée) dans toutes les
+lectures de `lines.rs`, `version_name_keys`, `version_nodes_with_name`, la clé d'un texte `name_key_of_text` ; **D157** `node_lines` complété :
+`incoming_roles` → un quatrième tableau N × K (le nombre d'appelants = la tranche `appelle`), `short_texts(ids, largeur)` (la règle de `env.court`),
+les drapeaux `FLAG_NEW` 64 / `FLAG_REPLACED` 128 / `FLAG_TOUCHED` 256 levés par `version_node_lines` ; **D158** `fork_version(v)` : une version
+posée sur la tête d'une autre, par copie (étapes gelées partagées, ouvert copié : `Layer` et `Memory` clonables, plage d'ids propre) — la version
+liée, estimée à deux jours, est consignée ; **D159** `version_parts_alive` / `version_dead_parts` (une partie de fait suit la vie de sa cible, la
+plage d'ids dit à quelle version elle appartient) et `version_compound_in` accepte une partie née dans une autre version ouverte. Le point 4 de la
+commande (`in_calque_many` absent du module dist) : vérifié faux — le dist l'a ; c'est le module gelé `takalaya-b25387d` de la réflexion qui ne
+l'a pas. Tests T11.87 à T11.92 (`tests/lectures_reflexion.rs`), Python `test_lectures_reflexion` (21 / 21). Mesures sur `code-cortex.rkyv` chargée :
+dans `SPECS-A-CADRER.md` partie 27 et le rapport Cortex `2026-11-02-takalaya-lectures-reflexion.md`. Le format `.rkyv` ne change pas.
+
+---
+
 ## Fin d'étape
 
 - [x] `cargo test` entier : 155 verts, 10 ignorés (les tests de performance, verts en release) ; `cargo clippy` 0 avec et sans

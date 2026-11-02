@@ -3839,3 +3839,190 @@ parmi 2 000 composés (269 538 composés), 2 000 lus : place 0 = `self × 196`, 
 
 **Mesures** (T11.86). L'index des formes de la stdlib : 797 859 composés en 625 à 630 ms (D138, inchangé) ; `form_place_values` sur 2 000
 composés lus : 0,83 à 0,98 ms (forme de 269 538 composés), 1,9 à 2,1 ms (forme de 58 925 : des appels plus profonds).
+
+# 27. Les lectures demandées par F3, F2-corrections et P4 (2 novembre 2026, midi) — D155 à D159
+
+Source : `../docs/rapports-agents/2026-11-02-plan-fusion-f3-erreurs-notes.md` §9 (les faits de P4 dans le voisinage, l'arête « même nom »
+sur le texte d'une note), `2026-11-02-plan-fusion-f2-corrections.md` §6 (la colonne « entrantes par rôle », le texte court par lot, `name_keys`
+d'un nœud neuf), `2026-11-01-plan-intelligence-p4-environnement.md` §8 (une version sur la tête d'une autre, une partie de fait qui suit la vie
+de sa cible). Le consommateur : `poc/pilote/code_graphe.py` (`VoisinageTakalaya`, `ligne_de_noeud`), `code_graphe_erreurs.py` (`ligne_de_fait`),
+`poc/reflexion/environnement.py` (`Journal`, `essais`). Code : `src/lines.rs` (D155 à D157), `src/version.rs` (`VersionNames`, les drapeaux,
+`fork_version`, `version_parts_alive`), `src/archive_version.rs` (`ArchiveVersionNames`, les mêmes lectures sur une version d'archive),
+`src/layer.rs` (D155 : les lectures du pli pour un nœud que la version ne touche pas ; `Layer: Clone`), `src/memory/` (`Memory: Clone`),
+`src/python.rs`. Tests T11.87 à T11.92 (`tests/lectures_reflexion.rs`), `test_lectures_reflexion` (Python). Le rapport complet :
+`../docs/rapports-agents/2026-11-02-takalaya-lectures-reflexion.md`. **Le format `.rkyv` ne change pas** : toutes les bases se lisent telles quelles.
+
+**Vérification demandée (le point 4 de la commande) : `in_calque_many` (D141) et le module dist.** Le module `code/target/dist/libtakalaya.so`
+construit le 2 novembre à 07 h 28 expose `in_calque_many` sur les trois classes (`Takalaya`, `Archive`, `Archives` : vérifié en chargeant le `.so`
+par son chemin). Ce qui ne l'a pas, c'est le module GELÉ de la réflexion, `poc/data/reflexion/takalaya-b25387d/takalaya.so` (commit du 28 octobre,
+D135), que `poc/reflexion/module.py` charge par son chemin : il n'a ni `in_calque_many`, ni `neighbors`, ni `node_lines`, ni `version_neighbors`.
+Rien à rétablir côté takalaya ; le rapport F2-corrections §6 parle de ce module gelé. Le branchement passe par un changement du commit gelé
+(décision Cortex, pas takalaya).
+
+## D155 — Le voisinage et les lignes d'une version de la base chargée, faits compris, et le pli sans copie pour les nœuds non touchés `✅` · codé (2 novembre 2026)
+
+**Le manque.** Les faits de P4 (`note{sorte, cible, valeur}`, `erreur_de_test{exception, message, cible, site, cadre}`, `cadre_d_erreur`,
+`valeur_locale`) sont écrits par `Journal.ecrire` dans une version à ids propres (D112, ids ≥ 2³¹) posée sur le calque `tâches` de la base
+CHARGÉE (`Takalaya`, pas une `Archive`). `VoisinageTakalaya` lit une archive mmap de la base : il ne voit pas ces faits ; le pilote les lit par
+`env.parties` → 3 à 30 appels Python par fait et par pas (F3 §9). Côté takalaya, `neighbors(…, version=v)` existait (D148) mais sans le nom
+qu'`Archive` lui donne (`version_neighbors`), sans `names` / `name_keys` / `nodes_with_name` / `incoming_counts` à travers une version, et —
+découvert en mesurant — **le pli (`Fold`) lisait toute la table entrante d'un nœud pour `in_degree`, `in_slices`, `edges_in_visit`,
+`first_source_of_family` (les défauts du trait `Read`) et recopiait la table sortante dans `merged_out` pour `edges_out`** : sur
+`code-cortex.rkyv` chargée, `version_neighbors` de 64 nœuds (dont le type `appel`, 100 000 entrantes) prenait 7,0 ms et `version_node_lines`
+16,9 ms, contre 48 µs pour la lecture nœud par nœud.
+
+**Décidé.** (1) `Fold` spécialise `edges_out`, `edges_in`, `in_degree`, `edges_in_visit`, `in_slices`, `first_source_of_family` : quand AUCUN
+calque de la pile n'a d'entrée pour ce nœud dans la direction lue (`Fold::out_touched`, `Fold::in_touched` : les tables `adds` / `sets` du nœud
+sont absentes ou vides), la lecture est celle de la base (`FoldBase: Read`), sans copie ni pli — le cas de presque tous les nœuds d'un calque de
+travail : une version n'écrit que ses faits et leurs cibles. Un nœud touché garde le pli complet (`merged_out`, `merged_in`). (2) Sur
+`Takalaya` : `version_incoming_counts(v, ids, familles)`, `version_node_names(v, ids)` (les noms vus par la version, D156) ; au pont Python,
+les noms d'`Archive` : `version_neighbors`, `version_neighbors_packed`, `version_node_lines`, `version_names`, `version_name_keys`,
+`version_nodes_with_name`, `version_incoming_counts`, et le mot-clé `version=` sur `names`, `name_keys`, `nodes_with_name`, `incoming_counts`,
+`short_texts` (sur `Takalaya` et sur `Archive`). (3) Un fait écrit dans la version est une arête ENTRANTE du nœud du code qu'il vise
+(`(note, cible, appel_1, structure)`) et ses parties sont ses arêtes sortantes : UN appel `version_neighbors(v, calque, incoming=True)` rend les
+parties `cible` / `site` / `cadre` / `locale` de tous les faits du calque et les faits qui visent chaque nœud du code.
+
+**Cas concret** (T11.87 ; la fixture `f` / `a.py` + un schéma `schéma:réflexion` déclaré comme celui de Cortex : types `tâches`, `tâche`, `note`,
+`erreur_de_test`, `cadre_d_erreur`, `valeur_locale`, rôles `sorte`, `cible`, `valeur`, `site`, `exception`, `message`, `fichier`, `ligne`, `niveau`,
+`nom`, `cadre`, `locale` — des entrées de schéma, pas les réservés `CIBLE` / `SORTE` des règles, D76). `open_version_with(Some(tâches), true)` → la
+version 0 ; `version_create_calque(0, tâches, tâche, "tâche:1")` → un calque ≥ 2³¹ ; `note = version_compound_in(0, tâche:1, note, {sorte:
+«hypothèse», cible: appel_1, valeur: «x»})`. `version_neighbors(0, &[note], Some(&[structure]), None, false)` = `[(note, kind, note_type),
+(note, sorte, hypothèse), (note, cible, appel_1), (note, valeur, x), (note, dans, tâche:1)]` ; `neighbors(&[note], …)` sur la base = `[]`, et la
+version du code (une autre pile) = `[]`. `version_neighbors(0, &[appel_1], Some(&[structure]), None, true)` = les arêtes de la base de `appel_1`
+plus `(note, cible, appel_1)` et `(erreur, site, appel_1)` ; `version_incoming_counts(0, &[appel_1], Some(&[structure]))` = celui de la base + 2.
+`version_node_lines(0, &[note, cadre, locale, erreur, tâche:1, f, appel_1, 999 999 999], q)` : la note → type `note`, drapeaux
+`exists | compound | new`, calque `tâche:1`, 3 parties (`sorte`, `cible`, `valeur` ; l'ancrage `dans` n'en est pas une) ; le cadre 4 parties, l'erreur
+5 ; `tâche:1` → `calque | new`, nœud du nom = lui-même (D156) ; `f` → pas `new`, entrantes `[4, 1]` (D157 : 4 `appel{fonction: f}`, 1 fait `cible`) ;
+l'inconnu → une ligne à 0 et `[0, 0]`. `version_node_names(0, &[tâche:1, x, note])` = `[Some("tâche:1"), Some("x"), None]`.
+
+**Mesures** (T11.92, release, `code-cortex.rkyv` CHARGÉE — `Takalaya::load` en 0,51 à 1,13 s, 704 143 ids —, la fonction `cle` de `interface_jeu.py`
+(226 appelants) et son calque de travail de 64 nœuds : la fonction, son fichier, ses membres, ses appelants, les cibles de ses membres, plus
+10 faits P4 dans une version à ids propres ; machine à charge 10 à 15, deux agents calculent à côté). **`version_neighbors` (sortantes + entrantes, 16 entrantes au plus par nœud) : 2 420 arêtes en 104 à 232 µs ; `version_node_lines` : 64 lignes en 233 µs ; `version_node_names` 40 noms 2,3 µs ; `version_short_texts` 54 textes 6,5 µs — 346 µs pour les quatre lectures d'un pas.** Avant les raccourcis du pli : 7,0 ms +
+16,9 ms. Le témoin nœud par nœud (`version_parts` + `version_calque_type` + `name` + `span` par nœud, `name` + `version_calque_type` par partie :
+494 appels Rust) : 46 à 50 µs, pour 64 nœuds et leurs parties sans arêtes ni attributs ni drapeaux — depuis Python ce sont 494 traversées du pont au lieu de 4.
+
+## D156 — Les noms vus par une version : `VersionNames`, `version_name_keys`, `version_nodes_with_name`, `name_key_of_text` `✅` · codé (2 novembre 2026)
+
+**Le manque.** `name_keys` (D151) rend l'empreinte du texte de la valeur de nom d'un nœud, lue dans la base : un nœud NEUF de la version (un `nom`
+créé avec `attribut:nom: «version»`, un calque créé « g ») rendait `NO_NAME_KEY` (0) ou, à travers `version_same_name_edges`, une clé calculée
+avec les noms de la base seule ; `VoisinageTakalaya.memes_noms` séparait donc les nœuds de la base (clé = empreinte) des nœuds neufs (clé =
+chaîne Python) et ne les reliait pas (F2 §6) ; le texte d'une note (« nom ») ou d'une valeur locale (« 1 ») n'avait pas de clé du tout (F3 §9).
+
+**Décidé.** (1) `version::VersionNames` implémente le trait `Names` (D138) pour une version de la base chargée : `name_of` = la règle de
+`version_name` (le dernier renommage D123, puis le calque créé D91, puis le nom de la base) ET À DÉFAUT le texte posé par `version_set_text` (un
+littéral neuf « 1 » a « 1 » pour nom) ; `span_of` = la base ; `notion_of` = la base ; `scoped_nodes_of(texte)` = les (calque, nœud) que le texte
+nomme dans la base, corrigés par les changements de noms de la version dans l'ordre (un ajout dans un calque remplace ce que le texte y nommait,
+un retrait ôte le nœud). `archive_version::ArchiveVersionNames` fait de même pour une version sur une `Archive` (D149). Toutes les lectures
+génériques de `lines.rs` à travers une version passent par là : `version_node_lines` (le nœud du nom d'un calque créé est lui-même),
+`version_name_keys` (NEUF), `version_same_name_edges` (corrigé), `version_nodes_with_name` (NEUF : les tables entrantes de la notion lues à travers
+le pli + la portée corrigée), `version_short_texts` (D157). (2) **La clé d'un texte** : `lines::text_key(texte)` est publique et exposée en
+Python par la méthode statique `name_key_of_text(texte)` sur les trois classes : c'est exactement la clé que `name_keys` donne à tout nœud dont le
+nom ou le texte est ce texte — le texte d'une note se relie aux nœuds du calque sans passer par un id.
+
+**Cas concret** (T11.88 ; la fixture, une version à ids propres sur `a.py`). `neuf = version_occurrence_in(v, a.py, nom, {attribut:nom: x,
+contexte: lecture})` : `version_name_keys(v, &[neuf, argument_1, notion x], &[attribut:nom])` = trois clés égales à `text_key("x")` ;
+`name_keys(&[neuf], …)` (la base) = `[0]`. `g = version_create_calque(v, a.py, fonction, "g")` : `version_name_keys(v, &[g])` = `[text_key("g")]`.
+Un `nom` neuf sans `attribut:nom` : clé 0 ; après `version_set_text(v, littéral, "1")` : `text_key("1")`. `version_same_name_edges(v, &[neuf],
+&[argument_1, appel_1, x], …)` = `[(neuf, argument_1), (neuf, x)]`. `version_nodes_with_name(v, "x", &[attribut:nom], Some(a.py))` = les quatre
+occurrences de la base + `neuf` ; `("g", …, None)` = `[g]` (la base : `[]`) ; `("f", …)` = `[f]`. Même chose sur une version sans ids propres, et
+sur une version d'archive (Python : `a.names([g, y, f], version=av)` = `["g", "x", "f"]`, `a.name_keys([y, argument], version=av)`).
+
+**Mesures** (T11.92). `text_key` 44 ns ; `version_nodes_with_name(v, "self", &noms, Some(cle))` 0 nœud (la fonction n'emploie pas `self`) en 331 à 357 µs — le filtre remonte les 8 585 porteurs du nom ; sans filtre, 8 585 nœuds en 205 à 224 µs.
+
+## D157 — `node_lines` complété : les entrantes par rôle, les textes courts par lot, les drapeaux de version `✅` · codé (2 novembre 2026)
+
+**Le manque** (F2-corrections §6). Pour remplacer `EtatGraphe.ligne_de_noeud` colonne pour colonne, il manquait à D150 : le nombre d'appelants
+d'une fonction (`env.nombre_d_appelants` = `len(sources_in_family(f, stats, appelle))`), le texte court (`env.court` : la première ligne de
+l'étendue, 60 caractères, « … » en soixantième), et trois drapeaux que seule la version connaît : « neuf » (`D_NEUF`), « remplacé »
+(`D_REMPLACE`), « écrit par la version » (`D_ECRIT`).
+
+**Décidé.** (1) `LinesQuery::incoming_roles: &[NodeId]` → `NodeLines::incoming: Vec<u32>` (N × K, K = le nombre de rôles demandés, dans leur
+ordre ; `incoming_of(k)`) : le nombre d'entrées de la table entrante du nœud dont le rôle est le rôle demandé ou un de ses rangs
+(`argument` compte `argument#1`, `argument#2`…), familles structure et comptée, lu dans `in_slices` SANS parcourir la table (la même lecture
+que le parent de structure : une seule `in_slices` par nœud). `pack()` rend QUATRE `bytes` (lignes, attributs, offsets, entrantes) ; Python :
+`node_lines(…, incoming_roles=[appelle])` → 4-uplet, `numpy.frombuffer(entrantes, uint32).reshape(-1, K)` ; vide sans rôle demandé.
+`GlobalNodeLines` (`Archives`) pareil, les rôles traduits par le nom (un rôle absent d'une base garde sa colonne à 0). (2) `short_texts(ids,
+largeur)` sur les trois classes, `version_short_texts` sur `Takalaya` et `Archive` (Python : `short_texts(nodes, width=60, version=None)`) :
+pour un nœud qui a une étendue, la première ligne non vide de son texte dans la source du fichier (`cut_text` : coupée à `largeur` caractères,
+les `largeur − 1` premiers + « … » au-delà — la règle de `env.court`) ; sinon son nom (`Names::name_of`, donc le texte posé par la version pour
+un nœud neuf) ; rien sans l'un ni l'autre. (3) Trois drapeaux de plus dans `F_FLAGS`, levés seulement par `version_node_lines` (sur la base
+chargée et sur l'archive) : `FLAG_NEW` 64 (le nœud existe dans le pli, pas dans la base), `FLAG_REPLACED` 128 (il est la clé d'un remplacement de
+la version), `FLAG_TOUCHED` 256 (la version a écrit une de ses arêtes sortantes : D89 `touched`, ce que Cortex appelle « écrit par la version » ;
+un nœud remplacé est aussi touché, `version_replace` réécrit ses arêtes). Les lectures sans version ne lèvent jamais ces bits.
+
+**Cas concret** (T11.89 ; la fixture + `incoming_roles = [fonction, cible]`). `node_lines(&[f, argument_1, x, 999 999], q).incoming` = `[4, 0, 0, 0,
+0, 0, 0, 0]` (f est la `fonction` de 4 appels) ; avec `[argument, argument#1]`, l'argument → `[1, 1]`. `short_texts(&[f, appel_1, x_read, x, a.py,
+999 999], 60)` = `["def f(x):", "f(x)", "x", "x", "a.py", rien]` (le fichier de la fixture n'a pas d'étendue : son nom) ; `short_texts(&[f], 5)` =
+`["def …"]` ; `cut_text("éèàçù", 3)` = `"éè…"`. Dans une version : `y` neuf avec `version_set_text(v, y, "y")` → `"y"` ; `g` créé → `"g"` ; la base
+rend rien pour les deux. Après `version_replace(v, argument_2, y)` et `version_accumulate(v, f, corps#1, y)` : `y` → `new` ; `argument_2` →
+`replaced` ; `f` → `touched` ; `appel_1` → aucun des trois ; après `commit_version`, pareil (les étapes gelées comptent). L'archive rend les mêmes
+lignes et les mêmes textes que la base ; deux archives : `incoming = [4, 4]` pour `f` dans chaque base.
+
+**La correspondance avec `ligne_de_noeud` de `code_graphe.py`** : au rapport §2 (colonne par colonne : type → `F_TYPE` + `names` ; `rôle:` →
+`F_ROLE` ; rang → `F_RANK` ; profondeur → `F_DEPTH` avec `depth_type = fichier` ; `seau(parties)` → `F_PARTS` ; `seau(appelants)` →
+`incoming[appelle]` ; `D_NEUF` / `D_CALQUE` / `D_REMPLACE` / `D_ECRIT` → `FLAG_NEW` / `FLAG_CALQUE` / `FLAG_REPLACED` / `FLAG_TOUCHED` ; nom →
+`F_NAME_NODE` + `names` ; texte court → `short_texts`). Deux écarts restent : un calque a `F_ROLE = dans` là où Cortex met le rôle « vu » ; `D_CACHE`
+est un état de la fenêtre, pas de takalaya.
+
+**Mesures** (T11.92, T11.86). `short_texts` de 2 000 fonctions de `code-cortex` : 2 000 textes en 1,9 à 2,4 ms (1 µs par texte) ; `node_lines` de 2 000 fonctions avec deux colonnes
+d'entrantes 5,8 à 9,5 ms (sans : 3,6 à 7,3 ms ; les fonctions sont des calques : `in_slices` n'était pas lu pour elles, la colonne le demande). A/B sur `code-stdlib.rkyv` (T11.86, l'archive, trois alternances du binaire du commit 63e1c3e et du nouveau, même charge 10 à 15) : ancien 3,43 / 3,51, 5,21 / 5,95, 5,19 / 5,85 ms (2 000 composés / 2 000 fonctions) ; nouveau 2,14 / 1,64, 2,05 / 1,55, 4,41 / 4,67 ms, et 1,99 / 1,43 ms sur une passe plus calme : la quatrième colonne ne coûte rien sans rôle demandé ; les 1,15 à 1,67 ms du rapport D150 étaient à charge 4 à 9.
+
+## D158 — Une version se fourche : `fork_version(v)`, une version posée sur la tête d'une autre `✅` · codé (2 novembre 2026)
+
+**Le besoin** (P4 §8, point 1). `essais(env, joueurs)` ouvre K versions sur le calque du code, chacune VIDE : un essai ne peut pas partir de ce
+que la tâche a déjà écrit (D69 : deux versions sont deux piles qui ne se voient pas). Il faudrait « ouvrir une version sur la tête d'une autre »,
+l'équivalent du `fork` d'un processus.
+
+**L'estimation** (demandée avant de coder). Une version LIÉE à sa mère (le pli de la fille lit sa pile puis celle de la mère, en direct) demande :
+un `parent: Option<VersionId>` dans `Version`, un `version_reader` qui concatène les piles (`Fold { base, layers }` est public : ~20 lignes), puis
+les ~10 lectures qui lisent les tables de la version hors des `Layer` (`version_name`, `version_resolve_name`, `version_visible_names`,
+`version_span`, `RenderData`, `version_files`, les vecteurs) chacune à faire remonter la lignée (une demi-journée), la même chose dans
+`archive_version.rs` (une demi-journée), et la consolidation fille → mère (`fold_into_parent` : fusionner `adds` / `sets` de la fille dans l'ouvert
+de la mère en gardant la sémantique de `fold_out`, adopter sa plage d'ids pour qu'elle ne soit pas redonnée tant que la mère vit : une
+demi-journée), plus les tests : environ deux jours. Plus que la journée permise ; et le besoin de P4 n'est pas le lien vivant (voir la mère écrire
+après la fourche) mais le point de départ.
+
+**Décidé : la fourche par copie.** `fork_version(mère) -> fille` : `open_version_with(même calque, ids propres si la mère en a)` — la fille a sa
+PROPRE plage d'ids (D112 : deux versions ouvertes ne se donnent jamais le même id ; les nœuds copiés gardent les ids de la mère, que la fille ne
+redonne pas) — puis la copie de tout ce que la mère porte : ses étapes gelées (`Arc<Layer>` PARTAGÉES : rien n'est copié ; `commit_version` avant
+de fourcher rend la fourche presque gratuite), son ouvert (`Layer: Clone` ; `Memory` gagne un `Clone` écrit à la main qui copie toutes les tables
+et repart avec un cache de lecture vide ; `Node`, `NodeStore`, `Adj`, `Chunked` dérivent `Clone`), ses remplacements, textes, parents reconstruits,
+nœuds touchés, calques créés, changements de noms, `rules_written`, vecteurs d'activation. Après la fourche, les deux versions divergent sans se
+voir : ce que la fille écrit, la mère ne le voit pas, et ce que la mère écrit ensuite, la fille ne le voit pas (la différence avec une version
+liée : à consigner si un usage la demande). `fold_into(fille)` verse tout dans la base : `renumbering_seed` renumérote tout id ≥ 2³¹ quelle que
+soit sa plage. Pas sur `Archive` (consigné).
+
+**Cas concret** (T11.90). La version 0 écrit `y` et remplace le second `f(x)` par `f(y)`, gèle (`commit_version`), crée `g` dans l'ouvert ;
+`fork_version(0)` → 1, ids propres, calque `a.py`, 1 étape gelée ; `render_source(a.py, Some(1))` = celui de la version 0 ; `version_exists(1, y)`,
+`version_name(1, g)` = « g », `version_resolve_name(1, "g", a.py)` = g. La version 1 retire le troisième appel et crée `z` : `z` est dans la plage de
+la version 1, pas celle de `y` ; `version_compound_count(1, appel_3)` = 0 et `(0, appel_3)` = 1 ; la version 0 ne connaît pas `z`. La version 0 crée
+`h` : la version 1 ne le voit pas (`version_resolve_name(1, "h", a.py)` = rien). `drop_version(1)` : la version 0 intacte ; `fork_version(0)` → une
+nouvelle fille qui voit `h` ; elle retire `appel_3`, la version 0 est jetée, `fold_into(fille)` : `source(a.py)` = le rendu attendu avec `f(y)`,
+`g` et `h` résolus dans `a.py`. `fork_version(77)` → `NoVersion(77)` ; la fourche d'une version sans ids propres n'en a pas non plus.
+
+**Mesures** (T11.90, T11.92). La fourche d'une version de `code-cortex` dont l'ouvert porte 20 écritures : 14 à 20 µs ; après `commit_version` (l'étape gelée partagée, rien copié) : 2,7 à 3,6 µs ; sur la fixture (une étape gelée, un calque créé dans l'ouvert) : 11,5 µs.
+
+## D159 — Une partie de fait suit la vie de sa cible : `version_parts_alive`, `version_dead_parts` ; une partie peut viser un nœud né dans une autre version `✅` · codé (2 novembre 2026)
+
+**Le besoin** (P4 §8, point 3). Une note `note{cible: X}` écrite dans la version de la tâche vise un nœud `X` né dans la version du code (un appel
+neuf) ; après `rewind_version` du code, `X` n'existe plus et rien ne le disait : `version_parts(tâche, note)` rend toujours `(cible, X)`.
+
+**Ce qui était vrai.** `version_compound_in` refusait (`NENode`) toute partie que le pli de la version lue n'avait pas : un fait de la tâche ne
+pouvait PAS viser un nœud de la version du code (deux piles). P4 §8 décrit donc un comportement souhaité, pas observé.
+
+**Décidé.** (1) `version_compound_in` accepte une partie qui vise un nœud né dans une AUTRE version ouverte à ids propres, s'il y vit encore
+(`node_alive`) ; un id qui n'existe nulle part reste refusé (`NENode`). (2) `version_parts_alive(v, fait) -> [(rôle, nœud, vivant)]` et
+`version_dead_parts(v, faits) -> [(fait, rôle, nœud)]` : une partie VIT si : pour un id d'une plage de version (D112 : la plage dit à quelle
+version il appartient), la version lue possède cette plage et son pli a le nœud, OU la version ouverte qui possède cette plage l'a encore dans
+son pli ; pour un id de la base, s'il est dans le pli ou la base. **Le pli de la version lue ne fait pas foi pour un id d'une autre plage** : y
+écrire `note{cible: X}` y a créé le MIROIR de `X` (sa table entrante dans le calque de la tâche), qui n'est pas `X` — la première version de
+`node_alive` s'y trompait. (3) `version_parts` ne change pas (il rend la partie telle qu'écrite) : c'est la lecture D159 qui dit la vie.
+
+**Cas concret** (T11.91). La version du code (ids propres) crée `appel_neuf`, gèle, crée `appel_ouvert` ; la tâche écrit `note_1{cible: f}` (la
+base), `note_2{cible: appel_ouvert}`, `note_3{cible: appel_neuf}`. `version_parts_alive(tâche, note_k)` : tout vit. `rewind_version(code)` : `note_2`
+→ `(cible, appel_ouvert, faux)`, `note_3` vit encore (l'étape gelée) ; `version_dead_parts(tâche, &[note_1, note_2, note_3])` = `[(note_2, cible,
+appel_ouvert)]`. `rewind_to(code, 0)` : `note_3` meurt ; `drop_version(code)` : les deux mortes, `note_1` vit. Une nouvelle version du code reprend
+la même plage (D112) mais n'a pas encore le nœud : la partie reste morte ; ses mêmes écritures redonnent les mêmes ids : ce qui est né à nouveau vit.
+`version_compound_in(tâche, …, {cible: appel_ouvert})` après le rembobinage → `NENode`.
+
+**Mesures** (T11.92). `version_dead_parts` de 10 faits : 4,2 à 4,5 µs (≈ 40 parties, deux versions à ids propres ouvertes).
