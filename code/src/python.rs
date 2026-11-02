@@ -11,6 +11,7 @@
 //! `Archives.open([chemins])`, des ids `int` 64 bits `base << 40 | id`, le vocabulaire accordé par le nom). `Takalaya.save` reste la
 //! seule écriture sur le disque.
 use crate::archive::{ArchivedView, Archives};
+use crate::lines::{GlobalLinesQuery, LinesQuery};
 use crate::memory::Skeleton;
 use crate::schema::{Prose, Rule, RuleSpec};
 use crate::walk::{self, Cursors, Frontier, Operation, Ordering3, Tree, Verdict};
@@ -284,6 +285,21 @@ fn vectors_to_py<'py>(py: Python<'py>, (matrix, mask): (Vec<f32>, Vec<bool>)) ->
         bytes.extend_from_slice(&value.to_le_bytes());
     }
     (PyBytes::new(py, &bytes), mask)
+}
+
+/// lines_to_py — Ce qu'elle fait (D150) : les trois tableaux de `NodeLines::pack` / `GlobalNodeLines::pack` en trois `bytes`.
+fn lines_to_py<'py>(py: Python<'py>, (lines, attributes, offsets): (Vec<u8>, Vec<u8>, Vec<u8>)) -> (Bound<'py, PyBytes>, Bound<'py, PyBytes>, Bound<'py, PyBytes>) {
+    (PyBytes::new(py, &lines), PyBytes::new(py, &attributes), PyBytes::new(py, &offsets))
+}
+
+/// pairs_to_py — Ce qu'elle fait (D151) : des paires `u32` en `bytes` (deux `uint32` par paire, `reshape(-1, 2)`).
+fn pairs_to_py<'py>(py: Python<'py>, pairs: &[(u32, u32)]) -> Bound<'py, PyBytes> {
+    let mut bytes = Vec::with_capacity(pairs.len() * 8);
+    for &(a, b) in pairs {
+        bytes.extend_from_slice(&a.to_le_bytes());
+        bytes.extend_from_slice(&b.to_le_bytes());
+    }
+    PyBytes::new(py, &bytes)
 }
 
 /// operation_to_py — Ce qu'elle fait (D149) : une opération du journal d'une version sur archive en dictionnaire Python : `{"op": "occurrence_in",
@@ -787,19 +803,88 @@ impl PyTakalaya {
     /// neighbors — Exemple (D148) : `m.neighbors([f], incoming=True)` rend `[(source, rôle, cible, famille)]` : les arêtes sortantes de
     /// `f` puis les entrantes (les `appel{fonction: f}`) ; `families=[S]` ne garde qu'une famille ; `limit` borne par nœud et par sens ;
     /// `version=v` lit à travers la version. Ce qu'elle fait : la façade (`neighbors_of`).
-    #[pyo3(signature = (nodes, families=None, limit=None, incoming=false, version=None))]
-    fn neighbors(&self, nodes: Vec<u32>, families: Option<Vec<u8>>, limit: Option<usize>, incoming: bool, version: Option<u32>) -> PyResult<Vec<(u32, u32, u32, u8)>> {
+    /// `within=calque` (D152) ne garde que les arêtes dont l'autre bout est dans le sous-arbre de ce calque ; `incoming_limit=k` (D153) au
+    /// plus k entrantes par nœud (les k premières par clé), `incoming_counts` dit combien il y en avait.
+    #[pyo3(signature = (nodes, families=None, limit=None, incoming=false, version=None, within=None, incoming_limit=None))]
+    #[allow(clippy::too_many_arguments)] // des mots-clés Python optionnels, pas des positions
+    fn neighbors(&self, nodes: Vec<u32>, families: Option<Vec<u8>>, limit: Option<usize>, incoming: bool, version: Option<u32>, within: Option<u32>, incoming_limit: Option<usize>) -> PyResult<Vec<(u32, u32, u32, u8)>> {
         Ok(match version {
-            Some(version) => self.0.version_neighbors(version, &nodes, families.as_deref(), limit, incoming)?,
-            None => self.0.neighbors(&nodes, families.as_deref(), limit, incoming),
+            Some(version) => self.0.version_neighbors_filtered(version, &nodes, families.as_deref(), limit, incoming, within, incoming_limit)?,
+            None => self.0.neighbors_filtered(&nodes, families.as_deref(), limit, incoming, within, incoming_limit),
         })
     }
     /// neighbors_packed — Exemple (D148) : les mêmes arêtes en `bytes` : 16 octets par arête, quatre `uint32` (source, rôle, cible,
     /// famille), à relire par `numpy.frombuffer(b, dtype=numpy.uint32).reshape(-1, 4)`. Ce qu'elle fait : `neighbors` puis `pack`.
-    #[pyo3(signature = (nodes, families=None, limit=None, incoming=false, version=None))]
-    fn neighbors_packed<'py>(&self, py: Python<'py>, nodes: Vec<u32>, families: Option<Vec<u8>>, limit: Option<usize>, incoming: bool, version: Option<u32>) -> PyResult<Bound<'py, PyBytes>> {
-        let neighbors = self.neighbors(nodes, families, limit, incoming, version)?;
+    #[pyo3(signature = (nodes, families=None, limit=None, incoming=false, version=None, within=None, incoming_limit=None))]
+    #[allow(clippy::too_many_arguments)] // des mots-clés Python optionnels, pas des positions
+    fn neighbors_packed<'py>(&self, py: Python<'py>, nodes: Vec<u32>, families: Option<Vec<u8>>, limit: Option<usize>, incoming: bool, version: Option<u32>, within: Option<u32>, incoming_limit: Option<usize>) -> PyResult<Bound<'py, PyBytes>> {
+        let neighbors = self.neighbors(nodes, families, limit, incoming, version, within, incoming_limit)?;
         Ok(PyBytes::new(py, &crate::neighbors::pack(&neighbors)))
+    }
+    /// incoming_counts — Exemple (D153) : `m.incoming_counts([f, len], families=[S])` rend `[5, 48213]` : le nombre d'entrées de la table
+    /// entrante de chaque nœud (toutes familles si rien), sans la parcourir ; comparé aux arêtes rendues sous `incoming_limit`, il dit s'il y a
+    /// eu coupe. Ce qu'elle fait : la façade.
+    #[pyo3(signature = (nodes, families=None))]
+    fn incoming_counts(&self, nodes: Vec<u32>, families: Option<Vec<u8>>) -> Vec<usize> {
+        self.0.incoming_counts(&nodes, families.as_deref())
+    }
+    /// node_lines — À quoi ça sert (D150) : la ligne de chaque nœud en un appel : `(lignes, attributs, offsets)`, trois `bytes` `uint32` :
+    /// `numpy.frombuffer(lignes, dtype=numpy.uint32).reshape(-1, 14)` — colonnes : id, type, drapeaux (1 existe, 2 calque, 4 composé,
+    /// 8 étendue, 16 profondeur ancrée, 32 retiré), parent, rôle (général), rang, profondeur, calque, nombre de parties, degré entrant, nœud du
+    /// nom, fichier, début, fin ; `frombuffer(attributs).reshape(-1, 2)` : (rôle, valeur) ; `frombuffer(offsets)` : N + 1, les attributs du nœud
+    /// k sont les paires `offsets[k]:offsets[k+1]`. `structure_roles` : les rôles qui font une partie (rien = tout rôle non réservé hors
+    /// attributs) ; `attribute_roles` : les attributs rendus ; `name_roles` : les rôles dont la valeur est le nom, par priorité ; `depth_type` :
+    /// le type depuis lequel la profondeur se compte (`fichier`). Exemple : `m.node_lines([f, appel], structure_roles=[fonction, argument,
+    /// corps], attribute_roles=[nom, contexte], name_roles=[nom], depth_type=fichier)`. Ce qu'elle fait : la façade, ou la version.
+    #[pyo3(signature = (nodes, structure_roles=None, attribute_roles=None, name_roles=None, depth_type=None, version=None))]
+    #[allow(clippy::too_many_arguments)] // des mots-clés Python optionnels, pas des positions
+    fn node_lines<'py>(&self, py: Python<'py>, nodes: Vec<u32>, structure_roles: Option<Vec<u32>>, attribute_roles: Option<Vec<u32>>, name_roles: Option<Vec<u32>>, depth_type: Option<u32>, version: Option<u32>) -> PyResult<(Bound<'py, PyBytes>, Bound<'py, PyBytes>, Bound<'py, PyBytes>)> {
+        let (attribute_roles, name_roles) = (attribute_roles.unwrap_or_default(), name_roles.unwrap_or_default());
+        let query = LinesQuery { structure_roles: structure_roles.as_deref(), attribute_roles: &attribute_roles, name_roles: &name_roles, depth_type };
+        let lines = match version {
+            Some(version) => self.0.version_node_lines(version, &nodes, &query)?,
+            None => self.0.node_lines(&nodes, &query),
+        };
+        Ok(lines_to_py(py, lines.pack()))
+    }
+    /// names — Exemple (D150) : `m.names([f, appel, x])` rend `["f", None, "x"]` : le nom de chaque nœud (celui de la colonne « nœud du nom »
+    /// de `node_lines`), en un appel. Ce qu'elle fait : `name` pour chaque id.
+    fn names(&self, nodes: Vec<u32>) -> Vec<Option<String>> {
+        nodes.iter().map(|&node_id| self.0.name(node_id).map(str::to_string)).collect()
+    }
+    /// name_keys — Exemple (D151) : `m.name_keys([arg, f], name_roles=[nom])` : la clé « même nom / même texte » de chaque nœud (l'empreinte du
+    /// texte de sa valeur de nom, sinon de son nom ; 0 sans nom) : deux nœuds de même clé portent le même nom. Ce qu'elle fait : la façade.
+    #[pyo3(signature = (nodes, name_roles=None))]
+    fn name_keys(&self, nodes: Vec<u32>, name_roles: Option<Vec<u32>>) -> Vec<u64> {
+        self.0.name_keys(&nodes, &name_roles.unwrap_or_default())
+    }
+    /// same_name_edges — Exemple (D151) : `m.same_name_edges([valeur_du_but], noeuds_du_fichier, name_roles=[nom, texte])` rend `[(a, b), …]` :
+    /// pour chaque a de A, les b de B qui portent le même nom ou le même texte ; `version=v` lit à travers la version. Ce qu'elle fait : la façade.
+    #[pyo3(signature = (nodes_a, nodes_b, name_roles=None, version=None))]
+    fn same_name_edges(&self, nodes_a: Vec<u32>, nodes_b: Vec<u32>, name_roles: Option<Vec<u32>>, version: Option<u32>) -> PyResult<Vec<(u32, u32)>> {
+        let name_roles = name_roles.unwrap_or_default();
+        Ok(match version {
+            Some(version) => self.0.version_same_name_edges(version, &nodes_a, &nodes_b, &name_roles)?,
+            None => self.0.same_name_edges(&nodes_a, &nodes_b, &name_roles),
+        })
+    }
+    /// same_name_edges_packed — Ce qu'elle fait (D151) : les mêmes paires en `bytes` (deux `uint32` par paire, `reshape(-1, 2)`).
+    #[pyo3(signature = (nodes_a, nodes_b, name_roles=None, version=None))]
+    fn same_name_edges_packed<'py>(&self, py: Python<'py>, nodes_a: Vec<u32>, nodes_b: Vec<u32>, name_roles: Option<Vec<u32>>, version: Option<u32>) -> PyResult<Bound<'py, PyBytes>> {
+        Ok(pairs_to_py(py, &self.same_name_edges(nodes_a, nodes_b, name_roles, version)?))
+    }
+    /// nodes_with_name — Exemple (D151) : `m.nodes_with_name("version", name_roles=[nom], within=fichier)` rend les nœuds du fichier qui portent
+    /// ce nom (les occurrences dont `attribut:nom` est « version », la variable `version` liée dans une portée), triés. Ce qu'elle fait : la façade.
+    #[pyo3(signature = (text, name_roles=None, within=None))]
+    fn nodes_with_name(&self, text: &str, name_roles: Option<Vec<u32>>, within: Option<u32>) -> Vec<u32> {
+        self.0.nodes_with_name(text, &name_roles.unwrap_or_default(), within)
+    }
+    /// form_place_values — Exemple (D154) : `m.form_place_values(index, key, 0, [contexte], k=5, sample=2000)` rend `([(self, 196), (os, 12)…],
+    /// 2000)` : les k feuilles les plus fréquentes à cette place parmi les composés de cette forme (les `sample` premiers par id, tous si rien), et
+    /// le nombre de composés lus. Ce qu'elle fait : la façade, avec l'index donné.
+    #[pyo3(signature = (index, key, place, fixed_roles, k=None, sample=None))]
+    fn form_place_values(&self, index: &PyFormIndex, key: u64, place: usize, fixed_roles: Vec<u32>, k: Option<usize>, sample: Option<usize>) -> (Vec<(u32, u32)>, usize) {
+        self.0.form_place_values(&index.0, key, place, &fixed_roles, k, sample)
     }
     /// vector_dimension — Exemple (D147) : `m.vector_dimension()` rend 128, ou `None` sur une base sans vecteurs. Ce qu'elle fait : la façade.
     fn vector_dimension(&self) -> Option<u32> {
@@ -1764,14 +1849,67 @@ impl PyArchive {
         py_exits(self.0.exits(node, limit))
     }
     /// neighbors — Ce qu'elle fait (D148) : le voisinage par lots lu dans le fichier mappé (voir `Takalaya.neighbors`).
-    #[pyo3(signature = (nodes, families=None, limit=None, incoming=false))]
-    fn neighbors(&self, nodes: Vec<u32>, families: Option<Vec<u8>>, limit: Option<usize>, incoming: bool) -> Vec<(u32, u32, u32, u8)> {
-        self.0.neighbors(&nodes, families.as_deref(), limit, incoming)
+    #[pyo3(signature = (nodes, families=None, limit=None, incoming=false, within=None, incoming_limit=None))]
+    fn neighbors(&self, nodes: Vec<u32>, families: Option<Vec<u8>>, limit: Option<usize>, incoming: bool, within: Option<u32>, incoming_limit: Option<usize>) -> Vec<(u32, u32, u32, u8)> {
+        self.0.neighbors_filtered(&nodes, families.as_deref(), limit, incoming, within, incoming_limit)
     }
-    /// neighbors_packed — Ce qu'elle fait (D148) : les mêmes arêtes en `bytes` (quatre `uint32` par arête).
-    #[pyo3(signature = (nodes, families=None, limit=None, incoming=false))]
-    fn neighbors_packed<'py>(&self, py: Python<'py>, nodes: Vec<u32>, families: Option<Vec<u8>>, limit: Option<usize>, incoming: bool) -> Bound<'py, PyBytes> {
-        PyBytes::new(py, &crate::neighbors::pack(&self.0.neighbors(&nodes, families.as_deref(), limit, incoming)))
+    /// neighbors_packed — Ce qu'elle fait (D148) : les mêmes arêtes en `bytes` (quatre `uint32` par arête) ; `within` (D152) et `incoming_limit`
+    /// (D153) comme sur `Takalaya`.
+    #[pyo3(signature = (nodes, families=None, limit=None, incoming=false, within=None, incoming_limit=None))]
+    #[allow(clippy::too_many_arguments)] // des mots-clés Python optionnels, pas des positions
+    fn neighbors_packed<'py>(&self, py: Python<'py>, nodes: Vec<u32>, families: Option<Vec<u8>>, limit: Option<usize>, incoming: bool, within: Option<u32>, incoming_limit: Option<usize>) -> Bound<'py, PyBytes> {
+        PyBytes::new(py, &crate::neighbors::pack(&self.0.neighbors_filtered(&nodes, families.as_deref(), limit, incoming, within, incoming_limit)))
+    }
+    /// incoming_counts — Ce qu'elle fait (D153) : le nombre d'entrées de la table entrante de chaque nœud (une recherche dichotomique par tranche).
+    #[pyo3(signature = (nodes, families=None))]
+    fn incoming_counts(&self, nodes: Vec<u32>, families: Option<Vec<u8>>) -> Vec<usize> {
+        self.0.incoming_counts(&nodes, families.as_deref())
+    }
+    /// node_lines — Ce qu'elle fait (D150) : les lignes de nœuds lues dans le fichier mappé (`(lignes, attributs, offsets)`, voir `Takalaya.node_lines`) ;
+    /// `version=v` : à travers une version posée sur l'archive (D149).
+    #[pyo3(signature = (nodes, structure_roles=None, attribute_roles=None, name_roles=None, depth_type=None, version=None))]
+    #[allow(clippy::too_many_arguments)] // des mots-clés Python optionnels, pas des positions
+    fn node_lines<'py>(&self, py: Python<'py>, nodes: Vec<u32>, structure_roles: Option<Vec<u32>>, attribute_roles: Option<Vec<u32>>, name_roles: Option<Vec<u32>>, depth_type: Option<u32>, version: Option<u32>) -> PyResult<(Bound<'py, PyBytes>, Bound<'py, PyBytes>, Bound<'py, PyBytes>)> {
+        let (attribute_roles, name_roles) = (attribute_roles.unwrap_or_default(), name_roles.unwrap_or_default());
+        let query = LinesQuery { structure_roles: structure_roles.as_deref(), attribute_roles: &attribute_roles, name_roles: &name_roles, depth_type };
+        let lines = match version {
+            Some(version) => self.0.version_node_lines(version, &nodes, &query)?,
+            None => self.0.node_lines(&nodes, &query),
+        };
+        Ok(lines_to_py(py, lines.pack()))
+    }
+    /// names — Ce qu'elle fait (D150) : le nom de chaque nœud, en un appel.
+    fn names(&self, nodes: Vec<u32>) -> Vec<Option<String>> {
+        nodes.iter().map(|&node_id| self.0.name(node_id).map(str::to_string)).collect()
+    }
+    /// name_keys — Ce qu'elle fait (D151) : la clé « même nom / même texte » de chaque nœud.
+    #[pyo3(signature = (nodes, name_roles=None))]
+    fn name_keys(&self, nodes: Vec<u32>, name_roles: Option<Vec<u32>>) -> Vec<u64> {
+        self.0.name_keys(&nodes, &name_roles.unwrap_or_default())
+    }
+    /// same_name_edges — Ce qu'elle fait (D151) : les paires (a, b) de même nom ou même texte ; `version=v` à travers une version sur l'archive.
+    #[pyo3(signature = (nodes_a, nodes_b, name_roles=None, version=None))]
+    fn same_name_edges(&self, nodes_a: Vec<u32>, nodes_b: Vec<u32>, name_roles: Option<Vec<u32>>, version: Option<u32>) -> PyResult<Vec<(u32, u32)>> {
+        let name_roles = name_roles.unwrap_or_default();
+        Ok(match version {
+            Some(version) => self.0.version_same_name_edges(version, &nodes_a, &nodes_b, &name_roles)?,
+            None => self.0.same_name_edges(&nodes_a, &nodes_b, &name_roles),
+        })
+    }
+    /// same_name_edges_packed — Ce qu'elle fait (D151) : les mêmes paires en `bytes` (deux `uint32` par paire).
+    #[pyo3(signature = (nodes_a, nodes_b, name_roles=None, version=None))]
+    fn same_name_edges_packed<'py>(&self, py: Python<'py>, nodes_a: Vec<u32>, nodes_b: Vec<u32>, name_roles: Option<Vec<u32>>, version: Option<u32>) -> PyResult<Bound<'py, PyBytes>> {
+        Ok(pairs_to_py(py, &self.same_name_edges(nodes_a, nodes_b, name_roles, version)?))
+    }
+    /// nodes_with_name — Ce qu'elle fait (D151) : les nœuds qui portent ce texte, dans le sous-arbre donné.
+    #[pyo3(signature = (text, name_roles=None, within=None))]
+    fn nodes_with_name(&self, text: &str, name_roles: Option<Vec<u32>>, within: Option<u32>) -> Vec<u32> {
+        self.0.nodes_with_name(text, &name_roles.unwrap_or_default(), within)
+    }
+    /// form_place_values — Ce qu'elle fait (D154) : les k feuilles les plus fréquentes à une place d'une forme, avec un `FormIndex` de cette base.
+    #[pyo3(signature = (index, key, place, fixed_roles, k=None, sample=None))]
+    fn form_place_values(&self, index: &PyFormIndex, key: u64, place: usize, fixed_roles: Vec<u32>, k: Option<usize>, sample: Option<usize>) -> (Vec<(u32, u32)>, usize) {
+        self.0.form_place_values(&index.0, key, place, &fixed_roles, k, sample)
     }
     /// vectors_path — Exemple (D147) : `"…/code-stdlib.rkyv.vecteurs"`. Ce qu'elle fait : le chemin du fichier de vecteurs de l'archive.
     fn vectors_path(&self) -> String {
@@ -1936,9 +2074,10 @@ impl PyArchive {
     fn version_exits(&self, version: u32, node: u32, limit: Option<usize>) -> PyResult<PyExits> {
         Ok(py_exits(self.0.version_exits(version, node, limit)?))
     }
-    #[pyo3(signature = (version, nodes, families=None, limit=None, incoming=false))]
-    fn version_neighbors(&self, version: u32, nodes: Vec<u32>, families: Option<Vec<u8>>, limit: Option<usize>, incoming: bool) -> PyResult<Vec<(u32, u32, u32, u8)>> {
-        Ok(self.0.version_neighbors(version, &nodes, families.as_deref(), limit, incoming)?)
+    #[pyo3(signature = (version, nodes, families=None, limit=None, incoming=false, within=None, incoming_limit=None))]
+    #[allow(clippy::too_many_arguments)] // des mots-clés Python optionnels, pas des positions
+    fn version_neighbors(&self, version: u32, nodes: Vec<u32>, families: Option<Vec<u8>>, limit: Option<usize>, incoming: bool, within: Option<u32>, incoming_limit: Option<usize>) -> PyResult<Vec<(u32, u32, u32, u8)>> {
+        Ok(self.0.version_neighbors_filtered(version, &nodes, families.as_deref(), limit, incoming, within, incoming_limit)?)
     }
     /// render_node — Exemple (D133, D149) : `a.render_node(n)` : le texte d'un nœud tel que l'archive le garde ; `a.render_node(n, v)` : tel
     /// que la version `v` le voit (ses remplacements, ses textes). Ce qu'elle fait : l'archive.
@@ -2297,14 +2436,47 @@ impl PyArchives {
     }
     /// neighbors — Ce qu'elle fait (D148) : le voisinage par lots en ids globaux (les rôles du vocabulaire accordés par le nom ; un rôle de
     /// schéma garde l'id de sa base, D137).
-    #[pyo3(signature = (nodes, families=None, limit=None, incoming=false))]
-    fn neighbors(&self, nodes: Vec<u64>, families: Option<Vec<u8>>, limit: Option<usize>, incoming: bool) -> Vec<(u64, u64, u64, u8)> {
-        self.0.neighbors(&nodes, families.as_deref(), limit, incoming)
+    #[pyo3(signature = (nodes, families=None, limit=None, incoming=false, within=None, incoming_limit=None))]
+    fn neighbors(&self, nodes: Vec<u64>, families: Option<Vec<u8>>, limit: Option<usize>, incoming: bool, within: Option<u64>, incoming_limit: Option<usize>) -> Vec<(u64, u64, u64, u8)> {
+        self.0.neighbors_filtered(&nodes, families.as_deref(), limit, incoming, within, incoming_limit)
     }
-    /// neighbors_packed — Ce qu'elle fait (D148) : les mêmes arêtes en `bytes` : 32 octets par arête, quatre `uint64`.
-    #[pyo3(signature = (nodes, families=None, limit=None, incoming=false))]
-    fn neighbors_packed<'py>(&self, py: Python<'py>, nodes: Vec<u64>, families: Option<Vec<u8>>, limit: Option<usize>, incoming: bool) -> Bound<'py, PyBytes> {
-        PyBytes::new(py, &crate::neighbors::pack_global(&self.0.neighbors(&nodes, families.as_deref(), limit, incoming)))
+    /// neighbors_packed — Ce qu'elle fait (D148) : les mêmes arêtes en `bytes` : 32 octets par arête, quatre `uint64` ; `within` (un id global :
+    /// seuls les nœuds de sa base peuvent y être) et `incoming_limit` comme sur `Takalaya` (D152, D153).
+    #[pyo3(signature = (nodes, families=None, limit=None, incoming=false, within=None, incoming_limit=None))]
+    #[allow(clippy::too_many_arguments)] // des mots-clés Python optionnels, pas des positions
+    fn neighbors_packed<'py>(&self, py: Python<'py>, nodes: Vec<u64>, families: Option<Vec<u8>>, limit: Option<usize>, incoming: bool, within: Option<u64>, incoming_limit: Option<usize>) -> Bound<'py, PyBytes> {
+        PyBytes::new(py, &crate::neighbors::pack_global(&self.0.neighbors_filtered(&nodes, families.as_deref(), limit, incoming, within, incoming_limit)))
+    }
+    /// incoming_counts — Ce qu'elle fait (D153) : le compte entrant de chaque id global, dans sa base.
+    #[pyo3(signature = (nodes, families=None))]
+    fn incoming_counts(&self, nodes: Vec<u64>, families: Option<Vec<u8>>) -> Vec<usize> {
+        self.0.incoming_counts(&nodes, families.as_deref())
+    }
+    /// node_lines — Ce qu'elle fait (D150) : les lignes d'ids globaux : `(lignes, attributs, offsets)` en `uint64`, `uint64`, `uint32` ; les rôles
+    /// et le type de la requête sont des ids globaux, traduits par le nom dans chaque base (D137).
+    #[pyo3(signature = (nodes, structure_roles=None, attribute_roles=None, name_roles=None, depth_type=None))]
+    fn node_lines<'py>(&self, py: Python<'py>, nodes: Vec<u64>, structure_roles: Option<Vec<u64>>, attribute_roles: Option<Vec<u64>>, name_roles: Option<Vec<u64>>, depth_type: Option<u64>) -> (Bound<'py, PyBytes>, Bound<'py, PyBytes>, Bound<'py, PyBytes>) {
+        let query = GlobalLinesQuery { structure_roles, attribute_roles: attribute_roles.unwrap_or_default(), name_roles: name_roles.unwrap_or_default(), depth_type };
+        lines_to_py(py, self.0.node_lines(&nodes, &query).pack())
+    }
+    /// names — Ce qu'elle fait (D150) : le nom de chaque id global.
+    fn names(&self, nodes: Vec<u64>) -> Vec<Option<String>> {
+        nodes.iter().map(|&global_id| self.0.name(global_id).map(str::to_string)).collect()
+    }
+    /// name_keys — Ce qu'elle fait (D151) : la clé de nom de chaque id global (l'empreinte du texte : la même d'une base à l'autre).
+    #[pyo3(signature = (nodes, name_roles=None))]
+    fn name_keys(&self, nodes: Vec<u64>, name_roles: Option<Vec<u64>>) -> Vec<u64> {
+        self.0.name_keys(&nodes, &name_roles.unwrap_or_default())
+    }
+    /// same_name_edges — Ce qu'elle fait (D151) : les paires (a, b) de même nom ou même texte, à travers les bases.
+    #[pyo3(signature = (nodes_a, nodes_b, name_roles=None))]
+    fn same_name_edges(&self, nodes_a: Vec<u64>, nodes_b: Vec<u64>, name_roles: Option<Vec<u64>>) -> Vec<(u64, u64)> {
+        self.0.same_name_edges(&nodes_a, &nodes_b, &name_roles.unwrap_or_default())
+    }
+    /// nodes_with_name — Ce qu'elle fait (D151) : les nœuds qui portent ce texte, dans chaque base (ou la base de `within`), en ids globaux.
+    #[pyo3(signature = (text, name_roles=None, within=None))]
+    fn nodes_with_name(&self, text: &str, name_roles: Option<Vec<u64>>, within: Option<u64>) -> Vec<u64> {
+        self.0.nodes_with_name(text, &name_roles.unwrap_or_default(), within)
     }
     /// vector_dimension — Ce qu'elle fait (D147) : d de la première base qui a des vecteurs.
     fn vector_dimension(&self) -> Option<u32> {

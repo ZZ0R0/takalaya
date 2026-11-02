@@ -9,7 +9,8 @@ D60 : `test_archive` lit une base sauvée sans la charger (`Archive`) et deux ba
 Construire le module :  cargo build --release --features python && cp target/release/libtakalaya.so tests/python/takalaya.so
 Lancer :                python3 tests/python/test_takalaya.py
 D137–D141 : `test_lectures_archive_code` (1er novembre 2026) — les lectures de calque sur `Archives`, les formes, `search_words`,
-`parts_ordered`, `in_calque_many`.
+`parts_ordered`, `in_calque_many`. D150–D154 : `test_lectures_calque` (2 novembre 2026) — `node_lines`, `same_name_edges`, `neighbors(within=,
+incoming_limit=)`, `incoming_counts`, `form_place_values`.
 """
 import sys, os, tempfile
 sys.path.insert(0, os.path.dirname(__file__))
@@ -857,4 +858,86 @@ def test_versions_sur_archive():
     del a
     os.remove(p)
 
-for t in (t10_01, t10_02, t10_03, t10_04_scope, t10_05_walk, t10_10, test_archive, test_calques, test_occurrences_et_portee, test_regles_recette, test_rendu, test_ecritures_par_lots, test_ecriture_par_lots_nommes, test_gil_relache, test_reflexion, test_lectures_plan2, test_lectures_archive_code, test_vecteurs_voisinage, test_versions_sur_archive): t(); print(t.__name__, "ok")
+def test_lectures_calque():
+    """D150 à D154 à travers le pont (2 novembre 2026, les lectures du calque de travail demandées par F2 et F4) : `node_lines` (trois `bytes`
+    pour numpy), `names`, `name_keys` / `same_name_edges` / `nodes_with_name`, `neighbors(…, within=, incoming_limit=)` et `incoming_counts`,
+    `form_place_values` ; sur `Takalaya`, à travers une version, sur `Archive` (et une version sur l'archive) et sur `Archives`."""
+    import struct
+    S, T_ = FAMILIES["structure"], FAMILIES["stats"]
+    def base(inverse):
+        m = tk.Takalaya("en", **FAMILIES)
+        s = m.declare_schema("schéma:python")
+        types, roles = ["projet", "fichier", "fonction", "nom", "appel"], ["attribut:nom", "attribut:contexte", "fonction", "argument", "corps"]
+        for n in (reversed(types) if inverse else types): m.declare_type(s, n)
+        for n in (reversed(roles) if inverse else roles): m.declare_role(s, n)
+        T = {n: m.resolve_name_as("vocabulaire", n, s, m.vocabulary_id("type")) for n in types}
+        R = {n: m.resolve_name_as("vocabulaire", n, s, m.vocabulary_id("rôle")) for n in roles}
+        arg1, corps1 = m.ranked_role(R["argument"], 1), m.ranked_role(R["corps"], 1)
+        projet = m.create_calque(None, T["projet"], "projet"); a_py = m.create_calque(projet, T["fichier"], "a.py"); b_py = m.create_calque(projet, T["fichier"], "b.py")
+        texte = "def f(x):\n    return x\nf(x)\nf(x)\nf(x)\n"; m.set_source(a_py, texte); m.set_source(b_py, "f(x)\n")
+        f = m.create_calque(a_py, T["fonction"], "f"); m.set_span(f, a_py, 0, texte.index("f(x)\n")); m.denote_in_calque(a_py, "f", f)
+        lecture, x = m.intern("lecture"), m.intern("x")
+        x_read = m.occurrence_in(f, T["nom"], [(R["attribut:nom"], x), (R["attribut:contexte"], lecture)], a_py, 21, 22); m.accumulate(f, corps1, x_read, 1)
+        appels, args = [], []
+        for fichier, debut in [(a_py, i) for i in range(len(texte)) if texte.startswith("f(x)\n", i)] + [(b_py, 0)]:
+            arg = m.occurrence_in(fichier, T["nom"], [(R["attribut:nom"], x), (R["attribut:contexte"], lecture)], fichier, debut + 2, debut + 3)
+            appels.append(m.occurrence_in(fichier, T["appel"], [(R["fonction"], f), (arg1, arg)], fichier, debut, debut + 4)); args.append(arg)
+        return m, dict(s=s, T=T, R=R, arg1=arg1, corps1=corps1, projet=projet, a_py=a_py, b_py=b_py, f=f, x=x, lecture=lecture, x_read=x_read, appels=appels, args=args)
+    m, n = base(False); T, R = n["T"], n["R"]
+    structure, attributs, noms = [R["fonction"], R["argument"], R["corps"]], [R["attribut:nom"], R["attribut:contexte"]], [R["attribut:nom"]]
+    q = dict(structure_roles=structure, attribute_roles=attributs, name_roles=noms, depth_type=T["fichier"])
+    # D150 : les lignes, en trois bytes uint32
+    ids = [n["f"], n["appels"][0], n["args"][0], n["x_read"], n["a_py"], 999999]
+    lignes, attrs, offsets = m.node_lines(ids, **q)
+    L = [struct.unpack("<14I", lignes[k * 56:(k + 1) * 56]) for k in range(len(ids))]
+    assert len(lignes) == 6 * 56 and len(offsets) == 7 * 4 and struct.unpack("<7I", offsets) == (0, 0, 0, 2, 4, 4, 4)
+    f_ = L[0]; assert f_[0] == n["f"] and f_[1] == T["fonction"] and f_[2] == 1 | 2 | 8 | 16 and f_[3:6] == (n["a_py"], m.vocabulary_id("dans"), 0) and f_[6:9] == (1, n["a_py"], 1) and f_[10:14] == (n["f"], n["a_py"], 0, 23)
+    appel = L[1]; assert appel[1] == T["appel"] and appel[2] == 1 | 4 | 8 | 16 and appel[3:6] == (0, 0, 0) and appel[6:9] == (1, n["a_py"], 2) and appel[10] == 0
+    arg = L[2]; assert arg[1] == T["nom"] and arg[3:6] == (n["appels"][0], R["argument"], 1) and arg[6:9] == (1, n["a_py"], 0) and arg[10] == n["x"]
+    A = struct.unpack("<8I", attrs); assert sorted(A[0:4:2]) == sorted([R["attribut:nom"], R["attribut:contexte"]]) and set(A[1:4:2]) == {n["x"], n["lecture"]} and A[4:8] == A[0:4]
+    assert L[3][3:6] == (n["f"], R["corps"], 1) and L[3][6] == 2 and L[4][6] == 0 and L[4][3] == n["projet"] and L[5] == (999999,) + (0,) * 13
+    assert m.names([n["f"], n["appels"][0], n["x"]]) == ["f", None, "x"]
+    # D151 : clés, arêtes, nœuds d'un nom
+    k = m.name_keys([n["args"][0], n["x_read"], n["x"], n["f"], n["appels"][0]], name_roles=noms)
+    assert k[0] == k[1] == k[2] != 0 and k[3] not in (0, k[0]) and k[4] == 0
+    assert m.same_name_edges([n["args"][0], n["f"]], [n["x_read"], n["appels"][0], n["args"][1]], name_roles=noms) == [(n["args"][0], n["x_read"]), (n["args"][0], n["args"][1])]
+    assert struct.unpack("<4I", m.same_name_edges_packed([n["args"][0]], [n["x_read"], n["args"][1]], name_roles=noms)) == (n["args"][0], n["x_read"], n["args"][0], n["args"][1])
+    assert m.nodes_with_name("x", name_roles=noms, within=n["a_py"]) == sorted([n["x_read"]] + n["args"][:3]) and m.nodes_with_name("f", name_roles=noms) == [n["f"]] and m.nodes_with_name("zzz") == []
+    # D152, D153 : neighbors filtré par un sous-arbre, borné sur les entrantes ; les comptes
+    tout = m.neighbors([n["f"]], families=[S], incoming=True); assert len(tout) == 5
+    assert m.neighbors([n["f"]], families=[S], incoming=True, within=n["a_py"]) == tout[:4] and m.neighbors([n["f"]], families=[S], incoming=True, within=n["b_py"]) == [(n["appels"][3], R["fonction"], n["f"], S)]
+    assert m.neighbors([n["f"]], families=[S], incoming=True, incoming_limit=2) == tout[:2] and len(m.neighbors_packed([n["f"]], families=[S], incoming=True, incoming_limit=2)) == 32
+    assert m.incoming_counts([n["f"], 999999], families=[S]) == [5, 0] and m.incoming_counts([n["f"]], families=[T_]) == [0]
+    # D154 : la valeur la plus fréquente à la place 0 de la forme des appels
+    idx = m.form_index([R["attribut:contexte"]]); key = idx.key_of(n["appels"][0])
+    assert m.form_place_values(idx, key, 0, [R["attribut:contexte"]], k=3) == ([(n["x"], 4)], 4) and m.form_place_values(idx, key, 1, [R["attribut:contexte"]]) == ([], 4)
+    # une version : un composé retiré n'a plus de partie, n'est plus le parent de son argument, ne paraît plus dans les arêtes
+    v = m.open_version(n["a_py"]); m.version_retire(v, n["appels"][0])
+    lv, _, _ = m.node_lines([n["appels"][0], n["args"][0]], version=v, **q); Lv = [struct.unpack("<14I", lv[k * 56:(k + 1) * 56]) for k in range(2)]
+    assert Lv[0][2] & 32 and Lv[0][8] == 0 and Lv[1][3] == 0 and m.neighbors([n["f"]], families=[S], incoming=True, version=v, within=n["a_py"]) == [tout[0]] + tout[2:4]
+    neuf = m.version_occurrence_in(v, n["a_py"], T["nom"], [(R["attribut:nom"], n["x"]), (R["attribut:contexte"], n["lecture"])])
+    assert m.same_name_edges([neuf], [n["args"][1]], name_roles=noms, version=v) == [(neuf, n["args"][1])] and m.same_name_edges([neuf], [n["args"][1]], name_roles=noms) == []
+    m.drop_version(v)
+    # l'archive : les mêmes réponses ; une version sur l'archive
+    p = os.path.join(tempfile.gettempdir(), f"takalaya_py_calque_{os.getpid()}.rkyv"); m.save(p)
+    m2, n2 = base(True); p2 = os.path.join(tempfile.gettempdir(), f"takalaya_py_calque2_{os.getpid()}.rkyv"); m2.save(p2)
+    a = tk.Archive.open(p); tous = list(range(1, m.allocated()))
+    assert a.node_lines(tous, **q) == m.node_lines(tous, **q) and a.names(ids) == m.names(ids) and a.name_keys(tous, name_roles=noms) == m.name_keys(tous, name_roles=noms)
+    assert a.same_name_edges(tous, tous, name_roles=noms) == m.same_name_edges(tous, tous, name_roles=noms) and a.nodes_with_name("x", name_roles=noms, within=n["a_py"]) == m.nodes_with_name("x", name_roles=noms, within=n["a_py"])
+    assert a.neighbors([n["f"]], families=[S], incoming=True, within=n["a_py"]) == tout[:4] and a.neighbors_packed([n["f"]], families=[S], incoming=True, incoming_limit=2) == m.neighbors_packed([n["f"]], families=[S], incoming=True, incoming_limit=2)
+    assert a.incoming_counts(tous) == m.incoming_counts(tous) and a.form_place_values(a.form_index([R["attribut:contexte"]]), key, 0, [R["attribut:contexte"]]) == ([(n["x"], 4)], 4)
+    av = a.open_version(n["a_py"]); a.version_retire(av, n["appels"][0])
+    assert a.node_lines([n["appels"][0]], version=av, **q)[0] == lv[:56] and a.version_neighbors(av, [n["f"]], families=[S], incoming=True, within=n["a_py"]) == [tout[0]] + tout[2:4]
+    a.drop_version(av)
+    # deux archives : la requête en ids globaux de la base 0, traduite par le nom dans la base 1 ; la clé de nom est l'empreinte du texte
+    b = tk.Archives.open([p, p2]); g = lambda i: tk.Archives.compose(1, i)
+    gl, ga, go = b.node_lines([g(n2["args"][0]), n["f"]], **q); G = struct.unpack("<28Q", gl)
+    assert G[0] == g(n2["args"][0]) and b.name(G[1]) == "nom" and G[3] == g(n2["appels"][0]) and b.name(G[4]) == "argument" and G[5:9] == (1, 1, g(n2["a_py"]), 0) and G[10] == g(n2["x"])
+    assert G[14] == n["f"] and G[17] == n["a_py"] and struct.unpack("<3I", go) == (0, 2, 2) and len(ga) == 32
+    assert b.same_name_edges([g(n2["args"][0])], [n["args"][0], n["f"]], name_roles=noms) == [(g(n2["args"][0]), n["args"][0])] and b.name_keys([g(n2["f"]), n["f"]], name_roles=noms)[0] == b.name_keys([g(n2["f"]), n["f"]], name_roles=noms)[1]
+    assert b.neighbors([g(n2["f"])], families=[S], incoming=True, within=g(n2["b_py"])) == [(g(n2["appels"][3]), g(n2["R"]["fonction"]), g(n2["f"]), S)] and b.incoming_counts([g(n2["f"]), n["f"]], families=[S]) == [5, 5]
+    assert sorted(b.nodes_with_name("f", name_roles=noms)) == [n["f"], g(n2["f"])] and b.names([g(n2["f"]), 999999]) == ["f", None]
+    del a, b
+    for chemin in (p, p2): os.remove(chemin)
+
+for t in (t10_01, t10_02, t10_03, t10_04_scope, t10_05_walk, t10_10, test_archive, test_calques, test_occurrences_et_portee, test_regles_recette, test_rendu, test_ecritures_par_lots, test_ecriture_par_lots_nommes, test_gil_relache, test_reflexion, test_lectures_plan2, test_lectures_archive_code, test_vecteurs_voisinage, test_versions_sur_archive, test_lectures_calque): t(); print(t.__name__, "ok")
