@@ -734,6 +734,20 @@ version, par `Read::edges_out` / `edges_in` (nouvelles méthodes du trait) ; `pa
 Tests T11.76 à T11.78 (`tests/vecteurs_voisinage.rs`), T11.79, T11.80 (`tests/archive_versions.rs`) ; Python `test_vecteurs_voisinage`,
 `test_versions_sur_archive`. Le format `.rkyv` ne change pas : les archives existantes se lisent telles quelles, avec ou sans fichier de vecteurs.
 
+## Pas 24 — Les lectures du calque de travail demandées par F2 et F4 (D150 à D154, 2 novembre 2026, matin)
+
+La commande des rapports F2 (§8) et F4 (§7) du plan de fusion de Cortex. `src/lines.rs` (neuf) : **D150** `node_lines(ids, requête)` — la
+ligne de chaque nœud (type, drapeaux, parent de structure, rôle général et rang, profondeur depuis un type, calque, nombre de parties, degré
+entrant, nœud du nom, étendue, attributs) en tableaux plats pour numpy, sur les trois classes et à travers une version ; **D151** la clé
+« même nom / même texte » (l'empreinte du texte de la valeur de nom), `same_name_edges(A, B)`, `nodes_with_name(texte, within)` ; **D154**
+`form_place_values` (la feuille la plus fréquente à une place d'une forme, par le `FormIndex`). `src/neighbors.rs` : **D152**
+`neighbors_filtered(…, within)` (le sous-arbre, `Subtree` avec les étendues en raccourci), **D153** `incoming_limit` (les k premières entrantes
+par `Read::edges_in_visit`, arrêté) et `incoming_counts` (`Read::in_slices`, par recherche dichotomique sur l'archive). Le trait `Read` gagne
+`exists`, `in_degree`, `edges_in_visit`, `in_slices`, `first_source_of_family`, `span` ; `Names` gagne `notion_of`, `scoped_nodes_of` ;
+`calque::parent` et `has_edge` sur l'archive n'allouent plus. Tests T11.81 à T11.86 (`tests/lectures_calque.rs`), Python `test_lectures_calque`.
+Mesures sur `code-stdlib.rkyv` : `node_lines` 2 000 nœuds 1,15 ms (dist) à 1,67 ms (release, machine chargée ; cible < 1 ms non tenue),
+`same_name_edges` 500 × 500 0,27 ms, 16 entrantes d'un natif à 10 540 entrantes 1,3 µs. Le format `.rkyv` ne change pas.
+
 ---
 
 ## Fin d'étape

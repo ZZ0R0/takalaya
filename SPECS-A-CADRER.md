@@ -3683,3 +3683,159 @@ par `Takalaya::load` + `version_*` donnent le même `render_source` ; le fichier
 `code-stdlib.rkyv`, 1 004 502 ids) : ouverture de l'archive 21 µs, `open_version` 208 ns, première occurrence 5,7 ms puis 192 µs par
 occurrence (les règles rerésolues à travers le pli), `version_visible_names` 81 ms la première fois (l'index de portée) puis 162 µs,
 `version_neighbors` de 200 fonctions (4 509 arêtes) 0,9 ms, `rewind_version` 31 µs.
+
+# 26. Les lectures du calque de travail demandées par F2 et F4 (2 novembre 2026, matin) — D150 à D154
+
+Source : `../docs/rapports-agents/2026-11-02-plan-fusion-f2-commits.md` §8, `2026-11-01-plan-fusion-f0-f2-propagation.md` §5,
+`2026-11-02-plan-fusion-f4-copie-trous.md` §7 (les agents F2 et F4 du plan de fusion). Le consommateur : `poc/pilote/code_graphe.py`
+(`EtatGraphe.ligne_de_noeud`, `VoisinageTakalaya`) et `poc/pilote/code_trous.py` (`_lire`). Code : `src/lines.rs` (neuf : D150, D151, D154),
+`src/neighbors.rs` (`neighbors_filtered`, `Subtree`, `incoming_counts` : D152, D153), `src/layer.rs` (`Read::exists`, `in_degree`,
+`edges_in_visit`, `in_slices`, `first_source_of_family`, `span`), `src/form.rs` (`Names::notion_of`, `scoped_nodes_of`), `src/archive.rs`,
+`src/memory/archived.rs` (`in_slices` par recherche dichotomique, `first_link`, `first_source`, `in_visit`), `src/calque.rs`
+(`parent` sans allocation), `src/archive_version.rs`, `src/python.rs`. Tests T11.81 à T11.86 (`tests/lectures_calque.rs`),
+`test_lectures_calque` (Python). Le format `.rkyv` ne change pas : `code-stdlib.rkyv` et `2wiki-contextes.rkyv` se lisent telles quelles.
+
+## D150 — La ligne d'un nœud en un appel : `node_lines(ids, requête)` `✅` · codé (2 novembre 2026)
+
+**Le manque.** Pour construire le calque de travail d'un pas, `code_graphe.py` relisait chaque nœud par six à douze appels Python
+(`Etat.lu` : `est_calque`, `type_de`, `nombre_d_appelants`, `nom_de`, `parties`, `court`, puis `role_structurel`, `profondeur`) : 47 à 56 %
+du coût d'un pas de 10 à 20 ms sur les vrais fichiers (F2 §8), 4 ms par trou dont la moitié en `type_de` / `name` (F4 §7).
+
+**Décidé.** `node_lines(ids, &LinesQuery { structure_roles, attribute_roles, name_roles, depth_type })` rend, pour N nœuds dans l'ordre
+donné, N lignes de 14 entiers `u32` (`lines`), les attributs en paires (rôle, valeur) dans `attributes` et N + 1 `offsets` ; la forme compacte
+`pack()` donne trois `bytes` pour numpy (`frombuffer(...).reshape(-1, 14)`, `reshape(-1, 2)`). Les champs (`F_*`) : l'id ; le **type**
+(l'entrée de schéma : `type→` direct, sinon la tête si elle est un type de schéma, sinon le type de la tête) ; les **drapeaux** (1 existe,
+2 calque, 4 composé, 8 étendue, 16 profondeur ancrée, 32 retiré) ; le **parent de structure**, le **rôle général** sous lui et le **rang**
+(un calque → son calque par `dans` ; sinon la première tranche entrante, familles structure puis comptée, dont le rôle est de structure, et
+sa première source vivante — un composé retiré est sauté) ; la **profondeur** (le nombre de pas de `calque::parent` jusqu'au plus proche
+ancêtre du type `depth_type`, 0 pour un nœud de ce type ; sans type, jusqu'à la racine) ; le **calque** (`dans`) ; le **nombre de parties**
+(les arêtes sortantes de compte positif, familles structure et comptée, dont le rôle est dans `structure_roles` — rien = tout rôle non
+réservé hors attributs — et dont la cible n'est pas un type de schéma : la projection D44 `nom →cible#1→ affectation` n'est pas une partie ;
+un composé retiré n'a aucune partie) ; le **degré entrant** (la longueur de la table entrante, toutes familles, sans la parcourir : un natif
+en a des dizaines de milliers) ; le **nœud du nom** (la valeur du premier rôle de `name_roles` par priorité — `attribut:nom`, puis
+`attribut:texte` —, sinon le nœud lui-même s'il a un nom, sinon 0 ; les textes se lisent ensuite par `names(ids)` en un appel) ;
+l'**étendue** (fichier, début, fin). Un id inconnu rend une ligne à 0 (l'id gardé). Les rôles de la requête sont pris tels quels ou par leur
+général (`argument#2` compte pour `argument`). Sur `Takalaya` (`node_lines`, `version_node_lines`), `Archive` (`node_lines`,
+`version_node_lines` sur une version D149), `Archives` (`node_lines(ids globaux, GlobalLinesQuery)` : les rôles et le type de la requête sont
+globaux, traduits par le nom dans chaque base, D137 ; les champs qui sont des nœuds sont globalisés ; `u64`). Pour tenir le coût : `Read`
+gagne `exists`, `in_degree` (O(1) sur la base et l'archive), `in_slices` (les tranches (famille, rôle, taille) de la table entrante — par
+recherche dichotomique sur l'archive : une table de 10 000 entrées sur dix rôles se résume en dix recherches), `first_source_of_family` ;
+une requête garde en mémo, par rôle, son général, son rang et ses appartenances (`RoleInfo`, un tableau indexé par id pour les petits ids),
+et par nœud « est-ce un type de schéma ? », le type d'une tête, la profondeur d'un calque.
+
+**Cas concret** (T11.81, la fixture : `f` définie dans `a.py`, appelée trois fois dans `a.py`, une fois dans `b.py`). `node_lines([f, appel_1,
+argument_1, x_read, a.py, projet, 999 999, x], {structure: [fonction, argument, corps], attributs: [attribut:nom, attribut:contexte], noms:
+[attribut:nom], profondeur depuis fichier})` : `f` → type `fonction`, drapeaux exists | calque | étendue | ancrée, parent `a.py` par `dans`,
+profondeur 1, 1 partie (`corps#1 → x_read` ; la projection `f →fonction→ appel` ne compte pas), degré entrant 5, nom `f`, étendue (a.py, 0,
+23), aucun attribut ; l'appel → type `appel`, exists | composé, parent 0 (au premier niveau du fichier), 2 parties (`fonction → f`, un calque, et
+`argument#1`), nom 0 ; l'argument → type `nom`, parent l'appel par `argument` rang 1, 0 partie, nom la notion « x », attributs [(attribut:nom,
+x), (attribut:contexte, lecture)] ; `x_read` → parent `f` par `corps` rang 1 (une arête COMPTÉE), profondeur 2 ; `a.py` → profondeur 0,
+parent le projet ; le projet → profondeur 0 non ancrée ; 999 999 → une ligne à 0 ; la notion `x` → type 0, nom elle-même, degré entrant 5.
+À travers une version : un appel neuf a sa ligne (2 parties) ; après `version_retire(appel_1)`, drapeau retiré, 0 partie, et son argument n'a
+plus de parent. L'archive rend les mêmes lignes que la base pour chaque id ; deux archives traduisent la requête par le nom. Sur
+`code-stdlib.rkyv` (le module dist, Python) : `main` #9439 → fonction, parent #9432 (`__init__.py`) par `dans`, profondeur 1, 2 parties (`nom`,
+`corps#1`), degré entrant 8, nom « main », étendue (9432, 20, 57), attribut `asynchrone = False` ; `nom` #9436 → parent #9438 (l'affectation)
+par `cible` rang 1, 0 partie, nom « initialized » (#9374), attributs nom et contexte « écriture ».
+
+**Mesures** (T11.86, release, `code-stdlib.rkyv` en lecture seule, 1 004 502 ids, machine à charge 4 à 9 : deux agents calculent à côté).
+2 000 composés : **1,67 ms au mieux** (836 ns par nœud), 3,08 ms au pire d'un tour à l'autre ; 2 000 fonctions : 1,39 à 4,46 ms ; depuis Python
+avec le module dist (LTO) : **1,15 ms** pour 2 000 composés. **La cible « < 1 ms » n'est pas tenue (× 1,2 à × 1,7)** ; le bruit de la machine
+partagée dépasse les gains des trois passes d'optimisation (mémo des rôles, `calque::parent` et `has_edge` sans allocation sur l'archive,
+tableaux indexés). Le détail des lectures brutes pour 2 000 nœuds : `edges_out` 102 µs, `in_slices` 80 µs, `compound_count` 94 µs, `span`
+45 µs, `name` 58 µs, `first_source` 38 µs, `in_degree` 8 µs, `exists` 4 µs (somme ~430 µs : le reste est dans les mémos et la logique) ;
+`pack` 26 à 32 µs (143 572 octets). C'est tout de même 6 à 12 appels Python par nœud remplacés par un appel pour 2 000.
+
+## D151 — L'arête « même nom / même texte » : `name_keys`, `same_name_edges`, `nodes_with_name` `✅` · codé (2 novembre 2026)
+
+**Le manque.** F2 §8 : « la valeur en place » (une valeur du but — `version` — nommée aussi par un nœud du fichier), le mot-clé nommé par le
+message, l'ordre des arguments : rien ne reliait, dans le calque de travail, deux nœuds qui portent le même nom ; F4 §7 : les candidats de
+copie ancrés sur les feuilles connues.
+
+**Décidé.** La **clé de nom** d'un nœud (`name_key`) : la valeur de la première partie d'un rôle de `name_roles` (par priorité : `attribut:nom`,
+puis `attribut:texte` ; familles structure et comptée, compte positif ; la projection D44 d'une notion vers un type est écartée), sinon le nœud
+lui-même ; la clé est l'**empreinte du TEXTE** de cette valeur (`text_key`, `StableHasher`, bit 63 à 0), donc la même pour le calque `main`, la
+notion « main » et chaque occurrence `main`, et la même d'une base à l'autre (D60 : les ids diffèrent, pas les textes) ; une valeur sans nom
+(un nombre sans étiquette) a pour clé son id avec le bit 63 levé ; un nœud sans nom ni texte (un appel) a la clé 0 (`NO_NAME_KEY`).
+`same_name_edges(A, B, name_roles)` : pour chaque a de A dans l'ordre, les b de B de même clé non nulle, b ≠ a, sans doublon ; en Python aussi
+`same_name_edges_packed` (deux `uint32` par paire). `nodes_with_name(texte, name_roles, within)` : par les tables, les sources des tranches
+(structure | comptée, rôle et ses rangs) de la notion du texte (`Names::notion_of`), plus les nœuds que le texte nomme dans une portée
+(`Names::scoped_nodes_of` : la fonction `main`, la variable `x`), triés sans doublon, filtrés au sous-arbre de `within` (par `Subtree`, D152).
+Sur `Takalaya` (+ `version_same_name_edges`), `Archive` (+ version D149), `Archives` (clés par le texte : une valeur de la base de la tâche
+s'apparie aux nœuds de la stdlib ; `nodes_with_name` base par base ; `within` : sa base seule).
+
+**Cas concret** (T11.82). Les quatre arguments `x`, la lecture de `x` dans `f` et la notion « x » ont la même clé (`text_key("x")`) ; `f` et la
+notion « f » aussi ; un appel : 0. `same_name_edges([argument_1, appel_1, f], [x_read, argument_2, appel_2, argument_1, f, argument_2])` =
+`[(argument_1, x_read), (argument_1, argument_2)]`. `nodes_with_name("x", [attribut:nom], Some(a.py))` = les quatre occurrences de `a.py`,
+pas celle de `b.py` ; `nodes_with_name("f", …, None)` = `[f]` (la dénotation de portée) ; sans rôle de nom, seules les dénotations. À travers
+une version, un argument neuf nommé « x » entre dans les arêtes. Sur `code-stdlib.rkyv` : `same_name_edges([9441], [9455, 9436, 9439])` =
+`[(9441, 9455), (9441, 9439)]` (le nom de définition de `main`, sa lecture dans l'appel, la fonction elle-même) ; `nodes_with_name("main",
+within=#9432)` = `[9439, 9441, 9455]`.
+
+**Mesures** (T11.86). `same_name_edges` 500 × 500 composés : **265 à 357 µs** (1 764 arêtes ; cible < 2 ms tenue) ; `name_keys` de 2 000 :
+660 à 720 µs ; `nodes_with_name("version")` 359 nœuds en 6 µs, `("len")` 2 035 en 25 µs, `("self")` 55 004 en 1,5 ms ; filtré à une fonction :
+`version` 25 µs, `len` 71 µs, `self` 6,9 ms (30 ms avant le raccourci par les étendues de D152).
+
+## D152 — Le voisinage filtré par un sous-arbre : `neighbors_filtered(…, within)` `✅` · codé (2 novembre 2026)
+
+**Le manque.** F2 §8 : les enfants hors du sous-arbre où la version est posée étaient offerts au `délier` et refusés après coup (1 511 refus).
+
+**Décidé.** `neighbors_filtered(ids, familles, limite, entrantes, within, incoming_limit)` = la règle de `neighbors_of` (D148) plus deux
+filtres ; `within = Some(calque)` ne garde que les arêtes dont l'AUTRE bout (la cible d'une sortante, la source d'une entrante) est dans le
+sous-arbre du calque. Le test d'appartenance est `Subtree` (mémo par requête) : deux raccourcis par les étendues (`Read::span`, nouvelle
+méthode, lue dans la base par le pli d'une version) — un nœud dont l'étendue est dans le FICHIER `within` est dedans ; quand `within` a
+lui-même une étendue (une fonction, une classe), un nœud du même fichier est dedans si son étendue est contenue dans la sienne, un nœud d'un
+autre fichier remonte depuis ce FICHIER (mémo par fichier) — sinon la remontée de `in_calque_many` (D141) avec mémo par nœud. Un `within` qui
+n'est pas un calque ne contient que lui-même. `neighbors_of` = `neighbors_filtered` sans filtre (mêmes listes, T11.83 sur toute la base).
+Sur `Takalaya` (+ `version_neighbors_filtered`), `Archive` (+ version D149), `Archives` (`within` global : seuls les nœuds de sa base peuvent
+y être). En Python : `neighbors(…, within=, incoming_limit=)` et `neighbors_packed(…)` gagnent les deux mots-clés ; `version_neighbors` aussi.
+`calque::parent` et `has_edge` sur l'archive ne construisent plus de liste (`first_link`, `has`) : toutes les remontées en profitent.
+
+**Cas concret** (T11.83). `neighbors_filtered([f], [structure], None, true, Some(a.py), None)` = la lecture de `x` (dans `f`) et les trois appels
+de `a.py`, pas celui de `b.py` ; `within = b.py` → le seul appel de `b.py` ; `within = f` → la seule lecture de `x`. Les sortantes de l'appel de
+`b.py` vues depuis `a.py` : `fonction → f` seulement (l'argument est dans `b.py`, la tête est un type hors de tout fichier, l'ancrage et l'octet
+sont filtrés). À travers une version, un appel retiré n'y est plus. Sur `code-stdlib.rkyv` : `main` #9439 a 14 arêtes, 11 dans son fichier.
+
+**Mesures** (T11.86). 12 fonctions de `_asyncio.py`, sortantes + entrantes : 168 arêtes en 3,7 µs sans filtre, 120 arêtes en 6,5 à 7,3 µs dans
+le fichier ; 2 000 fonctions filtrées par UN fichier (le cas défavorable : 80 000 bouts d'arêtes presque tous dehors) : 458 arêtes en 9,0 ms
+(16,4 à 19,1 ms avant le raccourci par les étendues ; ce qui reste est la remontée des notions, qui n'ont pas d'étendue).
+
+## D153 — La borne par nœud sur les arêtes entrantes : `incoming_limit`, `incoming_counts` `✅` · codé (2 novembre 2026)
+
+**Le manque.** F4 §7 : les `référence` entrantes d'un natif (`len`, `None`) se comptent par dizaines de milliers — 14 millions d'arêtes pour
+60 trous — ; F4 a dû lire les sortantes seules.
+
+**Décidé.** `incoming_limit = Some(k)` dans `neighbors_filtered` : au plus k arêtes entrantes par nœud, les k premières dans l'ordre des clés
+(famille, rôle, source croissante), lues par `Read::edges_in_visit` (nouvelle méthode : la table parcourue par rappel, arrêtée dès la borne ; la
+base et l'archive parcourent en place) : les arêtes au-delà ne sont jamais construites ; `limit` et `incoming_limit` se cumulent (la plus
+petite vaut) ; avec `within`, les k premières DANS le sous-arbre. `incoming_counts(ids, familles)` rend à côté le nombre d'entrées de la table
+entrante de chaque nœud dans les familles demandées (toutes si rien), sans la parcourir (`Read::in_slices`) : Python compare aux arêtes
+rendues et sait qu'il y a eu coupe. Les comptes à 0 et les composés retirés sont comptés (la table les garde). Sur les trois classes et à
+travers une version ; en Python `incoming_counts(nodes, families=None)`.
+
+**Cas concret** (T11.84). `neighbors_filtered([f], [structure], None, true, None, Some(2))` = la lecture ancrée (`dans`) puis le premier appel ;
+`Some(0)` = rien ; `incoming_counts([f], [structure])` = `[5]`, `[stats]` = `[0]`, un inconnu = 0, la notion `x` = 5 (`attribut:nom`) ; 2 rendues
+< 5 comptées : la coupe se lit. Deux nœuds : deux fois k. Dans une version, un composé retiré n'est pas rendu mais reste compté. Sur
+`code-stdlib.rkyv` : le natif `NoneType` (#9365) a 10 540 entrantes ; `neighbors_packed([9365], None, None, True, incoming_limit=16)` rend
+21 arêtes (5 sortantes + 16).
+
+**Mesures** (T11.86). Le natif `NoneType` (degré entrant 10 540) : 16 entrantes en **1,3 µs** ; `incoming_counts` 210 ns ; sans borne, 10 545
+arêtes en 5,5 à 5,9 ms.
+
+## D154 — La valeur la plus fréquente à chaque place d'une forme : `form_place_values` `✅` · codé (2 novembre 2026)
+
+**Le manque.** F4 §7 : la copie non ancrée (4,9 points de la borne, 30 % des feuilles de copie) demande « à cette place de cette forme, quelle
+feuille revient le plus ? » : pour la forme `x.y(z)`, la place 0 est le plus souvent `self`.
+
+**Décidé.** `form_place_values(index, clé, place, rôles_fixés, k, échantillon)` : les composés de la forme (`FormIndex::nodes_of_form(clé,
+échantillon)` : les `échantillon` premiers par id, tous si rien), la feuille à `place` de chacun (`form_leaves` avec les mêmes rôles fixés que
+l'index), comptée ; triées par compte décroissant puis id croissant, les k premières ; rend aussi le nombre de composés lus. Sur `Takalaya`
+et `Archive` avec un `FormIndex` de la base (construit ou relu) ; en Python `form_place_values(index, key, place, fixed_roles, k=None,
+sample=None) -> ([(valeur, compte)…], lus)`. Pas sur `Archives` (un `FormIndexes` par base : à faire si F4 en a besoin).
+
+**Cas concret** (T11.85). La forme des quatre appels `f(x)` : place 0 → `[(x, 4)]`, 4 lus (la fonction `f` est un calque : pas une feuille ; le
+contexte est fixé) ; place 1 → `[]` ; échantillon 2 → `[(x, 2)]`, 2 lus ; une clé inconnue → `[]`, 0. Sans rôle fixé, la place 1 est `lecture`.
+Cinq occurrences `nom` de `x` et une de `y` : `[(x, 5), (y, 1)]`, `k = 1` → `[(x, 5)]`. Sur `code-stdlib.rkyv` : la forme la plus fréquente
+parmi 2 000 composés (269 538 composés), 2 000 lus : place 0 = `self × 196`, `_fields × 124`, `_field_types × 111`, `type × 34`, `errors × 34`.
+
+**Mesures** (T11.86). L'index des formes de la stdlib : 797 859 composés en 625 à 630 ms (D138, inchangé) ; `form_place_values` sur 2 000
+composés lus : 0,83 à 0,98 ms (forme de 269 538 composés), 1,9 à 2,1 ms (forme de 58 925 : des appels plus profonds).
