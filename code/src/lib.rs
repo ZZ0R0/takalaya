@@ -39,6 +39,7 @@ pub mod version;
 pub mod exits;
 pub mod form;
 pub mod neighbors;
+pub mod lines;
 pub mod vectors;
 pub mod archive_version;
 pub mod walk;

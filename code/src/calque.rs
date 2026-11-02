@@ -42,13 +42,13 @@ pub fn is_calque<R: Read + ?Sized>(reader: &R, node_id: NodeId) -> bool {
 /// Exemple : `parent(m, est_date)` rend `Some(dates.py)` ; `parent(m, poc)` rend rien (une racine) ; pour le composé
 /// `retour{valeur: 0, dans: est_date}`, `Some(est_date)`.
 /// Ce qu'elle fait : la partie `dans` du nœud s'il est un composé ancré (famille structure, D64) ; sinon la première cible de la
-/// tranche (nature, `dans`) ; sinon rien.
+/// tranche (nature, `dans`), sans construire de liste (`first_link_of_family`) ; sinon rien.
 pub fn parent<R: Read + ?Sized>(reader: &R, node_id: NodeId) -> Option<NodeId> {
     if let Some(calque_node_id) = reader.part(node_id, DANS) {
         return Some(calque_node_id);
     }
     let nature_family = reader.layout().families.nature;
-    reader.links_of_family(node_id, nature_family, DANS).first().map(|&(calque_node_id, _)| calque_node_id)
+    reader.first_link_of_family(node_id, nature_family, DANS)
 }
 
 /// path — À quoi ça sert : le chemin d'un nœud jusqu'à la racine de son arbre : l'ordre dans lequel un nom se résout (pas 3).

@@ -779,6 +779,23 @@ impl ArchivedView {
         self.read_version(version_id, |_, fold| Ok(crate::neighbors::neighbors_of(fold, node_ids, families, limit, incoming)))
     }
 
+    /// version_neighbors_filtered — Ce qu'elle fait (D152, D153) : `neighbors_filtered` sur le pli de la version (le sous-arbre, la borne entrante).
+    #[allow(clippy::too_many_arguments)] // les sept paramètres de `neighbors_filtered` plus la version
+    pub fn version_neighbors_filtered(&self, version_id: VersionId, node_ids: &[NodeId], families: Option<&[u8]>, limit: Option<usize>, incoming: bool, within: Option<NodeId>, incoming_limit: Option<usize>) -> Result<Vec<crate::neighbors::Neighbor>, TakalayaError> {
+        self.read_version(version_id, |_, fold| Ok(crate::neighbors::neighbors_filtered(fold, node_ids, families, limit, incoming, within, incoming_limit)))
+    }
+
+    /// version_node_lines — Ce qu'elle fait (D150) : `lines::node_lines` sur le pli de la version, les noms et les étendues de l'archive (un
+    /// nœud neuf sans nom dans l'archive rend 0 à `F_NAME_NODE` et pas d'étendue).
+    pub fn version_node_lines(&self, version_id: VersionId, node_ids: &[NodeId], query: &crate::lines::LinesQuery) -> Result<crate::lines::NodeLines, TakalayaError> {
+        self.read_version(version_id, |_, fold| Ok(crate::lines::node_lines(fold, self, node_ids, query)))
+    }
+
+    /// version_same_name_edges — Ce qu'elle fait (D151) : `lines::same_name_edges` sur le pli de la version.
+    pub fn version_same_name_edges(&self, version_id: VersionId, ids_a: &[NodeId], ids_b: &[NodeId], name_roles: &[NodeId]) -> Result<Vec<(NodeId, NodeId)>, TakalayaError> {
+        self.read_version(version_id, |_, fold| Ok(crate::lines::same_name_edges(fold, self, ids_a, ids_b, name_roles)))
+    }
+
     /// version_render_node — À quoi ça sert (D89, D149) : le texte d'un nœud tel que la version le voit, lu dans le fichier mappé : un nœud
     /// de l'archive avec ses descendants remplacés réécrits, un nœud neuf par son texte (`version_set_text`) ou le gabarit de son type.
     /// Exemple : après `version_replace(v, x, y_neuf)` et `version_set_text(v, y_neuf, "y")`, `version_render_node(v, appel)` rend `f(y)`.

@@ -21,6 +21,18 @@ pub trait Names {
     fn name_of(&self, node_id: NodeId) -> Option<&str>;
     /// span_of — Exemple : `span_of(littéral)` rend `Some((dates, 13, 35))`. Ce qu'elle fait : à fournir.
     fn span_of(&self, node_id: NodeId) -> Option<(NodeId, u32, u32)>;
+    /// notion_of — À quoi ça sert (D151) : la notion qu'un texte nu désigne dans la langue des textes (`intern("main")`) : la clé qui
+    /// apparie le calque `main` aux occurrences dont `attribut:nom` vise cette notion. Exemple : `notion_of("main")` rend `Some(#9406)` ; un
+    /// texte jamais vu rend rien. Ce qu'elle fait, par défaut : rien ; la façade et l'archive lisent leur table.
+    fn notion_of(&self, _text: &str) -> Option<NodeId> {
+        None
+    }
+    /// scoped_nodes_of — À quoi ça sert (D151) : les nœuds qu'un texte nomme dans une portée (`denote_in_calque`) : la fonction `main`
+    /// dans son fichier, la variable `x` dans sa fonction. Exemple : `scoped_nodes_of("main")` rend `[(fichier, main)]`, trié. Ce qu'elle
+    /// fait, par défaut : rien.
+    fn scoped_nodes_of(&self, _text: &str) -> Vec<(NodeId, NodeId)> {
+        Vec::new()
+    }
 }
 
 // ═══════════════════════════════════ l'empreinte stable (la même sur toute machine, à toute version) ═══════════════════════════════════
@@ -590,6 +602,15 @@ impl Names for crate::Takalaya {
     }
     fn span_of(&self, node_id: NodeId) -> Option<(NodeId, u32, u32)> {
         self.memory.span(node_id)
+    }
+    fn notion_of(&self, text: &str) -> Option<NodeId> {
+        self.symbols.id_in(self.lang, text)
+    }
+    fn scoped_nodes_of(&self, text: &str) -> Vec<(NodeId, NodeId)> {
+        let Some(label_id) = self.symbols.label_of(self.lang, text) else { return Vec::new() };
+        let mut entries = self.symbols.scoped_of(self.lang, label_id).to_vec();
+        entries.sort_unstable();
+        entries
     }
 }
 

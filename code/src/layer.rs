@@ -128,6 +128,63 @@ pub trait Read {
     /// entrante entière, en (famille, rôle, source, compte).
     fn edges_in(&self, target_node_id: NodeId) -> Vec<(u8, NodeId, NodeId, Count)>;
 
+    /// exists — À quoi ça sert (D150) : « ce nœud existe-t-il ? » à travers n'importe quel lecteur, pour écrire une ligne vide (drapeau
+    /// `exists` à 0) plutôt qu'une ligne fausse. Exemple : `exists(army)` vrai ; `exists(999_999)` faux.
+    /// Ce qu'elle fait, par défaut : vrai s'il a une arête sortante ou entrante ; la base, le pli et l'archive consultent leur table de nœuds.
+    fn exists(&self, node_id: NodeId) -> bool {
+        !self.edges_out(node_id).is_empty() || self.in_degree(node_id) > 0
+    }
+
+    /// in_degree — À quoi ça sert (D150) : le nombre d'entrées de la table entrante d'un nœud (toutes familles, comptes compris : un composé
+    /// retiré y reste), SANS la parcourir : un natif comme `len` en a des dizaines de milliers.
+    /// Exemple : `in_degree(f)` vaut 5 pour `f` avec quatre appels et une occurrence ancrée. Ce qu'elle fait, par défaut : `edges_in(…).len()` ;
+    /// la base et l'archive lisent la longueur de la table.
+    fn in_degree(&self, target_node_id: NodeId) -> usize {
+        self.edges_in(target_node_id).len()
+    }
+
+    /// edges_in_visit — À quoi ça sert (D153) : la table entrante parcourue par rappel, dans l'ordre des clés, arrêtée dès que le rappel
+    /// rend faux : les k premières entrantes d'un natif sans construire les 14 millions d'arêtes.
+    /// Exemple : `edges_in_visit(len, &mut |_, _, _, _| { seen += 1; seen < 10 })` lit dix entrées. Ce qu'elle fait, par défaut : `edges_in`
+    /// puis la boucle ; la base et l'archive parcourent la table en place.
+    fn edges_in_visit(&self, target_node_id: NodeId, visit: &mut dyn FnMut(u8, NodeId, NodeId, Count) -> bool) {
+        for (family, role_node_id, source_node_id, count) in self.edges_in(target_node_id) {
+            if !visit(family, role_node_id, source_node_id, count) {
+                return;
+            }
+        }
+    }
+
+    /// in_slices — À quoi ça sert (D150, D153) : les tranches (famille, rôle) de la table entrante avec le nombre d'entrées de chacune,
+    /// dans l'ordre des clés : le résumé d'une table de 14 millions d'entrées en quelques lignes (le parent d'une partie se cherche tranche par
+    /// tranche ; le compte total des entrantes d'une famille se lit sans parcourir).
+    /// Exemple : pour `f` : `[(structure, dans, 1), (structure, fonction, 4), (stats, référence, 2)]`. Ce qu'elle fait, par défaut : `edges_in`
+    /// regroupée ; l'archive saute de tranche en tranche par recherche dichotomique.
+    fn in_slices(&self, target_node_id: NodeId) -> Vec<(u8, NodeId, usize)> {
+        let mut slices: Vec<(u8, NodeId, usize)> = Vec::new();
+        for (family, role_node_id, _, _) in self.edges_in(target_node_id) {
+            match slices.last_mut() {
+                Some((last_family, last_role_node_id, size)) if *last_family == family && *last_role_node_id == role_node_id => *size += 1,
+                _ => slices.push((family, role_node_id, 1)),
+            }
+        }
+        slices
+    }
+
+    /// span — À quoi ça sert (D152) : l'étendue d'un nœud dans son fichier, à travers n'importe quel lecteur (le pli lit celles de sa
+    /// base : une version n'écrit pas d'étendue) : le raccourci de `Subtree::contains` (un nœud dont l'étendue est dans le fichier du calque
+    /// est dedans sans remonter les calques). Exemple : `span(littéral)` rend `Some((dates, 13, 35))`. Ce qu'elle fait, par défaut : rien.
+    fn span(&self, _node_id: NodeId) -> Option<(NodeId, u32, u32)> {
+        None
+    }
+
+    /// first_source_of_family — À quoi ça sert (D150) : la première source d'une tranche entrante (famille, rôle), sans construire la liste :
+    /// le parent de structure d'une partie (`affectation →cible#1→ nom` : la source de la tranche (structure, cible#1) de `nom`).
+    /// Exemple : `first_source_of_family(army, structure, agent)` rend `Some(e)`. Ce qu'elle fait, par défaut : `sources_of_family(…).first()`.
+    fn first_source_of_family(&self, target_node_id: NodeId, family: u8, role_node_id: NodeId) -> Option<NodeId> {
+        self.sources_of_family(target_node_id, family, role_node_id).first().copied()
+    }
+
     /// has_edge — À quoi ça sert (D79) : « cette arête existe-t-elle ? », sans construire de liste : la question que posent les
     /// règles à chaque écriture (`est→ calque`, la partie `sorte` d'une règle).
     /// Exemple : `has_edge(fonction, nature, EST, CALQUE)` vrai ; `has_edge(army, nature, EST, CALQUE)` faux.
@@ -268,6 +325,27 @@ impl Read for Memory {
     }
     fn edges_in(&self, target_node_id: NodeId) -> Vec<(u8, NodeId, NodeId, Count)> {
         self.r#in(target_node_id).map(|adjacency| adjacency.iter().map(|(key, &count)| (key.family(), key.role(), key.node, count)).collect()).unwrap_or_default()
+    }
+    fn exists(&self, node_id: NodeId) -> bool {
+        Memory::exists(self, node_id)
+    }
+    fn in_degree(&self, target_node_id: NodeId) -> usize {
+        self.r#in(target_node_id).map(|adjacency| adjacency.len()).unwrap_or(0)
+    }
+    fn edges_in_visit(&self, target_node_id: NodeId, visit: &mut dyn FnMut(u8, NodeId, NodeId, Count) -> bool) {
+        if let Some(adjacency) = self.r#in(target_node_id) {
+            for (key, &count) in adjacency.iter() {
+                if !visit(key.family(), key.role(), key.node, count) {
+                    return;
+                }
+            }
+        }
+    }
+    fn first_source_of_family(&self, target_node_id: NodeId, family: u8, role_node_id: NodeId) -> Option<NodeId> {
+        self.r#in(target_node_id)?.slice(Key::famrole(family, role_node_id)).next().map(|(key, _)| key.node)
+    }
+    fn span(&self, node_id: NodeId) -> Option<(NodeId, u32, u32)> {
+        Memory::span(self, node_id)
     }
     fn has_edge(&self, source_node_id: NodeId, family: u8, role_node_id: NodeId, target_node_id: NodeId) -> bool {
         Memory::has(self, source_node_id, family, role_node_id, target_node_id)
@@ -702,6 +780,14 @@ impl<B: FoldBase + ?Sized> Read for Fold<'_, B> {
     fn edges_in(&self, target_node_id: NodeId) -> Vec<(u8, NodeId, NodeId, Count)> {
         self.merged_in(target_node_id).into_iter().map(|(key, count)| (key.family(), key.role(), key.node, count)).collect()
     }
+    /// exists — Ce qu'elle fait (D150) : `Fold::exists` (la base ou un calque de la pile).
+    fn exists(&self, node_id: NodeId) -> bool {
+        Fold::exists(self, node_id)
+    }
+    /// span — Ce qu'elle fait (D152) : l'étendue lue dans la base (une version n'en écrit pas).
+    fn span(&self, node_id: NodeId) -> Option<(NodeId, u32, u32)> {
+        self.base.span(node_id)
+    }
 }
 
 
@@ -911,6 +997,9 @@ impl Read for View {
     }
     fn edges_in(&self, target_node_id: NodeId) -> Vec<(u8, NodeId, NodeId, Count)> {
         self.fold().edges_in(target_node_id)
+    }
+    fn span(&self, node_id: NodeId) -> Option<(NodeId, u32, u32)> {
+        Memory::span(&self.base, node_id)
     }
 }
 

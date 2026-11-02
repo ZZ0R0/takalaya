@@ -252,6 +252,49 @@ impl ArchivedMemory {
         }
     }
 
+    /// first_link — Ce qu'elle fait (D152) : la première cible d'une tranche (famille, rôle) de la table sortante, sans construire de liste (le
+    /// `dans` d'un calque, le `rang` d'un rôle : les lectures que `calque::parent` et `general_role` posent à chaque remontée).
+    pub fn first_link(&self, source_node_id: NodeId, family: u8, role_node_id: NodeId) -> Option<NodeId> {
+        self.node_out(source_node_id).and_then(|adjacency| slice_entries(adjacency, (family, role_node_id)).next().map(|(key, _)| key.node))
+    }
+
+    /// in_degree — Ce qu'elle fait (D150) : la longueur de la table entrante archivée, sans la parcourir (0 pour un nœud inconnu).
+    pub fn in_degree(&self, target_node_id: NodeId) -> usize {
+        self.node_in(target_node_id).map(|adjacency| adjacency.len()).unwrap_or(0)
+    }
+
+    /// in_visit — Ce qu'elle fait (D153) : la table entrante parcourue en place, dans l'ordre des clés, arrêtée quand le rappel rend faux.
+    pub fn in_visit(&self, target_node_id: NodeId, visit: &mut dyn FnMut(u8, NodeId, NodeId, Count) -> bool) {
+        if let Some(adjacency) = self.node_in(target_node_id) {
+            for entry in adjacency.iter() {
+                let key = native_key(&entry.0);
+                if !visit(key.family(), key.role(), key.node, entry.1.count()) {
+                    return;
+                }
+            }
+        }
+    }
+
+    /// in_slices — Ce qu'elle fait (D150, D153) : les tranches (famille, rôle, nombre d'entrées) de la table entrante, de tranche en tranche
+    /// par `partition_point` (une table de 14 millions d'entrées sur une dizaine de rôles se résume en une dizaine de recherches dichotomiques).
+    pub fn in_slices(&self, target_node_id: NodeId) -> Vec<(u8, NodeId, usize)> {
+        let mut slices: Vec<(u8, NodeId, usize)> = Vec::new();
+        let Some(adjacency) = self.node_in(target_node_id) else { return slices };
+        let mut start = 0usize;
+        while start < adjacency.len() {
+            let famrole = archived_family_role(&adjacency[start].0);
+            let end = start + adjacency[start..].partition_point(|entry| archived_family_role(&entry.0) <= famrole);
+            slices.push((famrole.0, famrole.1, end - start));
+            start = end;
+        }
+        slices
+    }
+
+    /// first_source — Ce qu'elle fait (D150) : la première source de la tranche (famille, rôle) de la table entrante, ou rien.
+    pub fn first_source(&self, target_node_id: NodeId, family: u8, role_node_id: NodeId) -> Option<NodeId> {
+        self.node_in(target_node_id).and_then(|adjacency| slice_entries(adjacency, (family, role_node_id)).next().map(|(key, _)| key.node))
+    }
+
     /// all_in — Ce qu'elle fait (D148) : toute la table entrante (le miroir) d'un nœud, en (clé, compte), dans l'ordre des clés.
     pub fn all_in(&self, target_node_id: NodeId) -> Vec<(Key, Count)> {
         match self.node_in(target_node_id) {

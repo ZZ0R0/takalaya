@@ -809,6 +809,12 @@ impl crate::form::Names for ArchivedView {
     fn span_of(&self, node_id: NodeId) -> Option<(NodeId, u32, u32)> {
         self.memory().span(node_id)
     }
+    fn notion_of(&self, text: &str) -> Option<NodeId> {
+        self.id(text)
+    }
+    fn scoped_nodes_of(&self, text: &str) -> Vec<(NodeId, NodeId)> {
+        self.denotations(text)
+    }
 }
 
 impl ArchivedView {
@@ -997,6 +1003,30 @@ impl Read for ArchivedView {
     }
     fn edges_in(&self, target_node_id: NodeId) -> Vec<(u8, NodeId, NodeId, Count)> {
         self.memory().all_in(target_node_id).into_iter().map(|(key, count)| (key.family(), key.role(), key.node, count)).collect()
+    }
+    fn exists(&self, node_id: NodeId) -> bool {
+        self.memory().exists(node_id)
+    }
+    fn in_degree(&self, target_node_id: NodeId) -> usize {
+        self.memory().in_degree(target_node_id)
+    }
+    fn edges_in_visit(&self, target_node_id: NodeId, visit: &mut dyn FnMut(u8, NodeId, NodeId, Count) -> bool) {
+        self.memory().in_visit(target_node_id, visit)
+    }
+    fn in_slices(&self, target_node_id: NodeId) -> Vec<(u8, NodeId, usize)> {
+        self.memory().in_slices(target_node_id)
+    }
+    fn first_source_of_family(&self, target_node_id: NodeId, family: u8, role_node_id: NodeId) -> Option<NodeId> {
+        self.memory().first_source(target_node_id, family, role_node_id)
+    }
+    fn span(&self, node_id: NodeId) -> Option<(NodeId, u32, u32)> {
+        self.memory().span(node_id)
+    }
+    fn first_link_of_family(&self, source_node_id: NodeId, family: u8, role_node_id: NodeId) -> Option<NodeId> {
+        self.memory().first_link(source_node_id, family, role_node_id)
+    }
+    fn has_edge(&self, source_node_id: NodeId, family: u8, role_node_id: NodeId, target_node_id: NodeId) -> bool {
+        self.memory().has(source_node_id, family, role_node_id, target_node_id)
     }
 }
 
@@ -1514,7 +1544,7 @@ impl Archives {
     /// Exemple : `localize_entry(3, 0 << 40 | fonction)` rend l'id du rôle `fonction` du schéma `schéma:python` de la base 3.
     /// Ce qu'elle fait : `localize` ; sinon le nom de l'entrée dans le vocabulaire, sa nature (`rôle` ou `type`), le schéma racine de son
     /// chemin ; dans la base visée, le calque racine de même nom, puis `schema_entry(schéma, nom, nature)`.
-    fn localize_entry(&self, base_index: usize, global_id: GlobalId) -> Option<NodeId> {
+    pub(crate) fn localize_entry(&self, base_index: usize, global_id: GlobalId) -> Option<NodeId> {
         if let Some(local_id) = self.localize(base_index, global_id) {
             return Some(local_id);
         }
