@@ -508,6 +508,42 @@ fn t11_92_performance_on_code_cortex_loaded() {
         names.iter().filter(|n| n.is_some()).count(),
         texts.iter().filter(|n| n.is_some()).count()
     );
+    // 1 bis. le détail des lectures brutes sur le pli, pour les 64 nœuds : où va le temps de `version_node_lines`
+    {
+        use takalaya::form::Names;
+        use takalaya::layer::Read;
+        let fold = t.version_reader(task_version).unwrap();
+        let names = t.version_name_reader(task_version).unwrap();
+        let layout = fold.layout();
+        let mut detail: Vec<String> = Vec::new();
+        let mut time = |label: &str, mut read: Box<dyn FnMut(NodeId) + '_>| {
+            let (best, _) = best_of(5, || {
+                for &node_id in &calque {
+                    read(node_id);
+                }
+            });
+            detail.push(format!("{label} {best:?}"));
+        };
+        time("exists", Box::new(|n| { fold.exists(n); }));
+        time("edges_out", Box::new(|n| { fold.edges_out(n); }));
+        time("in_slices", Box::new(|n| { fold.in_slices(n); }));
+        time("in_degree", Box::new(|n| { fold.in_degree(n); }));
+        time("compound_count", Box::new(|n| { fold.compound_count(n); }));
+        time("head", Box::new(|n| { fold.head(n); }));
+        time("part(dans)", Box::new(|n| { fold.part(n, takalaya::reserved::DANS); }));
+        time("first_link(nature, dans)", Box::new(|n| { fold.first_link_of_family(n, layout.families.nature, takalaya::reserved::DANS); }));
+        time("calque::parent", Box::new(|n| { takalaya::calque::parent(&fold, n); }));
+        time("type_of", Box::new(|n| { takalaya::calque::type_of(&fold, n); }));
+        time("is_schema_type", Box::new(|n| { takalaya::calque::is_schema_type(&fold, n); }));
+        time("span_of", Box::new(|n| { names.span_of(n); }));
+        time("name_of", Box::new(|n| { names.name_of(n); }));
+        time("first_source(structure, cible)", Box::new(|n| { fold.first_source_of_family(n, layout.families.structure, r.roles["cible"]); }));
+        time("sources_of_family(structure, cible)", Box::new(|n| { fold.sources_of_family(n, layout.families.structure, r.roles["cible"]); }));
+        println!("T11.92 détail (64 nœuds, 5 tours) : {}", detail.join(", "));
+        let touched_out = calque.iter().filter(|&&n| fold.out_touched(n)).count();
+        let touched_in = calque.iter().filter(|&&n| fold.in_touched(n)).count();
+        println!("T11.92 détail : {touched_out} nœuds touchés en sortie, {touched_in} en entrée, sur {}", calque.len());
+    }
     // 2. la lecture nœud par nœud, comme le pilote aujourd'hui : par nœud `version_parts` (ou `links_typed`), `version_calque_type`, `name`,
     //    `span`, puis pour chaque partie `name` et `version_calque_type`
     let (per_node_time, per_node_calls) = best_of(5, || {

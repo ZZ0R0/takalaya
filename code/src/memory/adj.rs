@@ -478,6 +478,33 @@ impl<V: Copy + Default> Adj<V> {
         }
     }
 
+    /// slices — À quoi ça sert (D155) : les tranches (famille, rôle) d'une table avec le nombre d'entrées de chacune, SANS la parcourir entrée
+    /// par entrée : de tranche en tranche par recherche dichotomique (la règle de `ArchivedMemory::in_slices`) — la table entrante d'un type
+    /// de schéma (100 000 occurrences, une tranche) se résume en une recherche. Exemple : pour `f` : `[((0, dans), 1), ((0, fonction), 4),
+    /// ((1, référence), 2)]`. Ce qu'elle fait : par morceau (un seul pour une petite table), `partition_point` sur la famille-rôle de la
+    /// première entrée restante ; deux morceaux qui se suivent dans la même tranche s'additionnent.
+    pub fn slices(&self) -> Vec<((u8, NodeId), usize)> {
+        let mut slices: Vec<((u8, NodeId), usize)> = Vec::new();
+        let mut push = |famrole: (u8, NodeId), size: usize| match slices.last_mut() {
+            Some((last, last_size)) if *last == famrole => *last_size += size,
+            _ => slices.push((famrole, size)),
+        };
+        let mut scan = |entries: &[(Key, V)]| {
+            let mut start = 0usize;
+            while start < entries.len() {
+                let famrole = entries[start].0.family_role();
+                let end = start + entries[start..].partition_point(|(key, _)| key.family_role() <= famrole);
+                push(famrole, end - start);
+                start = end;
+            }
+        };
+        match self {
+            Adj::Small(entries) => scan(entries),
+            Adj::Large(chunked) => chunked.chunks.iter().for_each(|chunk| scan(chunk)),
+        }
+        slices
+    }
+
     pub fn len(&self) -> usize {
         match self {
             Adj::Small(entries) => entries.len(),

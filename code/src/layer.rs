@@ -332,6 +332,11 @@ impl Read for Memory {
     fn in_degree(&self, target_node_id: NodeId) -> usize {
         self.r#in(target_node_id).map(|adjacency| adjacency.len()).unwrap_or(0)
     }
+    /// in_slices — Ce qu'elle fait (D155) : `Adj::slices` sur la table entrante : de tranche en tranche par recherche dichotomique, sans parcourir
+    /// les 100 000 entrées d'un type de schéma (le défaut du trait les parcourait toutes : 4,4 ms pour 64 nœuds sur `code-cortex`).
+    fn in_slices(&self, target_node_id: NodeId) -> Vec<(u8, NodeId, usize)> {
+        self.r#in(target_node_id).map(|adjacency| adjacency.slices().into_iter().map(|((family, role_node_id), size)| (family, role_node_id, size)).collect()).unwrap_or_default()
+    }
     fn edges_in_visit(&self, target_node_id: NodeId, visit: &mut dyn FnMut(u8, NodeId, NodeId, Count) -> bool) {
         if let Some(adjacency) = self.r#in(target_node_id) {
             for (key, &count) in adjacency.iter() {
@@ -432,6 +437,20 @@ impl<'a, B: FoldBase + ?Sized> Fold<'a, B> {
             layers.push(frozen_layer);
         }
         Fold { base, layers }
+    }
+
+    /// out_touched — À quoi ça sert (D155) : « un calque de la pile a-t-il écrit une arête SORTANTE de ce nœud ? » — faux pour presque tous
+    /// les nœuds d'un calque de travail : leurs tables se lisent alors dans la base sans pli. Exemple : après `version_retire(appel_1)`,
+    /// `out_touched(appel_1)` est vrai (son `kind` est à 0 dans `sets`), `out_touched(f)` faux. Ce qu'elle fait : `adds` ou `sets` d'un calque
+    /// a une table sortante non vide pour ce nœud.
+    pub fn out_touched(&self, node_id: NodeId) -> bool {
+        self.layers.iter().any(|layer| layer.adds.out(node_id).is_some_and(|table| !table.is_empty()) || layer.sets.out(node_id).is_some_and(|table| !table.is_empty()))
+    }
+
+    /// in_touched — Ce qu'elle fait (D155) : le miroir de `out_touched` : un calque a écrit une arête ENTRANTE de ce nœud (un calque écrit
+    /// toujours ses deux côtés : une note `note{cible: X}` dans la version touche la table entrante de `X`).
+    pub fn in_touched(&self, node_id: NodeId) -> bool {
+        self.layers.iter().any(|layer| layer.adds.r#in(node_id).is_some_and(|table| !table.is_empty()) || layer.sets.r#in(node_id).is_some_and(|table| !table.is_empty()))
     }
 
     /// exists — À quoi ça sert : « ce nœud existe-t-il quelque part dans la pile ? » : la vérification d'une écriture de version.
@@ -773,13 +792,65 @@ impl<B: FoldBase + ?Sized> Read for Fold<'_, B> {
         let (low, high) = slice_bounds(family, role_node_id);
         self.merged_in_range(target_node_id, low, high).into_iter().map(|(key, _)| key.node).collect()
     }
-    /// edges_out — Ce qu'elle fait (D148) : `merged_out` (le pli de toute la table), en (famille, rôle, cible, compte).
+    /// edges_out — Ce qu'elle fait (D148, D155) : la table sortante de la base telle quelle quand aucun calque de la pile ne touche ce nœud
+    /// (le cas de presque tous les nœuds d'un calque de travail : la version n'écrit que ses faits), sinon `merged_out` (le pli de toute la
+    /// table), en (famille, rôle, cible, compte).
     fn edges_out(&self, source_node_id: NodeId) -> Vec<(u8, NodeId, NodeId, Count)> {
+        if !self.out_touched(source_node_id) {
+            return self.base.edges_out(source_node_id);
+        }
         self.merged_out(source_node_id).into_iter().map(|(key, count)| (key.family(), key.role(), key.node, count)).collect()
     }
-    /// edges_in — Ce qu'elle fait (D148) : `merged_in`, en (famille, rôle, source, compte).
+    /// edges_in — Ce qu'elle fait (D148, D155) : la table entrante de la base telle quelle quand aucun calque ne touche ce nœud, sinon
+    /// `merged_in`, en (famille, rôle, source, compte).
     fn edges_in(&self, target_node_id: NodeId) -> Vec<(u8, NodeId, NodeId, Count)> {
+        if !self.in_touched(target_node_id) {
+            return self.base.edges_in(target_node_id);
+        }
         self.merged_in(target_node_id).into_iter().map(|(key, count)| (key.family(), key.role(), key.node, count)).collect()
+    }
+    /// in_degree — Ce qu'elle fait (D155) : la longueur de la table entrante de la base quand aucun calque ne touche le nœud (sans la
+    /// parcourir : un type de schéma en a cent mille), sinon la table pliée comptée.
+    fn in_degree(&self, target_node_id: NodeId) -> usize {
+        if !self.in_touched(target_node_id) {
+            return self.base.in_degree(target_node_id);
+        }
+        self.edges_in(target_node_id).len()
+    }
+    /// edges_in_visit — Ce qu'elle fait (D155) : le parcours en place de la base, arrêté à la borne, quand aucun calque ne touche le nœud
+    /// (les 16 premières entrantes d'un type à cent mille occurrences sans les construire) ; sinon la table pliée parcourue.
+    fn edges_in_visit(&self, target_node_id: NodeId, visit: &mut dyn FnMut(u8, NodeId, NodeId, Count) -> bool) {
+        if !self.in_touched(target_node_id) {
+            return self.base.edges_in_visit(target_node_id, visit);
+        }
+        for (family, role_node_id, source_node_id, count) in self.edges_in(target_node_id) {
+            if !visit(family, role_node_id, source_node_id, count) {
+                return;
+            }
+        }
+    }
+    /// in_slices — Ce qu'elle fait (D155) : les tranches de la base (par recherche dichotomique sur l'archive) quand aucun calque ne touche le
+    /// nœud, sinon la table pliée regroupée par (famille, rôle).
+    fn in_slices(&self, target_node_id: NodeId) -> Vec<(u8, NodeId, usize)> {
+        if !self.in_touched(target_node_id) {
+            return self.base.in_slices(target_node_id);
+        }
+        let mut slices: Vec<(u8, NodeId, usize)> = Vec::new();
+        for (family, role_node_id, _, _) in self.edges_in(target_node_id) {
+            match slices.last_mut() {
+                Some((last_family, last_role_node_id, size)) if *last_family == family && *last_role_node_id == role_node_id => *size += 1,
+                _ => slices.push((family, role_node_id, 1)),
+            }
+        }
+        slices
+    }
+    /// first_source_of_family — Ce qu'elle fait (D155) : la première source de la tranche dans la base quand aucun calque ne touche le nœud,
+    /// sinon dans la table pliée.
+    fn first_source_of_family(&self, target_node_id: NodeId, family: u8, role_node_id: NodeId) -> Option<NodeId> {
+        if !self.in_touched(target_node_id) {
+            return self.base.first_source_of_family(target_node_id, family, role_node_id);
+        }
+        self.sources_of_family(target_node_id, family, role_node_id).first().copied()
     }
     /// exists — Ce qu'elle fait (D150) : `Fold::exists` (la base ou un calque de la pile).
     fn exists(&self, node_id: NodeId) -> bool {
