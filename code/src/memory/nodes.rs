@@ -4,7 +4,7 @@ use crate::{Count, NodeId};
 use rkyv::{Archive, Deserialize, Serialize};
 use rustc_hash::FxHashMap;
 
-#[derive(Default, Archive, Serialize, Deserialize)]
+#[derive(Clone, Default, Archive, Serialize, Deserialize)]
 pub struct Node {
     /// La table sortante : (clé, compte + PMI). Gelée à la sauvegarde (D92) : un tableau trié sur le disque.
     #[rkyv(with = Frozen)]
@@ -18,7 +18,7 @@ pub struct Node {
 }
 
 /// La base est DENSE (ids 1, 2, 3… → un Vec indexé par id) ; un calque (étape 8) est CREUX.
-#[derive(Archive, Serialize, Deserialize)]
+#[derive(Clone, Archive, Serialize, Deserialize)]
 pub enum NodeStore {
     Dense(Vec<Node>),
     Sparse(#[rkyv(with = crate::sorted::Sorted)] FxHashMap<NodeId, Node>),

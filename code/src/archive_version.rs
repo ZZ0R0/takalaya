@@ -785,15 +785,65 @@ impl ArchivedView {
         self.read_version(version_id, |_, fold| Ok(crate::neighbors::neighbors_filtered(fold, node_ids, families, limit, incoming, within, incoming_limit)))
     }
 
-    /// version_node_lines — Ce qu'elle fait (D150) : `lines::node_lines` sur le pli de la version, les noms et les étendues de l'archive (un
-    /// nœud neuf sans nom dans l'archive rend 0 à `F_NAME_NODE` et pas d'étendue).
+    /// version_node_lines — Ce qu'elle fait (D150, D155 à D157) : `lines::node_lines` sur le pli de la version, les noms vus par la version
+    /// (`ArchiveVersionNames`, D156 : un calque créé, un texte posé, sinon l'archive), les étendues de l'archive (un nœud neuf n'en a pas) ; les
+    /// drapeaux `FLAG_NEW`, `FLAG_REPLACED`, `FLAG_TOUCHED` (D157) comme sur la base chargée.
     pub fn version_node_lines(&self, version_id: VersionId, node_ids: &[NodeId], query: &crate::lines::LinesQuery) -> Result<crate::lines::NodeLines, TakalayaError> {
-        self.read_version(version_id, |_, fold| Ok(crate::lines::node_lines(fold, self, node_ids, query)))
+        use crate::lines::{FLAG_EXISTS, FLAG_NEW, FLAG_REPLACED, FLAG_TOUCHED, F_FLAGS, F_ID, LINE_FIELDS};
+        self.read_version(version_id, |version, fold| {
+            let names = ArchiveVersionNames { view: self, version, changes: version.names() };
+            let mut lines = crate::lines::node_lines(fold, &names, node_ids, query);
+            for line in lines.lines.chunks_mut(LINE_FIELDS) {
+                if line[F_FLAGS] & FLAG_EXISTS == 0 {
+                    continue;
+                }
+                let node_id = line[F_ID];
+                if !Read::exists(self, node_id) {
+                    line[F_FLAGS] |= FLAG_NEW;
+                }
+                if version.steps().any(|step| step.replaced.contains_key(&node_id)) {
+                    line[F_FLAGS] |= FLAG_REPLACED;
+                }
+                if version.steps().any(|step| step.touched.contains(&node_id)) {
+                    line[F_FLAGS] |= FLAG_TOUCHED;
+                }
+            }
+            Ok(lines)
+        })
     }
 
-    /// version_same_name_edges — Ce qu'elle fait (D151) : `lines::same_name_edges` sur le pli de la version.
+    /// version_same_name_edges — Ce qu'elle fait (D151, D156) : `lines::same_name_edges` sur le pli de la version, les noms vus par la version.
     pub fn version_same_name_edges(&self, version_id: VersionId, ids_a: &[NodeId], ids_b: &[NodeId], name_roles: &[NodeId]) -> Result<Vec<(NodeId, NodeId)>, TakalayaError> {
-        self.read_version(version_id, |_, fold| Ok(crate::lines::same_name_edges(fold, self, ids_a, ids_b, name_roles)))
+        self.read_version(version_id, |version, fold| Ok(crate::lines::same_name_edges(fold, &ArchiveVersionNames { view: self, version, changes: version.names() }, ids_a, ids_b, name_roles)))
+    }
+
+    /// version_name_keys — Ce qu'elle fait (D156) : `lines::name_keys` sur le pli de la version, les noms vus par la version.
+    pub fn version_name_keys(&self, version_id: VersionId, node_ids: &[NodeId], name_roles: &[NodeId]) -> Result<Vec<u64>, TakalayaError> {
+        self.read_version(version_id, |version, fold| Ok(crate::lines::name_keys(fold, &ArchiveVersionNames { view: self, version, changes: version.names() }, node_ids, name_roles)))
+    }
+
+    /// version_nodes_with_name — Ce qu'elle fait (D156) : `lines::nodes_with_name` sur le pli de la version (les nœuds neufs qui portent le texte,
+    /// les calques créés sous ce nom).
+    pub fn version_nodes_with_name(&self, version_id: VersionId, text: &str, name_roles: &[NodeId], within: Option<NodeId>) -> Result<Vec<NodeId>, TakalayaError> {
+        self.read_version(version_id, |version, fold| Ok(crate::lines::nodes_with_name(fold, &ArchiveVersionNames { view: self, version, changes: version.names() }, text, name_roles, within)))
+    }
+
+    /// version_node_names — Ce qu'elle fait (D155) : le nom de chaque nœud tel que la version le voit, en un appel.
+    pub fn version_node_names(&self, version_id: VersionId, node_ids: &[NodeId]) -> Result<Vec<Option<String>>, TakalayaError> {
+        self.read_version(version_id, |version, _| {
+            let names = ArchiveVersionNames { view: self, version, changes: Vec::new() };
+            Ok(node_ids.iter().map(|&node_id| crate::form::Names::name_of(&names, node_id).map(str::to_string)).collect())
+        })
+    }
+
+    /// version_short_texts — Ce qu'elle fait (D157) : `lines::short_texts` à travers la version (les sources de l'archive, les textes posés).
+    pub fn version_short_texts(&self, version_id: VersionId, node_ids: &[NodeId], width: usize) -> Result<Vec<Option<String>>, TakalayaError> {
+        self.read_version(version_id, |version, _| Ok(crate::lines::short_texts(&ArchiveVersionNames { view: self, version, changes: Vec::new() }, |file_node_id| self.source(file_node_id), node_ids, width)))
+    }
+
+    /// version_incoming_counts — Ce qu'elle fait (D155) : `incoming_counts` sur le pli de la version.
+    pub fn version_incoming_counts(&self, version_id: VersionId, node_ids: &[NodeId], families: Option<&[u8]>) -> Result<Vec<usize>, TakalayaError> {
+        self.read_version(version_id, |_, fold| Ok(crate::neighbors::incoming_counts(fold, node_ids, families)))
     }
 
     /// version_render_node — À quoi ça sert (D89, D149) : le texte d'un nœud tel que la version le voit, lu dans le fichier mappé : un nœud
@@ -817,5 +867,43 @@ impl ArchivedView {
             let fold = version.fold(self);
             Ok(Renderer::with_version(self, Some(file_calque_node_id), false, Some(fold), version.replacements(), version.texts(), Vec::new(), version.touched())?.render_file()?.text)
         })
+    }
+}
+
+/// Les noms vus par une version posée sur une archive (D156) : la règle de `version_name` (un calque créé, le nom d'un nœud neuf, sinon
+/// l'archive) et à défaut le texte posé par `version_set_text` ; la portée de l'archive corrigée par les changements de noms de la version.
+/// Le pendant de `version::VersionNames` pour `ArchivedView`.
+struct ArchiveVersionNames<'a> {
+    view: &'a ArchivedView,
+    version: &'a ArchiveVersion,
+    changes: Vec<ScopeChange>,
+}
+
+impl crate::form::Names for ArchiveVersionNames<'_> {
+    fn name_of(&self, node_id: NodeId) -> Option<&str> {
+        let created = self.version.steps().flat_map(|step| step.calques.iter()).rev().find(|(calque_node_id, _, _)| *calque_node_id == node_id).map(|(_, _, name)| name.as_str());
+        let numbered = || self.version.steps().rev().find_map(|step| step.node_names.get(&node_id).map(String::as_str));
+        let text = || self.version.steps().rev().find_map(|step| step.texts.get(&node_id).map(|text| &**text));
+        created.or_else(numbered).or_else(|| self.view.name(node_id)).or_else(text)
+    }
+    fn span_of(&self, node_id: NodeId) -> Option<(NodeId, u32, u32)> {
+        self.view.memory().span(node_id)
+    }
+    fn notion_of(&self, text: &str) -> Option<NodeId> {
+        self.view.id(text)
+    }
+    fn scoped_nodes_of(&self, text: &str) -> Vec<(NodeId, NodeId)> {
+        let mut entries = self.view.denotations(text);
+        for change in self.changes.iter().filter(|change| change.name == text) {
+            if change.add {
+                entries.retain(|&(scope, _)| scope != change.scope);
+                entries.push((change.scope, change.node));
+            } else {
+                entries.retain(|&(scope, node_id)| !(scope == change.scope && node_id == change.node));
+            }
+        }
+        entries.sort_unstable();
+        entries.dedup();
+        entries
     }
 }

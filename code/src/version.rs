@@ -402,7 +402,9 @@ impl Takalaya {
                 return Err(TakalayaError::OutsideVersion { calque: version_calque_node_id, node: calque_node_id });
             }
             check_compound_rules(&reader, &self.version_resolver(version_id, &reader)?, calque_node_id, head_node_id, parts)?;
-            if skeleton.0.iter().any(|key| !reader.exists(key.node) || !reader.exists(key.role())) {
+            // D159 : une partie peut viser un nœud né dans une AUTRE version ouverte (une note de la tâche sur un appel neuf de la version du
+            // code) ; sa vie se relit ensuite par `version_parts_alive`
+            if skeleton.0.iter().any(|key| !self.node_alive(version_id, &reader, key.node) || !reader.exists(key.role())) {
                 return Err(MemoryError::NENode.into());
             }
         }
@@ -1806,5 +1808,208 @@ impl Takalaya {
         let text = self.memory.source(file_calque_node_id).ok_or(TakalayaError::NoSource(file_calque_node_id))?;
         let Some(version_id) = version_id else { return Ok(text.to_string()) };
         Ok(Renderer::new(self, Some(file_calque_node_id), Some(version_id), false)?.render_file()?.text)
+    }
+}
+
+// ════ D155 à D159 : les lectures du calque de travail à travers une version, la fourche, la vie d'une partie ════
+
+/// Les noms vus par une version (D156) : ce que `Takalaya::version_name` rend, nœud par nœud, porté par le trait `Names` pour que les
+/// lectures génériques de `lines.rs` (`node_lines`, `name_key`, `nodes_with_name`, `short_texts`) voient les noms de la version — un calque
+/// créé (« g »), un nœud renommé (D123), un texte posé par `version_set_text` (« y ») — là où elles ne voyaient que la base (un nœud neuf
+/// rendait 0 à `F_NAME_NODE` et `NO_NAME_KEY`). La portée (`scoped_nodes_of`) est celle de la base corrigée par les changements de noms de la
+/// version, dans l'ordre (la règle de `version_scope_candidates`, pour un texte sur tous les calques).
+pub struct VersionNames<'a> {
+    takalaya: &'a Takalaya,
+    version: &'a Version,
+    changes: Vec<NameChange>,
+}
+
+impl VersionNames<'_> {
+    /// version_text — Ce qu'elle fait : le texte posé sur un nœud neuf par `version_set_text` : l'ouvert, puis les gelés du plus récent au
+    /// plus ancien.
+    fn version_text(&self, node_id: NodeId) -> Option<&str> {
+        self.version
+            .open_texts
+            .get(&node_id)
+            .or_else(|| self.version.frozen_texts.iter().rev().find_map(|texts| texts.get(&node_id)))
+            .map(|text| &**text)
+    }
+}
+
+impl crate::form::Names for VersionNames<'_> {
+    /// name_of — Ce qu'elle fait (D156) : la règle de `version_name` (le dernier renommage, puis le calque créé, puis la base), et à défaut le
+    /// texte posé par la version (`version_set_text`) : un littéral neuf « 1 » a « 1 » pour nom.
+    fn name_of(&self, node_id: NodeId) -> Option<&str> {
+        let renamed = self
+            .version
+            .open_names
+            .iter()
+            .rev()
+            .chain(self.version.frozen_names.iter().rev().flat_map(|names| names.iter().rev()))
+            .find(|change| change.node == node_id && change.add && change.primary)
+            .map(|change| change.name.as_str());
+        let created = || {
+            self.version
+                .open_calques
+                .iter()
+                .rev()
+                .chain(self.version.frozen_calques.iter().rev().flat_map(|calques| calques.iter().rev()))
+                .find(|(calque_node_id, _, _)| *calque_node_id == node_id)
+                .map(|(_, _, name)| name.as_str())
+        };
+        renamed.or_else(created).or_else(|| self.takalaya.name(node_id)).or_else(|| self.version_text(node_id))
+    }
+    fn span_of(&self, node_id: NodeId) -> Option<(NodeId, u32, u32)> {
+        self.takalaya.memory.span(node_id)
+    }
+    fn notion_of(&self, text: &str) -> Option<NodeId> {
+        self.takalaya.symbols.id_in(self.takalaya.lang, text)
+    }
+    /// scoped_nodes_of — Ce qu'elle fait (D156) : les (calque, nœud) que le texte nomme dans une portée de la base, corrigés par les
+    /// changements de noms de la version pour ce texte, dans l'ordre : un ajout dans un calque remplace ce que le texte y nommait, un retrait
+    /// ôte le nœud ; triés.
+    fn scoped_nodes_of(&self, text: &str) -> Vec<(NodeId, NodeId)> {
+        let mut entries = crate::form::Names::scoped_nodes_of(self.takalaya, text);
+        for change in self.changes.iter().filter(|change| change.name == text) {
+            if change.add {
+                entries.retain(|&(scope, _)| scope != change.scope);
+                entries.push((change.scope, change.node));
+            } else {
+                entries.retain(|&(scope, node_id)| !(scope == change.scope && node_id == change.node));
+            }
+        }
+        entries.sort_unstable();
+        entries.dedup();
+        entries
+    }
+}
+
+impl Takalaya {
+    /// version_name_reader — À quoi ça sert (D156) : les noms vus par une version, pour les lectures génériques de `lines.rs`.
+    /// Exemple : `version_name_reader(v)?.name_of(g_créé)` rend `Some("g")`. Ce qu'elle fait : la version, ses changements de noms.
+    pub fn version_name_reader(&self, version_id: VersionId) -> Result<VersionNames<'_>, TakalayaError> {
+        Ok(VersionNames { takalaya: self, version: self.version(version_id)?, changes: self.version_names(version_id)? })
+    }
+
+    /// version_line_flags — Ce qu'elle fait (D157) : lève sur chaque ligne existante de `lines` les drapeaux que seule la version connaît :
+    /// `FLAG_NEW` (le nœud n'existe pas dans la base), `FLAG_REPLACED` (la version l'a remplacé), `FLAG_TOUCHED` (la version a écrit une de
+    /// ses arêtes sortantes).
+    pub(crate) fn version_line_flags(&self, version_id: VersionId, lines: &mut crate::lines::NodeLines) -> Result<(), TakalayaError> {
+        use crate::lines::{FLAG_EXISTS, FLAG_NEW, FLAG_REPLACED, FLAG_TOUCHED, F_FLAGS, F_ID, LINE_FIELDS};
+        let version = self.version(version_id)?;
+        let replaced = |node_id: NodeId| version.open_replaced.contains_key(&node_id) || version.frozen_replaced.iter().any(|replaced| replaced.contains_key(&node_id));
+        let touched = |node_id: NodeId| version.open_touched.contains(&node_id) || version.frozen_touched.iter().any(|touched| touched.contains(&node_id));
+        for line in lines.lines.chunks_mut(LINE_FIELDS) {
+            if line[F_FLAGS] & FLAG_EXISTS == 0 {
+                continue;
+            }
+            let node_id = line[F_ID];
+            if !self.memory.exists(node_id) {
+                line[F_FLAGS] |= FLAG_NEW;
+            }
+            if replaced(node_id) {
+                line[F_FLAGS] |= FLAG_REPLACED;
+            }
+            if touched(node_id) {
+                line[F_FLAGS] |= FLAG_TOUCHED;
+            }
+        }
+        Ok(())
+    }
+
+    /// fork_version — À quoi ça sert (D158) : ouvrir une version SUR LA TÊTE d'une autre : la nouvelle voit tout ce que la première a écrit
+    /// jusqu'ici (ses étapes gelées, son ouvert, ses remplacements, ses textes, ses noms, ses calques créés, ses vecteurs d'activation) et
+    /// continue seule : ce qu'elle écrit ensuite, la première ne le voit pas, et ce que la première écrit ensuite, elle ne le voit pas — la
+    /// fourche d'un processus. C'est ce que `essais(env, joueurs)` de Cortex (P4 §8) demandait : K essais qui partent de ce que la tâche a
+    /// déjà écrit dans sa version du code, au lieu de K versions vides.
+    /// Exemple : la version 0 écrit `f(y)` à la place du second `f(x)` ; `fork_version(0)` rend 1 ; `version_render_source(1, a.py)` montre
+    /// `f(y)` ; la version 1 retire le troisième appel : la version 0 le voit toujours ; `drop_version(1)` ne change rien à la version 0 ;
+    /// `fold_into(1)` verse les deux écritures dans la base. Refus : `NoVersion`.
+    /// Ce qu'elle fait : `open_version_with(même calque, ids propres si la première en a)` — la fourche a sa PROPRE plage d'ids (D112 : deux
+    /// versions ouvertes ne se donnent jamais le même id ; les nœuds copiés gardent les ids de la première, que la fourche ne redonne pas) ;
+    /// puis la copie : les calques gelés sont partagés (`Arc`, rien n'est copié : geler la première par `commit_version` avant de fourcher rend
+    /// la fourche presque gratuite), l'ouvert est copié (`Layer: Clone`, ses deux mémoires creuses), avec toutes les tables de la version.
+    pub fn fork_version(&mut self, parent_version_id: VersionId) -> Result<VersionId, TakalayaError> {
+        let (calque_node_id, own_ids) = {
+            let parent = self.version(parent_version_id)?;
+            (parent.calque, parent.own_ids.is_some())
+        };
+        let child_version_id = self.open_version_with(calque_node_id, own_ids)?;
+        let parent = self.version(parent_version_id)?;
+        let copy = Version {
+            calque: parent.calque,
+            frozen: parent.frozen.clone(),
+            frozen_replaced: parent.frozen_replaced.clone(),
+            open: parent.open.clone(),
+            open_replaced: parent.open_replaced.clone(),
+            frozen_texts: parent.frozen_texts.clone(),
+            open_texts: parent.open_texts.clone(),
+            frozen_rebuilt: parent.frozen_rebuilt.clone(),
+            open_rebuilt: parent.open_rebuilt.clone(),
+            frozen_touched: parent.frozen_touched.clone(),
+            open_touched: parent.open_touched.clone(),
+            frozen_calques: parent.frozen_calques.clone(),
+            open_calques: parent.open_calques.clone(),
+            frozen_names: parent.frozen_names.clone(),
+            open_names: parent.open_names.clone(),
+            own_ids: None,
+            rules_written: parent.rules_written,
+            vectors: parent.vectors.clone(),
+        };
+        let child = self.versions.get_mut(&child_version_id).ok_or(TakalayaError::NoVersion(child_version_id))?;
+        let own_ids = child.own_ids.take();
+        *child = copy;
+        child.own_ids = own_ids;
+        Ok(child_version_id)
+    }
+
+    /// version_parts_alive — À quoi ça sert (D159) : les parties d'un fait avec, pour chacune, « sa cible vit-elle encore ? » : une note
+    /// `note{cible: X}` écrite dans la version de la tâche vise un nœud `X` né dans la version du code ; après `rewind_version` de celle-ci,
+    /// `X` n'existe plus et rien ne le disait (`version_parts` rend toujours `(cible, X)`). Une partie vit si son nœud existe dans le pli de
+    /// la version lue ; sinon, si c'est un id d'une version à ids propres (D112), si la version qui possède cette plage est ouverte et l'a
+    /// encore ; sinon s'il est dans la base.
+    /// Exemple : la version 0 (la tâche) écrit `note{cible: appel_neuf}` où `appel_neuf` est né dans la version 1 (le code) ;
+    /// `version_parts_alive(0, note)` rend `[(cible, appel_neuf, true), …]` ; après `rewind_version(1)` : `(cible, appel_neuf, false)` ; une
+    /// partie qui vise la base (`site: f`) reste vraie. Refus : `NoVersion`.
+    /// Ce qu'elle fait : `version_parts`, puis `node_alive` pour chaque cible.
+    pub fn version_parts_alive(&self, version_id: VersionId, compound_node_id: NodeId) -> Result<Vec<(NodeId, NodeId, bool)>, TakalayaError> {
+        let reader = self.version_reader(version_id)?;
+        let parts = reader.parts(compound_node_id);
+        Ok(parts.into_iter().map(|(role_node_id, part_node_id)| (role_node_id, part_node_id, self.node_alive(version_id, &reader, part_node_id))).collect())
+    }
+
+    /// version_dead_parts — À quoi ça sert (D159) : d'un lot de faits, les parties dont la cible est morte : `[(fait, rôle, cible)]`, dans
+    /// l'ordre des faits puis des parties — ce que le pilote retire de son calque de travail ou marque. Exemple : après `rewind_version(code)`,
+    /// `version_dead_parts(tâche, &[note_1, note_2])` rend `[(note_2, cible, appel_neuf)]`. Ce qu'elle fait : `version_parts_alive` filtré.
+    pub fn version_dead_parts(&self, version_id: VersionId, compound_node_ids: &[NodeId]) -> Result<Vec<(NodeId, NodeId, NodeId)>, TakalayaError> {
+        let reader = self.version_reader(version_id)?;
+        let mut dead: Vec<(NodeId, NodeId, NodeId)> = Vec::new();
+        for &compound_node_id in compound_node_ids {
+            for (role_node_id, part_node_id) in reader.parts(compound_node_id) {
+                if !self.node_alive(version_id, &reader, part_node_id) {
+                    dead.push((compound_node_id, role_node_id, part_node_id));
+                }
+            }
+        }
+        Ok(dead)
+    }
+
+    /// node_alive — Ce qu'elle fait (D159) : « ce nœud vit-il ? » vu d'une version. Un id né dans une version à ids propres (D112) appartient
+    /// à la plage (`slot`) d'UNE version : si c'est celle de la version lue, il vit s'il est dans son pli ; sinon il vit si la version ouverte
+    /// qui possède sa plage l'a encore (le pli de la version lue ne fait pas foi : y écrire `note{cible: X}` y a créé le miroir de `X`, qui
+    /// n'est pas `X`). Un id de la base vit s'il est dans le pli ou dans la base.
+    fn node_alive(&self, version_id: VersionId, reader: &Fold<'_>, node_id: NodeId) -> bool {
+        if is_version_local(node_id) {
+            let slot = (node_id - VERSION_IDS_BASE) / VERSION_IDS_WIDTH;
+            if self.versions.get(&version_id).and_then(|version| version.own_ids.as_ref()).is_some_and(|own| own.slot == slot) {
+                return reader.exists(node_id);
+            }
+            return self
+                .versions
+                .values()
+                .filter(|version| version.own_ids.as_ref().is_some_and(|own| own.slot == slot))
+                .any(|version| Fold::new(&self.memory, &version.frozen, Some(&version.open)).exists(node_id));
+        }
+        reader.exists(node_id) || self.memory.exists(node_id)
     }
 }

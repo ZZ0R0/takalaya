@@ -299,6 +299,36 @@ pub struct Memory {
     pub(crate) read_cache: ReadCache,
 }
 
+impl Clone for Memory {
+    /// clone — À quoi ça sert (D158) : copier une mémoire creuse : la fourche d'une version (`fork_version`) copie le calque ouvert de la
+    /// version fourchée (ses deux mémoires de deltas) pour que les deux versions divergent sans se voir.
+    /// Exemple : l'ouvert d'une version qui a écrit 300 arêtes est copié en quelques microsecondes. Ce qu'elle fait : toutes les tables
+    /// copiées telles quelles ; le cache de lecture repart vide (il se refait à la demande, D86).
+    fn clone(&self) -> Memory {
+        Memory {
+            nodes: self.nodes.clone(),
+            layout: self.layout,
+            skeletons: self.skeletons.clone(),
+            collisions: self.collisions.clone(),
+            total_count: self.total_count,
+            update_count: self.update_count,
+            z_alpha: self.z_alpha,
+            live_pmi: self.live_pmi,
+            numbers: self.numbers.clone(),
+            traits: self.traits.clone(),
+            seen: self.seen.clone(),
+            provenance: self.provenance.clone(),
+            surface: self.surface.clone(),
+            motifs: self.motifs.clone(),
+            confidence: self.confidence.clone(),
+            spans: self.spans.clone(),
+            sources: self.sources.clone(),
+            subtree_counts: self.subtree_counts.clone(),
+            read_cache: ReadCache::default(),
+        }
+    }
+}
+
 impl Memory {
     /// sorted_jobs — À quoi ça sert (D136) : les préparations des grandes tables de hachage de la mémoire, dans l'ordre où rkyv les
     /// écrit (`skeletons`, `collisions`, `numbers`, `traits`, `seen`, `provenance`, `surface`, `motifs`, `confidence`, `spans`, `sources`,

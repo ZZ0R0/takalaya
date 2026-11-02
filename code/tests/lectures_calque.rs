@@ -44,7 +44,7 @@ fn t11_81_node_lines_on_the_three_readers_and_through_a_version() {
     let mut code = code(false);
     let (structure_roles, attribute_roles, name_roles, fichier_type) = query(&code);
     let t = &mut code.t;
-    let q = LinesQuery { structure_roles: Some(&structure_roles), attribute_roles: &attribute_roles, name_roles: &name_roles, depth_type: Some(fichier_type) };
+    let q = LinesQuery { structure_roles: Some(&structure_roles), attribute_roles: &attribute_roles, name_roles: &name_roles, depth_type: Some(fichier_type), ..Default::default() };
     let x_read = t.calque_members(code.f_def, None)[0];
     let argument = t.general_role(code.argument_1);
     let corps = t.general_role(code.corps_1);
@@ -121,7 +121,7 @@ fn t11_81_node_lines_on_the_three_readers_and_through_a_version() {
     assert_eq!(t.version_node_lines(99, &[neuf], &q).err(), Some(TakalayaError::NoVersion(99)));
     t.drop_version(v).unwrap();
     // la forme compacte
-    let (packed_lines, packed_attributes, packed_offsets) = lines.pack();
+    let (packed_lines, packed_attributes, packed_offsets, _) = lines.pack();
     assert_eq!((packed_lines.len(), packed_attributes.len(), packed_offsets.len()), (ids.len() * LINE_FIELDS * 4, lines.attributes.len() * 4, (ids.len() + 1) * 4));
     assert_eq!(&packed_lines[..4], &code.f_def.to_le_bytes());
     // l'archive : les mêmes lignes pour chaque id de la base
@@ -137,7 +137,7 @@ fn t11_81_node_lines_on_the_three_readers_and_through_a_version() {
     other.t.save(&other_path).unwrap();
     let archives = Archives::open(&[&path, &other_path]).unwrap();
     let g = |node_id: NodeId| compose(1, node_id);
-    let global_query = GlobalLinesQuery { structure_roles: Some(structure_roles.iter().map(|&r| r as u64).collect()), attribute_roles: attribute_roles.iter().map(|&r| r as u64).collect(), name_roles: name_roles.iter().map(|&r| r as u64).collect(), depth_type: Some(fichier_type as u64) };
+    let global_query = GlobalLinesQuery { structure_roles: Some(structure_roles.iter().map(|&r| r as u64).collect()), attribute_roles: attribute_roles.iter().map(|&r| r as u64).collect(), name_roles: name_roles.iter().map(|&r| r as u64).collect(), depth_type: Some(fichier_type as u64), ..Default::default() };
     let global = archives.node_lines(&[g(other.arguments[0]), code.f_def as u64, compose(7, 1)], &global_query);
     let other_arg = &global.lines[..LINE_FIELDS];
     assert_eq!(other_arg[F_ID], g(other.arguments[0]));
@@ -152,7 +152,7 @@ fn t11_81_node_lines_on_the_three_readers_and_through_a_version() {
     let f0 = &global.lines[LINE_FIELDS..2 * LINE_FIELDS];
     assert_eq!((f0[F_ID], f0[F_PARENT], f0[F_DEPTH]), (code.f_def as u64, code.a_py as u64, 1u64), "un id de la base 0 est un id global nu");
     assert!(global.lines[2 * LINE_FIELDS + 1..].iter().all(|&value| value == 0), "une base qui n'existe pas : une ligne à 0");
-    let (packed, _, _) = global.pack();
+    let (packed, _, _, _) = global.pack();
     assert_eq!(packed.len(), 3 * LINE_FIELDS * 8);
 }
 
@@ -418,7 +418,7 @@ fn t11_86_performance_on_code_stdlib() {
     let name_roles: Vec<NodeId> = ["attribut:nom", "attribut:texte"].iter().filter_map(|name| view.schema_entry(schema, name, ROLE)).collect();
     let fichier_type = view.schema_entry(schema, "fichier", TYPE);
     let fonction_type = view.schema_entry(schema, "fonction", TYPE).expect("le type fonction");
-    let query = LinesQuery { structure_roles: Some(&structure_roles), attribute_roles: &attribute_roles, name_roles: &name_roles, depth_type: fichier_type };
+    let query = LinesQuery { structure_roles: Some(&structure_roles), attribute_roles: &attribute_roles, name_roles: &name_roles, depth_type: fichier_type, ..Default::default() };
     println!("T11.86 : {} rôles de structure, {} attributs, {} rôles de nom, type fichier {fichier_type:?}", structure_roles.len(), attribute_roles.len(), name_roles.len());
     // 1. D150 : 2 000 composés (le même échantillon que T11.78), puis 2 000 fonctions
     let compounds: Vec<NodeId> = (1..allocated).filter(|&node_id| view.is_compound(node_id)).step_by(97).take(2000).collect();

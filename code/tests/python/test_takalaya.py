@@ -888,7 +888,7 @@ def test_lectures_calque():
     q = dict(structure_roles=structure, attribute_roles=attributs, name_roles=noms, depth_type=T["fichier"])
     # D150 : les lignes, en trois bytes uint32
     ids = [n["f"], n["appels"][0], n["args"][0], n["x_read"], n["a_py"], 999999]
-    lignes, attrs, offsets = m.node_lines(ids, **q)
+    lignes, attrs, offsets, _ = m.node_lines(ids, **q)
     L = [struct.unpack("<14I", lignes[k * 56:(k + 1) * 56]) for k in range(len(ids))]
     assert len(lignes) == 6 * 56 and len(offsets) == 7 * 4 and struct.unpack("<7I", offsets) == (0, 0, 0, 2, 4, 4, 4)
     f_ = L[0]; assert f_[0] == n["f"] and f_[1] == T["fonction"] and f_[2] == 1 | 2 | 8 | 16 and f_[3:6] == (n["a_py"], m.vocabulary_id("dans"), 0) and f_[6:9] == (1, n["a_py"], 1) and f_[10:14] == (n["f"], n["a_py"], 0, 23)
@@ -913,7 +913,7 @@ def test_lectures_calque():
     assert m.form_place_values(idx, key, 0, [R["attribut:contexte"]], k=3) == ([(n["x"], 4)], 4) and m.form_place_values(idx, key, 1, [R["attribut:contexte"]]) == ([], 4)
     # une version : un composé retiré n'a plus de partie, n'est plus le parent de son argument, ne paraît plus dans les arêtes
     v = m.open_version(n["a_py"]); m.version_retire(v, n["appels"][0])
-    lv, _, _ = m.node_lines([n["appels"][0], n["args"][0]], version=v, **q); Lv = [struct.unpack("<14I", lv[k * 56:(k + 1) * 56]) for k in range(2)]
+    lv, _, _, _ = m.node_lines([n["appels"][0], n["args"][0]], version=v, **q); Lv = [struct.unpack("<14I", lv[k * 56:(k + 1) * 56]) for k in range(2)]
     assert Lv[0][2] & 32 and Lv[0][8] == 0 and Lv[1][3] == 0 and m.neighbors([n["f"]], families=[S], incoming=True, version=v, within=n["a_py"]) == [tout[0]] + tout[2:4]
     neuf = m.version_occurrence_in(v, n["a_py"], T["nom"], [(R["attribut:nom"], n["x"]), (R["attribut:contexte"], n["lecture"])])
     assert m.same_name_edges([neuf], [n["args"][1]], name_roles=noms, version=v) == [(neuf, n["args"][1])] and m.same_name_edges([neuf], [n["args"][1]], name_roles=noms) == []
@@ -927,11 +927,11 @@ def test_lectures_calque():
     assert a.neighbors([n["f"]], families=[S], incoming=True, within=n["a_py"]) == tout[:4] and a.neighbors_packed([n["f"]], families=[S], incoming=True, incoming_limit=2) == m.neighbors_packed([n["f"]], families=[S], incoming=True, incoming_limit=2)
     assert a.incoming_counts(tous) == m.incoming_counts(tous) and a.form_place_values(a.form_index([R["attribut:contexte"]]), key, 0, [R["attribut:contexte"]]) == ([(n["x"], 4)], 4)
     av = a.open_version(n["a_py"]); a.version_retire(av, n["appels"][0])
-    assert a.node_lines([n["appels"][0]], version=av, **q)[0] == lv[:56] and a.version_neighbors(av, [n["f"]], families=[S], incoming=True, within=n["a_py"]) == [tout[0]] + tout[2:4]
+    assert a.node_lines([n["appels"][0]], version=av, **q)[0] == lv[:56] and a.version_neighbors(av, [n["f"]], families=[S], incoming=True, within=n["a_py"]) == [tout[0]] + tout[2:4]  # D157 : les drapeaux de version pareils sur l'archive (256 : retiré = touché)
     a.drop_version(av)
     # deux archives : la requête en ids globaux de la base 0, traduite par le nom dans la base 1 ; la clé de nom est l'empreinte du texte
     b = tk.Archives.open([p, p2]); g = lambda i: tk.Archives.compose(1, i)
-    gl, ga, go = b.node_lines([g(n2["args"][0]), n["f"]], **q); G = struct.unpack("<28Q", gl)
+    gl, ga, go, _ = b.node_lines([g(n2["args"][0]), n["f"]], **q); G = struct.unpack("<28Q", gl)
     assert G[0] == g(n2["args"][0]) and b.name(G[1]) == "nom" and G[3] == g(n2["appels"][0]) and b.name(G[4]) == "argument" and G[5:9] == (1, 1, g(n2["a_py"]), 0) and G[10] == g(n2["x"])
     assert G[14] == n["f"] and G[17] == n["a_py"] and struct.unpack("<3I", go) == (0, 2, 2) and len(ga) == 32
     assert b.same_name_edges([g(n2["args"][0])], [n["args"][0], n["f"]], name_roles=noms) == [(g(n2["args"][0]), n["args"][0])] and b.name_keys([g(n2["f"]), n["f"]], name_roles=noms)[0] == b.name_keys([g(n2["f"]), n["f"]], name_roles=noms)[1]
@@ -940,4 +940,107 @@ def test_lectures_calque():
     del a, b
     for chemin in (p, p2): os.remove(chemin)
 
-for t in (t10_01, t10_02, t10_03, t10_04_scope, t10_05_walk, t10_10, test_archive, test_calques, test_occurrences_et_portee, test_regles_recette, test_rendu, test_ecritures_par_lots, test_ecriture_par_lots_nommes, test_gil_relache, test_reflexion, test_lectures_plan2, test_lectures_archive_code, test_vecteurs_voisinage, test_versions_sur_archive, test_lectures_calque): t(); print(t.__name__, "ok")
+def test_lectures_reflexion():
+    """D155 à D159 à travers le pont (2 novembre 2026, midi : les lectures demandées par F3, F2-corrections et P4) : le voisinage et les lignes
+    d'une version de la base chargée, faits de P4 compris (`version_neighbors`, `node_lines(version=)`, `names(version=)`) ; les noms vus par une
+    version (`name_keys(version=)`, `nodes_with_name(version=)`, `name_key_of_text`) ; `node_lines` complété (`incoming_roles`, `short_texts`,
+    drapeaux 64 / 128 / 256) ; `fork_version` ; `version_parts_alive` / `version_dead_parts`."""
+    import struct
+    S = FAMILIES["structure"]
+    m = tk.Takalaya("en", **FAMILIES)
+    s = m.declare_schema("schéma:python")
+    for n_ in ("projet", "fichier", "fonction", "nom", "appel"): m.declare_type(s, n_)
+    for n_ in ("attribut:nom", "attribut:contexte", "fonction", "argument", "corps"): m.declare_role(s, n_)
+    T = {n_: m.resolve_name_as("vocabulaire", n_, s, m.vocabulary_id("type")) for n_ in ("projet", "fichier", "fonction", "nom", "appel")}
+    R = {n_: m.resolve_name_as("vocabulaire", n_, s, m.vocabulary_id("rôle")) for n_ in ("attribut:nom", "attribut:contexte", "fonction", "argument", "corps")}
+    arg1, corps1 = m.ranked_role(R["argument"], 1), m.ranked_role(R["corps"], 1)
+    projet = m.create_calque(None, T["projet"], "projet"); a_py = m.create_calque(projet, T["fichier"], "a.py")
+    texte = "def f(x):\n    return x\nf(x)\nf(x)\nf(x)\n"; m.set_source(a_py, texte)
+    f = m.create_calque(a_py, T["fonction"], "f"); m.set_span(f, a_py, 0, texte.index("f(x)\n")); m.denote_in_calque(a_py, "f", f)
+    lecture, x = m.intern("lecture"), m.intern("x")
+    x_read = m.occurrence_in(f, T["nom"], [(R["attribut:nom"], x), (R["attribut:contexte"], lecture)], a_py, 21, 22); m.accumulate(f, corps1, x_read, 1)
+    appels, args = [], []
+    for debut in [i for i in range(len(texte)) if texte.startswith("f(x)\n", i)]:
+        arg = m.occurrence_in(a_py, T["nom"], [(R["attribut:nom"], x), (R["attribut:contexte"], lecture)], a_py, debut + 2, debut + 3)
+        appels.append(m.occurrence_in(a_py, T["appel"], [(R["fonction"], f), (arg1, arg)], a_py, debut, debut + 4)); args.append(arg)
+    # le schéma de la réflexion, comme `poc/reflexion/environnement.py` (Journal) : des faits dans une version à ids propres posée sur `tâches`
+    sr = m.declare_schema("schéma:réflexion")
+    for n_ in ("tâches", "tâche", "note", "valeur_locale"): m.declare_type(sr, n_)
+    for n_ in ("sorte", "cible", "valeur", "nom"): m.declare_role(sr, n_)
+    TR = {n_: m.resolve_name_as("vocabulaire", n_, sr, m.vocabulary_id("type")) for n_ in ("tâches", "tâche", "note", "valeur_locale")}
+    RR = {n_: m.resolve_name_as("vocabulaire", n_, sr, m.vocabulary_id("rôle")) for n_ in ("sorte", "cible", "valeur", "nom")}
+    tous = m.create_calque(None, TR["tâches"], "tâches")
+    tv = m.open_version(tous, own_ids=True); cv = m.open_version(a_py, own_ids=True)
+    tache = m.version_create_calque(tv, tous, TR["tâche"], "tâche:1")
+    note, _ = m.version_compound_in(tv, tache, TR["note"], [(RR["sorte"], m.intern("hypothèse")), (RR["cible"], appels[0]), (RR["valeur"], x)], 1)
+    locale, _ = m.version_compound_in(tv, tache, TR["valeur_locale"], [(RR["nom"], x), (RR["valeur"], m.intern("1")), (RR["cible"], f)], 1)
+    assert note >= 2 ** 31 and tache >= 2 ** 31
+    # D155 : le voisinage de la version, les faits compris ; la base et la version du code ne les voient pas
+    sortantes = m.version_neighbors(tv, [note], families=[S])
+    assert (note, RR["cible"], appels[0], S) in sortantes and all(src == note for src, _, _, _ in sortantes) and len(sortantes) == 5  # tête, 3 parties, dans
+    assert m.neighbors([note], incoming=True) == [] and m.version_neighbors(cv, [note], incoming=True) == []
+    base_in = m.neighbors([appels[0]], families=[S], incoming=True)
+    assert m.version_neighbors(tv, [appels[0]], families=[S], incoming=True) == base_in + [(note, RR["cible"], appels[0], S)]
+    assert m.neighbors([appels[0]], families=[S], incoming=True, version=tv) == m.version_neighbors(tv, [appels[0]], families=[S], incoming=True)
+    assert len(m.version_neighbors_packed(tv, [note], families=[S])) == 5 * 16
+    assert m.incoming_counts([appels[0], f], families=[S], version=tv) == [c + 1 for c in m.incoming_counts([appels[0], f], families=[S])]
+    assert m.version_incoming_counts(tv, [appels[0]], families=[S]) == m.incoming_counts([appels[0]], families=[S], version=tv)
+    q = dict(structure_roles=[R["fonction"], R["argument"], R["corps"]] + list(RR.values()), attribute_roles=[R["attribut:nom"]], name_roles=[R["attribut:nom"]], depth_type=T["fichier"])
+    lignes, attrs, offsets, entrantes = m.node_lines([note, locale, tache, f, 999999999], version=tv, incoming_roles=[R["fonction"], RR["cible"]], **q)
+    L = [struct.unpack("<14I", lignes[k * 56:(k + 1) * 56]) for k in range(5)]
+    assert L[0][1] == TR["note"] and L[0][2] & (1 | 4 | 64) == 1 | 4 | 64 and L[0][7] == tache and L[0][8] == 3
+    assert L[1][1] == TR["valeur_locale"] and L[1][8] == 3 and L[2][1] == TR["tâche"] and L[2][2] & (2 | 64) == 2 | 64 and L[2][10] == tache
+    assert L[3][2] & 64 == 0 and L[4] == (999999999,) + (0,) * 13
+    assert struct.unpack("<10I", entrantes) == (0, 0, 0, 0, 0, 0, 3, 1, 0, 0)  # f : 3 appels, 1 fait `cible` (la valeur locale) ; les autres rien
+    assert m.version_node_lines(tv, [note, locale, tache, f, 999999999], incoming_roles=[R["fonction"], RR["cible"]], **q) == (lignes, attrs, offsets, entrantes)
+    assert m.names([tache, x, note], version=tv) == ["tâche:1", "x", None] and m.version_names(tv, [tache]) == ["tâche:1"] and m.names([tache]) == [None]
+    # D156 : les noms vus par une version : un nœud neuf de même texte a la même clé qu'un nœud de la base ; la clé d'un texte
+    neuf = m.version_occurrence_in(cv, a_py, T["nom"], [(R["attribut:nom"], x), (R["attribut:contexte"], lecture)])
+    k = m.name_keys([neuf, args[0], x], name_roles=[R["attribut:nom"]], version=cv)
+    assert k[0] == k[1] == k[2] == tk.Takalaya.name_key_of_text("x") == tk.Archive.name_key_of_text("x") == tk.Archives.name_key_of_text("x") != 0
+    assert m.name_keys([neuf], name_roles=[R["attribut:nom"]]) == [0] and m.version_name_keys(cv, [neuf], name_roles=[R["attribut:nom"]]) == [k[0]]
+    assert m.nodes_with_name("x", name_roles=[R["attribut:nom"]], within=a_py, version=cv) == sorted(m.nodes_with_name("x", name_roles=[R["attribut:nom"]], within=a_py) + [neuf])
+    assert m.version_nodes_with_name(cv, "x", name_roles=[R["attribut:nom"]], within=a_py) == m.nodes_with_name("x", name_roles=[R["attribut:nom"]], within=a_py, version=cv)
+    g = m.version_create_calque(cv, a_py, T["fonction"], "g")
+    assert m.nodes_with_name("g", version=cv) == [g] and m.nodes_with_name("g") == [] and m.name_keys([g], version=cv) == [tk.Takalaya.name_key_of_text("g")]
+    # D157 : les entrantes par rôle, les textes courts, les drapeaux de version
+    _, _, _, e = m.node_lines([f, args[0]], incoming_roles=[R["fonction"]], **q); assert struct.unpack("<2I", e) == (3, 0)
+    assert m.node_lines([f], **q)[3] == b""
+    assert m.short_texts([f, appels[0], x, a_py, 999999]) == ["def f(x):", "f(x)", "x", "a.py", None] and m.short_texts([f], width=5) == ["def …"]
+    y = m.version_occurrence_in(cv, a_py, T["nom"], [(R["attribut:nom"], m.intern("y")), (R["attribut:contexte"], lecture)]); m.version_set_text(cv, y, "y")
+    assert m.short_texts([y, g, f], version=cv) == ["y", "g", "def f(x):"] and m.short_texts([y, g]) == [None, None]
+    m.version_replace(cv, args[1], y); m.version_accumulate(cv, f, corps1, y, 1)
+    lv, _, _, _ = m.node_lines([y, args[1], f, appels[0]], version=cv, **q); Lv = [struct.unpack("<14I", lv[k * 56:(k + 1) * 56])[2] for k in range(4)]
+    assert Lv[0] & (64 | 128) == 64 and Lv[1] & (64 | 128) == 128 and Lv[2] & (64 | 128 | 256) == 256 and Lv[3] & (64 | 128 | 256) == 0
+    # D158 : la fourche : l'essai voit la tête de la tâche et diverge
+    avant = m.render_source(a_py, cv); assert avant.count("f(y)") == 1
+    w = m.fork_version(cv)
+    assert w != cv and m.render_source(a_py, w) == avant and m.version_exists(w, y) and m.version_exists(w, g) and m.version_has_own_ids(w)
+    m.version_retire(w, appels[2]); z = m.version_occurrence_in(w, a_py, T["nom"], [(R["attribut:nom"], x), (R["attribut:contexte"], lecture)])
+    assert m.version_compound_count(w, appels[2]) == 0 and m.version_compound_count(cv, appels[2]) == 1 and not m.version_exists(cv, z) and (z >> 24) != (y >> 24)
+    h = m.version_create_calque(cv, a_py, T["fonction"], "h"); assert not m.version_exists(w, h)
+    m.drop_version(w); assert m.render_source(a_py, cv) == avant and m.version_exists(cv, h)
+    for mauvais in (lambda: m.fork_version(77), lambda: m.version_parts_alive(55, note), lambda: m.version_neighbors(99, [note])):
+        try: mauvais(); assert False
+        except tk.TakalayaError: pass
+    # D159 : une partie de fait suit la vie de sa cible : une note sur `y` (né dans la version du code) meurt au `rewind_version` du code
+    note2, _ = m.version_compound_in(tv, tache, TR["note"], [(RR["sorte"], m.intern("étape")), (RR["cible"], y), (RR["valeur"], m.intern("1"))], 1)
+    assert (RR["cible"], y, True) in m.version_parts_alive(tv, note2) and m.version_dead_parts(tv, [note, locale, note2]) == []
+    m.rewind_version(cv)
+    assert (RR["cible"], y, False) in m.version_parts_alive(tv, note2) and m.version_dead_parts(tv, [note, locale, note2]) == [(note2, RR["cible"], y)]
+    assert (RR["cible"], appels[0], True) in m.version_parts_alive(tv, note) and any(r == RR["cible"] for r, _ in m.version_parts(tv, note2))
+    # l'archive et plusieurs archives : les mêmes entrantes et textes courts que la base
+    p = os.path.join(tempfile.gettempdir(), f"takalaya_py_reflexion_{os.getpid()}.rkyv"); m.save(p)
+    a = tk.Archive.open(p); ids = list(range(1, m.allocated()))
+    assert a.short_texts(ids) == m.short_texts(ids) and a.node_lines(ids, incoming_roles=[R["fonction"]], **q) == m.node_lines(ids, incoming_roles=[R["fonction"]], **q)
+    av = a.open_version(a_py); ay = a.version_occurrence_in(av, a_py, T["nom"], [(R["attribut:nom"], x), (R["attribut:contexte"], lecture)]); a.version_set_text(av, ay, "x")
+    ag = a.version_create_calque(av, a_py, T["fonction"], "g")
+    assert a.names([ag, ay, f], version=av) == ["g", "x", "f"] and a.name_keys([ay, args[0]], name_roles=[R["attribut:nom"]], version=av)[0] == k[0] and a.short_texts([ag, ay, f], version=av) == ["g", "x", "def f(x):"]
+    assert ay in a.nodes_with_name("x", name_roles=[R["attribut:nom"]], within=a_py, version=av) and a.nodes_with_name("g", version=av) == [ag] and a.incoming_counts([x], version=av)[0] == a.incoming_counts([x])[0] + 1
+    assert struct.unpack("<14I", a.node_lines([ag], version=av, **q)[0])[2] & (2 | 64) == 2 | 64
+    a.drop_version(av)
+    b = tk.Archives.open([p, p]); g1 = lambda i: tk.Archives.compose(1, i)
+    assert b.short_texts([f, g1(appels[0]), 7 << 40]) == ["def f(x):", "f(x)", None] and struct.unpack("<2I", b.node_lines([f, g1(f)], incoming_roles=[R["fonction"]])[3]) == (3, 3)
+    del a, b; os.remove(p)
+
+for t in (t10_01, t10_02, t10_03, t10_04_scope, t10_05_walk, t10_10, test_archive, test_calques, test_occurrences_et_portee, test_regles_recette, test_rendu, test_ecritures_par_lots, test_ecriture_par_lots_nommes, test_gil_relache, test_reflexion, test_lectures_plan2, test_lectures_archive_code, test_vecteurs_voisinage, test_versions_sur_archive, test_lectures_calque, test_lectures_reflexion): t(); print(t.__name__, "ok")

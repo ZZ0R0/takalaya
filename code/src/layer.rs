@@ -364,6 +364,7 @@ impl Read for Memory {
 // ═══════════════════════════════════════ étape 8 : les calques ═══════════════════════════════════════
 
 /// Un calque : deux mémoires CREUSES de deltas. `adds` s'additionne au dessous ; `sets` masque le dessous.
+#[derive(Clone)]
 pub struct Layer {
     pub adds: Memory,
     pub sets: Memory,

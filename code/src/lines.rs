@@ -62,10 +62,21 @@ pub const FLAG_SPAN: u32 = 8;
 pub const FLAG_DEPTH_ANCHORED: u32 = 16;
 /// Le composé est retiré (compte 0, `version_retire`) : ses parties ne sont pas comptées.
 pub const FLAG_RETIRED: u32 = 32;
+/// D157 : le nœud est né dans la version lue (il existe dans le pli, pas dans la base) ; jamais levé par une lecture sans version.
+pub const FLAG_NEW: u32 = 64;
+/// D157 : la version lue a remplacé ce nœud par un autre (`version_replace` : il est la clé d'un remplacement).
+pub const FLAG_REPLACED: u32 = 128;
+/// D157 : la version lue a écrit une arête sortante de ce nœud (un lien ajouté, retiré ou remplacé : ce que Cortex appelle « écrit par la
+/// version », D89 `touched`).
+pub const FLAG_TOUCHED: u32 = 256;
 
 /// Ce que le lecteur veut dans les lignes. Les rôles sont des ids de la base lue (`Archives` les traduit par le nom, D137).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct LinesQuery<'a> {
+    /// D157 : les rôles dont on veut le NOMBRE D'ARÊTES ENTRANTES par nœud (le nombre d'appelants d'une fonction = la tranche `appelle`) :
+    /// une colonne par rôle dans `NodeLines::incoming`, dans l'ordre donné ; un rôle à rangs compte tous ses rangs ; familles structure et
+    /// comptée ; la table n'est pas parcourue (`Read::in_slices`).
+    pub incoming_roles: &'a [NodeId],
     /// Les rôles qui font une PARTIE DE STRUCTURE (rôles généraux, les rangs sont ramenés à leur général) : ce que Cortex appelle
     /// `parties_de` (les rôles du schéma sans les `attribut:` ni les renvois `référence`, `appelle`, `importe`, `hérite`). Rien = tout rôle
     /// qui n'est ni réservé ni dans `attribute_roles`.
@@ -80,15 +91,23 @@ pub struct LinesQuery<'a> {
 }
 
 /// Le résultat : `lines` (N × `LINE_FIELDS`), `attributes` (M paires (rôle, valeur)), `offsets` (N + 1 : les attributs du nœud k sont
-/// `attributes[offsets[k]..offsets[k+1]]`, en paires).
+/// `attributes[offsets[k]..offsets[k+1]]`, en paires), `incoming` (D157 : N × K, K = le nombre de `incoming_roles` de la requête : le nombre
+/// d'arêtes entrantes de chaque rôle demandé, dans l'ordre de la requête ; vide sans rôle demandé).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NodeLines {
     pub lines: Vec<u32>,
     pub attributes: Vec<u32>,
     pub offsets: Vec<u32>,
+    pub incoming: Vec<u32>,
 }
 
 impl NodeLines {
+    /// incoming_of — Exemple (D157) : avec `incoming_roles = [appelle]`, `incoming_of(0)` rend `[4]` pour une fonction appelée quatre
+    /// fois. Ce qu'elle fait : la tranche de la ligne k dans `incoming` (K entiers), vide sans rôle demandé.
+    pub fn incoming_of(&self, k: usize) -> &[u32] {
+        let width = if self.is_empty() { 0 } else { self.incoming.len() / self.len() };
+        &self.incoming[k * width..(k + 1) * width]
+    }
     /// len — Ce qu'elle fait : le nombre de lignes.
     pub fn len(&self) -> usize {
         self.lines.len() / LINE_FIELDS
@@ -107,10 +126,11 @@ impl NodeLines {
         let (from, to) = (self.offsets[k] as usize * 2, self.offsets[k + 1] as usize * 2);
         self.attributes[from..to].as_chunks::<2>().0.iter().map(|pair| (pair[0], pair[1])).collect()
     }
-    /// pack — À quoi ça sert : la forme pour numpy : trois `bytes`, `uint32` petit-boutiens : `frombuffer(lines).reshape(-1, 14)`,
-    /// `frombuffer(attributes).reshape(-1, 2)`, `frombuffer(offsets)`. Ce qu'elle fait : chaque entier en `to_le_bytes`.
-    pub fn pack(&self) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
-        (pack_u32(&self.lines), pack_u32(&self.attributes), pack_u32(&self.offsets))
+    /// pack — À quoi ça sert : la forme pour numpy : quatre `bytes`, `uint32` petit-boutiens : `frombuffer(lines).reshape(-1, 14)`,
+    /// `frombuffer(attributes).reshape(-1, 2)`, `frombuffer(offsets)`, `frombuffer(incoming).reshape(-1, K)` (D157 ; vide sans
+    /// `incoming_roles`). Ce qu'elle fait : chaque entier en `to_le_bytes`.
+    pub fn pack(&self) -> (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>) {
+        (pack_u32(&self.lines), pack_u32(&self.attributes), pack_u32(&self.offsets), pack_u32(&self.incoming))
     }
 }
 
@@ -304,7 +324,12 @@ pub fn node_lines<R: Read + ?Sized, N: Names + ?Sized>(reader: &R, names: &N, no
     let layout = reader.layout();
     let (structure, stats, nature) = (layout.families.structure, layout.families.stats, layout.families.nature);
     let mut memo = Memo::new();
-    let mut out = NodeLines { lines: Vec::with_capacity(node_ids.len() * LINE_FIELDS), attributes: Vec::new(), offsets: Vec::with_capacity(node_ids.len() + 1) };
+    let mut out = NodeLines {
+        lines: Vec::with_capacity(node_ids.len() * LINE_FIELDS),
+        attributes: Vec::new(),
+        offsets: Vec::with_capacity(node_ids.len() + 1),
+        incoming: Vec::with_capacity(node_ids.len() * query.incoming_roles.len()),
+    };
     out.offsets.push(0);
     let mut name_candidates: Vec<(usize, NodeId)> = Vec::new();
     for &node_id in node_ids {
@@ -313,6 +338,7 @@ pub fn node_lines<R: Read + ?Sized, N: Names + ?Sized>(reader: &R, names: &N, no
         if !reader.exists(node_id) {
             out.lines.extend_from_slice(&line);
             out.offsets.push((out.attributes.len() / 2) as u32);
+            out.incoming.extend(std::iter::repeat_n(0u32, query.incoming_roles.len()));
             continue;
         }
         let mut flags = FLAG_EXISTS;
@@ -387,6 +413,23 @@ pub fn node_lines<R: Read + ?Sized, N: Names + ?Sized>(reader: &R, names: &N, no
         let type_node_id = type_direct.or_else(|| head.and_then(|head_node_id| if memo.is_schema_type(reader, head_node_id) { Some(head_node_id) } else { memo.type_of(reader, head_node_id) }));
         memo.type_of.entry(node_id).or_insert(type_node_id);
         line[F_TYPE] = type_node_id.unwrap_or(0);
+        // les tranches entrantes (famille, rôle, taille), lues une fois : le parent de structure d'une partie et les colonnes `incoming` (D157)
+        let slices = if !is_calque || !query.incoming_roles.is_empty() { reader.in_slices(node_id) } else { Vec::new() };
+        if !query.incoming_roles.is_empty() {
+            let mut counts = vec![0u32; query.incoming_roles.len()];
+            for &(family, role_node_id, size) in &slices {
+                if family != structure && family != stats {
+                    continue;
+                }
+                let (general, _) = memo.general(reader, names, role_node_id);
+                for (column, &wanted_role_node_id) in query.incoming_roles.iter().enumerate() {
+                    if wanted_role_node_id == role_node_id || wanted_role_node_id == general {
+                        counts[column] = counts[column].saturating_add(size.min(u32::MAX as usize) as u32);
+                    }
+                }
+            }
+            out.incoming.extend_from_slice(&counts);
+        }
         // le parent de structure : un calque → son calque par `dans` ; sinon la première tranche entrante dont le rôle est de structure
         if is_calque {
             if let Some(parent_node_id) = calque_node_id.or_else(|| calque::parent(reader, node_id)) {
@@ -394,7 +437,7 @@ pub fn node_lines<R: Read + ?Sized, N: Names + ?Sized>(reader: &R, names: &N, no
                 line[F_ROLE] = DANS;
             }
         } else {
-            for (family, role_node_id, _) in reader.in_slices(node_id) {
+            for &(family, role_node_id, _) in &slices {
                 if family != structure && family != stats {
                     continue;
                 }
@@ -562,6 +605,45 @@ pub fn nodes_with_name<R: Read + ?Sized, N: Names + ?Sized>(reader: &R, names: &
     found
 }
 
+// ═══════════════════════════════════ D157 : le texte court d'un lot de nœuds ═══════════════════════════════════
+
+/// cut_text — Ce qu'elle fait (D157) : la première ligne non vide d'un texte, débarrassée de ses blancs, coupée à `width` caractères : au-delà,
+/// les `width − 1` premiers caractères suivis de « … » (la règle de `env.court` de Cortex : 60 caractères, « … » en soixantième).
+pub fn cut_text(text: &str, width: usize) -> String {
+    let line = text.trim().lines().next().unwrap_or("").trim();
+    if line.chars().count() <= width {
+        line.to_string()
+    } else {
+        let mut cut: String = line.chars().take(width.saturating_sub(1)).collect();
+        cut.push('…');
+        cut
+    }
+}
+
+/// short_texts — À quoi ça sert (D157) : le texte court de N nœuds en une lecture : pour un nœud qui a une étendue, la première ligne de
+/// son texte dans le fichier source (`source_of(fichier)`), coupée à `width` ; sinon son nom (ou le texte que la version lui a posé, par
+/// `Names::name_of`) ; rien pour un nœud sans étendue ni nom (un appel neuf sans texte).
+/// Exemple : `f` aux octets 0–23 de `a.py` (« def f(x):\n    return x\n ») rend `Some("def f(x):")` ; la notion « x » rend `Some("x")`.
+/// Ce qu'elle fait : `Names::span_of`, la tranche d'octets (une coupe hors d'une frontière de caractère est lue en remplaçant les octets
+/// invalides), `cut_text` ; sinon `Names::name_of`.
+pub fn short_texts<'s, N: Names + ?Sized>(names: &N, source_of: impl Fn(NodeId) -> Option<&'s str>, node_ids: &[NodeId], width: usize) -> Vec<Option<String>> {
+    node_ids
+        .iter()
+        .map(|&node_id| {
+            if let Some((file_node_id, start, end)) = names.span_of(node_id)
+                && let Some(source) = source_of(file_node_id)
+                && (start as usize) <= (end as usize)
+                && (end as usize) <= source.len()
+            {
+                let bytes = &source.as_bytes()[start as usize..end as usize];
+                let text = String::from_utf8_lossy(bytes);
+                return Some(cut_text(&text, width));
+            }
+            names.name_of(node_id).map(|name| cut_text(name, width))
+        })
+        .collect()
+}
+
 // ═══════════════════════════════════ D154 : la valeur la plus fréquente à chaque place d'une forme ═══════════════════════════════════
 
 /// form_place_values — À quoi ça sert (D154) : pour la copie non ancrée (F4) : « à cette place de cette forme, quelles feuilles reviennent le
@@ -598,10 +680,15 @@ impl crate::Takalaya {
         node_lines(&self.memory, self, node_ids, query)
     }
 
-    /// version_node_lines — Ce qu'elle fait (D150) : les mêmes lignes à travers une version : un nœud neuf a sa ligne, une partie retirée ne
-    /// compte plus ; les noms sont ceux de la base (un nœud neuf sans nom dans la base rend 0 à `F_NAME_NODE`).
+    /// version_node_lines — Ce qu'elle fait (D150, D155 à D157) : les mêmes lignes à travers une version : un nœud neuf (un fait de P4, une
+    /// occurrence créée) a sa ligne, une partie retirée ne compte plus ; les noms sont ceux que la version voit (`VersionNames`, D156 : un calque
+    /// créé ou renommé dans la version, un texte posé par `version_set_text`, sinon la base) ; les drapeaux `FLAG_NEW`, `FLAG_REPLACED`,
+    /// `FLAG_TOUCHED` (D157) disent ce que la version a fait du nœud.
     pub fn version_node_lines(&self, version_id: crate::version::VersionId, node_ids: &[NodeId], query: &LinesQuery) -> Result<NodeLines, crate::TakalayaError> {
-        Ok(node_lines(&self.version_reader(version_id)?, self, node_ids, query))
+        let names = self.version_name_reader(version_id)?;
+        let mut lines = node_lines(&self.version_reader(version_id)?, &names, node_ids, query);
+        self.version_line_flags(version_id, &mut lines)?;
+        Ok(lines)
     }
 
     /// name_keys — Ce qu'elle fait (D151) : la clé de nom de chaque nœud (voir `lines::name_key`).
@@ -609,19 +696,66 @@ impl crate::Takalaya {
         name_keys(&self.memory, self, node_ids, name_roles)
     }
 
+    /// version_name_keys — À quoi ça sert (D156) : la clé « même nom / même texte » à travers une version : un nœud NEUF de la version (un
+    /// `nom` créé avec `attribut:nom: « version »`, un calque créé « g ») a la même clé que les nœuds de la base de même texte — c'est ce qui
+    /// relie la valeur du but au nœud du fichier (F2 §6). Exemple : `version_name_keys(v, &[nom_neuf, nom_de_la_base], &[attribut:nom])` rend
+    /// deux clés égales. Ce qu'elle fait : `name_keys` sur le pli, les noms par `VersionNames`.
+    pub fn version_name_keys(&self, version_id: crate::version::VersionId, node_ids: &[NodeId], name_roles: &[NodeId]) -> Result<Vec<u64>, crate::TakalayaError> {
+        Ok(name_keys(&self.version_reader(version_id)?, &self.version_name_reader(version_id)?, node_ids, name_roles))
+    }
+
     /// same_name_edges — Ce qu'elle fait (D151) : les paires (a, b) de même nom ou même texte (voir `lines::same_name_edges`).
     pub fn same_name_edges(&self, ids_a: &[NodeId], ids_b: &[NodeId], name_roles: &[NodeId]) -> Vec<(NodeId, NodeId)> {
         same_name_edges(&self.memory, self, ids_a, ids_b, name_roles)
     }
 
-    /// version_same_name_edges — Ce qu'elle fait (D151) : les mêmes paires à travers une version (les attributs écrits par la version comptent).
+    /// version_same_name_edges — Ce qu'elle fait (D151, D156) : les mêmes paires à travers une version (les attributs écrits par la version
+    /// comptent, les noms sont ceux que la version voit).
     pub fn version_same_name_edges(&self, version_id: crate::version::VersionId, ids_a: &[NodeId], ids_b: &[NodeId], name_roles: &[NodeId]) -> Result<Vec<(NodeId, NodeId)>, crate::TakalayaError> {
-        Ok(same_name_edges(&self.version_reader(version_id)?, self, ids_a, ids_b, name_roles))
+        Ok(same_name_edges(&self.version_reader(version_id)?, &self.version_name_reader(version_id)?, ids_a, ids_b, name_roles))
     }
 
     /// nodes_with_name — Ce qu'elle fait (D151) : les nœuds qui portent ce texte, dans le sous-arbre donné (voir `lines::nodes_with_name`).
     pub fn nodes_with_name(&self, text: &str, name_roles: &[NodeId], within: Option<NodeId>) -> Vec<NodeId> {
         nodes_with_name(&self.memory, self, text, name_roles, within)
+    }
+
+    /// version_nodes_with_name — À quoi ça sert (D156) : `nodes_with_name` à travers une version : le texte d'une note (« nom ») ou d'une
+    /// valeur locale relié aux nœuds du code qui portent ce nom — ceux de la base ET ceux que la version a créés (une occurrence neuve dont
+    /// `attribut:nom` vise la notion du texte ; un calque créé ou dénoté sous ce nom dans la version).
+    /// Exemple : la version crée `nom{attribut:nom: x}` dans `a.py` : `version_nodes_with_name(v, "x", &[attribut:nom], Some(a_py))` rend les
+    /// quatre occurrences de la base plus la neuve. Ce qu'elle fait : `nodes_with_name` sur le pli (les tables entrantes de la notion lues à
+    /// travers la version) et `VersionNames::scoped_nodes_of` (la portée corrigée par les changements de noms de la version).
+    pub fn version_nodes_with_name(&self, version_id: crate::version::VersionId, text: &str, name_roles: &[NodeId], within: Option<NodeId>) -> Result<Vec<NodeId>, crate::TakalayaError> {
+        Ok(nodes_with_name(&self.version_reader(version_id)?, &self.version_name_reader(version_id)?, text, name_roles, within))
+    }
+
+    /// version_incoming_counts — Ce qu'elle fait (D155) : `incoming_counts` à travers une version (un fait neuf qui vise un nœud du code
+    /// compte dans ses entrantes).
+    pub fn version_incoming_counts(&self, version_id: crate::version::VersionId, node_ids: &[NodeId], families: Option<&[u8]>) -> Result<Vec<usize>, crate::TakalayaError> {
+        Ok(crate::neighbors::incoming_counts(&self.version_reader(version_id)?, node_ids, families))
+    }
+
+    /// version_node_names — À quoi ça sert (D155) : le nom de chaque nœud tel que la version le voit, en un appel (la colonne « nœud du nom »
+    /// de `version_node_lines` se lit ensuite ici) : un calque créé dans la version, un nœud renommé, un texte posé, sinon le nom de la base.
+    /// Exemple : `version_node_names(v, &[g_créé, f, appel])` rend `[Some("g"), Some("f"), None]`. Ce qu'elle fait : `VersionNames::name_of`.
+    pub fn version_node_names(&self, version_id: crate::version::VersionId, node_ids: &[NodeId]) -> Result<Vec<Option<String>>, crate::TakalayaError> {
+        let names = self.version_name_reader(version_id)?;
+        Ok(node_ids.iter().map(|&node_id| names.name_of(node_id).map(str::to_string)).collect())
+    }
+
+    /// short_texts — À quoi ça sert (D157) : le texte court de chaque nœud, par lot : ce que `env.court` de Cortex reconstruit nœud par
+    /// nœud (la première ligne de son étendue dans le texte source, coupée à `width` caractères). Exemple : `short_texts(&[f, appel_1, x], 60)`
+    /// rend `[Some("def f(x):"), Some("f(x)"), Some("x")]`. Ce qu'elle fait : `lines::short_texts` sur la base (étendue → source ; sinon le nom).
+    pub fn short_texts(&self, node_ids: &[NodeId], width: usize) -> Vec<Option<String>> {
+        short_texts(self, |file_node_id| self.memory.source(file_node_id), node_ids, width)
+    }
+
+    /// version_short_texts — Ce qu'elle fait (D157) : `short_texts` à travers une version : un nœud de la base garde le texte de la base (la
+    /// version ne réécrit pas les sources avant `fold_into`) ; un nœud neuf a le texte posé par `version_set_text`, sinon son nom de version.
+    pub fn version_short_texts(&self, version_id: crate::version::VersionId, node_ids: &[NodeId], width: usize) -> Result<Vec<Option<String>>, crate::TakalayaError> {
+        let names = self.version_name_reader(version_id)?;
+        Ok(short_texts(&names, |file_node_id| self.memory.source(file_node_id), node_ids, width))
     }
 
     /// form_place_values — Ce qu'elle fait (D154) : les valeurs les plus fréquentes à une place d'une forme (voir `lines::form_place_values`).
@@ -659,6 +793,11 @@ impl crate::archive::ArchivedView {
     pub fn form_place_values(&self, index: &FormIndex, key: u64, place: usize, fixed_roles: &[NodeId], k: Option<usize>, sample: Option<usize>) -> (Vec<(NodeId, Count)>, usize) {
         form_place_values(self, self, index, key, place, fixed_roles, k, sample)
     }
+
+    /// short_texts — Ce qu'elle fait (D157) : `lines::short_texts` sur l'archive (les sources lues dans le fichier mappé).
+    pub fn short_texts(&self, node_ids: &[NodeId], width: usize) -> Vec<Option<String>> {
+        short_texts(self, |file_node_id| self.source(file_node_id), node_ids, width)
+    }
 }
 
 // ═══════════════════════════════════ plusieurs archives : les ids globaux ═══════════════════════════════════
@@ -670,12 +809,15 @@ pub struct GlobalNodeLines {
     pub lines: Vec<u64>,
     pub attributes: Vec<u64>,
     pub offsets: Vec<u32>,
+    /// D157 : N × K comptes entrants (des entiers, pas des ids : `u32`).
+    pub incoming: Vec<u32>,
 }
 
 impl GlobalNodeLines {
-    /// pack — Ce qu'elle fait : trois `bytes` : `uint64` (lignes, N × 14), `uint64` (attributs, M × 2), `uint32` (offsets, N + 1).
-    pub fn pack(&self) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
-        (pack_u64(&self.lines), pack_u64(&self.attributes), pack_u32(&self.offsets))
+    /// pack — Ce qu'elle fait : quatre `bytes` : `uint64` (lignes, N × 14), `uint64` (attributs, M × 2), `uint32` (offsets, N + 1), `uint32`
+    /// (`incoming`, N × K, D157).
+    pub fn pack(&self) -> (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>) {
+        (pack_u64(&self.lines), pack_u64(&self.attributes), pack_u32(&self.offsets), pack_u32(&self.incoming))
     }
 }
 
@@ -684,9 +826,9 @@ impl crate::archive::Archives {
     /// de la requête sont globaux, traduits par le nom dans la base de chaque nœud, D137) ; les champs qui sont des nœuds sont globalisés ; un
     /// id hors des bases rend une ligne à 0.
     pub fn node_lines(&self, global_ids: &[u64], query: &GlobalLinesQuery) -> GlobalNodeLines {
-        let mut out = GlobalNodeLines { lines: Vec::with_capacity(global_ids.len() * LINE_FIELDS), attributes: Vec::new(), offsets: Vec::with_capacity(global_ids.len() + 1) };
+        let mut out = GlobalNodeLines { lines: Vec::with_capacity(global_ids.len() * LINE_FIELDS), attributes: Vec::new(), offsets: Vec::with_capacity(global_ids.len() + 1), incoming: Vec::new() };
         out.offsets.push(0);
-        let (mut local_structure, mut local_attributes, mut local_names) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut local_structure, mut local_attributes, mut local_names, mut local_incoming) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let mut cached_base: Option<usize> = None;
         let mut has_structure = false;
         let mut depth_type: Option<NodeId> = None;
@@ -696,12 +838,16 @@ impl crate::archive::Archives {
                 line[F_ID] = global_id;
                 out.lines.extend_from_slice(&line);
                 out.offsets.push((out.attributes.len() / 2) as u32);
+                out.incoming.extend(std::iter::repeat_n(0u32, query.incoming_roles.len()));
                 continue;
             };
             if cached_base != Some(base_index) {
                 local_structure.clear();
                 local_attributes.clear();
                 local_names.clear();
+                local_incoming.clear();
+                // un rôle demandé qui n'existe pas dans cette base garde sa colonne (à 0) : la colonne k est toujours le rôle k de la requête
+                local_incoming.extend(query.incoming_roles.iter().map(|&global_role| self.localize_entry(base_index, global_role).unwrap_or(0)));
                 if let Some(roles) = &query.structure_roles {
                     local_structure.extend(roles.iter().filter_map(|&global_role| self.localize_entry(base_index, global_role)));
                 }
@@ -711,8 +857,9 @@ impl crate::archive::Archives {
                 depth_type = query.depth_type.and_then(|t| self.localize_entry(base_index, t));
                 cached_base = Some(base_index);
             }
-            let local_query = LinesQuery { structure_roles: if has_structure { Some(&local_structure) } else { None }, attribute_roles: &local_attributes, name_roles: &local_names, depth_type };
+            let local_query = LinesQuery { incoming_roles: &local_incoming, structure_roles: if has_structure { Some(&local_structure) } else { None }, attribute_roles: &local_attributes, name_roles: &local_names, depth_type };
             let lines = view.node_lines(&[local_id], &local_query);
+            out.incoming.extend_from_slice(lines.incoming_of(0));
             let line = lines.line(0);
             let mut global_line = [0u64; LINE_FIELDS];
             for (field, &value) in line.iter().enumerate() {
@@ -791,11 +938,18 @@ impl crate::archive::Archives {
         }
         found
     }
+
+    /// short_texts — Ce qu'elle fait (D157) : le texte court de chaque id global, lu dans sa base ; un id hors des bases rend rien.
+    pub fn short_texts(&self, global_ids: &[u64], width: usize) -> Vec<Option<String>> {
+        global_ids.iter().map(|&global_id| self.home(global_id).and_then(|(_, view, local_id)| view.short_texts(&[local_id], width).remove(0))).collect()
+    }
 }
 
 /// La requête de `Archives::node_lines` : les mêmes champs que `LinesQuery`, en ids globaux (traduits par le nom dans chaque base, D137).
 #[derive(Clone, Debug, Default)]
 pub struct GlobalLinesQuery {
+    /// D157 : les rôles dont on compte les entrantes (ids globaux, traduits par le nom).
+    pub incoming_roles: Vec<u64>,
     pub structure_roles: Option<Vec<u64>>,
     pub attribute_roles: Vec<u64>,
     pub name_roles: Vec<u64>,

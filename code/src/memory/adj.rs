@@ -103,6 +103,7 @@ pub const PROMOTE_AT: usize = CHUNK_MAX;
 /// `V` est la valeur rangée sous la clé : `Edge` dans une table sortante (compte + PMI), `Count` dans une
 /// table entrante (le miroir : le compte seul — personne ne lit le PMI d'un miroir, D57).
 /// Sur le disque (D92), une table est TOUJOURS un tableau trié (`ArchivedAdj`, le gel à la sauvegarde) : voir `Frozen`.
+#[derive(Clone)]
 pub enum Adj<V> {
     Small(Vec<(Key, V)>),
     /// En boîte : une `Adj` reste de la taille d'un `Vec` (deux par nœud, sur tous les nœuds ; sans la boîte, 64 octets au lieu de 32 :
@@ -129,6 +130,7 @@ pub const CHUNK_MAX: usize = 512;
 /// clé neuve en fin de table ouvre un morceau neuf quand le dernier est plein (`push`, rien ne se déplace).
 /// Ce qu'elle fait : `chunks` (non vides, triés, leur concaténation est la table triée), `firsts[i]` = la première clé de `chunks[i]`,
 /// `len` = le nombre d'entrées. Une clé se range dans le dernier morceau dont la première clé est ≤ elle (le premier sinon).
+#[derive(Clone)]
 pub struct Chunked<V> {
     chunks: Vec<Vec<(Key, V)>>,
     firsts: Vec<Key>,
