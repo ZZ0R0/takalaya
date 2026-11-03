@@ -737,16 +737,11 @@ impl Takalaya {
     /// connaît pas « appelle ».
     /// Exemple : `callers(est_date, fonction)` rend `[(l'appel, Some(ecrire_operation))]` ; l'étendue de l'appel se lit par `span`
     /// (pas 5).
-    /// Ce qu'elle fait : pour le rôle et chacun de ses rangs (`with_ranks`), `occurrences(cible, rôle)` (le miroir entrant, D57) ;
-    /// triées par id, sans doublon ; chacune avec `parent`.
+    /// Ce qu'elle fait : pour le rôle et chacun de ses rangs (`with_ranks`), `occurrences(cible, rôle)` (le miroir entrant, D57) et,
+    /// depuis D160, les sources vivantes d'un lien compté de ce rôle (`appel →appelle→ fonction`) ; triées par id, sans doublon ; chacune
+    /// avec `parent` (`tutors::callers_of`).
     pub fn callers(&self, target_node_id: NodeId, role_node_id: NodeId) -> Vec<(NodeId, Option<NodeId>)> {
-        let mut occurrence_node_ids: Vec<NodeId> = with_ranks(&self.memory, role_node_id)
-            .into_iter()
-            .flat_map(|any_role_node_id| self.memory.occurrences(target_node_id, any_role_node_id))
-            .collect();
-        occurrence_node_ids.sort_unstable();
-        occurrence_node_ids.dedup();
-        occurrence_node_ids.into_iter().map(|occurrence_node_id| (occurrence_node_id, parent(&self.memory, occurrence_node_id))).collect()
+        crate::tutors::callers_of(&self.memory, target_node_id, role_node_id)
     }
 
     // ════ pas 3 : la portée (F2, D65) ════

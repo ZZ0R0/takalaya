@@ -740,15 +740,9 @@ impl ArchivedView {
     }
 
     /// callers — Exemple : `callers(est_date, fonction)` rend `[(l'appel, Some(ecrire_operation))]`. Ce qu'elle fait : la règle de
-    /// `Takalaya::callers` sur l'archive.
+    /// `Takalaya::callers` sur l'archive (`tutors::callers_of`, D160 : les liens comptés du rôle compris).
     pub fn callers(&self, target_node_id: NodeId, role_node_id: NodeId) -> Vec<(NodeId, Option<NodeId>)> {
-        let mut occurrence_node_ids: Vec<NodeId> = calque::with_ranks(self, role_node_id)
-            .into_iter()
-            .flat_map(|any_role_node_id| self.memory().occurrences(target_node_id, any_role_node_id))
-            .collect();
-        occurrence_node_ids.sort_unstable();
-        occurrence_node_ids.dedup();
-        occurrence_node_ids.into_iter().map(|occurrence_node_id| (occurrence_node_id, calque::parent(self, occurrence_node_id))).collect()
+        crate::tutors::callers_of(self, target_node_id, role_node_id)
     }
 
     /// matching_any — Ce qu'elle fait : la règle de `Takalaya::matching_any` sur l'archive (têtes, parties en alternatives, rangs

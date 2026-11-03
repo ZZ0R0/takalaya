@@ -1043,4 +1043,85 @@ def test_lectures_reflexion():
     assert b.short_texts([f, g1(appels[0]), 7 << 40]) == ["def f(x):", "f(x)", None] and struct.unpack("<2I", b.node_lines([f, g1(f)], incoming_roles=[R["fonction"]])[3]) == (3, 3)
     del a, b; os.remove(p)
 
-for t in (t10_01, t10_02, t10_03, t10_04_scope, t10_05_walk, t10_10, test_archive, test_calques, test_occurrences_et_portee, test_regles_recette, test_rendu, test_ecritures_par_lots, test_ecriture_par_lots_nommes, test_gil_relache, test_reflexion, test_lectures_plan2, test_lectures_archive_code, test_vecteurs_voisinage, test_versions_sur_archive, test_lectures_calque, test_lectures_reflexion): t(); print(t.__name__, "ok")
+def test_lectures_tuteurs():
+    """D160 à D175 à travers le pont (3 novembre 2026 : les lectures demandées par les tuteurs de Cortex) : `callers` par un lien compté,
+    `source_of`, `find_in`, `links_top`, `name_uses` / `unread_names` (base, version, archive), `form_place_values_where`, `sequence_form_key`
+    / `body_window_keys`, la clé souple et `named_in_order`, `spectrum_scores` / `reachers`, `version_write_key`, `relation_values`,
+    `attached_values`, `structure_parents`."""
+    S, ST = FAMILIES["structure"], FAMILIES["stats"]
+    m = tk.Takalaya("en", **FAMILIES)
+    s = m.declare_schema("schéma:python")
+    types = ("projet", "fichier", "fonction", "nom", "appel", "parent")
+    roles = ("attribut:nom", "attribut:contexte", "fonction", "argument", "corps", "appelle", "référence", "exécute", "suivi_de", "enfant", "pere", "pays")
+    for n_ in types: m.declare_type(s, n_)
+    for n_ in roles: m.declare_role(s, n_)
+    T = {n_: m.resolve_name_as("vocabulaire", n_, s, m.vocabulary_id("type")) for n_ in types}
+    R = {n_: m.resolve_name_as("vocabulaire", n_, s, m.vocabulary_id("rôle")) for n_ in roles}
+    arg1, corps1, corps2 = m.ranked_role(R["argument"], 1), m.ranked_role(R["corps"], 1), m.ranked_role(R["corps"], 2)
+    projet = m.create_calque(None, T["projet"], "projet"); a_py = m.create_calque(projet, T["fichier"], "a.py")
+    texte = "def f(x):\n    return x\nf(x)\nf(x)\nf(x)\n"; m.set_source(a_py, texte)
+    f = m.create_calque(a_py, T["fonction"], "f"); m.set_span(f, a_py, 0, texte.index("f(x)\n")); m.denote_in_calque(a_py, "f", f)
+    lecture, ecriture, x, y = m.intern("lecture"), m.intern("écriture"), m.intern("x"), m.intern("y")
+    x_read = m.occurrence_in(f, T["nom"], [(R["attribut:nom"], x), (R["attribut:contexte"], lecture)], a_py, 21, 22); m.accumulate(f, corps1, x_read, 1)
+    y_write = m.occurrence_in(f, T["nom"], [(R["attribut:nom"], y), (R["attribut:contexte"], ecriture)], a_py, 14, 15); m.accumulate(f, corps2, y_write, 1)
+    sx, sy = m.intern_in_calque(f, "x", None), m.intern_in_calque(f, "y", None)
+    m.accumulate(x_read, R["référence"], sx, 1); m.accumulate(y_write, R["référence"], sy, 1)
+    appels = []
+    for debut in [i for i in range(len(texte)) if texte.startswith("f(x)\n", i)]:
+        arg = m.occurrence_in(a_py, T["nom"], [(R["attribut:nom"], x), (R["attribut:contexte"], lecture)], a_py, debut + 2, debut + 3)
+        appels.append(m.occurrence_in(a_py, T["appel"], [(R["fonction"], x), (arg1, arg)], a_py, debut, debut + 4)); m.accumulate(appels[-1], R["appelle"], f, 1)
+    # D160 : `callers` par le lien compté `appelle` (la partie `fonction` est un nom, pas la fonction)
+    assert m.callers(f, R["appelle"]) == [(a, a_py) for a in appels] and m.callers(f, R["fonction"]) == []
+    # D161, D163
+    assert m.source_of(f) == "def f(x):\n    return x\n" and m.source(f) is None and m.source_of(a_py) == texte and m.source_of(x) is None
+    ctx, (split, lower, upper) = m.intern("ctx"), [m.intern(w) for w in ("split", "lower", "upper")]
+    for cible, n_ in ((split, 9), (lower, 5), (upper, 1)): m.accumulate(ctx, R["suivi_de"], cible, n_)
+    cleo, anti, egypte = m.intern("cleo"), m.intern("anti"), m.intern("egypt")
+    ev, _ = m.compound_in(projet, T["parent"], [(R["enfant"], cleo), (R["pere"], anti)], 2); m.add_provenance(ev, a_py); m.accumulate(cleo, R["pays"], egypte, 3)
+    assert m.find(T["parent"], [(R["enfant"], cleo), (R["pere"], anti)]) is None and m.find_in(projet, T["parent"], [(R["enfant"], cleo), (R["pere"], anti)]) == ev
+    # D164
+    assert m.links_top(ctx, ST, R["suivi_de"], 2) == [(split, 9), (lower, 5)] and m.links_top(ctx, ST, R["suivi_de"]) == [(split, 9), (lower, 5), (upper, 1)]
+    # D165, D166
+    u = m.name_uses([sx, sy], R["référence"], R["attribut:contexte"])
+    assert u == [(sx, x_read, lecture, a_py, 21, 2), (sy, y_write, ecriture, a_py, 14, 2)], u
+    assert m.unread_names(f, R["référence"], R["attribut:contexte"], [lecture]) == [("y", sy, 1)]
+    v = m.open_version(None, False); m.version_retire(v, x_read)
+    assert m.unread_names(f, R["référence"], R["attribut:contexte"], [lecture], version=v) == [("y", sy, 1)]  # x n'a plus aucun usage : ni lu ni écrit
+    assert m.name_uses([sx], R["référence"], R["attribut:contexte"], version=v) == []
+    # D167
+    index = m.form_index([R["attribut:contexte"]]); key = index.key_of(appels[0])
+    assert m.form_place_values_where(index, key, 1, [R["attribut:contexte"]], conditions=[(0, x)]) == ([(x, 3)], 3)
+    assert m.form_place_values_where(index, key, 1, [R["attribut:contexte"]], conditions=[(0, y)]) == ([], 0)
+    # D168, D169
+    assert m.sequence_form_key(appels[:2], [R["attribut:contexte"]]) == m.sequence_form_key(appels[1:], [R["attribut:contexte"]])
+    kids, keys = m.body_window_keys(f, R["corps"], 1, [R["attribut:contexte"]]); assert kids == [x_read, y_write] and len(keys) == 2
+    assert tk.Takalaya.loose_key_of_text("DEFAULT_VALUE") == tk.Archive.loose_key_of_text("defaultValue") != 0
+    assert [n_ for n_, _, _ in m.named_in_order(f, [R["attribut:nom"]])] == [f, y_write, x_read]
+    # D170
+    g = m.create_calque(a_py, T["fonction"], "g"); ta = m.create_calque(a_py, T["fonction"], "test_a"); tb = m.create_calque(a_py, T["fonction"], "test_b")
+    m.accumulate(ta, R["exécute"], g, 2); m.accumulate(tb, R["exécute"], g, 1); m.accumulate(ta, R["exécute"], f, 1)
+    sc = m.spectrum_scores([g, f], R["exécute"], [ta]); assert [(n_, r, v_) for n_, r, v_, _ in sc] == [(f, 1, 0), (g, 1, 1)] and abs(sc[1][3] - 0.7071) < 1e-3
+    assert m.reachers(f, R["appelle"], 3) == [(a_py, 1)]
+    # D171
+    w1, w2 = m.open_version(a_py, False), m.open_version(a_py, False)
+    for w in (w1, w2): m.version_occurrence_in(w, a_py, T["appel"], [(R["fonction"], x), (arg1, x)])
+    assert m.version_write_key(w1) == m.version_write_key(w2) and m.version_write_key(w1)[1] > 0
+    # D172, D173
+    rv = m.relation_values([cleo], [R["pays"]], [(T["parent"], [R["enfant"]], [R["pere"]])])
+    assert rv == [(egypte, cleo, None, R["pays"], 3, []), (anti, cleo, ev, R["pere"], 2, [a_py])], rv
+    assert m.attached_values([cleo]) == [(cleo, R["pays"], egypte, 3), (cleo, ev, anti, 2)]
+    # D174 et l'archive : les mêmes lectures
+    ids = list(range(1, m.allocated()))
+    p = os.path.join(tempfile.gettempdir(), f"takalaya_py_tuteurs_{os.getpid()}.rkyv"); m.save(p)
+    a = tk.Archive.open(p)
+    assert a.structure_parents(ids) == m.structure_parents(ids) and a.structure_parents([x_read])[0] == (f, corps1)
+    assert a.callers(f, R["appelle"]) == m.callers(f, R["appelle"]) and a.source_of(f) == m.source_of(f) and a.find_in(projet, T["parent"], [(R["pere"], anti), (R["enfant"], cleo)]) == ev
+    assert a.name_uses([sx, sy], R["référence"], R["attribut:contexte"]) == u and a.unread_names(f, R["référence"], R["attribut:contexte"], [lecture]) == [("y", sy, 1)]
+    assert a.relation_values([cleo], [R["pays"]], [(T["parent"], [R["enfant"]], [R["pere"]])]) == rv and a.attached_values([cleo]) == m.attached_values([cleo])
+    assert a.links_top(ctx, ST, R["suivi_de"], 1) == [(split, 9)] and a.reachers(f, R["appelle"], 2) == [(a_py, 1)] and a.spectrum_scores([g, f], R["exécute"], [ta]) == sc
+    av = a.open_version(None); a.version_retire(av, x_read)
+    assert a.unread_names(f, R["référence"], R["attribut:contexte"], [lecture], version=av) == [("y", sy, 1)] and a.name_uses([sx], R["référence"], R["attribut:contexte"], version=av) == [] and a.version_write_key(av)[1] > 0
+    assert tk.Archives.open([p]).source_of(f) == m.source_of(f)
+    del a; os.remove(p)
+
+for t in (t10_01, t10_02, t10_03, t10_04_scope, t10_05_walk, t10_10, test_archive, test_calques, test_occurrences_et_portee, test_regles_recette, test_rendu, test_ecritures_par_lots, test_ecriture_par_lots_nommes, test_gil_relache, test_reflexion, test_lectures_plan2, test_lectures_archive_code, test_vecteurs_voisinage, test_versions_sur_archive, test_lectures_calque, test_lectures_reflexion, test_lectures_tuteurs): t(); print(t.__name__, "ok")

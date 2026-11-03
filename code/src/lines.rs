@@ -510,6 +510,18 @@ pub fn text_key(text: &str) -> u64 {
 /// nom ni texte). Ce qu'elle fait : une passe sur `edges_out` (familles structure et comptée, compte positif) pour la valeur ; `text_key` du
 /// nom.
 pub fn name_key<R: Read + ?Sized, N: Names + ?Sized>(reader: &R, names: &N, node_id: NodeId, name_roles: &[NodeId]) -> u64 {
+    let (carrier, from_role) = name_carrier(reader, node_id, name_roles);
+    match names.name_of(carrier) {
+        Some(text) => text_key(text),
+        None if from_role => (1u64 << 63) | carrier as u64,
+        None => NO_NAME_KEY,
+    }
+}
+
+/// name_carrier — Ce qu'elle fait (D151, D169) : le nœud qui porte le nom d'un nœud : la valeur de la première partie d'un rôle de
+/// `name_roles` (par priorité), sinon le nœud lui-même ; le booléen dit si la valeur vient d'un rôle. La règle de `name_key`, partagée avec la
+/// clé souple (`tutors::loose_name_key`).
+pub(crate) fn name_carrier<R: Read + ?Sized>(reader: &R, node_id: NodeId, name_roles: &[NodeId]) -> (NodeId, bool) {
     let layout = reader.layout();
     let (structure, stats, nature) = (layout.families.structure, layout.families.stats, layout.families.nature);
     let mut best: Option<(usize, NodeId)> = None;
@@ -529,14 +541,9 @@ pub fn name_key<R: Read + ?Sized, N: Names + ?Sized>(reader: &R, names: &N, node
             }
         }
     }
-    let carrier = match best {
-        Some((_, value_node_id)) => value_node_id,
-        None => node_id,
-    };
-    match names.name_of(carrier) {
-        Some(text) => text_key(text),
-        None if best.is_some() => (1u64 << 63) | carrier as u64,
-        None => NO_NAME_KEY,
+    match best {
+        Some((_, value_node_id)) => (value_node_id, true),
+        None => (node_id, false),
     }
 }
 

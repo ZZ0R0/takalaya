@@ -140,7 +140,7 @@ fn leaf_value_key<R: Read + ?Sized, N: Names + ?Sized>(reader: &R, names: &N, no
 
 /// calque_leaf_key — Ce qu'elle fait : la clé d'un calque pris en partie (un `lambda`, une compréhension) : l'empreinte de « calque » et du
 /// nom de son type ; son contenu n'est pas lu (il est dans un autre calque, pas dans les parties).
-fn calque_leaf_key<R: Read + ?Sized, N: Names + ?Sized>(reader: &R, names: &N, calque_node_id: NodeId) -> u64 {
+pub(crate) fn calque_leaf_key<R: Read + ?Sized, N: Names + ?Sized>(reader: &R, names: &N, calque_node_id: NodeId) -> u64 {
     let mut hasher = StableHasher::new();
     hasher.bytes(b"calque");
     hasher.str(calque::type_of(reader, calque_node_id).and_then(|type_node_id| names.name_of(type_node_id)).unwrap_or(""));

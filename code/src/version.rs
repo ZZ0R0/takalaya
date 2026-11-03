@@ -1885,10 +1885,64 @@ impl crate::form::Names for VersionNames<'_> {
 }
 
 impl Takalaya {
+    /// version_write_key — À quoi ça sert (D171) : la clé de CE QUE la version a écrit, indépendante des ids neufs et des `commit_version` :
+    /// deux essais qui font les mêmes écritures ont la même clé (G7 cas 4, G8 r7, r21, r22 : « cet essai a déjà été testé, avec ce verdict »
+    /// — 118 seconds essais identiques au premier en P5). Cortex écrit ensuite `essai{clé: «…», verdict: «échec»}` dans la version de la tâche
+    /// et le retrouve par `find_in` (D163) ou `nodes_with_name` (D151).
+    /// Exemple : deux versions sur `a.py` qui créent chacune `appel{fonction: f, argument#1: x}` puis le retirent ont la même clé ; une
+    /// troisième qui crée `appel{fonction: f, argument#1: y}` une autre ; une version vide rend `(clé du vide, 0)`.
+    /// Ce qu'elle fait : `tutors::WriteKey` : chaque étape (gelée puis l'ouvert) : son `Layer`, ses remplacements, ses textes, ses noms et ses
+    /// calques créés ; un id est neuf s'il n'a aucune arête dans la base (l'octet de naissance d'une occurrence neuve compris).
+    pub fn version_write_key(&self, version_id: VersionId) -> Result<(u64, usize), TakalayaError> {
+        let version = self.version(version_id)?;
+        let mut key = crate::tutors::WriteKey::default();
+        for layer in version.frozen.iter().map(|layer| &**layer).chain(std::iter::once(&version.open)) {
+            key.layer(layer);
+        }
+        for replaced in version.frozen_replaced.iter().chain(std::iter::once(&version.open_replaced)) {
+            for (&old_node_id, &new_node_id) in replaced {
+                key.replaced(old_node_id, new_node_id);
+            }
+        }
+        for texts in version.frozen_texts.iter().chain(std::iter::once(&version.open_texts)) {
+            for (&node_id, text) in texts {
+                key.text(node_id, text);
+            }
+        }
+        for calques in version.frozen_calques.iter().chain(std::iter::once(&version.open_calques)) {
+            for (calque_node_id, parent_node_id, name) in calques {
+                key.name(*parent_node_id, name, *calque_node_id, true);
+            }
+        }
+        for names in version.frozen_names.iter().chain(std::iter::once(&version.open_names)) {
+            for change in names {
+                key.name(change.scope, &change.name, change.node, change.add);
+            }
+        }
+        // neuf = sans aucune arête dans la base : `memory.exists` ne suffit pas (le magasin dense tient pour existant tout id sous le plus
+        // grand id touché, et une version sans ids propres prend ses ids au compteur de la base, entre des notions que la base apprend)
+        let has_edges = |node_id: NodeId| self.memory.out(node_id).is_some_and(|table| !table.is_empty()) || self.memory.r#in(node_id).is_some_and(|table| !table.is_empty());
+        Ok(key.finish(|node_id| !has_edges(node_id)))
+    }
+
     /// version_name_reader — À quoi ça sert (D156) : les noms vus par une version, pour les lectures génériques de `lines.rs`.
     /// Exemple : `version_name_reader(v)?.name_of(g_créé)` rend `Some("g")`. Ce qu'elle fait : la version, ses changements de noms.
     pub fn version_name_reader(&self, version_id: VersionId) -> Result<VersionNames<'_>, TakalayaError> {
         Ok(VersionNames { takalaya: self, version: self.version(version_id)?, changes: self.version_names(version_id)? })
+    }
+
+    /// born_in_version — À quoi ça sert (D175) : « ce nœud est-il né dans cette version ? » (`FLAG_NEW`, D157). Exemple : dans une version SANS
+    /// ids propres, deux `version_occurrence_in` de suite : la première occurrence a l'id 126, puis l'octet de naissance de la seconde est une
+    /// notion que la BASE apprend (id 128) — le magasin dense de la base tient alors pour existant tout id sous 129, et `memory.exists(126)`
+    /// répondait vrai : la première occurrence perdait `FLAG_NEW`.
+    /// Ce qu'elle fait : vrai si la base ne l'a pas ; ou si la base n'a aucune arête pour lui (ni sortante ni entrante) et qu'une étape de la
+    /// version lui a écrit une arête sortante.
+    fn born_in_version(&self, version: &Version, node_id: NodeId) -> bool {
+        if !self.memory.exists(node_id) {
+            return true;
+        }
+        let base_edges = self.memory.out(node_id).is_some_and(|table| !table.is_empty()) || self.memory.r#in(node_id).is_some_and(|table| !table.is_empty());
+        !base_edges && version.frozen.iter().map(|layer| &**layer).chain(std::iter::once(&version.open)).any(|layer| layer.adds.out(node_id).is_some_and(|table| !table.is_empty()) || layer.sets.out(node_id).is_some_and(|table| !table.is_empty()))
     }
 
     /// version_line_flags — Ce qu'elle fait (D157) : lève sur chaque ligne existante de `lines` les drapeaux que seule la version connaît :
@@ -1904,7 +1958,7 @@ impl Takalaya {
                 continue;
             }
             let node_id = line[F_ID];
-            if !self.memory.exists(node_id) {
+            if self.born_in_version(version, node_id) {
                 line[F_FLAGS] |= FLAG_NEW;
             }
             if replaced(node_id) {

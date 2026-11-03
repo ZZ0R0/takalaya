@@ -1785,6 +1785,144 @@ impl PyTakalaya {
         self.0.nodes_at(file_calque, start, end)
     }
 
+
+    // ════ D160 à D174 : les lectures des tuteurs (`tutors.rs`) ════
+
+    /// source_of — Exemple (D161) : `m.source_of(fonction)` rend le texte de la fonction (la tranche d'OCTETS de son étendue dans le texte
+    /// du fichier) ; `m.source_of(fichier)` tout le fichier ; une notion `None`. `source(calque)` ne rend toujours que le texte d'un fichier.
+    fn source_of(&self, node: u32) -> Option<String> {
+        self.0.source_of(node)
+    }
+    /// find_in — Exemple (D163) : `m.find_in(calque, contexte, [(sorte, a), (avant, strip)])` rend le composé rangé par `compound_in(calque, …)`
+    /// (la partie `dans` est ajoutée) ; `find` sans elle rend `None`.
+    fn find_in(&self, calque: u32, head: u32, parts: Vec<(u32, u32)>) -> Option<u32> {
+        self.0.find_in(calque, head, &parts)
+    }
+    /// links_top — Exemple (D164) : `m.links_top(contexte, stats, suivi_de, 5)` rend les 5 liens les plus forts, triés par compte décroissant
+    /// puis id ; `version=v` : à travers la version.
+    #[pyo3(signature = (source, family, role, k=None, version=None))]
+    fn links_top(&self, source: u32, family: u8, role: u32, k: Option<usize>, version: Option<u32>) -> PyResult<Vec<(u32, u32)>> {
+        Ok(match version {
+            Some(version) => self.0.version_links_top(version, source, family, role, k)?,
+            None => self.0.links_top(source, family, role, k),
+        })
+    }
+    /// name_uses — Exemple (D165) : `m.name_uses([param_texte], référence, attribut_contexte)` rend `[(symbole, occurrence, contexte, fichier,
+    /// octet, ligne), …]` : chaque occurrence qui renvoie au symbole (par `référence`), son contexte (la notion « lecture », « écriture »…), sa
+    /// ligne ; `through_roles=[importe]` : aussi par les noms importés sous un autre nom ; `within` / `excluded` : le filtre de sous-arbres ;
+    /// `version=v` : à travers la version (un composé retiré n'est plus un usage).
+    #[pyo3(signature = (symbols, reference_role, context_role, through_roles=None, within=None, excluded=None, version=None))]
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    fn name_uses(&self, symbols: Vec<u32>, reference_role: u32, context_role: u32, through_roles: Option<Vec<u32>>, within: Option<u32>, excluded: Option<Vec<u32>>, version: Option<u32>) -> PyResult<Vec<(u32, u32, u32, u32, u32, u32)>> {
+        let (through_roles, excluded) = (through_roles.unwrap_or_default(), excluded.unwrap_or_default());
+        let query = crate::tutors::UsesQuery { reference_role, context_role, through_roles: &through_roles, within, excluded: &excluded };
+        let uses = match version {
+            Some(version) => self.0.version_name_uses(version, &symbols, &query)?,
+            None => self.0.name_uses(&symbols, &query),
+        };
+        Ok(uses.into_iter().map(|u| (u.symbol, u.occurrence, u.context, u.file, u.start, u.line)).collect())
+    }
+    /// unread_names — Exemple (D166) : `m.unread_names(fonction, référence, attribut_contexte, [lecture])` rend `[("y", symbole, 1)]` : les noms
+    /// de la portée propre du calque qui ont des usages et aucun en lecture (le nom mort) ; `version=v` : après le retrait de la seule lecture de
+    /// `x`, `x` y entre.
+    #[pyo3(signature = (calque, reference_role, context_role, read_contexts, through_roles=None, excluded=None, version=None))]
+    #[allow(clippy::too_many_arguments)]
+    fn unread_names(&self, calque: u32, reference_role: u32, context_role: u32, read_contexts: Vec<u32>, through_roles: Option<Vec<u32>>, excluded: Option<Vec<u32>>, version: Option<u32>) -> PyResult<Vec<(String, u32, usize)>> {
+        let (through_roles, excluded) = (through_roles.unwrap_or_default(), excluded.unwrap_or_default());
+        let query = crate::tutors::UsesQuery { reference_role, context_role, through_roles: &through_roles, within: None, excluded: &excluded };
+        Ok(match version {
+            Some(version) => self.0.version_unread_names(version, calque, &query, &read_contexts)?,
+            None => self.0.unread_names(calque, &query, &read_contexts),
+        })
+    }
+    /// form_place_values_where — Exemple (D167) : `m.form_place_values_where(index, clé, 2, [contexte], conditions=[(0, open)], excluded=[dev,
+    /// test])` : les feuilles les plus fréquentes à la place 2 des composés de cette forme dont la feuille 0 est `open`, hors des sous-arbres
+    /// exclus ; `within=fichier` : dans un fichier. Rend (valeurs, nombre de composés retenus).
+    #[pyo3(signature = (index, key, place, fixed_roles, k=None, sample=None, conditions=None, within=None, excluded=None))]
+    #[allow(clippy::too_many_arguments)]
+    fn form_place_values_where(&self, index: &PyFormIndex, key: u64, place: usize, fixed_roles: Vec<u32>, k: Option<usize>, sample: Option<usize>, conditions: Option<Vec<(usize, u32)>>, within: Option<u32>, excluded: Option<Vec<u32>>) -> (Vec<(u32, u32)>, usize) {
+        let (conditions, excluded) = (conditions.unwrap_or_default(), excluded.unwrap_or_default());
+        let query = crate::tutors::PlaceQuery { conditions: &conditions, within, excluded: &excluded };
+        self.0.form_place_values_where(&index.0, key, place, &fixed_roles, k, sample, &query)
+    }
+    /// sequence_form_key — Exemple (D168) : `m.sequence_form_key([instr_1, instr_2], [contexte])` : la forme d'une suite d'instructions sœurs ;
+    /// deux branches de même forme ont la même clé.
+    #[pyo3(signature = (nodes, fixed_roles=None))]
+    fn sequence_form_key(&self, nodes: Vec<u32>, fixed_roles: Option<Vec<u32>>) -> u64 {
+        self.0.sequence_form_key(&nodes, &fixed_roles.unwrap_or_default())
+    }
+    /// body_window_keys — Exemple (D168) : `m.body_window_keys(fonction, corps, 2, [contexte])` rend `([instr_1, instr_2, instr_3], [clé(1, 2),
+    /// clé(2, 3)])` : les enfants du corps dans l'ordre des rangs, et la clé de chaque fenêtre de `width` instructions.
+    #[pyo3(signature = (parent, body_role, width, fixed_roles=None))]
+    fn body_window_keys(&self, parent: u32, body_role: u32, width: usize, fixed_roles: Option<Vec<u32>>) -> (Vec<u32>, Vec<u64>) {
+        self.0.body_window_keys(parent, body_role, width, &fixed_roles.unwrap_or_default())
+    }
+    /// loose_name_keys — Exemple (D169) : `DefaultValue`, `default_value`, `DEFAULT_VALUE` → la même clé (minuscules, lettres et chiffres).
+    #[pyo3(signature = (nodes, name_roles=None))]
+    fn loose_name_keys(&self, nodes: Vec<u32>, name_roles: Option<Vec<u32>>) -> Vec<u64> {
+        self.0.loose_name_keys(&nodes, &name_roles.unwrap_or_default())
+    }
+    /// loose_key_of_text — Ce qu'elle fait (D169) : la clé souple d'un texte (`tutors::loose_text_key`).
+    #[staticmethod]
+    fn loose_key_of_text(text: &str) -> u64 {
+        crate::tutors::loose_text_key(text)
+    }
+    /// nodes_with_loose_name — Exemple (D169) : `m.nodes_with_loose_name("DefaultValue", fichier, [attribut_nom])` rend les nœuds du fichier
+    /// nommés `DEFAULT_VALUE`, `default_value`…
+    #[pyo3(signature = (text, within, name_roles=None))]
+    fn nodes_with_loose_name(&self, text: &str, within: u32, name_roles: Option<Vec<u32>>) -> Vec<u32> {
+        self.0.nodes_with_loose_name(text, &name_roles.unwrap_or_default(), within)
+    }
+    /// named_in_order — Exemple (D169) : `m.named_in_order(fonction, [attribut_nom])` rend `[(nœud, porteur du nom, octet), …]` dans l'ordre du
+    /// texte : la suite des identifiants d'une fonction.
+    #[pyo3(signature = (calque, name_roles=None))]
+    fn named_in_order(&self, calque: u32, name_roles: Option<Vec<u32>>) -> Vec<(u32, u32, u32)> {
+        self.0.named_in_order(calque, &name_roles.unwrap_or_default())
+    }
+    /// spectrum_scores — Exemple (D170) : `m.spectrum_scores([g, h], exécute, [test_a])` rend `[(h, 1, 0, 1.0), (g, 1, 1, 0.707)]` : (nœud,
+    /// tests rouges qui l'exécutent, tests verts, score d'Ochiai), la couverture lue dans les liens `test →exécute→ nœud` ; `version=v` : la
+    /// couverture écrite dans la version de la tâche.
+    #[pyo3(signature = (nodes, role, failing, version=None))]
+    fn spectrum_scores(&self, nodes: Vec<u32>, role: u32, failing: Vec<u32>, version: Option<u32>) -> PyResult<Vec<(u32, u32, u32, f32)>> {
+        let scores = match version {
+            Some(version) => self.0.version_spectrum_scores(version, &nodes, role, &failing)?,
+            None => self.0.spectrum_scores(&nodes, role, &failing),
+        };
+        Ok(scores.into_iter().map(|s| (s.node, s.failed, s.passed, s.ochiai)).collect())
+    }
+    /// reachers — Exemple (D170) : `m.reachers(f, appelle, 3, within=tests)` rend `[(test_g, 2)]` : les calques qui atteignent `f` par des
+    /// appels, avec le cran.
+    #[pyo3(signature = (target, role, depth, within=None))]
+    fn reachers(&self, target: u32, role: u32, depth: usize, within: Option<u32>) -> Vec<(u32, u32)> {
+        self.0.reachers(target, role, depth, within)
+    }
+    /// version_write_key — Exemple (D171) : `m.version_write_key(v)` rend `(clé, nombre d'écritures)` : deux essais qui écrivent la même chose
+    /// ont la même clé, quels que soient leurs ids neufs.
+    fn version_write_key(&self, version: u32) -> PyResult<(u64, usize)> {
+        Ok(self.0.version_write_key(version)?)
+    }
+    /// relation_values — Exemple (D172) : `m.relation_values([cleo], [pays], [(parent, [enfant], [pere])])` rend `[(egypt, cleo, None, pays, 3,
+    /// []), (antiochus, cleo, événement, pere, 2, [article])]` : (valeur, sujet, événement ou None pour un lien, rôle, compte, provenance).
+    #[pyo3(signature = (subjects, link_roles, events, limit=None))]
+    #[allow(clippy::type_complexity)]
+    fn relation_values(&self, subjects: Vec<u32>, link_roles: Vec<u32>, events: Vec<(u32, Vec<u32>, Vec<u32>)>, limit: Option<usize>) -> Vec<(u32, u32, Option<u32>, u32, u32, Vec<u32>)> {
+        let rules: Vec<crate::tutors::EventRule> = events.into_iter().map(|(head, subject_roles, object_roles)| crate::tutors::EventRule { head, subject_roles, object_roles }).collect();
+        self.0
+            .relation_values(&subjects, &link_roles, &rules, limit)
+            .into_iter()
+            .map(|(value, provenance)| (value.value, value.subject, (value.event != 0).then_some(value.event), value.role, value.count, provenance))
+            .collect()
+    }
+    /// attached_values — Exemple (D173) : `m.attached_values([cleo])` rend `[(cleo, pays, egypt, 3), (cleo, événement, antiochus, 2)]` :
+    /// (depuis, via — le rôle d'un lien ou l'id de l'événement —, vers, compte).
+    #[pyo3(signature = (nodes, roles=None, limit=None))]
+    fn attached_values(&self, nodes: Vec<u32>, roles: Option<Vec<u32>>, limit: Option<usize>) -> Vec<(u32, u32, u32, u32)> {
+        self.0.attached_values(&nodes, roles.as_deref(), limit)
+    }
+    /// structure_parents — Exemple (D174) : `m.structure_parents([lecture, argument])` rend `[(fonction, corps#1), (appel, argument#1)]`.
+    fn structure_parents(&self, nodes: Vec<u32>) -> Vec<Option<(u32, u32)>> {
+        self.0.structure_parents(&nodes)
+    }
 }
 
 /// parse_operation — Ce qu'elle fait : traduit (nom, argument) en `walk::Operation` ; une opération inconnue lève `ValueError`.
@@ -2422,6 +2560,146 @@ impl PyArchive {
     fn nodes_at(&self, file_calque: u32, start: u32, end: u32) -> Vec<u32> {
         self.0.nodes_at(file_calque, start, end)
     }
+
+    // ════ D160 à D174 : les lectures des tuteurs (`tutors.rs`) ════
+
+    /// source_of — Exemple (D161) : `m.source_of(fonction)` rend le texte de la fonction (la tranche d'OCTETS de son étendue dans le texte
+    /// du fichier) ; `m.source_of(fichier)` tout le fichier ; une notion `None`. `source(calque)` ne rend toujours que le texte d'un fichier.
+    fn source_of(&self, node: u32) -> Option<String> {
+        self.0.source_of(node)
+    }
+    /// find_in — Exemple (D163) : `m.find_in(calque, contexte, [(sorte, a), (avant, strip)])` rend le composé rangé par `compound_in(calque, …)`
+    /// (la partie `dans` est ajoutée) ; `find` sans elle rend `None`.
+    fn find_in(&self, calque: u32, head: u32, parts: Vec<(u32, u32)>) -> Option<u32> {
+        self.0.find_in(calque, head, &parts)
+    }
+    /// links_top — Exemple (D164) : `a.links_top(contexte, stats, suivi_de, 5)` rend les 5 liens les plus forts, `[(split, 120), (lower, 82)…]`,
+    /// triés par compte décroissant puis id. Ce qu'elle fait : la façade.
+    #[pyo3(signature = (source, family, role, k=None))]
+    fn links_top(&self, source: u32, family: u8, role: u32, k: Option<usize>) -> Vec<(u32, u32)> {
+        self.0.links_top(source, family, role, k)
+    }
+    /// name_uses — Exemple (D165) : `m.name_uses([param_texte], référence, attribut_contexte)` rend `[(symbole, occurrence, contexte, fichier,
+    /// octet, ligne), …]` : chaque occurrence qui renvoie au symbole (par `référence`), son contexte (la notion « lecture », « écriture »…), sa
+    /// ligne ; `through_roles=[importe]` : aussi par les noms importés sous un autre nom ; `within` / `excluded` : le filtre de sous-arbres ;
+    /// `version=v` : à travers la version (un composé retiré n'est plus un usage).
+    #[pyo3(signature = (symbols, reference_role, context_role, through_roles=None, within=None, excluded=None, version=None))]
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    fn name_uses(&self, symbols: Vec<u32>, reference_role: u32, context_role: u32, through_roles: Option<Vec<u32>>, within: Option<u32>, excluded: Option<Vec<u32>>, version: Option<u32>) -> PyResult<Vec<(u32, u32, u32, u32, u32, u32)>> {
+        let (through_roles, excluded) = (through_roles.unwrap_or_default(), excluded.unwrap_or_default());
+        let query = crate::tutors::UsesQuery { reference_role, context_role, through_roles: &through_roles, within, excluded: &excluded };
+        let uses = match version {
+            Some(version) => self.0.version_name_uses(version, &symbols, &query)?,
+            None => self.0.name_uses(&symbols, &query),
+        };
+        Ok(uses.into_iter().map(|u| (u.symbol, u.occurrence, u.context, u.file, u.start, u.line)).collect())
+    }
+    /// unread_names — Exemple (D166) : `m.unread_names(fonction, référence, attribut_contexte, [lecture])` rend `[("y", symbole, 1)]` : les noms
+    /// de la portée propre du calque qui ont des usages et aucun en lecture (le nom mort) ; `version=v` : après le retrait de la seule lecture de
+    /// `x`, `x` y entre.
+    #[pyo3(signature = (calque, reference_role, context_role, read_contexts, through_roles=None, excluded=None, version=None))]
+    #[allow(clippy::too_many_arguments)]
+    fn unread_names(&self, calque: u32, reference_role: u32, context_role: u32, read_contexts: Vec<u32>, through_roles: Option<Vec<u32>>, excluded: Option<Vec<u32>>, version: Option<u32>) -> PyResult<Vec<(String, u32, usize)>> {
+        let (through_roles, excluded) = (through_roles.unwrap_or_default(), excluded.unwrap_or_default());
+        let query = crate::tutors::UsesQuery { reference_role, context_role, through_roles: &through_roles, within: None, excluded: &excluded };
+        Ok(match version {
+            Some(version) => self.0.version_unread_names(version, calque, &query, &read_contexts)?,
+            None => self.0.unread_names(calque, &query, &read_contexts),
+        })
+    }
+    /// form_place_values_where — Exemple (D167) : `m.form_place_values_where(index, clé, 2, [contexte], conditions=[(0, open)], excluded=[dev,
+    /// test])` : les feuilles les plus fréquentes à la place 2 des composés de cette forme dont la feuille 0 est `open`, hors des sous-arbres
+    /// exclus ; `within=fichier` : dans un fichier. Rend (valeurs, nombre de composés retenus).
+    #[pyo3(signature = (index, key, place, fixed_roles, k=None, sample=None, conditions=None, within=None, excluded=None))]
+    #[allow(clippy::too_many_arguments)]
+    fn form_place_values_where(&self, index: &PyFormIndex, key: u64, place: usize, fixed_roles: Vec<u32>, k: Option<usize>, sample: Option<usize>, conditions: Option<Vec<(usize, u32)>>, within: Option<u32>, excluded: Option<Vec<u32>>) -> (Vec<(u32, u32)>, usize) {
+        let (conditions, excluded) = (conditions.unwrap_or_default(), excluded.unwrap_or_default());
+        let query = crate::tutors::PlaceQuery { conditions: &conditions, within, excluded: &excluded };
+        self.0.form_place_values_where(&index.0, key, place, &fixed_roles, k, sample, &query)
+    }
+    /// sequence_form_key — Exemple (D168) : `m.sequence_form_key([instr_1, instr_2], [contexte])` : la forme d'une suite d'instructions sœurs ;
+    /// deux branches de même forme ont la même clé.
+    #[pyo3(signature = (nodes, fixed_roles=None))]
+    fn sequence_form_key(&self, nodes: Vec<u32>, fixed_roles: Option<Vec<u32>>) -> u64 {
+        self.0.sequence_form_key(&nodes, &fixed_roles.unwrap_or_default())
+    }
+    /// body_window_keys — Exemple (D168) : `m.body_window_keys(fonction, corps, 2, [contexte])` rend `([instr_1, instr_2, instr_3], [clé(1, 2),
+    /// clé(2, 3)])` : les enfants du corps dans l'ordre des rangs, et la clé de chaque fenêtre de `width` instructions.
+    #[pyo3(signature = (parent, body_role, width, fixed_roles=None))]
+    fn body_window_keys(&self, parent: u32, body_role: u32, width: usize, fixed_roles: Option<Vec<u32>>) -> (Vec<u32>, Vec<u64>) {
+        self.0.body_window_keys(parent, body_role, width, &fixed_roles.unwrap_or_default())
+    }
+    /// loose_name_keys — Exemple (D169) : `DefaultValue`, `default_value`, `DEFAULT_VALUE` → la même clé (minuscules, lettres et chiffres).
+    #[pyo3(signature = (nodes, name_roles=None))]
+    fn loose_name_keys(&self, nodes: Vec<u32>, name_roles: Option<Vec<u32>>) -> Vec<u64> {
+        self.0.loose_name_keys(&nodes, &name_roles.unwrap_or_default())
+    }
+    /// loose_key_of_text — Ce qu'elle fait (D169) : la clé souple d'un texte (`tutors::loose_text_key`).
+    #[staticmethod]
+    fn loose_key_of_text(text: &str) -> u64 {
+        crate::tutors::loose_text_key(text)
+    }
+    /// nodes_with_loose_name — Exemple (D169) : `m.nodes_with_loose_name("DefaultValue", fichier, [attribut_nom])` rend les nœuds du fichier
+    /// nommés `DEFAULT_VALUE`, `default_value`…
+    #[pyo3(signature = (text, within, name_roles=None))]
+    fn nodes_with_loose_name(&self, text: &str, within: u32, name_roles: Option<Vec<u32>>) -> Vec<u32> {
+        self.0.nodes_with_loose_name(text, &name_roles.unwrap_or_default(), within)
+    }
+    /// named_in_order — Exemple (D169) : `m.named_in_order(fonction, [attribut_nom])` rend `[(nœud, porteur du nom, octet), …]` dans l'ordre du
+    /// texte : la suite des identifiants d'une fonction.
+    #[pyo3(signature = (calque, name_roles=None))]
+    fn named_in_order(&self, calque: u32, name_roles: Option<Vec<u32>>) -> Vec<(u32, u32, u32)> {
+        self.0.named_in_order(calque, &name_roles.unwrap_or_default())
+    }
+    /// spectrum_scores — Exemple (D170) : `m.spectrum_scores([g, h], exécute, [test_a])` rend `[(h, 1, 0, 1.0), (g, 1, 1, 0.707)]` : (nœud,
+    /// tests rouges qui l'exécutent, tests verts, score d'Ochiai), la couverture lue dans les liens `test →exécute→ nœud` ; `version=v` : la
+    /// couverture écrite dans la version de la tâche.
+    #[pyo3(signature = (nodes, role, failing, version=None))]
+    fn spectrum_scores(&self, nodes: Vec<u32>, role: u32, failing: Vec<u32>, version: Option<u32>) -> PyResult<Vec<(u32, u32, u32, f32)>> {
+        let scores = match version {
+            Some(version) => self.0.version_spectrum_scores(version, &nodes, role, &failing)?,
+            None => self.0.spectrum_scores(&nodes, role, &failing),
+        };
+        Ok(scores.into_iter().map(|s| (s.node, s.failed, s.passed, s.ochiai)).collect())
+    }
+    /// reachers — Exemple (D170) : `m.reachers(f, appelle, 3, within=tests)` rend `[(test_g, 2)]` : les calques qui atteignent `f` par des
+    /// appels, avec le cran.
+    #[pyo3(signature = (target, role, depth, within=None))]
+    fn reachers(&self, target: u32, role: u32, depth: usize, within: Option<u32>) -> Vec<(u32, u32)> {
+        self.0.reachers(target, role, depth, within)
+    }
+    /// version_write_key — Exemple (D171) : `m.version_write_key(v)` rend `(clé, nombre d'écritures)` : deux essais qui écrivent la même chose
+    /// ont la même clé, quels que soient leurs ids neufs.
+    fn version_write_key(&self, version: u32) -> PyResult<(u64, usize)> {
+        Ok(self.0.version_write_key(version)?)
+    }
+    /// relation_values — Exemple (D172) : `m.relation_values([cleo], [pays], [(parent, [enfant], [pere])])` rend `[(egypt, cleo, None, pays, 3,
+    /// []), (antiochus, cleo, événement, pere, 2, [article])]` : (valeur, sujet, événement ou None pour un lien, rôle, compte, provenance).
+    #[pyo3(signature = (subjects, link_roles, events, limit=None))]
+    #[allow(clippy::type_complexity)]
+    fn relation_values(&self, subjects: Vec<u32>, link_roles: Vec<u32>, events: Vec<(u32, Vec<u32>, Vec<u32>)>, limit: Option<usize>) -> Vec<(u32, u32, Option<u32>, u32, u32, Vec<u32>)> {
+        let rules: Vec<crate::tutors::EventRule> = events.into_iter().map(|(head, subject_roles, object_roles)| crate::tutors::EventRule { head, subject_roles, object_roles }).collect();
+        self.0
+            .relation_values(&subjects, &link_roles, &rules, limit)
+            .into_iter()
+            .map(|(value, provenance)| (value.value, value.subject, (value.event != 0).then_some(value.event), value.role, value.count, provenance))
+            .collect()
+    }
+    /// attached_values — Exemple (D173) : `m.attached_values([cleo])` rend `[(cleo, pays, egypt, 3), (cleo, événement, antiochus, 2)]` :
+    /// (depuis, via — le rôle d'un lien ou l'id de l'événement —, vers, compte).
+    #[pyo3(signature = (nodes, roles=None, limit=None))]
+    fn attached_values(&self, nodes: Vec<u32>, roles: Option<Vec<u32>>, limit: Option<usize>) -> Vec<(u32, u32, u32, u32)> {
+        self.0.attached_values(&nodes, roles.as_deref(), limit)
+    }
+    /// structure_parents — Exemple (D174) : `a.structure_parents([lecture, argument])` rend `[(fonction, corps#1), (appel, argument#1)]` : le
+    /// parent de place de chaque nœud (D110), par lots, sur l'archive ; `version=v` : à travers une version d'archive.
+    #[pyo3(signature = (nodes, version=None))]
+    fn structure_parents(&self, nodes: Vec<u32>, version: Option<u32>) -> PyResult<Vec<Option<(u32, u32)>>> {
+        Ok(match version {
+            Some(version) => self.0.version_structure_parents(version, &nodes)?,
+            None => self.0.structure_parents(&nodes),
+        })
+    }
 }
 
 #[pymethods]
@@ -2735,6 +3013,11 @@ impl PyArchives {
     }
     fn nodes_at(&self, file_calque: u64, start: u32, end: u32) -> Vec<u64> {
         self.0.nodes_at(file_calque, start, end)
+    }
+
+    /// source_of — Ce qu'elle fait (D161) : le texte du nœud (la tranche d'octets de son étendue), lu dans sa base.
+    fn source_of(&self, node: u64) -> Option<String> {
+        self.0.source_of(node)
     }
 }
 

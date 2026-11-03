@@ -870,6 +870,68 @@ impl ArchivedView {
     }
 }
 
+// ═══════════════════════════════════ D165, D166, D170, D171 : les lectures des tuteurs à travers une version d'archive ═══════════════════════════════════
+
+impl ArchivedView {
+    /// version_write_key — Ce qu'elle fait (D171) : la règle de `Takalaya::version_write_key` sur une version d'archive : chaque étape, son
+    /// `Layer`, ses remplacements, ses textes, ses calques créés et ses noms ; un id est neuf s'il n'existe pas dans l'archive.
+    pub fn version_write_key(&self, version_id: VersionId) -> Result<(u64, usize), TakalayaError> {
+        let guard = self.versions_lock();
+        let version = guard.get(version_id)?;
+        let mut key = crate::tutors::WriteKey::default();
+        for layer in version.frozen.iter().map(|layer| &**layer).chain(std::iter::once(&version.open)) {
+            key.layer(layer);
+        }
+        for step in version.steps() {
+            for (&old_node_id, &new_node_id) in &step.replaced {
+                key.replaced(old_node_id, new_node_id);
+            }
+            for (&node_id, text) in &step.texts {
+                key.text(node_id, text);
+            }
+            for (calque_node_id, parent_node_id, name) in &step.calques {
+                key.name(*parent_node_id, name, *calque_node_id, true);
+            }
+            for change in &step.names {
+                key.name(change.scope, &change.name, change.node, change.add);
+            }
+        }
+        let memory = self.memory();
+        Ok(key.finish(|node_id| !memory.exists(node_id)))
+    }
+
+    /// version_name_uses — Ce qu'elle fait (D165) : `tutors::name_uses` sur le pli de la version, les noms vus par elle.
+    pub fn version_name_uses(&self, version_id: VersionId, symbols: &[NodeId], query: &crate::tutors::UsesQuery) -> Result<Vec<crate::tutors::NameUse>, TakalayaError> {
+        self.read_version(version_id, |version, fold| {
+            let names = ArchiveVersionNames { view: self, version, changes: version.names() };
+            Ok(crate::tutors::name_uses(fold, &names, |file_node_id| self.source(file_node_id), symbols, query))
+        })
+    }
+
+    /// version_unread_names — Ce qu'elle fait (D166) : la portée vue par la version, puis `tutors::unread_symbols` à travers elle.
+    pub fn version_unread_names(&self, version_id: VersionId, calque_node_id: NodeId, query: &crate::tutors::UsesQuery, read_contexts: &[NodeId]) -> Result<Vec<(String, NodeId, usize)>, TakalayaError> {
+        let scope = crate::tutors::own_scope(self.version_visible_names(version_id, calque_node_id, query.excluded)?, calque_node_id);
+        self.read_version(version_id, |version, fold| {
+            let names = ArchiveVersionNames { view: self, version, changes: version.names() };
+            Ok(crate::tutors::unread_symbols(fold, &names, |file_node_id| self.source(file_node_id), &scope, query, read_contexts))
+        })
+    }
+
+    /// version_spectrum_scores — Ce qu'elle fait (D170) : `tutors::spectrum_scores` sur le pli de la version.
+    pub fn version_spectrum_scores(&self, version_id: VersionId, node_ids: &[NodeId], role_node_id: NodeId, failing: &[NodeId]) -> Result<Vec<crate::tutors::SpectrumScore>, TakalayaError> {
+        self.read_version(version_id, |_, fold| Ok(crate::tutors::spectrum_scores(fold, node_ids, role_node_id, failing)))
+    }
+
+    /// version_structure_parents — Ce qu'elle fait (D174) : `tutors::structure_parent_of` sur le pli de la version (les étendues de l'archive :
+    /// un nœud neuf n'en a pas).
+    pub fn version_structure_parents(&self, version_id: VersionId, node_ids: &[NodeId]) -> Result<Vec<Option<(NodeId, NodeId)>>, TakalayaError> {
+        self.read_version(version_id, |_, fold| {
+            let span_of = |node_id: NodeId| self.memory().span(node_id);
+            Ok(node_ids.iter().map(|&node_id| crate::tutors::structure_parent_of(fold, node_id, &span_of)).collect())
+        })
+    }
+}
+
 /// Les noms vus par une version posée sur une archive (D156) : la règle de `version_name` (un calque créé, le nom d'un nœud neuf, sinon
 /// l'archive) et à défaut le texte posé par `version_set_text` ; la portée de l'archive corrigée par les changements de noms de la version.
 /// Le pendant de `version::VersionNames` pour `ArchivedView`.
