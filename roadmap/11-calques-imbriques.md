@@ -769,6 +769,22 @@ dans `SPECS-A-CADRER.md` partie 27 et le rapport Cortex `2026-11-02-takalaya-lec
 
 ---
 
+## Pas 26 — Les lectures demandées par les tuteurs (D160 à D175, 3 novembre 2026)
+
+La commande des sections « À takalaya » des rapports des tuteurs de Cortex (C0, G1 à G8, 2 novembre). `src/tutors.rs` (neuf), générique sur `Read`
+et `Names`, avec ses façades sur `Takalaya`, `ArchivedView` et les versions d'archive. Les défauts : **D160** `callers(cible, rôle)` lit aussi les
+liens comptés du rôle (`appel →appelle→ fonction` : 226 appelants de `cle` au lieu de 0) ; **D161** `source_of(nœud)` (le texte d'une fonction
+tranché en octets) ; **D162** le calque `python:natifs` vérifié complet (159 = `dir(builtins)` sur quatre bases) ; **D163** `find_in(calque, tête,
+parties)` ; **D175** `FLAG_NEW` d'un nœud né dans une version sans ids propres. Les lectures : **D164** `links_top` ; **D165** `name_uses` (usages d'un
+symbole avec contexte et ligne, à travers `importe`, sous-arbres, versions) ; **D166** `unread_names` ; **D167** `form_place_values_where` ;
+**D168** `sequence_form_key`, `body_window_keys` ; **D169** la clé de nom souple, `named_in_order` ; **D170** `spectrum_scores` (la couverture en
+liens `test →exécute→ nœud`), `reachers` ; **D171** `version_write_key` ; **D172** `relation_values` ; **D173** `attached_values` ; **D174**
+`structure_parents` sur l'archive. Tests T11.93 à T11.103 (`tests/lectures_tuteurs.rs`), Python `test_lectures_tuteurs` (22 / 22). Mesures sur
+`code-cortex.rkyv` et `2wiki-contextes.rkyv` : dans `SPECS-A-CADRER.md` partie 28 et le rapport Cortex `2026-11-03-takalaya-lectures-tuteurs.md`.
+Le format `.rkyv` ne change pas.
+
+---
+
 ## Fin d'étape
 
 - [x] `cargo test` entier : 155 verts, 10 ignorés (les tests de performance, verts en release) ; `cargo clippy` 0 avec et sans
@@ -802,6 +818,9 @@ dans `SPECS-A-CADRER.md` partie 27 et le rapport Cortex `2026-11-02-takalaya-lec
       `test_takalaya.py` 19/19 ; T11.78 et T11.80 en release (chiffres dans D147 à D149) ; `2wiki-contextes.rkyv` rechargée puis resauvée
       identique (sha256 `77cdb015…`), `code-stdlib`, `code-cortex`, `2wiki-contextes` ouvertes sans reconstruction — le 1er novembre 2026,
       nuit ; module NON installé dans le `.venv`.
+- [x] Pas 26 (D160 à D175) : `cargo test` 234 verts, 26 ignorés ; clippy 0 avec et sans `--features python` ; `test_takalaya.py` 22/22 ;
+      T11.102 en release sur `code-cortex.rkyv` et `2wiki-contextes.rkyv` (chiffres dans la partie 28) — le 3 novembre 2026 ; module dist
+      construit, NON installé dans le `.venv`.
 - [x] D61 à D73 dans `SPECS-A-CADRER.md`, avec les mesures avant / après de D61 (trois binaires en alternance).
 - [ ] La bascule de Cortex (les `.rkyv` d'avant le pas 1 ne se relisent plus ; le module V3 n'est pas installé dans `Cortex/.venv`) :
       à faire au moment convenu avec l'utilisateur — un entraînement tournait sur les bases actuelles le 27 octobre au soir.

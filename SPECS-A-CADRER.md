@@ -4026,3 +4026,235 @@ la même plage (D112) mais n'a pas encore le nœud : la partie reste morte ; ses
 `version_compound_in(tâche, …, {cible: appel_ouvert})` après le rembobinage → `NENode`.
 
 **Mesures** (T11.92). `version_dead_parts` de 10 faits : 4,2 à 4,5 µs (≈ 40 parties, deux versions à ids propres ouvertes).
+
+# 28. Les lectures demandées par les tuteurs (3 novembre 2026) — D160 à D175
+
+**De quoi on parle.** Un *tuteur* (Cortex, `docs/PLAN-TUTEUR.md`) est une lecture qui, à un pas du travail de Cortex (écrire du code, lire ou
+écrire une phrase, réparer un test), rend une liste fermée d'options avec un score ; le réseau choisit dans la liste. Exemple réel : après
+`m = re.match(...)`, la liste `group` 88 %, `groups` 7 %, `end` 4 %. Neuf groupes d'agents (C0, G1 à G8) ont construit 92 tuteurs le 2 novembre
+et ont tout calculé en Python, faute de lectures takalaya ; chacun a écrit ce qui lui manquait dans la section « À takalaya » de son rapport
+(`../docs/rapports-agents/2026-11-02-plan-code-c0-c1-successions-types.md`, `…-tuteurs-g1_code_regles.md` à `…-g8_reflexion_pilotage.md`). La
+liste complète des demandes, avec qui demande quoi et pour quel tuteur, est au rapport `../docs/rapports-agents/2026-11-03-takalaya-lectures-tuteurs.md` §1.
+
+Code : `src/tutors.rs` (neuf : toutes les lectures, génériques sur `Read` et `Names`, et leurs façades sur `Takalaya` et `ArchivedView`),
+`src/archive_version.rs` (les mêmes à travers une version d'archive), `src/version.rs` (`version_write_key`, `born_in_version`), `src/calque.rs` et
+`src/archive.rs` (`callers` passe par `tutors::callers_of`), `src/lines.rs` (`name_carrier` extrait de `name_key`), `src/form.rs`
+(`calque_leaf_key` rendue `pub(crate)`), `src/python.rs`. Tests T11.93 à T11.101 et T11.103 (`tests/lectures_tuteurs.rs`), T11.102 (ignoré : les
+mesures sur `code-cortex.rkyv` et `2wiki-contextes.rkyv`), `test_lectures_tuteurs` (Python, 22 / 22). **Le format `.rkyv` ne change pas.**
+
+**La fixture des tests** (`tests/lectures_tuteurs.rs`, `tutors()`) : la base de code des tests D150 (le fichier `a.py` = « def f(x):\n    return
+x\nf(x)\nf(x)\nf(x)\n », `b.py` = « f(x)\n », la fonction `f` appelée trois fois dans `a.py`, une fois dans `b.py`), plus ce que l'analyseur de
+Cortex écrit : un lien compté `appel →appelle→ f` par appel ; le symbole `x` (le paramètre de `f`) renvoyé par deux occurrences — sa déclaration à
+l'octet 6 (contexte « paramètre ») et sa lecture à l'octet 21 (contexte « lecture ») — ; le symbole `y` écrit à l'octet 14, jamais lu ; `g`
+importé dans `b.py` (`g →importe→ x`) et lu ; un fichier `c.py` = « DEFAULT_VALUE = 'é'\ndef g(default_value):\n    return default_value\n » ;
+deux tests `test_a`, `test_b` qui exécutent `gg` et `h` ; un fait de prose `parent{enfant: cleopatra iv, pere: antiochus ix}` (compté 2, provenance
+`b.py`) et un lien `cleopatra iv →pays→ egypt` (compté 3).
+
+## D160 — `callers(cible, rôle)` lit aussi les liens comptés du rôle `✅` · codé (3 novembre 2026)
+
+**Le défaut** (G1). L'analyseur Python de Cortex écrit l'appel `cle(texte)` comme un composé `appel{fonction: nom «cle», argument#1: …}` — la partie
+`fonction` est l'OCCURRENCE du nom, pas la fonction — et relie l'appel à la fonction par un lien compté `appel →appelle→ cle` (famille stats).
+`callers(cible, rôle)` ne lisait que les parties des composés (`occurrences(cible, rôle)`) : sur `code-cortex.rkyv`, `callers(cle, appelle)` = `[]`
+et `callers(cle, fonction)` = `[]`, alors que `sources_in_family(cle, stats, appelle)` trouve 226 appels.
+
+**Décidé.** `callers` = les composés qui ont la cible en partie à ce rôle ou à un de ses rangs (comme avant) ∪ les sources d'un lien compté
+VIVANT de ce rôle vers la cible (compte > 0, la source n'est pas un composé retiré) ; sauf quand la cible est un type du schéma : la projection
+D44 (`notion →rôle→ type de l'occurrence`) n'est pas un appelant. Chacun avec son calque. Une seule règle, `tutors::callers_of`, pour la base, le
+pli d'une version et l'archive.
+
+**Cas concret** (T11.93). `callers(f, appelle)` = les 4 appels avec `a.py` / `b.py` et l'appel écrit dans `gg` avec `gg` ; `callers(f, fonction)` =
+les 4 composés, comme avant ; `callers(appel_type, fonction)` = `[]` (la projection `f →fonction→ appel` est écartée) ; dans une version où l'appel
+de `gg` est retiré, il n'est plus rendu.
+
+**Mesure** (T11.102, `code-cortex.rkyv` mappée). `callers(cle, appelle)` : 226 appelants (226 sources) en 35 µs.
+
+## D161 — Le texte d'un nœud quelconque : `source_of(nœud)` `✅` · codé (3 novembre 2026)
+
+**Le défaut** (G1). `source(calque)` ne rend que le texte d'un FICHIER ; pour une fonction : `None`. Le tuteur prenait `span(f)` puis découpait
+la chaîne Python du fichier par ces nombres : faux dès le premier caractère accentué, car les étendues sont des octets.
+
+**Décidé.** `source_of(nœud)` : le texte propre du nœud s'il en a un (un fichier), sinon la tranche d'OCTETS de son étendue dans le texte de son
+fichier (une coupe hors d'une frontière de caractère est lue en remplaçant les octets invalides) ; rien sans étendue. `source` ne change pas. Sur
+`Takalaya`, `Archive`, `Archives`.
+
+**Cas concret.** `source_of(f)` = « def f(x):\n    return x\n » ; `source_of(a.py)` = tout le fichier ; le littéral `'é'` de `c.py` (octets 16 à 20 :
+`é` tient deux octets) = « 'é' » ; une notion : rien. **Mesure** : 2 000 fonctions de `code-cortex.rkyv`, 2,25 Mo de texte, 1,6 ms.
+
+## D162 — Le calque `python:natifs` : vérifié, rien à corriger `✅` · vérifié (3 novembre 2026)
+
+**La demande** (G1) : « le calque `python:natifs` d'une base ne contient que les natifs que le dépôt emploie ; `visible_names` laisse fuir
+l'attendu ». **Vérifié faux** sur les quatre bases lues : `code-cortex`, `code-stdlib`, `code-commitpackft`, `code-tiers-4` ont chacune un calque
+`python:natifs` de 159 nœuds `natif`, exactement `dir(builtins)` de Python 3.13 (ni manquant, ni en trop). `visible_names(main)` (la première
+fonction de `code-cortex`) rend 196 noms, dont 157 du calque des natifs ; les deux natifs manquants, `__doc__` et `__name__`, sont rendus depuis le
+fichier `bench.py`, qui les définit (l'ombre, D142). « L'attendu qui fuit » est le nom que le trou doit écrire, déjà défini ailleurs dans le
+fichier : c'est le cas de l'exclusion d'un sous-arbre (D146 : `visible_names(nœud, excluded=[le trou])`), pas un défaut du calque des natifs.
+
+## D163 — `find_in(calque, tête, parties)` `✅` · codé (3 novembre 2026)
+
+**Le manque** (C0). Un composé rangé dans un calque (`compound_in(calque, …)`, `event_in`) a la partie d'ancrage `dans → calque` dans son
+squelette : `find(tête, parties)` sans elle ne le trouve pas. **Décidé** : `find_in(calque, tête, parties)` = `find(tête, parties + (dans, calque))`,
+sur `Takalaya` et `Archive`. Une occurrence (`occurrence_in`) a aussi une partie `octet` : elle se trouve par `nodes_at` (D144). **Cas concret** :
+`find(parent, [(enfant, cleopatra), (pere, antiochus)])` = rien ; `find_in(projet, …)` = le fait ; `find_in(a.py, …)` = rien ; l'ordre des parties
+ne compte pas.
+
+## D164 — Les k liens les plus forts d'un nœud dans un rôle : `links_top` `✅` · codé (3 novembre 2026)
+
+**Le manque** (C0). Le compte de succession (« après `x.strip()`, `split` 32 %, `lower` 22 % ») est rangé en liens comptés `contexte →suivi_de→
+méthode` ; `links_in_family` rendait les 9 994 liens du contexte d'ordre 0, non triés, triés ensuite en Python. **Décidé** : `links_top(source,
+famille, rôle, k)` : les liens de compte positif, les k premiers choisis sans trier le reste (`select_nth_unstable`), triés par compte décroissant
+puis id ; `k = None` : tous, triés ; `version=` sur la base chargée. **Cas concret** (T11.94) : comptes `split` 9, `lower` 5, `upper` 1, `strip` 9 →
+`k = 2` : `[(split, 9), (strip, 9)]` (à égalité, l'id le plus petit) ; dans une version qui ajoute 10 à `upper` : `[(upper, 11)]`. **Mesure** : un
+contexte de 9 994 liens (base chargée, comptes pseudo-aléatoires) : 50 µs, contre 333 µs pour `links_in_family` + le tri complet — sans compter les
+9 994 tuples qui traversaient le pont Python.
+
+## D165 — Les usages d'un symbole : `name_uses` `✅` · codé (3 novembre 2026)
+
+**De quoi on parle.** Un *symbole* est le nœud qu'un nom désigne dans une portée (le paramètre `texte` de `cle`). Une *occurrence* est un nœud
+`nom` écrit à un endroit du texte ; l'analyseur la relie à son symbole par un lien compté `occurrence →référence→ symbole` et lui donne une partie
+`attribut:contexte` : la notion « lecture », « écriture », « paramètre », « importation »… Un *usage* est une de ces occurrences.
+
+**Le manque** (G1, G1b, G2, G3, G7). Les signes « lié et jamais lu » (G2 cas 6), « nom mort » (G3 cas 14, G7 cas 2 et 3), « les lectures à
+renommer » (G1b cas 18) étaient recalculés par `ast` en Python ; `callers` et `resolve_name` existaient, pas l'inverse « toutes les occurrences qui
+résolvent vers ce nœud ».
+
+**Décidé.** `name_uses(symboles, requête)` rend, pour chaque symbole dans l'ordre demandé, ses usages (symbole, occurrence, contexte, fichier, octet,
+ligne), triés par (fichier, octet). La requête nomme les rôles (D56 : takalaya ne connaît ni « référence » ni « contexte ») : `reference_role`,
+`context_role`, `through_roles` (les rôles par lesquels un autre nom mène au symbole : `from a import x as g` → `g →importe→ x` ; la chaîne est
+suivie sur 8 pas au plus et l'usage est rendu sous le symbole demandé), `within` (un sous-arbre), `excluded` (des sous-arbres ignorés : le trou
+d'un exercice). Les usages vivants seulement : lien de compte positif, composé non retiré. Sur la base, à travers une version (une occurrence neuve
+compte, une occurrence retirée non), sur l'archive et sur une version d'archive.
+
+**Cas concret** (T11.95). `name_uses([x])` = `[(x, déclaration, «paramètre», a.py, 6, ligne 1), (x, lecture, «lecture», a.py, 21, ligne 2)]` ;
+`within = b.py` : rien ; `excluded = [f]` : rien ; `through_roles = [importe]` : la lecture de `g` dans `b.py` en plus, rendue sous `x`.
+**Mesure** (`code-cortex.rkyv`) : `name_uses` du paramètre de `cle` : 2 usages (lignes 136 et 139) en 31 µs.
+
+## D166 — Les noms écrits et jamais lus d'un calque : `unread_names` `✅` · codé (3 novembre 2026)
+
+**Décidé.** `unread_names(calque, requête, contextes_de_lecture)` : pour chaque nom de la portée PROPRE du calque (le premier étage de
+`visible_names`, D142), ses usages (D165) ; rendu (texte, symbole, nombre d'usages) s'il a au moins un usage et qu'aucun n'est dans
+`contextes_de_lecture`. Un symbole sans aucun usage n'est pas rendu (il n'est ni écrit ni lu). Sur la base, une version (`version_unread_names`),
+l'archive, une version d'archive.
+
+**Cas concret.** `unread_names(f, …, [lecture])` = `[("y", y, 1)]`. Dans une version où la seule lecture de `x` est retirée : `[("x", x, 1), ("y", y,
+1)]` — `x` n'a plus que sa déclaration : le signe de « l'argument retiré » (G7). La version écrit une lecture neuve de `y` (`version_occurrence_in` +
+`version_accumulate(…, référence, y)`) : `[("x", x, 1)]`. **Mesure** (`code-cortex.rkyv`, les 4 051 fonctions) : 554 noms jamais lus sur 34 871 noms
+propres, 1,9 s au total (0,47 ms par fonction) ; exemples : `main` : `_` ×2, `debuts` ×1 ; `visiter_ClassDef` : `portee` ×1.
+
+## D167 — La valeur d'une place sous conditions : `form_place_values_where` `✅` · codé (3 novembre 2026)
+
+**Le manque** (G2 cas 7, G4 cas 15). `form_place_values` (D154) compte la feuille d'une place parmi les composés d'une forme ; la clé de forme
+abstrait l'appelé (`open(p, "r")` et `print(p, "r")` ont la même forme), et rien ne restreignait à un fichier ni n'excluait les fichiers de dev /
+test. **Décidé** : les mêmes paramètres plus `conditions` (des (place, nœud) : la feuille à cette place doit être ce nœud), `within`, `excluded` ;
+rend aussi le nombre de composés retenus ; l'échantillon `sample` est pris AVANT les filtres. **Cas concret** (T11.96, forme `f(x)`) :
+`conditions = [(0, x)]` → `([(x, 4)], 4)` ; `[(0, y)]` → `([], 0)` ; `within = b.py` → `([(x, 1)], 1)` ; `excluded = [a.py]` → `([(x, 1)], 1)`.
+
+## D168 — La forme d'une suite d'instructions : `sequence_form_key`, `body_window_keys` `✅` · codé (3 novembre 2026)
+
+**Le manque** (G3 cas 40, G4 cas 19). `form_key` (D138) prend un composé ; comparer deux branches sœurs (`if mode == "a": x = 1; log(x)` et
+`elif mode == "b": y = 2; log(y)`) ou trouver deux blocs de même forme à factoriser demande la forme d'une SUITE. **Décidé** :
+`sequence_form_key(nœuds, rôles_fixés)` = l'empreinte de « sequence », de la longueur et de la clé de chaque nœud dans l'ordre (un composé : sa
+forme ; un calque : son type ; une notion : la feuille) ; `body_window_keys(parent, rôle_du_corps, largeur)` = les enfants du corps dans l'ordre des
+rangs (`corps#1`, `corps#2`… : parties d'un composé, ou liens comptés d'un calque) et la clé de chaque fenêtre de `largeur` enfants consécutifs.
+**Cas concret** (T11.97) : (appel 1, appel 2) et (appel 3, appel 4) ont la même clé ; (lecture de x, écriture de y) ≠ (écriture, lecture) ; le
+corps de `f` = `[lecture de x, écriture de y]`. **Mesure** (`code-cortex.rkyv`) : les fenêtres de deux instructions des 4 051 fonctions : 25 186
+fenêtres, 18 972 formes, 8 048 fenêtres d'une forme vue au moins deux fois, en 656 ms.
+
+## D169 — La clé de nom souple, les noms d'un calque dans l'ordre `✅` · codé (3 novembre 2026)
+
+**Le manque** (G4b cas 19, G2 point 3). (a) Trouver les noms d'un fichier qui reprennent la constante d'une branche : `DefaultValue`,
+`default_value`, `DEFAULT_VALUE` ; `name_key` (D151) les distingue. (b) La suite des identifiants d'une fonction dans l'ordre du texte ;
+`parts_ordered` (D140) ne range que les parties d'un nœud. **Décidé** : `loose_text` = le texte réduit à ses lettres et chiffres, en minuscules ;
+`loose_key_of_text`, `loose_name_keys(nœuds, rôles_de_nom)` (la règle de `name_key` sur le texte réduit), `nodes_with_loose_name(texte, sous-arbre)` ;
+`named_in_order(calque, rôles_de_nom)` = (nœud, porteur du nom, octet) des composés et calques nommés du sous-arbre, dans l'ordre du texte.
+**Cas concret** : dans `c.py`, `nodes_with_loose_name("DefaultValue")` = la constante, le paramètre, la lecture ; dans `a.py`, rien ;
+`named_in_order(c.py)` = ces trois nœuds dans l'ordre (le littéral `'é'` n'a pas de nom). **Mesure** : le plus gros fichier de `code-cortex`
+(`vers_takalaya.py`, 113 573 octets) : `named_in_order` 4 203 noms en 3,6 à 5,0 ms ; `nodes_with_loose_name("ID")` 3,6 ms.
+
+## D170 — La couverture des tests en faits : `spectrum_scores`, `reachers` `✅` · codé (3 novembre 2026)
+
+**De quoi on parle.** La *couverture* : quels tests exécutent quel nœud. Le *score d'Ochiai* d'un nœud = rouges(n) / √(rouges au total × (rouges(n)
++ verts(n))), où rouges(n) est le nombre de tests en échec qui l'exécutent : un nœud exécuté par tous les rouges et aucun vert vaut 1.
+
+**Le manque** (G7 cas 2, 14, 17 b, 19 ; G8 r6). La couverture était un JSON à côté ; « quels tests atteignent cette fonction » une largeur d'abord
+en Python sur les liens `appelle`.
+
+**Décidé.** (1) **Le stockage** : un lien compté `test →exécute→ nœud` (le compte : le nombre de passages), écrit par Cortex dans la base ou dans
+la version de la tâche (`version_accumulate`) ; le rôle est une entrée de schéma de Cortex. Rien de neuf dans le format. (2)
+`spectrum_scores(nœuds, rôle, rouges)` → (nœud, rouges, verts, Ochiai), trié par score décroissant ; à travers une version. (3) `reachers(cible,
+rôle, crans, within)` : les calques qui atteignent la cible par le rôle (`callers_of` à chaque cran, la source remontée à son calque), avec leur
+cran ; `within` ne filtre que la sortie (un test atteint `f` par un assistant hors des tests).
+
+**Cas concret** (T11.98). `test_a` (rouge) exécute `gg` et `h`, `test_b` (vert) exécute `gg` : `[(h, 1, 0, 1,0), (gg, 1, 1, 0,707), (f, 0, 0, 0)]` ;
+dans une version où `test_b` exécute aussi `h` : `(h, 1, 1, 0,707)`. `reachers(f, appelle, 3)` = `[(a.py, 1), (b.py, 1), (gg, 1), (test_a, 2)]` ;
+`within = test_a` : `[(test_a, 2)]`. **Mesure** (`code-cortex`) : `reachers(cle, appelle, 3)` : 217 calques (101 au cran 1) en 144 µs.
+
+## D171 — La clé des écritures d'une version : `version_write_key` `✅` · codé (3 novembre 2026)
+
+**Le manque** (G7 cas 4, G8 r7, r21, r22). « Cet essai a déjà été testé, avec ce verdict » : P5 a mesuré 118 seconds essais identiques au premier ;
+Python comparait les écritures normalisées. **Décidé** : `version_write_key(v)` → (clé, nombre d'écritures) : ce que la version a écrit — ses arêtes
+(par étape : la valeur posée plus les ajouts ; d'une étape à l'autre, une valeur posée efface ce qui précède, la règle du pli), ses remplacements,
+ses textes, ses calques créés, ses noms — avec les ids NEUFS remplacés par leur rang de naissance (un id est neuf s'il n'a aucune arête dans la base)
+et la cible d'une partie `octet` effacée (l'octet de naissance d'une occurrence neuve est une notion propre à chaque essai ; il dit OÙ, pas QUOI).
+Cortex écrit ensuite `essai{clé: «…», verdict: «échec»}` dans la version de la tâche et le retrouve par `find_in` (D163). Sur la base chargée et sur
+une version d'archive. **Cas concret** (T11.99) : trois versions ouvertes ensemble ; les deux premières écrivent `appel{fonction: f, argument#1:
+x}` et un littéral de texte « 1 » (la deuxième gèle entre les deux écritures) : même clé (14 écritures), ids neufs différents ; la troisième, avec
+un autre argument : autre clé ; le texte « 2 » : autre clé ; une version vide : 0 écriture. **Mesure** : une version d'une écriture sur
+`code-cortex.rkyv` chargée : 0,8 µs.
+
+## D172 — Les valeurs d'une relation avec comptes et provenance : `relation_values` `✅` · codé (3 novembre 2026)
+
+**Le manque** (G5). Le tuteur rejouait en Python la lecture du banc d'ingestion (`faits_du_role`) : les liens de profil d'un rôle, puis les
+événements dont le sujet tient un rôle sujet. **Décidé** : `relation_values(sujets, rôles_de_lien, règles, limite)` ; une règle = (tête, rôles sujet,
+rôles objet) — la table `RELATIONS_TAKALAYA` du banc ; rend (valeur, sujet, événement ou rien pour un lien, rôle, compte, provenance de l'événement)
+; `limite` = le nombre d'événements lus par sujet (par id, l'`OCCURRENCES_MAX` du banc). **Cas concret** (T11.100) : `relation_values([cleopatra],
+[pays], [(parent, [enfant], [pere])])` = `[(egypt, cleopatra, rien, pays, 3, []), (antiochus, cleopatra, le fait, pere, 2, [b.py])]`. **Mesure**
+(`2wiki-contextes.rkyv`) : « cleopatra iv » et « christopher nolan », father : `[(antiochus ix cyzicenus, 1, 1 article)]` en 9 µs.
+
+## D173 — Les valeurs rattachées par un fait : `attached_values` `✅` · codé (3 novembre 2026)
+
+**Le manque** (G6 cas 8, variante « cohérente » : une valeur n'est admise en tête que si un fait la rattache à ce qui est déjà écrit).
+**Décidé** : `attached_values(nœuds, rôles, limite)` → (depuis, via, vers, compte) : les liens comptés dans les deux sens (via = le rôle) et les
+autres parties des événements qui ont le nœud en partie (via = l'id de l'événement), hors rôles réservés. **Cas concret** : depuis `[cleopatra,
+egypt]` : `(cleopatra, pays, egypt, 3)`, `(cleopatra, le fait, antiochus, 2)`, `(egypt, pays, cleopatra, 3)`. **Mesure** (`2wiki-contextes`) : deux
+sujets, 132 valeurs en 20 µs.
+
+## D174 — Le parent de place par lots, sur l'archive : `structure_parents` `✅` · codé (3 novembre 2026)
+
+**Le manque** (C0 point 2, G8 r12). `node_lines` (D150) donne pour une fonction le parent `dans` (son calque), pas sa place dans le corps
+(`corps#2` du fichier) ; `structure_parent` (D110, D135) la donne, sur la base chargée seulement et nœud par nœud. **Décidé** :
+`tutors::structure_parent_of`, la même règle sur tout lecteur (la table entrante lue par `edges_in_visit`) ; `structure_parents(nœuds)` sur
+`Takalaya`, `Archive` et une version d'archive. Une 15ᵉ colonne de `node_lines` changerait la forme lue par Cortex (14 entiers par ligne) : non
+faite. **Cas concret** (T11.101) : sur tous les ids de la fixture, l'archive rend les mêmes parents que la base ; la lecture de `x` → `(f, corps#1)`.
+**Mesure** : 2 000 nœuds de `code-cortex` (1 593 avec parent) en 529 µs.
+
+## D175 — `FLAG_NEW` d'un nœud né dans une version sans ids propres `✅` · défaut corrigé (3 novembre 2026)
+
+**Le défaut** (trouvé en codant D171). Une version SANS ids propres prend ses ids au compteur de la base ; une occurrence neuve reçoit un octet de
+naissance, une notion que la BASE apprend. Après deux `version_occurrence_in` de suite (ids 126 puis l'octet 128), le magasin dense de la base tient
+pour existant tout id sous 129 : `memory.exists(126)` répondait vrai et `version_node_lines` perdait `FLAG_NEW` (64, D157) sur la première
+occurrence. **Corrigé** : `born_in_version` : neuf si la base ne l'a pas, ou si la base n'a aucune arête pour lui et qu'une étape de la version lui
+a écrit une arête sortante. **Cas concret** (T11.103) : les deux occurrences neuves ont `FLAG_NEW`, `f` et la notion `x` non. Les versions à ids
+propres (D112) n'étaient pas touchées.
+
+## Ce qui reste de la commande — estimé, non codé
+
+- **Les types `None` / `MaybeNone` dans `rend`, une arête par surcharge** (G1b) : rien à changer dans takalaya ; c'est l'écriture de C1 (Cortex,
+  `types.rkyv`) : un lien `rend → None` en plus, un composé `signature{arité, rend}` par surcharge.
+- **Un office `rend` / `accepte` lisible par le masque** (C0, G2b : le seul signe de G2b qui gagne, +7 à +11 points à 1) : deux offices neufs
+  (D83) déclarés en DONNÉES dans `schéma:python` (comme la prose, D85) et une lecture « ce candidat rend-il le type que cette place accepte ? » —
+  environ une journée, sans changement de format ; en noms réservés du noyau, au prochain changement de format.
+- **Rendre seulement le calque touché** (G1b : 470 s pour 233 séquences) : existe — `render_node(calque, version)` (D89, D133). Mesuré sur
+  `code-cortex.rkyv` chargée, une version qui remplace un nom dans `ecrire_nommees` de `vers_takalaya.py` (113 573 octets) : `render_source` du fichier
+  0,9 ms, `render_node` de la fonction 0,86 ms. Le rendu takalaya n'est donc pas ce qui coûte 2 s par séquence ; à chercher côté Cortex (l'analyse
+  `ast` du fichier entier après chaque opération).
+- **Vérifier l'ordre des opérations à l'écriture d'une version** (G1b cas 18) : « une lecture d'un nom que rien ne lie », « un calque montré sans
+  corps », « un corps vidé » se lisent avec D165 (`name_uses` : aucun usage de liaison) et D168 (`body_window_keys` : corps vide) ; un refus à
+  l'écriture demande une règle-nœud neuve (`au_moins 1` sur `corps` existe déjà comme sorte, D79 : à déclarer dans le schéma de Cortex) — une
+  demi-journée côté takalaya pour un `version_check(v)` qui rend la liste, non fait.
+- **Le lien `dans` des lieux, le numéro Wikidata, les faits nature / genre / sexe** (G5, G5b, G6) : rien à changer dans takalaya (un lien
+  `dans`, une dénotation dans une langue « wikidata », des liens `nature` / `genre`) : ce sont des écritures de l'ingestion de Cortex.
+- **La provenance des liens de profil** (G5 : 9 056 valeurs sur 21 229 sans article d'origine) : la provenance n'est gardée que pour un composé
+  (`add_provenance`) ; la garder par lien = une table de plus dans l'archive : au prochain changement de format (ou l'ingestion écrit ces valeurs
+  en événements).
+- **La nature dans le résultat de `resolve`** (G6) : `resolve` est la requête de Cortex (`poc/intellect/requetes.py`), pas une lecture takalaya ;
+  elle peut lire `calque_type` / les liens de nature quand l'ingestion les écrit.
