@@ -12,10 +12,17 @@
 //! Le contrat public est dans `tests/takalaya.rs` (T1.1 à T1.21) ; la marche à suivre
 //! pour le remplir, pas à pas, dans `../roadmap/01-noyau.md`.
 
+pub mod archive;
+pub mod export;
 pub mod ids;
+pub mod layer;
 pub mod memory;
+pub mod night;
+#[cfg(feature = "python")]
+pub mod python;
 pub mod reserved;
 pub mod symbols;
+pub mod walk;
 
 use rkyv::{Archive, Deserialize, Serialize, from_bytes, to_bytes};
 use std::fs::{read, write};
@@ -23,6 +30,7 @@ use std::path::Path;
 use thiserror::Error;
 
 use ids::IdSpace;
+use rustc_hash::FxHashMap;
 pub use memory::Families; // D58 : Cortex et les tests construisent leurs familles
 use memory::{Layout, Memory, MemoryError, Skeleton};
 pub use reserved::*;
@@ -121,15 +129,30 @@ pub enum TakalayaError {
     NotInVocabulary(String),
     #[error("valeur non numérique : {0}")]
     NotANumber(String),
+    #[error("famille déclarée par la base, à écrire par sa fonction : {0}")]
+    DeclaredFamily(u8),
 }
 
 #[derive(Archive, Serialize, Deserialize)]
 pub struct Takalaya {
     ids: IdSpace,
-    symbols: Symbols,
-    memory: Memory,
+    pub(crate) symbols: Symbols,
+    pub(crate) memory: Memory,
     /// La langue des textes (D55) : la table où une chaîne nue est cherchée. Fixée par `new`, sauvée avec la base.
     lang: LangId,
+    /// Les alias du jour (étape 8, D49) : calculés par la nuit, appliqués par `resolve` aux lectures,
+    /// fusionnés physiquement à la nuit suivante.
+    alias: FxHashMap<NodeId, NodeId>,
+}
+
+/// Ce que la nuit rapporte (étape 8).
+#[derive(Debug, Default)]
+pub struct NightReport {
+    pub aliases: usize,
+    pub similar_edges: usize,
+    pub schemas: usize,
+    pub exceptions: usize,
+    pub motifs: usize,
 }
 
 impl Takalaya {
@@ -158,6 +181,7 @@ impl Takalaya {
                 kind: KIND,
             }),
             lang,
+            alias: FxHashMap::default(),
         };
         // les 55 réservés, ids 1..=55 dans l'ordre de RESERVED (pas notion_in : NOTION n'existe pas encore)
         for reserved_name in RESERVED {
@@ -220,6 +244,184 @@ impl Takalaya {
     /// Le nom de la langue des textes.
     pub fn text_lang(&self) -> &str {
         self.symbols.lang_name(self.lang)
+    }
+
+    // ══ 1-bis. LES LANGUES : nommées par une chaîne, traduites en `LangId` (étape 7) ══════
+    /// Un MOT d'une langue nommée → son id, créé s'il manque. Une étiquette neuve fait une notion neuve :
+    /// « cat » n'est pas « chat » tant que rien ne les a liés.
+    /// Exemple : `intern_in("en", "cat")` rend un id différent de celui de `intern("chat")`.
+    /// Ce qu'elle fait : crée la langue si besoin (`lang_id_or_create`), puis rend `notion_in(lang_id, text)`.
+    pub fn intern_in(&mut self, lang_name: &str, text: &str) -> Result<NodeId, TakalayaError> {
+        let lang_id = self.symbols.lang_id_or_create(lang_name);
+        self.notion_in(lang_id, text)
+    }
+
+    /// Le nom d'une notion dans une langue nommée.
+    /// Exemple : `name_in(56, "en")` rend `None` avant le `denote`, `Some("cat")` après ; une langue inconnue
+    /// rend `None` sans la créer.
+    /// Ce qu'elle fait : traduit la langue par `lang_id` (sans création), puis `symbols.name_in`.
+    pub fn name_in(&self, node_id: NodeId, lang_name: &str) -> Option<&str> {
+        let lang_id = self.symbols.lang_id(lang_name)?;
+        self.symbols.name_in(node_id, lang_id)
+    }
+
+    /// Les notions que cette chaîne désigne dans cette langue, par compte décroissant : la désambiguïtion.
+    /// Exemple : après `denote("en", "cat", chat, 10)`, `candidates("en", "cat")[0].0` vaut `chat` ; une langue
+    /// inconnue rend la tranche vide, sans rien créer.
+    pub fn candidates(&self, lang_name: &str, text: &str) -> &[(NodeId, Count)] {
+        match self.symbols.lang_id(lang_name) {
+            Some(lang_id) => self.symbols.candidates(lang_id, text),
+            None => &[],
+        }
+    }
+
+    /// « Dans cette langue, cette chaîne désigne aussi cette notion » : l'écriture de l'alignement (une
+    /// traduction, un dictionnaire, la nuit).
+    /// Exemple : `denote("en", "cat", chat, 10)` fait de « cat » un nom anglais de la notion `chat`.
+    /// Ce qu'elle fait : crée la langue si besoin ; retrouve l'étiquette par `label_of`, sinon la crée en internant
+    /// le texte (`notion_in` crée aussi une notion pour elle : c'est accepté) ; puis `symbols.denote`.
+    pub fn denote(
+        &mut self,
+        lang_name: &str,
+        text: &str,
+        node_id: NodeId,
+        count: Count,
+    ) -> Result<(), TakalayaError> {
+        let lang_id = self.symbols.lang_id_or_create(lang_name);
+        let label_id = match self.symbols.label_of(lang_id, text) {
+            Some(label_id) => label_id,
+            None => {
+                self.notion_in(lang_id, text)?;
+                self.symbols
+                    .label_of(lang_id, text)
+                    .ok_or(TakalayaError::Symbol(SymbolError::EmptyName))?
+            }
+        };
+        self.symbols.denote(lang_id, label_id, node_id, count);
+        Ok(())
+    }
+
+    /// Le texte de la base dans une langue nommée ; une notion qui n'y a pas de nom est marquée
+    /// `[sans nom en {langue}]`.
+    /// Exemple : `to_text_in("ja")` sur une base sans « ja » rend une chaîne vide.
+    /// Ce qu'elle fait : traduit la langue (vide si inconnue) ; prend les notions nommées hors réservés, triées par
+    /// id ; une ligne chacune : son nom dans la langue, ou le marqueur.
+    pub fn to_text_in(&self, lang_name: &str) -> String {
+        let Some(lang_id) = self.symbols.lang_id(lang_name) else {
+            return String::new();
+        };
+        let mut node_ids: Vec<NodeId> = self
+            .symbols
+            .notions()
+            .map(|(node_id, _)| node_id)
+            .filter(|node_id| *node_id > RESERVED_COUNT)
+            .collect();
+        node_ids.sort_unstable();
+        let mut text = String::new();
+        for node_id in node_ids {
+            match self.symbols.name_in(node_id, lang_id) {
+                Some(name) => text.push_str(name),
+                None => text.push_str(&format!("[sans nom en {lang_name}]")),
+            }
+            text.push('\n');
+        }
+        text
+    }
+
+    /// Les mots proches d'un mot mal orthographié : la distance d'édition, dans la langue nommée.
+    /// Exemple : `nearest("fr", "chattes", 2)` rend `[("chatte", 1), ("chats", 2)]` ; une langue inconnue, `[]`.
+    pub fn nearest(&self, lang_name: &str, text: &str, max_distance: usize) -> Vec<(&str, usize)> {
+        let Some(lang_id) = self.symbols.lang_id(lang_name) else {
+            return Vec::new();
+        };
+        self.symbols
+            .nearest(lang_id, text, max_distance)
+            .into_iter()
+            .map(|(label_id, distance)| (self.symbols.label_text(lang_id, label_id), distance))
+            .collect()
+    }
+
+    /// Enregistrer une forme fléchie : `text` est une surface du lemme `lemma_text`, avec ses traits.
+    /// Exemple : `add_form("fr", "chats", "chat", &[(0, 1)])`.
+    pub fn add_form(
+        &mut self,
+        lang_name: &str,
+        text: &str,
+        lemma_text: &str,
+        traits: &[(u8, u8)],
+    ) -> Result<(), TakalayaError> {
+        let Some(lang_id) = self.symbols.lang_id(lang_name) else {
+            return Err(TakalayaError::Symbol(SymbolError::EmptyName));
+        };
+        let lemma_label_id = match self.symbols.label_of(lang_id, lemma_text) {
+            Some(label_id) => label_id,
+            None => {
+                // un lemme jamais écrit se crée en l'internant, comme pour `denote`
+                self.notion_in(lang_id, lemma_text)?;
+                self.symbols
+                    .label_of(lang_id, lemma_text)
+                    .ok_or(TakalayaError::Symbol(SymbolError::EmptyName))?
+            }
+        };
+        self.symbols.add_form(lang_id, text, lemma_label_id, traits);
+        Ok(())
+    }
+
+    /// Les analyses d'une forme fléchie : le lemme, en texte, avec ses traits.
+    /// Exemple : `lemma_of("fr", "chats")` rend `[("chat", vec![(0, 1)])]` ; « court » deux analyses ; une
+    /// langue inconnue, `[]`.
+    pub fn lemma_of(&self, lang_name: &str, text: &str) -> Vec<(&str, Vec<(u8, u8)>)> {
+        let Some(lang_id) = self.symbols.lang_id(lang_name) else {
+            return Vec::new();
+        };
+        self.symbols
+            .lemma_of(lang_id, text)
+            .into_iter()
+            .map(|form| {
+                (
+                    self.symbols.label_text(lang_id, form.lemma_label_id),
+                    form.traits,
+                )
+            })
+            .collect()
+    }
+
+    /// La surface d'un lemme avec ses traits exacts : la génération inverse (« chat » au pluriel).
+    /// Exemple : `form_of("fr", "chat", &[(0, 1)])` rend `Some("chats")`.
+    pub fn form_of(&self, lang_name: &str, lemma_text: &str, traits: &[(u8, u8)]) -> Option<&str> {
+        let lang_id = self.symbols.lang_id(lang_name)?;
+        let lemma_label_id = self.symbols.label_of(lang_id, lemma_text)?;
+        self.symbols.form_of(lang_id, lemma_label_id, traits)
+    }
+
+    /// Les homophones d'un nœud : les autres notions dénotées par ses étiquettes `phon`, qui ont un nom dans la
+    /// langue des textes. Le son est une langue de plus dans `Symbols` (D55), jamais un nœud dans `Memory`.
+    /// Exemple : après `denote("phon", "/vɛʁ/", ver, 3)` et `denote("phon", "/vɛʁ/", verre, 5)`,
+    /// `sounds_like(ver)` contient `verre`.
+    /// Ce qu'elle fait : langue « phon » si elle existe ; pour chaque étiquette `phon` du nœud, les notions
+    /// dénotées sauf lui-même, gardées seulement si elles ont un nom dans la langue des textes ; trie par id,
+    /// dédoublonne.
+    pub fn sounds_like(&self, node_id: NodeId) -> Vec<NodeId> {
+        let Some(phon_lang_id) = self.symbols.lang_id("phon") else {
+            return Vec::new();
+        };
+        let mut found: Vec<NodeId> = Vec::new();
+        for &(lang_id, label_id) in self.symbols.labels_of(node_id) {
+            if lang_id != phon_lang_id {
+                continue;
+            }
+            for &(denoted_node_id, _) in self.symbols.denotes_of(lang_id, label_id) {
+                if denoted_node_id == node_id {
+                    continue;
+                }
+                if self.symbols.name_in(denoted_node_id, self.lang).is_some() {
+                    found.push(denoted_node_id);
+                }
+            }
+        }
+        found.sort_unstable();
+        found.dedup();
+        found
     }
 
     /// La valeur d'un rôle fermé (portée, comparateur) doit être un mot du vocabulaire (D55).
@@ -391,6 +593,33 @@ impl Takalaya {
         self.memory.global_pmi_update();
     }
 
+    // ── étape 10 : les familles LIBRES (D58) — celles que la base ne déclare pas ; takalaya les range sans les interpréter
+    /// Une famille déclarée s'écrit par sa fonction (`accumulate`, `event`, `declare`, la nuit) : par cette porte on
+    /// contournerait sa règle (le compte d'un composé, la valeur d'un rôle fermé). La refuser protège la base.
+    fn check_free_family(&self, family: u8) -> Result<(), TakalayaError> {
+        if self.families().declares(family) {
+            return Err(TakalayaError::DeclaredFamily(family));
+        }
+        Ok(())
+    }
+    /// `source →rôle→ cible`, +count, dans une famille LIBRE. Ni marge, ni PMI, ni règle de valeur : le sens est
+    /// celui que le remplisseur a choisi.
+    pub fn accumulate_in_family(&mut self, source_node_id: NodeId, family: u8, role_node_id: NodeId, target_node_id: NodeId, count: Count) -> Result<(), TakalayaError> {
+        self.check_free_family(family)?;
+        self.memory.link(source_node_id, family, role_node_id, target_node_id, count)?;
+        Ok(())
+    }
+    /// Le compte d'un lien d'une famille libre, remplacé.
+    pub fn replace_in_family(&mut self, source_node_id: NodeId, family: u8, role_node_id: NodeId, target_node_id: NodeId, count: Count) -> Result<(), TakalayaError> {
+        self.check_free_family(family)?;
+        self.memory.set(source_node_id, family, role_node_id, target_node_id, count)?;
+        Ok(())
+    }
+    /// Étape 10 : le PMI vivant — chaque écriture du profil remplit `Edge.pmi` depuis les marges vivantes.
+    pub fn enable_live_pmi(&mut self) {
+        self.memory.enable_live_pmi();
+    }
+
     // ════ lire : par ids ════
 
     /// weight — À quoi ça sert : le compte d'un lien du profil pour UN rôle précis : combien de fois `accumulate` a écrit
@@ -497,6 +726,21 @@ impl Takalaya {
         self.memory.global_links_count(self.families().stats)
     }
 
+    /// Étape 10 : le compte d'un lien dans une famille, déclarée ou libre — une lecture ne casse rien.
+    pub fn weight_in_family(&self, source_node_id: NodeId, family: u8, role_node_id: NodeId, target_node_id: NodeId) -> Option<Count> {
+        self.memory.weight(source_node_id, family, role_node_id, target_node_id)
+    }
+    /// Étape 10 : les cibles d'un rôle dans une famille, triées comme D19.
+    pub fn links_in_family(&self, source_node_id: NodeId, family: u8, role_node_id: NodeId) -> Vec<(NodeId, Count)> {
+        sorted_by_count(self.memory.links(source_node_id, family, role_node_id))
+    }
+    /// Étape 10 : les sources qui pointent vers `target` par ce rôle dans cette famille, par id croissant (le miroir).
+    pub fn sources_in_family(&self, target_node_id: NodeId, family: u8, role_node_id: NodeId) -> Vec<NodeId> {
+        let mut results = self.memory.sources(target_node_id, family, role_node_id);
+        results.sort();
+        results
+    }
+
     /// allocated — À quoi ça sert : le prochain id libre, pour les tests (« une partie invalide n'a pas consommé d'id »).
     /// Exemple, à ce pas : une base neuve rend 1 ; après l'exemple, 6. Au pas 4, une base neuve rend 56 (les 55 réservés ont
     /// pris 1 à 55) et l'exemple mène à 61.
@@ -511,6 +755,20 @@ impl Takalaya {
     /// Ce qu'elle fait : rend `&self.memory`.
     pub fn memory(&self) -> &Memory {
         &self.memory
+    }
+    /// La base, pour une vue (étape 8) : consomme la façade.
+    pub fn into_memory(self) -> Memory {
+        self.memory
+    }
+    /// L'allocateur partagé (étape 8) : une copie qui continue au même point — les composés des calques
+    /// n'entrent pas en collision avec ceux de la base.
+    pub fn ids_clone(&self) -> IdSpace {
+        IdSpace::starting_at(self.ids.allocated())
+    }
+
+    /// (z_alpha entretenu par différence, z_alpha recompté) — pour vérifier l'entretien (T10.8).
+    pub fn z_alpha(&self) -> (f64, f64) {
+        (self.memory.z_alpha(), self.memory.z_alpha_recount())
     }
 
     /// to_text — À quoi ça sert : la forme lisible de la base, pour un humain qui la relit et pour T1.12 : chaque notion
@@ -535,6 +793,75 @@ impl Takalaya {
     ///   5. écrit chaque triplet sur une ligne : `format!("  {cible} {compte}\n")` si le nom du rôle est "assoc" (le format de
     ///      l'étape 1, que T1.12 cherche : « calcul 3 »), `format!("  --{rôle}--> {cible} {compte}\n")` sinon ;
     ///   6. rend le texte.
+    // ══ étape 8 : les alias du jour et la nuit ═══════════════════════════════════════════
+    /// L'alias d'un nœud, résolu jusqu'au survivant (garde : 64 sauts).
+    pub fn resolve(&self, node_id: NodeId) -> NodeId {
+        let mut current_node_id = node_id;
+        let mut guard = 0;
+        while let Some(&next_node_id) = self.alias.get(&current_node_id) {
+            current_node_id = next_node_id;
+            guard += 1;
+            if guard > 64 {
+                break;
+            }
+        }
+        current_node_id
+    }
+
+    /// Les alias du jour : similarité ≥ seuil dans les deux sens, profils riches uniquement, même langue
+    /// d'étiquettes exigée (la façade seule voit les langues). Rend leur nombre.
+    pub fn compute_aliases(&mut self, threshold: f32) -> usize {
+        let symbols = &self.symbols;
+        let allowed = |first_node_id: NodeId, second_node_id: NodeId| -> bool {
+            symbols.lang_of(first_node_id).is_some()
+                && symbols.lang_of(first_node_id) == symbols.lang_of(second_node_id)
+        };
+        let aliases = night::alias(&self.memory, threshold, true, &allowed);
+        let alias_count = aliases.len();
+        self.alias.extend(aliases);
+        alias_count
+    }
+
+    /// Verser un calque dérivé dans la base (la nuit écrit des calques, jamais la base directement).
+    fn apply_layer(&mut self, layer: layer::Layer) {
+        let (merged_memory, _) =
+            layer::consolidate_into_base(&self.memory, &[layer::freeze(layer)]).expect("consolidation");
+        self.memory = merged_memory;
+    }
+
+    /// La nuit, dans l'ordre : alias → pmi → similaires → schémas → exceptions → motifs.
+    pub fn night(&mut self) -> NightReport {
+        let mut report = NightReport::default();
+        if self.alias.is_empty() {
+            self.compute_aliases(0.9);
+        }
+        if !self.alias.is_empty() {
+            let (merged_memory, compound_alias) =
+                night::merge_aliases(&self.memory, &self.alias).expect("fusion");
+            self.memory = merged_memory;
+            self.symbols.redirect(&compound_alias);
+            report.aliases = self.alias.len();
+            self.alias.clear();
+        }
+        self.memory.global_pmi_update();
+        let similar_layer = night::similaires(&self.memory, 50, true);
+        report.similar_edges = similar_layer.adds.edge_count(); // les arêtes SORTANTES (pas les miroirs)
+        self.apply_layer(similar_layer);
+        let (schema_layer, schema_stats) = night::schemas(&self.memory, &self.ids, 3, 1.0);
+        report.schemas = schema_stats.len();
+        let exception_layer = night::exceptions(&self.memory, &schema_layer, &schema_stats, 0.5, 1.0);
+        report.exceptions = exception_layer.adds.edge_count();
+        self.apply_layer(schema_layer);
+        self.apply_layer(exception_layer);
+        for ((role_node_ids, head_node_id), confidence, attempts) in night::motifs(&self.memory, 1000) {
+            if attempts > 0 {
+                self.memory.set_motif(role_node_ids, Some(head_node_id), confidence);
+                report.motifs += 1;
+            }
+        }
+        report
+    }
+
     pub fn to_text(&self) -> String {
         let mut names: Vec<(NodeId, &str)> = self
             .symbols
@@ -577,6 +904,19 @@ impl Takalaya {
                     self.render(compound_node_id),
                     self.memory.compound_count(compound_node_id).unwrap_or(0)
                 ));
+            }
+        }
+        // la table des motifs (étape 5) : une ligne par motif, les rôles nommés, la tête entre
+        // crochets, puis la confiance — `≈ agent 0.8`, `is_a kind [manger] 0.9`
+        let motifs = self.memory.motifs();
+        if !motifs.is_empty() {
+            text.push_str("motifs:\n");
+            for (role_node_ids, head_node_id, confidence) in &motifs {
+                let roles: Vec<String> = role_node_ids.iter().map(|&role_node_id| self.role_name(role_node_id).to_string()).collect();
+                match head_node_id {
+                    Some(head_node_id) => text.push_str(&format!("{} [{}] {}\n", roles.join(" "), self.render(*head_node_id), confidence)),
+                    None => text.push_str(&format!("{} {}\n", roles.join(" "), confidence)),
+                }
             }
         }
         text
@@ -919,7 +1259,7 @@ impl Takalaya {
         let node_id = self.intern(text)?;
         if self.memory.numeric(node_id).is_none() {
             self.memory.set_numeric(node_id, value);
-            self.declare(node_id, NOMBRE);
+            self.declare(node_id, NOMBRE)?;
         }
         Ok(node_id)
     }
@@ -1000,16 +1340,143 @@ impl Takalaya {
         role_node_id: NodeId,
     ) -> Option<(f64, NodeId)> {
         let quantities = self.quantities(source_node_id, role_node_id);
+        let Some(&(_, reference_unit, _, _)) = quantities.first() else {
+            return None;
+        };
         let mut value_sum = 0.0;
         let mut count_sum = 0.0;
-        for (value, unit, cmp, count) in quantities.iter() {
-            value_sum += value*count.into();
-            count_sum += count;
+        for (value, unit, _cmp, count) in &quantities {
+            if *unit != reference_unit {
+                continue;
+            }
+            value_sum += value * f64::from(*count);
+            count_sum += f64::from(*count);
         }
-        if count_sum != 0.0 {
-            return None   
+        if count_sum == 0.0 {
+            return None;
         }
-        Some((value_sum/count_sum, quantities[0].1))
+        Some((value_sum / count_sum, reference_unit))
+    }
+
+    /// lang — À quoi ça sert : la façade de langue, avancée depuis l'étape 7 (contrat T4.10).
+    /// Résout le nom de langue avec Symbols::lang_id_or_create. Un nom inconnu crée
+    /// une table une seule fois. Deux appels pour « fr » donnent le même LangId.
+    pub fn lang(&mut self, lang_name: &str) -> LangId {
+        self.symbols.lang_id_or_create(lang_name)
+    }
+
+    /// add_trait — À quoi ça sert : la même observation, depuis Cortex.
+    /// Exemple : `add_trait(56, 1, 3, 1)` dix fois, puis `add_trait(56, 1, 3, 0)` trois fois.
+    /// Ce qu'elle fait : appelle `self.memory.add_trait(node_id, lang_id, trait_id, category)`.
+    pub fn add_trait(&mut self, node_id: NodeId, lang_id: LangId, trait_id: u8, category: u8) {
+        self.memory.add_trait(node_id, lang_id, trait_id, category)
+    }
+
+    /// traits — À quoi ça sert : l'histogramme, pour Cortex.
+    /// Exemple : `traits(56, 1, 3)` rend `Some({1: 10, 0: 3})`.
+    /// Ce qu'elle fait : rend `self.memory.traits(node_id, lang_id, trait_id)`.
+    pub fn traits(&self, node_id: NodeId, lang_id: LangId, trait_id: u8) -> Option<&FxHashMap<u8, Count>> {
+        self.memory.traits(node_id, lang_id, trait_id)
+    }
+
+    /// mark_seen — À quoi ça sert : Cortex note le jour où un composé a été lu.
+    /// Exemple : `mark_seen(old, 1000)`.
+    /// Ce qu'elle fait : appelle `self.memory.mark_seen(compound_node_id, day)`.
+    pub fn mark_seen(&mut self, compound_node_id: NodeId, day: u32) {
+        self.memory.mark_seen(compound_node_id, day)
+    }
+
+    /// seen — À quoi ça sert : (premier jour, dernier jour), pour Cortex.
+    /// Exemple : `seen(old)` rend `Some((1000, 1000))`.
+    /// Ce qu'elle fait : rend `self.memory.seen(compound_node_id)`.
+    pub fn seen(&self, compound_node_id: NodeId) -> Option<(u32, u32)> {
+        self.memory.seen(compound_node_id)
+    }
+
+    /// weight_recent — À quoi ça sert : le poids décrû avec le temps, pour Cortex.
+    /// Exemple : `weight_recent(neg, 9100, 365)` rend environ 165.
+    /// Ce qu'elle fait : rend `self.memory.weight_recent(compound_node_id, now_day, half_life_days)`.
+    pub fn weight_recent(&self, compound_node_id: NodeId, now_day: u32, half_life_days: u32) -> Option<f32> {
+        self.memory.weight_recent(compound_node_id, now_day, half_life_days)
+    }
+
+    /// add_provenance — À quoi ça sert : rattacher un composé au document où Cortex l'a lu.
+    /// Exemple : `add_provenance(old, intern("corpus/astro.txt")?)`.
+    /// Ce qu'elle fait : appelle `self.memory.add_provenance(compound_node_id, document_node_id)`.
+    pub fn add_provenance(&mut self, compound_node_id: NodeId, document_node_id: NodeId) {
+        self.memory.add_provenance(compound_node_id, document_node_id)
+    }
+
+    /// provenance — À quoi ça sert : les documents d'un composé, par ids (l'affichage par `name` appartient à l'appelant).
+    /// Exemple : `provenance(old)` rend la tranche des huit au plus.
+    /// Ce qu'elle fait : rend `self.memory.provenance(compound_node_id)`.
+    pub fn provenance(&self, compound_node_id: NodeId) -> &[NodeId] {
+        self.memory.provenance(compound_node_id)
+    }
+
+    /// set_surface — À quoi ça sert : Cortex range la phrase d'origine, dans la langue qu'il nomme.
+    /// Exemple : `set_surface(e, "rust", "Rust is fast")` crée la langue « rust » si elle manque.
+    /// Ce qu'elle fait : `let lang_id = self.symbols.lang_id_or_create(lang_name);` puis
+    /// `self.memory.set_surface(compound_node_id, lang_id, text)`.
+    pub fn set_surface(&mut self, compound_node_id: NodeId, lang_name: &str, text: &str) {
+        let lang_id = self.symbols.lang_id_or_create(lang_name);
+        self.memory.set_surface(compound_node_id, lang_id, text)
+    }
+
+    /// surface — À quoi ça sert : la phrase d'origine, dans la langue nommée.
+    /// Exemple : `surface(e, "rust")` rend « Rust is fast » ; `surface(e, "python")` rend rien (langue inconnue : rien n'est créé).
+    /// Ce qu'elle fait : rend `self.memory.surface(compound_node_id, self.symbols.lang_id(lang_name)?)`.
+    pub fn surface(&self, compound_node_id: NodeId, lang_name: &str) -> Option<&str> {
+        let lang_id = self.symbols.lang_id(lang_name)?;
+        self.memory.surface(compound_node_id, lang_id)
+    }
+
+    /// set_motif — À quoi ça sert : poser la confiance d'un motif de rôles, pour une tête ou pour toutes.
+    /// Exemple : `set_motif(&[SIMILAIRE, agent], None, 0.8)` ; `set_motif(&[8, 58], None, 1.0)` retire l'entrée.
+    /// Ce qu'elle fait : appelle `self.memory.set_motif(role_node_ids.to_vec(), head_node_id, confidence)`.
+    pub fn set_motif(&mut self, role_node_ids: &[NodeId], head_node_id: Option<NodeId>, confidence: f32) {
+        self.memory.set_motif(role_node_ids.to_vec(), head_node_id, confidence)
+    }
+
+    /// motifs — À quoi ça sert : relire la table des motifs, triée par rôles puis tête, pour Cortex.
+    /// Exemple : `[(vec![3, KIND], None, 0.9)]`.
+    /// Ce qu'elle fait : appelle `self.memory.motifs()`, la trie par rôles puis tête, la rend.
+    pub fn motifs(&self) -> Vec<(Vec<NodeId>, Option<NodeId>, f32)> {
+        let mut motifs = self.memory.motifs();
+        motifs.sort_by(|left, right| left.0.cmp(&right.0).then_with(|| left.1.cmp(&right.1)));
+        motifs
+    }
+
+    /// link_derived — À quoi ça sert : poser une arête de la famille dérivée avec sa confiance.
+    /// Exemple : `link_derived(renard, SIMILAIRE, chat, 0.82)`.
+    /// Ce qu'elle fait : stocke `confidence × 1000` comme compte dans la famille dérivée.
+    pub fn link_derived(&mut self, source_node_id: NodeId, role_node_id: NodeId, target_node_id: NodeId, confidence: f32) -> Result<(), TakalayaError> {
+        let derived_family = self.families().derived;
+        self.memory
+            .link(source_node_id, derived_family, role_node_id, target_node_id, (confidence * 1000.0) as Count)?;
+        Ok(())
+    }
+
+    /// derived — À quoi ça sert : relire les arêtes dérivées d'un nœud, avec leur confiance.
+    /// Exemple : `derived(renard, SIMILAIRE)` rend `[(chat, 0.82)]`.
+    /// Ce qu'elle fait : divide chaque compte par 1000 et trie par confiance décroissante, puis par id.
+    pub fn derived(&self, source_node_id: NodeId, role_node_id: NodeId) -> Vec<(NodeId, f32)> {
+        let derived_family = self.families().derived;
+        let mut links: Vec<(NodeId, f32)> = self
+            .memory
+            .links(source_node_id, derived_family, role_node_id)
+            .into_iter()
+            .map(|(node_id, count)| (node_id, count as f32 / 1000.0))
+            .collect();
+        links.sort_by(|left, right| right.1.total_cmp(&left.1).then(left.0.cmp(&right.0)));
+        links
+    }
+
+    /// confidence — À quoi ça sert : relire la confiance d'un nœud dérivé (étape 8).
+    /// Exemple : `confidence(schéma)` rend `Some(0.92)`.
+    /// Ce qu'elle fait : rend `self.memory.confidence(node_id)`.
+    pub fn confidence(&self, node_id: NodeId) -> Option<f32> {
+        self.memory.confidence(node_id)
     }
 }
 

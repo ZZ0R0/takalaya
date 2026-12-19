@@ -87,7 +87,18 @@ pub struct Memory {
     z_alpha: f64,
     live_pmi: bool,
     // ── étape 4 : les colonnes de valeurs ; étape 5 : les motifs ; étape 8 : la confiance — à leur pas
-    numbers: FxHashMap<NodeId, f64>
+    numbers: FxHashMap<NodeId, f64>,
+    // ── étape 4 : les traits de surface par langue (D4) : (notion, langue, trait) → catégorie → compte
+    traits: FxHashMap<(NodeId, u16, u8), FxHashMap<u8, Count>>,
+    // ── étape 4 : le temps et la provenance, par composé (D28, D29) : (premier jour lu, dernier jour lu) ; huit documents au plus
+    seen: FxHashMap<NodeId, (u32, u32)>,
+    provenance: FxHashMap<NodeId, Vec<u32>>,
+    // ── étape 4 : la surface, par composé et langue (D25) : la phrase d'origine, la première lue gagne
+    surface: FxHashMap<(NodeId, u16), Box<str>>,
+    // ── étape 5 : la table des motifs (D24) : (rôles, tête) → confiance ; 1,0 n'est jamais stockée
+    motifs: FxHashMap<(Vec<NodeId>, Option<NodeId>), f32>,
+    // ── étape 5 : la confiance d'un nœud dérivé (schéma, étape 8) ; les notions lues n'en ont pas
+    confidence: FxHashMap<NodeId, f32>,
 }
 
 impl Memory {
@@ -112,6 +123,12 @@ impl Memory {
             z_alpha: 0.0,
             live_pmi: false,
             numbers: FxHashMap::default(),
+            traits: FxHashMap::default(),
+            seen: FxHashMap::default(),
+            provenance: FxHashMap::default(),
+            surface: FxHashMap::default(),
+            motifs: FxHashMap::default(),
+            confidence: FxHashMap::default(),
         }
     }
     pub fn layout(&self) -> Layout {
@@ -124,9 +141,168 @@ impl Memory {
     pub fn edge_count(&self) -> usize {
         self.nodes.ids().filter_map(|node_id| self.out(node_id)).map(|adjacency| adjacency.len()).sum()
     }
-    // clone_all, copy_columns_from : étape 8
+    // ── écritures « brutes » et copie totale : étape 8 (calques, consolidation, nuit) ──
+    /// `link_raw` — À quoi ça sert : rejouer une arête telle quelle, la famille étant dans la clé (le rejeu d'un
+    /// calque ne sait pas dans quelle famille vit une clé, et n'a pas à le savoir).
+    /// Exemple : `link_raw(guitare, Key::new(1, assoc, corde), 3)` fait la même chose que
+    /// `link(guitare, 1, assoc, corde, 3)`.
+    /// Ce qu'elle fait : délègue à `link` avec `key.family()`, `key.role()`, `key.node`.
+    pub(crate) fn link_raw(&mut self, source_node_id: NodeId, key: Key, delta: Count) -> Result<(), MemoryError> {
+        self.link(source_node_id, key.family(), key.role(), key.node, delta)
+    }
 
-    // link_raw, set_raw : étape 8
+    /// `set_raw` — À quoi ça sert : la même chose pour un remplacement.
+    /// Exemple : `set_raw(guitare, Key::new(1, assoc, luthier), 0)` pose le compte 0.
+    pub(crate) fn set_raw(&mut self, source_node_id: NodeId, key: Key, count: Count) -> Result<(), MemoryError> {
+        self.set(source_node_id, key.family(), key.role(), key.node, count)
+    }
+
+    /// `insert_compound_raw` — À quoi ça sert : poser un composé SANS projection — dans un calque, la tête d'une
+    /// partie peut vivre dans la base : la projection y échouerait (`NENode`) ; la vue écrit elle-même ses têtes.
+    /// Exemple : `insert_compound_raw(90, &squelette de eat{cat, mouse}, 1)` écrit la tête et les parties de 90,
+    /// mais pas `cat →agent→ eat`.
+    /// Ce qu'elle fait : comme `insert_compound` (refus `NENode` si le composé n'existe pas ou le squelette n'a pas
+    /// de tête ; `AlreadyCompound` s'il a déjà une tête ou des arêtes), l'arête de tête avec le compte, chaque
+    /// partie avec 1, l'empreinte dans `skeletons` ou `collisions` — puis s'arrête, sans `project`.
+    pub(crate) fn insert_compound_raw(
+        &mut self,
+        compound_node_id: NodeId,
+        skeleton: &Skeleton,
+        count: Count,
+    ) -> Result<(), MemoryError> {
+        if !self.exists(compound_node_id) {
+            return Err(MemoryError::NENode);
+        }
+        for key in skeleton.0.iter() {
+            if !(self.exists(key.node) && self.exists(key.role())) {
+                return Err(MemoryError::NENode);
+            }
+        }
+        if self.is_compound(compound_node_id) || !self.out(compound_node_id).unwrap().is_empty() {
+            return Err(MemoryError::AlreadyCompound);
+        }
+        let head_node_id = skeleton.head(&self.layout).ok_or(MemoryError::NENode)?;
+        self.link(compound_node_id, self.layout.families.structure, self.layout.kind, head_node_id, count)?;
+        for key in skeleton.0.iter() {
+            if key.role() != self.layout.kind {
+                self.link(compound_node_id, self.layout.families.structure, key.role(), key.node, 1)?;
+            }
+        }
+        let fingerprint = skeleton.fingerprint();
+        if let std::collections::hash_map::Entry::Vacant(entry) = self.skeletons.entry(fingerprint) {
+            entry.insert(compound_node_id);
+        } else {
+            self.collisions.entry(fingerprint).or_default().push(compound_node_id)
+        }
+        Ok(())
+    }
+
+    /// `bump_raw` — À quoi ça sert : compter une lecture de plus d'un composé, SANS projection.
+    /// Exemple : `bump_raw(90, 1)` : `compound_count(90)` passe de 1 à 2 ; les profils des parties ne bougent pas.
+    /// Ce qu'elle fait : la tête (refus `NENode` si ce n'est pas un composé), puis l'arête
+    /// (structure, kind, tête) avec `count`.
+    pub(crate) fn bump_raw(&mut self, compound_node_id: NodeId, count: Count) -> Result<(), MemoryError> {
+        let head_node_id = self.head(compound_node_id).ok_or(MemoryError::NENode)?;
+        self.link(compound_node_id, self.layout.families.structure, self.layout.kind, head_node_id, count)
+    }
+
+    /// `clone_all` — À quoi ça sert : la base neuve de la nuit part d'une copie ; les lecteurs continuent sur
+    /// l'ancienne (T8.10).
+    /// Exemple : `let neuve = base.clone_all();` puis un `link` sur `neuve` : `base` n'a pas bougé.
+    /// Ce qu'elle fait : une mémoire neuve de même disposition (dense ou creuse) ; chaque nœud existe ; chaque arête
+    /// de la table sortante est recopiée telle quelle (`entry`, sans `link` qui écrirait les miroirs deux fois),
+    /// avec son miroir entrant ; puis les marges, les compteurs, le `z_alpha`, les squelettes et TOUTES les colonnes.
+    pub fn clone_all(&self) -> Memory {
+        let mut copy = Memory::with_nodes(
+            self.layout,
+            match &self.nodes {
+                NodeStore::Dense(_) => NodeStore::Dense(Vec::new()),
+                NodeStore::Sparse(_) => NodeStore::Sparse(FxHashMap::default()),
+            },
+        );
+        for node_id in self.nodes.ids() {
+            copy.nodes.touch(node_id);
+        }
+        for source_node_id in self.nodes.ids() {
+            let Some(adjacency) = self.out(source_node_id) else { continue };
+            for (key, edge) in adjacency.iter() {
+                *copy.nodes.get_mut(source_node_id).unwrap().out.entry(*key) = *edge;
+                *copy.nodes
+                    .get_mut(key.node)
+                    .unwrap()
+                    .r#in
+                    .entry(Key { famrole: key.famrole, node: source_node_id }) = edge.count;
+            }
+        }
+        for node_id in self.nodes.ids() {
+            if let (Some(source_node), Some(copy_node)) = (self.nodes.get(node_id), copy.nodes.get_mut(node_id)) {
+                copy_node.margin = source_node.margin;
+            }
+        }
+        copy.skeletons = self.skeletons.clone();
+        copy.collisions = self.collisions.clone();
+        copy.total_count = self.total_count;
+        copy.update_count = self.update_count;
+        copy.z_alpha = self.z_alpha;
+        copy.live_pmi = self.live_pmi;
+        copy.numbers = self.numbers.clone();
+        copy.traits = self.traits.clone();
+        copy.seen = self.seen.clone();
+        copy.provenance = self.provenance.clone();
+        copy.surface = self.surface.clone();
+        copy.motifs = self.motifs.clone();
+        copy.confidence = self.confidence.clone();
+        copy
+    }
+
+    /// `copy_columns_from` — À quoi ça sert : après une fusion d'alias, les colonnes suivent les ids survivants.
+    /// Exemple : 57 vu du jour 1000 au jour 1000, 56 du jour 2000 au jour 2000, 57 fusionné dans 56 : 56 vu du
+    /// jour 1000 au jour 2000.
+    /// Ce qu'elle fait : recopie chaque colonne en traduisant l'id — les nombres et la confiance, insérées ; les
+    /// dates, premier jour au minimum et dernier au maximum ; la provenance, l'union bornée à huit ; la surface, la
+    /// première gagne ; les traits, histogrammes additionnés ; la table des motifs, clonée telle quelle.
+    pub(crate) fn copy_columns_from(&mut self, source: &Memory, translate: &dyn Fn(NodeId) -> NodeId) {
+        for (&node_id, &value) in &source.numbers {
+            self.numbers.insert(translate(node_id), value);
+        }
+        let mut traits: FxHashMap<(NodeId, u16, u8), FxHashMap<u8, Count>> = FxHashMap::default();
+        for (&(node_id, lang_id, trait_id), histogram) in &source.traits {
+            let target = traits.entry((translate(node_id), lang_id, trait_id)).or_default();
+            for (&category, &count) in histogram {
+                *target.entry(category).or_insert(0) += count;
+            }
+        }
+        self.traits = traits;
+        for (&node_id, &(first_day, last_day)) in &source.seen {
+            let translated_node_id = translate(node_id);
+            match self.seen.get_mut(&translated_node_id) {
+                Some((first, last)) => {
+                    *first = (*first).min(first_day);
+                    *last = (*last).max(last_day);
+                }
+                None => {
+                    self.seen.insert(translated_node_id, (first_day, last_day));
+                }
+            }
+        }
+        for (&node_id, documents) in &source.provenance {
+            let entry = self.provenance.entry(translate(node_id)).or_default();
+            for &document in documents {
+                if entry.len() < 8 && !entry.contains(&document) {
+                    entry.push(document);
+                }
+            }
+        }
+        for (&(node_id, lang_id), surface_text) in &source.surface {
+            self.surface
+                .entry((translate(node_id), lang_id))
+                .or_insert_with(|| surface_text.clone());
+        }
+        for (&node_id, &confidence_value) in &source.confidence {
+            self.confidence.insert(translate(node_id), confidence_value);
+        }
+        self.motifs = source.motifs.clone();
+    }
 
     /// Crée le nœud (vide). La façade l'appelle après chaque `ids.next()`.
     pub fn touch(&mut self, node_id: NodeId) {
@@ -140,6 +316,14 @@ impl Memory {
     }
     pub fn r#in(&self, node_id: NodeId) -> Option<&Adj<Count>> {
         self.nodes.get(node_id).map(|node| &node.r#in)
+    }
+    /// La table sortante en mutable — pour la consolidation : retirer sous un `sets` un `adds` du dessous.
+    pub(crate) fn out_mut(&mut self, node_id: NodeId) -> Option<&mut Adj<Edge>> {
+        self.nodes.get_mut(node_id).map(|node| &mut node.out)
+    }
+    /// La table entrante en mutable — la consolidation retire aussi le miroir.
+    pub(crate) fn in_mut(&mut self, node_id: NodeId) -> Option<&mut Adj<Count>> {
+        self.nodes.get_mut(node_id).map(|node| &mut node.r#in)
     }
 
     // ── les DEUX écritures ─────────────────────────────────────────────────────────

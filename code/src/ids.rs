@@ -26,6 +26,13 @@ impl IdSpace {
         self.next.fetch_add(1, Ordering::Relaxed)
     }
 
+    /// Une allouette qui continue au même point — la copie partagée de l'étape 8 (les calques).
+    pub fn starting_at(next: u32) -> Self {
+        IdSpace {
+            next: AtomicU32::new(next),
+        }
+    }
+
     pub fn allocated(&self) -> u32 {
         self.next.load(Ordering::Relaxed)
     }

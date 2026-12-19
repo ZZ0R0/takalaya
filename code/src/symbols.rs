@@ -10,6 +10,29 @@ pub enum SymbolError {
     EmptyName,
 }
 
+/// Levenshtein — À quoi ça sert : la distance d'édition entre deux chaînes : le nombre minimal de
+/// lettres à insérer, supprimer ou remplacer.
+/// Exemple : `levenshtein("chattes", "chatte")` vaut 1, `levenshtein("chattes", "chats")` vaut 2.
+/// Ce qu'elle fait : la programmation dynamique classique, sur les caractères (pas les octets), avec deux lignes
+/// seulement : la ligne courante commence à l'index plus un ; chaque case est le minimum entre la substitution
+/// (diagonale + coût 0 ou 1), le dessus plus un, la gauche plus un.
+pub fn levenshtein(left: &str, right: &str) -> usize {
+    let right_chars: Vec<char> = right.chars().collect();
+    let mut previous: Vec<usize> = (0..=right_chars.len()).collect();
+    let mut current = vec![0; right_chars.len() + 1];
+    for (row, left_char) in left.chars().enumerate() {
+        current[0] = row + 1;
+        for (column, right_char) in right_chars.iter().enumerate() {
+            let substitution_cost = usize::from(left_char != *right_char);
+            current[column + 1] = (previous[column] + substitution_cost)
+                .min(previous[column + 1] + 1)
+                .min(current[column] + 1);
+        }
+        std::mem::swap(&mut previous, &mut current);
+    }
+    previous[right_chars.len()]
+}
+
 #[derive(Archive, Serialize, Deserialize)]
 pub struct Label {
     pub text: Box<str>,
@@ -34,8 +57,8 @@ pub struct Language {
 /// Agnostique (D55) : `new` ne crée AUCUNE langue — la façade crée ses tables, dans l'ordre qu'elle choisit.
 #[derive(Archive, Serialize, Deserialize, Default)]
 pub struct Symbols {
-    langs: Vec<Language>,
-    of_notion: FxHashMap<NodeId, Vec<(LangId, LabelId)>>,
+    pub(crate) langs: Vec<Language>,
+    pub(crate) of_notion: FxHashMap<NodeId, Vec<(LangId, LabelId)>>,
 }
 
 impl Symbols {
@@ -181,6 +204,118 @@ impl Symbols {
 
     pub fn notion_count(&self) -> usize {
         self.of_notion.len()
+    }
+
+    /// `nearest` — À quoi ça sert : un mot inconnu ou mal orthographié → les étiquettes proches de la même langue
+    /// (Cortex choisit ensuite).
+    /// Exemple : `nearest(0, "chattes", 2)` sur `chat, chats, chien, chatte, chapeau` → `[(chatte, 1), (chats, 2)]` ;
+    /// un index inconnu rend la liste vide.
+    /// Ce qu'elle fait : pour chaque longueur entre la longueur du texte moins la distance maximale (bornée à 0) et plus
+    /// la distance maximale, prend dans `by_len` les étiquettes de cette longueur, calcule `levenshtein` avec le texte ;
+    /// garde celles dont la distance ne dépasse pas le maximum ; trie par distance puis par numéro d'étiquette.
+    pub fn nearest(&self, lang_id: LangId, text: &str, max_distance: usize) -> Vec<(LabelId, usize)> {
+        let Some(language) = self.langs.get(lang_id as usize) else {
+            return Vec::new();
+        };
+        let text_length = text.chars().count();
+        let mut found: Vec<(LabelId, usize)> = Vec::new();
+        for candidate_length in text_length.saturating_sub(max_distance)..=text_length + max_distance {
+            let Some(label_ids) = language.by_len.get(&candidate_length) else {
+                continue;
+            };
+            for &label_id in label_ids {
+                let distance = levenshtein(text, &language.labels[label_id as usize].text);
+                if distance <= max_distance {
+                    found.push((label_id, distance));
+                }
+            }
+        }
+        found.sort_by(|left, right| left.1.cmp(&right.1).then(left.0.cmp(&right.0)));
+        found
+    }
+
+    /// `add_form` — À quoi ça sert : enregistrer une forme fléchie : `text` est une forme du lemme `lemma_label_id`
+    /// avec ses traits. Une même chaîne peut avoir plusieurs analyses (« court »).
+    /// Exemple : `add_form(1, "chats", 0, &[(0, 1)])` enregistre « chats » comme forme plurielle du lemme « chat ».
+    pub fn add_form(&mut self, lang_id: LangId, text: &str, lemma_label_id: LabelId, traits: &[(u8, u8)]) {
+        self.langs[lang_id as usize]
+            .forms
+            .entry(text.into())
+            .or_default()
+            .push(Form {
+                lemma_label_id,
+                traits: traits.to_vec(),
+            });
+    }
+
+    /// `lemma_of` — À quoi ça sert : les analyses d'une forme, en vrac (le lemme sera traduit en façade).
+    /// Exemple : `lemma_of(1, "chats")` rend `[Form { lemma_label_id: 0, traits: [(0, 1)] }]` ; une forme inconnue, `[]`.
+    pub fn lemma_of(&self, lang_id: LangId, text: &str) -> Vec<Form> {
+        self.langs
+            .get(lang_id as usize)
+            .and_then(|language| language.forms.get(text))
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// `form_of` — À quoi ça sert : la génération inverse : la surface d'un lemme avec ses traits exacts.
+    /// Exemple : `form_of(1, 0, &[(0, 1)])` rend `Some("chats")` ; sans analyse exacte, `None`.
+    pub fn form_of(&self, lang_id: LangId, lemma_label_id: LabelId, traits: &[(u8, u8)]) -> Option<&str> {
+        let language = self.langs.get(lang_id as usize)?;
+        language
+            .forms
+            .iter()
+            .find_map(|(text, forms)| {
+                forms
+                    .iter()
+                    .any(|form| form.lemma_label_id == lemma_label_id && form.traits == traits)
+                    .then_some(&**text)
+            })
+    }
+
+    /// `redirect` — À quoi ça sert : après une fusion d'alias (étape 8, D49), chaque étiquette dénote le
+    /// SURVIVANT ; `of_notion` réuni.
+    /// Exemple : « voiture » fusionnée dans « auto » : `id_in(1, "voiture")` rend l'id de « auto ».
+    pub fn redirect(&mut self, alias: &FxHashMap<NodeId, NodeId>) {
+        let resolve = |node_id: NodeId| -> NodeId {
+            let mut current_node_id = node_id;
+            let mut guard = 0;
+            while let Some(&next_node_id) = alias.get(&current_node_id) {
+                current_node_id = next_node_id;
+                guard += 1;
+                if guard > 64 {
+                    break;
+                }
+            }
+            current_node_id
+        };
+        for language in &mut self.langs {
+            for label in &mut language.labels {
+                let mut merged: Vec<(NodeId, Count)> = Vec::new();
+                for &(node_id, count) in &label.denotes {
+                    let resolved_node_id = resolve(node_id);
+                    match merged
+                        .iter_mut()
+                        .find(|(merged_node_id, _)| *merged_node_id == resolved_node_id)
+                    {
+                        Some(entry) => entry.1 += count,
+                        None => merged.push((resolved_node_id, count)),
+                    }
+                }
+                merged.sort_by_key(|denote| std::cmp::Reverse(denote.1));
+                label.denotes = merged;
+            }
+        }
+        let mut of_notion: FxHashMap<NodeId, Vec<(LangId, LabelId)>> = FxHashMap::default();
+        for (&node_id, labels) in &self.of_notion {
+            let entry = of_notion.entry(resolve(node_id)).or_default();
+            for &label in labels {
+                if !entry.contains(&label) {
+                    entry.push(label);
+                }
+            }
+        }
+        self.of_notion = of_notion;
     }
 
     pub fn len(&self) -> usize {
